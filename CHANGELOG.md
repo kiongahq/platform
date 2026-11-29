@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.3](https://github.com/kiongahq/platform/compare/v0.2.2...v0.2.3) (2026-11-29)
+
+
+### Features
+
+* **keyring:** credential key in OpenBao transit ([33a3c89](https://github.com/kiongahq/platform/commit/33a3c89b009039d817466d7a97548b9af3d91259))
+
+
+### Fixes
+
+* **gateway:** let rewrap --apply raise its snapshot limits ([#164](https://github.com/kiongahq/platform/issues/164)) ([cc82a64](https://github.com/kiongahq/platform/commit/cc82a64acf12e29a629d1e55e3c1560d03c2547f))
+
 ## [0.2.2](https://github.com/kiongahq/platform/compare/v0.2.1...v0.2.2) (2026-11-25)
 
 
