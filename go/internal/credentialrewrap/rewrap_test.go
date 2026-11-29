@@ -463,3 +463,22 @@ func TestRestoreSkipsRowsTheRunDidNotWrite(t *testing.T) {
 		t.Fatal("restore overwrote the user's newer value")
 	}
 }
+
+// Restore reads only the file it is given. Handing it the snapshot by
+// mistake must change nothing: snapshot lines carry no before/after pair, so
+// no stored ciphertext matches.
+func TestRestoreFromTheSnapshotByMistakeChangesNothing(t *testing.T) {
+	f := newFixture(t)
+	opts := options(t, true)
+	if _, err := Run(context.Background(), f.repo, openBaoRing(t, keyringtest.New(t), true), opts); err != nil {
+		t.Fatal(err)
+	}
+	converted := readFile(t, f.path)
+	restored, skipped, err := Restore(f.repo, filepath.Join(opts.JobDir, snapshotFile), nil)
+	if err != nil || restored != 0 || skipped != 3 {
+		t.Fatalf("restore from snapshot: %d restored, %d skipped, %v", restored, skipped, err)
+	}
+	if readFile(t, f.path) != converted {
+		t.Fatal("restoring from the snapshot changed the store")
+	}
+}
