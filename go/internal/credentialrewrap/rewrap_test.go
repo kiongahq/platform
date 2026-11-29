@@ -321,6 +321,39 @@ func TestApplyRefusesOversizedSnapshotBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestOversizedRefusalNamesTheFlagsAndRaisedLimitsProceed(t *testing.T) {
+	f := newFixture(t)
+	stub := keyringtest.New(t)
+	ring := openBaoRing(t, stub, true)
+	opts := options(t, true)
+	opts.MaxRows = 2 // three static records need converting
+	_, err := Run(context.Background(), f.repo, ring, opts)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("expected ErrTooLarge, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "rerun gateway rewrap --apply with --max-rows 3 --max-bytes 104857600") {
+		t.Fatalf("refusal does not name the flags and values: %v", err)
+	}
+	opts.MaxRows = 3
+	result, err := Run(context.Background(), f.repo, ring, opts)
+	if err != nil {
+		t.Fatalf("raised limit: %v", err)
+	}
+	if result.Counts[StatusConverted] != 3 || result.Incomplete() {
+		t.Fatalf("raised limit did not convert everything: %v", result.Counts)
+	}
+}
+
+func TestJobDirErrorPointsAtTheFlag(t *testing.T) {
+	f := newFixture(t)
+	opts := options(t, false)
+	opts.JobDir = filepath.Join(t.TempDir(), "missing-parent", "job")
+	_, err := Run(context.Background(), f.repo, openBaoRing(t, keyringtest.New(t), true), opts)
+	if err == nil || !strings.Contains(err.Error(), "pass --job-dir on a writable, persistent path") {
+		t.Fatalf("job dir error: %v", err)
+	}
+}
+
 // racingStore simulates a user reconnecting between read and write.
 type racingStore struct{ *store.Store }
 

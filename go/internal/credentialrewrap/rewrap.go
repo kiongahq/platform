@@ -55,7 +55,9 @@ type Options struct {
 	Console io.Writer                                 // progress echo; nil for none
 	Now     func() time.Time                          // clock; nil for time.Now
 	// Limits for the snapshot; zero means the protocol defaults (100,000
-	// rows, 100 MB). Larger runs need the operator's explicit approval.
+	// rows, 100 MB). Larger runs need the operator's explicit approval; the
+	// gateway CLI sets them with --max-rows and --max-bytes and never passes
+	// zero.
 	MaxRows       int
 	MaxBytes      int64
 	ProgressEvery time.Duration
@@ -155,10 +157,11 @@ func Run(ctx context.Context, repo store.SealedCredentialStore, ring *keyring.Ri
 	}
 	result.Targets = len(targets)
 	if opts.Apply && (len(targets) > opts.MaxRows || snapshotBytes > opts.MaxBytes) {
-		return result, fmt.Errorf("%w: %d rows, about %d bytes (limits %d rows, %d bytes); ask for approval and rerun with raised limits", ErrTooLarge, len(targets), snapshotBytes, opts.MaxRows, opts.MaxBytes)
+		return result, fmt.Errorf("%w: %d rows, about %d bytes (limits %d rows, %d bytes); ask the operator to approve the larger run, then rerun gateway rewrap --apply with --max-rows %d --max-bytes %d",
+			ErrTooLarge, len(targets), snapshotBytes, opts.MaxRows, opts.MaxBytes, max(len(targets), opts.MaxRows), max(snapshotBytes, opts.MaxBytes))
 	}
 	if err := os.Mkdir(opts.JobDir, 0o700); err != nil { // #nosec G703 -- operator-chosen job directory
-		return result, fmt.Errorf("create job directory: %w", err)
+		return result, fmt.Errorf("create job directory %s (pass --job-dir on a writable, persistent path whose parent exists): %w", opts.JobDir, err)
 	}
 	progress, err := os.OpenFile(filepath.Join(opts.JobDir, progressFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 G703 -- operator-chosen job directory
 	if err != nil {
