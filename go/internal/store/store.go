@@ -292,7 +292,7 @@ func (s *Store) Run(runID string) (api.PipelineRun, error) {
 	return api.PipelineRun{}, ErrNotFound
 }
 
-func (s *Store) CancelRun(runID, actor string) (api.PipelineRun, error) {
+func (s *Store) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.Runs {
@@ -301,7 +301,7 @@ func (s *Store) CancelRun(runID, actor string) (api.PipelineRun, error) {
 				return api.PipelineRun{}, errors.New("completed runs cannot be cancelled")
 			}
 			s.data.Runs[i].Status, s.data.Runs[i].UpdatedAt = "cancelled", time.Now().UTC()
-			s.data.Runs[i].Logs = append(s.data.Runs[i].Logs, api.RunLog{Timestamp: time.Now().UTC(), Level: "warning", Message: "Run cancelled by " + actor})
+			s.data.Runs[i].Logs = append(s.data.Runs[i].Logs, api.RunLog{Timestamp: time.Now().UTC(), Level: "warning", Message: "Run cancelled by " + by})
 			s.record("pipeline.cancelled", "pipeline_run", runID, actor, nil)
 			err := s.persist()
 			return clonePipelineRun(s.data.Runs[i]), err
@@ -310,7 +310,7 @@ func (s *Store) CancelRun(runID, actor string) (api.PipelineRun, error) {
 	return api.PipelineRun{}, ErrNotFound
 }
 
-func (s *Store) RetryRun(runID, actor string) (api.PipelineRun, error) {
+func (s *Store) RetryRun(runID, owner, actor string) (api.PipelineRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, previous := range s.data.Runs {
@@ -318,7 +318,7 @@ func (s *Store) RetryRun(runID, actor string) (api.PipelineRun, error) {
 			now := time.Now().UTC()
 			steps := resetSteps(previous.Steps)
 			run := api.PipelineRun{ID: id("run"), ProjectID: previous.ProjectID, Name: previous.Name, ParentRunID: previous.ID, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: previous.DefinitionID, ExecutionMode: previous.ExecutionMode, Parameters: previous.Parameters, Steps: steps, Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Retry created from " + previous.ID}}}
-			run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, actor
+			run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, owner
 			s.data.Runs = append([]api.PipelineRun{run}, s.data.Runs...)
 			s.record("pipeline.retried", "pipeline_run", run.ID, actor, map[string]any{"parent_run_id": previous.ID})
 			err := s.persist()

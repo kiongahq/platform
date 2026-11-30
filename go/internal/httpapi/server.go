@@ -406,6 +406,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	if len(runs) > 5 {
 		runs = runs[:5]
 	}
+	runs = s.ownerLabelsFor(r).present(runs)
 	writeJSON(w, http.StatusOK, api.Dashboard{
 		Projects: len(projects), ActiveRuns: active, Healthy: healthy, Total: len(components),
 		RecentRuns: runs, OnboardingPct: readinessFor(s.store).Percent,
@@ -589,7 +590,7 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.runFor(w, r, policy.PipelineRun); !ok {
 		return
 	}
-	item, err := s.store.CancelRun(r.PathValue("id"), actor(r))
+	item, err := s.store.CancelRun(r.PathValue("id"), runOwnerSubject(r), actor(r))
 	if err == nil && s.stopRunExecution(item.ID) {
 		log.Printf("run %s cancelled: stopping its in-process workloads", item.ID)
 	}
@@ -601,7 +602,7 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 			log.Printf("prefect cancel failed for run %s (%s): %v", item.ID, item.EngineRunID, cancelErr)
 		}
 	}
-	writeMutation(w, item, err, http.StatusOK)
+	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusOK)
 }
 
 // updateRunStep receives step transitions from the executing pipeline itself
@@ -620,7 +621,7 @@ func (s *Server) updateRunStep(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	item, err := s.reportStep(r.PathValue("id"), req, actor(r))
-	writeMutation(w, item, err, http.StatusOK)
+	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusOK)
 }
 func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.runFor(w, r, policy.PipelineRun); !ok {
@@ -630,11 +631,11 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
 		return
 	}
-	item, err := s.store.RetryRun(r.PathValue("id"), actor(r))
+	item, err := s.store.RetryRun(r.PathValue("id"), runOwnerSubject(r), actor(r))
 	if err == nil {
 		item = s.dispatchPipeline(r.Context(), item)
 	}
-	writeMutation(w, item, err, http.StatusAccepted)
+	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusAccepted)
 }
 
 func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
@@ -678,6 +679,7 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 	if principal(r).Credential == "api_token" {
 		req.Trigger = "api"
 	}
+	req.OwnerSubject = runOwnerSubject(r)
 	run, err := s.store.SubmitPipeline(req, actor(r))
 	if err != nil {
 		status := http.StatusUnprocessableEntity
@@ -688,7 +690,7 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run = s.dispatchPipeline(r.Context(), run)
-	writeJSON(w, http.StatusAccepted, run)
+	writeJSON(w, http.StatusAccepted, s.ownerLabelsFor(r).run(run))
 }
 
 func firstFailure(result PreflightResult) string {
