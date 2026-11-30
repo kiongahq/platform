@@ -1744,8 +1744,8 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, item, updateErr, http.StatusOK)
 }
 
-func (s *Server) audit(w http.ResponseWriter, _ *http.Request) {
-	items := s.store.Audit()
+func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
+	items := s.ownerLabelsFor(r).audit(s.store.Audit())
 	writeJSON(w, http.StatusOK, api.Page[api.AuditEvent]{Items: items, Total: len(items)})
 }
 

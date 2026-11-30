@@ -214,6 +214,17 @@ func TestRunOwnerEmailNeverReachesCoMembers(t *testing.T) {
 		t.Fatalf("stored run changed: %+v %v", stored, err)
 	}
 
+	// The audit trail's pipeline run actors follow the same rule.
+	for _, caller := range []string{"eng-1", "view-1"} {
+		response := f.call(auth.Principal{Subject: caller, Roles: []string{auth.RoleUser}}, http.MethodGet, "/api/v1/audit")
+		expectStatus(t, response, http.StatusOK, caller+" audit")
+		assertNoOwnerEmail(t, caller, "audit", response.Body.String())
+	}
+	adminAudit := f.call(auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}}, http.MethodGet, "/api/v1/audit")
+	if !strings.Contains(adminAudit.Body.String(), legacyUnknown) {
+		t.Fatalf("administrator audit lost the actor: %s", adminAudit.Body.String())
+	}
+
 	// Mutating responses carry the presented run too.
 	coMember := auth.Principal{Subject: "user-2", Roles: []string{auth.RoleUser}}
 	for _, owner := range []string{legacyShared, "user-1"} {
@@ -287,6 +298,37 @@ func TestNewRunsStoreTheSubmitterSubject(t *testing.T) {
 		}
 	}
 
+	// Audit readers without the user directory get the actor's subject when
+	// an access profile carries the actor's email, and no actor otherwise:
+	// ops-1's token email is not on their profile.
+	f.provision("eng-1", "engineer", nil, "pipelines")
+	f.provision("ops-2", "operator", nil, "pipelines")
+	if _, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, Name: "train", OwnerSubject: "ops-2"}, "ops-2@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	audit := decodeBody[api.Page[api.AuditEvent]](t, f.call(auth.Principal{Subject: "eng-1", Roles: []string{auth.RoleUser}}, http.MethodGet, "/api/v1/audit"))
+	seen := 0
+	for _, event := range audit.Items {
+		if event.Resource != "pipeline_run" {
+			continue
+		}
+		switch {
+		case event.ResourceID == run.ID || event.ResourceID == retry.ID:
+			seen++
+			if event.Actor != "" {
+				t.Errorf("engineer sees audit %s actor %q", event.Action, event.Actor)
+			}
+		case strings.HasPrefix(event.Actor, "ops-2"):
+			seen++
+			if event.Actor != "ops-2" {
+				t.Errorf("engineer sees audit actor %q, want ops-2", event.Actor)
+			}
+		}
+	}
+	if seen != 4 {
+		t.Fatalf("engineer saw %d of 4 audit events: %+v", seen, audit.Items)
+	}
+
 	// A co-member sees the subject and never the email.
 	for _, id := range []string{run.ID, retry.ID} {
 		response := f.call(auth.Principal{Subject: "user-2", Roles: []string{auth.RoleUser}}, http.MethodGet, "/api/v1/pipelines/runs/"+id)
@@ -342,6 +384,16 @@ func TestRunOwnerLabelEdges(t *testing.T) {
 	self := &ownerLabels{store: f.repo, caller: auth.Principal{Subject: "x@y.example"}}
 	if got := self.subject("x@y.example"); got != "x@y.example" {
 		t.Fatalf("own email-shaped subject: %q", got)
+	}
+
+	// An email-shaped subject with no access profile cannot be told apart
+	// from a legacy token email, so it fails closed: hidden from callers who
+	// may not read the user directory, kept for those who may.
+	if got := coMember.subject("nobody@idp.example"); got != "" {
+		t.Fatalf("unprofiled email-shaped subject shown to a co-member: %q", got)
+	}
+	if got := labels.subject("nobody@idp.example"); got != "nobody@idp.example" {
+		t.Fatalf("unprofiled email-shaped subject hidden from an administrator: %q", got)
 	}
 
 	for value, want := range map[string]bool{"a@b": true, "@b": false, "a@": false, "plain": false, "": false} {

@@ -219,6 +219,24 @@ func (o *ownerLabels) logs(items []api.RunLog) []api.RunLog {
 	return out
 }
 
+// audit presents the actor of pipeline run events the way owner_subject is
+// presented: the audit trail records the actor's token email, and a run's
+// submitter is its owner, so a caller who may not see the owner's email must
+// not read it there either. Other events are returned unchanged.
+func (o *ownerLabels) audit(items []api.AuditEvent) []api.AuditEvent {
+	if o.directory {
+		return items
+	}
+	out := make([]api.AuditEvent, 0, len(items))
+	for _, item := range items {
+		if item.Resource == "pipeline_run" {
+			item.Actor = o.subject(item.Actor)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 func (o *ownerLabels) run(run api.PipelineRun) pipelineRunView {
 	run.OwnerSubject = o.subject(run.OwnerSubject)
 	run.Logs = o.logs(run.Logs)
