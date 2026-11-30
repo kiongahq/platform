@@ -169,11 +169,13 @@ func verifyWorkloadToken(raw, kind, workload, app string, now time.Time) (appTok
 	if !found {
 		return token, errors.New("malformed")
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(payloadPart)
+	// Strict: one spelling per token, so a ticket id cannot be presented
+	// again under another encoding of the same bytes.
+	payload, err := base64.RawURLEncoding.Strict().DecodeString(payloadPart)
 	if err != nil {
 		return token, errors.New("malformed")
 	}
-	signature, err := base64.RawURLEncoding.DecodeString(signaturePart)
+	signature, err := base64.RawURLEncoding.Strict().DecodeString(signaturePart)
 	if err != nil {
 		return token, errors.New("malformed")
 	}
