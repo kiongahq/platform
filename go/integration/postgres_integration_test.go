@@ -149,6 +149,19 @@ func TestPostgresConnections(t *testing.T) {
 	storetest.Connections(t, repository)
 }
 
+func TestPostgresRuntimeGuard(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	repository, err := store.OpenPostgres(context.Background(), databaseURL, fmt.Sprintf("runtime-guard-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	storetest.RuntimeGuard(t, repository)
+}
+
 // Two connections stand for two gateway replicas on one database.
 func TestPostgresSingleUseTokensAcrossReplicas(t *testing.T) {
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
