@@ -30,12 +30,17 @@ type SignInState interface {
 	LocalSession(ctx context.Context, tokenHash string) (subject string, expires time.Time, found bool, err error)
 	// RevokeLocalSession removes a session; an unknown hash is not an error.
 	RevokeLocalSession(ctx context.Context, tokenHash string) error
-	// RecordSignInFailure counts one failed sign-in for account (a hash,
-	// never a name) at now and returns the new count and the time of the
-	// latest failure. A counter whose latest failure is more than window
-	// before now starts again at 1. The increment is atomic: failures
-	// recorded at once through several replicas are all counted.
-	RecordSignInFailure(ctx context.Context, account string, now time.Time, window time.Duration) (failures int, last time.Time, err error)
+	// ReserveSignInAttempt decides whether a sign-in attempt for account (a
+	// hash, never a name) may go ahead, and counts it, in one step that no
+	// other replica can interleave with. admit is called with the account's
+	// failure count and latest failure; a counter whose latest failure is
+	// more than window before now is passed as zero values. If admit returns
+	// true the attempt is counted as a failure at now before the caller
+	// checks the password, and the caller clears the count when the
+	// password is right. The returned count and latest failure are those
+	// after the reservation, or the unchanged ones when it was refused.
+	// admit must be a pure function: it may run inside a transaction.
+	ReserveSignInAttempt(ctx context.Context, account string, now time.Time, window time.Duration, admit func(failures int, last time.Time) bool) (admitted bool, failures int, last time.Time, err error)
 	// SignInFailures returns the account's counter; zero values if none.
 	SignInFailures(ctx context.Context, account string) (failures int, last time.Time, err error)
 	// ClearSignInFailures drops the account's counter after a sign-in.
@@ -147,26 +152,28 @@ func (s *Store) RevokeLocalSession(_ context.Context, tokenHash string) error {
 	return nil
 }
 
-func (s *Store) RecordSignInFailure(_ context.Context, account string, now time.Time, window time.Duration) (int, time.Time, error) {
+func (s *Store) ReserveSignInAttempt(_ context.Context, account string, now time.Time, window time.Duration, admit func(int, time.Time) bool) (bool, int, time.Time, error) {
 	m := &s.signIn
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.purgeLocked(now)
+	failed := m.failures[account]
+	if failed.expires.Before(now) {
+		failed = memoryFailures{}
+	}
+	if !admit(failed.count, failed.last) {
+		return false, failed.count, failed.last, nil
+	}
+	failed.count = min(failed.count+1, MaxSignInFailures)
+	if now.After(failed.last) {
+		failed.last = now
+	}
+	failed.expires = failed.last.Add(window)
 	if m.failures == nil {
 		m.failures = map[string]memoryFailures{}
 	}
-	failed, found := m.failures[account]
-	if !found || failed.expires.Before(now) {
-		failed = memoryFailures{count: 1, last: now}
-	} else {
-		failed.count = min(failed.count+1, MaxSignInFailures)
-		if now.After(failed.last) {
-			failed.last = now
-		}
-	}
-	failed.expires = failed.last.Add(window)
 	m.failures[account] = failed
-	m.purgeLocked(now)
-	return failed.count, failed.last, nil
+	return true, failed.count, failed.last, nil
 }
 
 func (s *Store) SignInFailures(_ context.Context, account string) (int, time.Time, error) {
@@ -246,31 +253,58 @@ func (p *Postgres) RevokeLocalSession(ctx context.Context, tokenHash string) err
 	return err
 }
 
-// RecordSignInFailure is one statement, so the row lock serialises
-// replicas counting the same account: none reads a count that another is
-// about to replace. A counter past its window restarts at 1 in the same
-// statement. last_failure and expires_at never move backwards, so a replica
-// whose clock is slightly behind cannot shorten another replica's delay.
-func (p *Postgres) RecordSignInFailure(ctx context.Context, account string, now time.Time, window time.Duration) (int, time.Time, error) {
+// ReserveSignInAttempt runs in one transaction holding the account's row
+// lock, so replicas deciding about the same account take turns: of many
+// attempts sent at once, only as many are admitted as the throttle allows.
+// The row is created first (ON CONFLICT DO NOTHING waits for a concurrent
+// creator) so there is always a row to lock. last_failure and expires_at
+// never move backwards, so a replica whose clock is slightly behind cannot
+// shorten another replica's delay.
+func (p *Postgres) ReserveSignInAttempt(ctx context.Context, account string, now time.Time, window time.Duration, admit func(int, time.Time) bool) (bool, int, time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, signInStateTimeout)
 	defer cancel()
-	var failures int
-	var last time.Time
-	err := p.pool.QueryRow(ctx, `INSERT INTO sign_in_failures AS f (tenant_id,account_hash,failures,last_failure,expires_at)
-		VALUES ($1,$2,1,$3,$4)
-		ON CONFLICT (tenant_id,account_hash) DO UPDATE SET
-			failures = CASE WHEN f.expires_at < $3 THEN 1 ELSE LEAST(f.failures+1, $5) END,
-			last_failure = CASE WHEN f.expires_at < $3 THEN $3 ELSE GREATEST(f.last_failure, $3) END,
-			expires_at = CASE WHEN f.expires_at < $3 THEN $4 ELSE GREATEST(f.expires_at, $4) END
-		RETURNING failures, last_failure`,
-		p.tenant, account, now, now.Add(window), MaxSignInFailures).Scan(&failures, &last)
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return 0, time.Time{}, err
+		return false, 0, time.Time{}, err
 	}
-	// Best effort: the count above stands, and the hourly purge reports a
-	// store that cannot delete.
+	defer func() { _ = tx.Rollback(context.Background()) }() // a no-op after Commit
+	if _, err := tx.Exec(ctx, `INSERT INTO sign_in_failures (tenant_id,account_hash,failures,last_failure,expires_at)
+		VALUES ($1,$2,0,$3,$3) ON CONFLICT DO NOTHING`, p.tenant, account, now); err != nil {
+		return false, 0, time.Time{}, err
+	}
+	var failures int
+	var last, expires time.Time
+	if err := tx.QueryRow(ctx, `SELECT failures,last_failure,expires_at FROM sign_in_failures
+		WHERE tenant_id=$1 AND account_hash=$2 FOR UPDATE`, p.tenant, account).Scan(&failures, &last, &expires); err != nil {
+		return false, 0, time.Time{}, err
+	}
+	if failures == 0 || expires.Before(now) {
+		failures, last, expires = 0, time.Time{}, time.Time{}
+	}
+	if !admit(failures, last) {
+		// Rolling back also drops a row created above for a fresh account.
+		return false, failures, last, nil
+	}
+	failures = min(failures+1, MaxSignInFailures)
+	if now.After(last) {
+		last = now
+	}
+	if until := last.Add(window); until.After(expires) {
+		expires = until
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sign_in_failures SET failures=$3,last_failure=$4,expires_at=$5
+		WHERE tenant_id=$1 AND account_hash=$2`, p.tenant, account, failures, last, expires); err != nil {
+		return false, 0, time.Time{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, 0, time.Time{}, err
+	}
+	// Bounded: drop counters past their window. After the commit, holding no
+	// lock, so two replicas purging cannot deadlock on each other's rows; a
+	// row another replica is renewing is re-checked after its commit and
+	// kept. Best effort: the hourly purge reports a store that cannot delete.
 	_, _ = p.pool.Exec(ctx, `DELETE FROM sign_in_failures WHERE tenant_id=$1 AND expires_at<$2`, p.tenant, now)
-	return failures, last, nil
+	return true, failures, last, nil
 }
 
 func (p *Postgres) SignInFailures(ctx context.Context, account string) (int, time.Time, error) {

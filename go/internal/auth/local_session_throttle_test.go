@@ -13,30 +13,24 @@ import (
 	"github.com/kiongahq/platform/internal/store"
 )
 
-// throttleStore wraps a real store and can fail the counter's reads or
-// writes, and records every account key the counter is given.
+// throttleStore wraps a real store, can fail the counter's reservations or
+// clears, and records every account key the counter is given.
 type throttleStore struct {
-	LocalSessionStore
-	readDown, writeDown, clearDown bool
-	accounts                       []string
+	*store.Store
+	reserveDown, clearDown bool
+	accounts               []string
 }
 
 var errCounterDown = errors.New("store down\nforged log line")
 
-func (s *throttleStore) RecordSignInFailure(ctx context.Context, account string, now time.Time, window time.Duration) (int, time.Time, error) {
-	s.accounts = append(s.accounts, account)
-	if s.writeDown {
-		return 0, time.Time{}, errCounterDown
-	}
-	return s.LocalSessionStore.RecordSignInFailure(ctx, account, now, window)
-}
+func newThrottleStore() *throttleStore { return &throttleStore{Store: store.New()} }
 
-func (s *throttleStore) SignInFailures(ctx context.Context, account string) (int, time.Time, error) {
+func (s *throttleStore) ReserveSignInAttempt(ctx context.Context, account string, now time.Time, window time.Duration, admit func(int, time.Time) bool) (bool, int, time.Time, error) {
 	s.accounts = append(s.accounts, account)
-	if s.readDown {
-		return 0, time.Time{}, errCounterDown
+	if s.reserveDown {
+		return false, 0, time.Time{}, errCounterDown
 	}
-	return s.LocalSessionStore.SignInFailures(ctx, account)
+	return s.Store.ReserveSignInAttempt(ctx, account, now, window, admit)
 }
 
 func (s *throttleStore) ClearSignInFailures(ctx context.Context, account string) error {
@@ -44,7 +38,7 @@ func (s *throttleStore) ClearSignInFailures(ctx context.Context, account string)
 	if s.clearDown {
 		return errCounterDown
 	}
-	return s.LocalSessionStore.ClearSignInFailures(ctx, account)
+	return s.Store.ClearSignInFailures(ctx, account)
 }
 
 // countingAccounts counts password checks for provisioned accounts.
@@ -66,16 +60,24 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &buffer
 }
 
+func logLines(buffer *bytes.Buffer) int {
+	text := strings.TrimSpace(buffer.String())
+	if text == "" {
+		return 0
+	}
+	return strings.Count(text, "\n") + 1
+}
+
 // The store is given a hash of the name, never the name typed into the
 // form, which may be a mistyped password.
 func TestSignInThrottleStoresOnlyAHashOfTheName(t *testing.T) {
-	counter := &throttleStore{LocalSessionStore: store.New()}
+	counter := newThrottleStore()
 	_, handler := replica(counter)
 	typed := "hunter2-typed-into-the-name-field"
 	postLogin(handler, typed, "guess", nil)
 	postLogin(handler, "admin", "correct-password", nil)
-	if len(counter.accounts) == 0 {
-		t.Fatal("the throttle never reached the store")
+	if len(counter.accounts) != 3 {
+		t.Fatalf("counter calls = %d, want reserve, reserve, clear", len(counter.accounts))
 	}
 	for _, key := range counter.accounts {
 		if strings.Contains(key, typed) || strings.Contains(key, "admin") || len(key) != 64 {
@@ -87,16 +89,17 @@ func TestSignInThrottleStoresOnlyAHashOfTheName(t *testing.T) {
 	}
 }
 
-// A store that cannot be read refuses the attempt before the password is
+// A store that cannot reserve the attempt refuses it before the password is
 // checked: no guess goes unmetered. Sign-in needs the store to record the
 // session anyway, so this locks out no one who could otherwise sign in.
-func TestSignInIsRefusedWhenTheCounterCannotBeRead(t *testing.T) {
+func TestSignInIsRefusedWhenTheAttemptCannotBeReserved(t *testing.T) {
 	logs := captureLog(t)
-	counter := &throttleStore{LocalSessionStore: store.New(), readDown: true}
+	counter := newThrottleStore()
+	counter.reserveDown = true
 	accounts := &countingAccounts{}
 	_, handler := replica(counter, accounts)
-	for _, user := range []string{"admin", "dana"} {
-		response := postLogin(handler, user, map[string]string{"admin": "correct-password", "dana": "dana-password-123"}[user], nil)
+	for user, password := range map[string]string{"admin": "correct-password", "dana": "dana-password-123"} {
+		response := postLogin(handler, user, password, nil)
 		if response.Code != http.StatusServiceUnavailable || len(response.Result().Cookies()) != 0 {
 			t.Fatalf("%s: %d %s cookies=%v", user, response.Code, response.Header().Get("Location"), response.Result().Cookies())
 		}
@@ -104,82 +107,27 @@ func TestSignInIsRefusedWhenTheCounterCannotBeRead(t *testing.T) {
 	if accounts.checks != 0 {
 		t.Fatalf("a password was checked %d times without a working throttle", accounts.checks)
 	}
-	if lines := strings.Count(strings.TrimSpace(logs.String()), "\n") + 1; lines != 2 {
-		t.Fatalf("want one log line per refusal, got:\n%s", logs.String())
+	if got := logLines(logs); got != 2 {
+		t.Fatalf("want one log line per refusal, got %d:\n%s", got, logs.String())
 	}
 	// When the store answers again, sign-in works.
-	counter.readDown = false
+	counter.reserveDown = false
 	if got := postLogin(handler, "admin", "correct-password", nil); got.Header().Get("Location") != "/console" {
 		t.Fatalf("after recovery: %d %s", got.Code, got.Header().Get("Location"))
 	}
 }
 
-// A store that reads but cannot record (a failover, a full disk) does not
-// remove the limit: the failures are counted on the replica instead.
-func TestFailuresTheStoreCannotRecordAreCountedOnTheReplica(t *testing.T) {
-	logs := captureLog(t)
-	counter := &throttleStore{LocalSessionStore: store.New(), writeDown: true}
-	manager, handler := replica(counter)
-	clock := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
-	manager.now = func() time.Time { return clock }
-	for i := 0; i < loginFreeFailures; i++ {
-		if got := postLogin(handler, "admin", "guess", nil); !strings.Contains(got.Header().Get("Location"), "error=invalid") {
-			t.Fatalf("attempt %d: %s", i, got.Header().Get("Location"))
-		}
-	}
-	if got := postLogin(handler, "admin", "correct-password", nil); !strings.Contains(got.Header().Get("Location"), "error=throttled") {
-		t.Fatalf("unrecorded failures removed the limit: %d %s", got.Code, got.Header().Get("Location"))
-	}
-	if lines := strings.Count(strings.TrimSpace(logs.String()), "\n") + 1; lines != loginFreeFailures {
-		t.Fatalf("want one log line per unrecorded failure, got:\n%s", logs.String())
-	}
-	// The fallback keeps today's semantics: the delay passes, success clears it.
-	clock = clock.Add(2 * time.Second)
-	if got := postLogin(handler, "admin", "correct-password", nil); got.Header().Get("Location") != "/console" {
-		t.Fatalf("after the delay: %s", got.Header().Get("Location"))
-	}
-	if len(manager.fallback) != 0 {
-		t.Fatalf("success left %d fallback counters", len(manager.fallback))
-	}
-}
-
-// The shared and fallback counters combine: the longer delay applies.
-func TestSharedAndFallbackDelaysCombine(t *testing.T) {
-	counter := &throttleStore{LocalSessionStore: store.New()}
-	manager, _ := replica(counter)
-	clock := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
-	manager.now = func() time.Time { return clock }
-	ctx := context.Background()
-	account := loginAccountKey("admin")
-	for i := 0; i < loginFreeFailures+2; i++ { // shared: 4s
-		manager.recordFailure(ctx, account)
-	}
-	counter.writeDown = true
-	for i := 0; i < loginFreeFailures; i++ { // fallback: 1s
-		manager.recordFailure(ctx, account)
-	}
-	if wait, err := manager.loginDelay(ctx, account); err != nil || wait != 4*time.Second {
-		t.Fatalf("delay = %s (%v), want the shared 4s", wait, err)
-	}
-	for i := 0; i < 3; i++ { // fallback: 8s
-		manager.recordFailure(ctx, account)
-	}
-	if wait, err := manager.loginDelay(ctx, account); err != nil || wait != 8*time.Second {
-		t.Fatalf("delay = %s (%v), want the fallback 8s", wait, err)
-	}
-}
-
 // A good sign-in forgets the failures. If the store cannot forget them, no
-// session is issued and the count stays, so the next attempt is judged on
-// the same failures; once the store recovers the sign-in clears them.
+// session is issued and the earlier failures stand; once the store recovers
+// the sign-in clears them.
 func TestSignInIsRefusedWhenTheCounterCannotBeCleared(t *testing.T) {
-	captureLog(t)
-	counter := &throttleStore{LocalSessionStore: store.New()}
+	logs := captureLog(t)
+	counter := newThrottleStore()
 	recording := &recordingSessions{LocalSessionStore: counter}
 	manager, handler := replica(recording)
 	clock := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	manager.now = func() time.Time { return clock }
-	for i := 0; i < loginFreeFailures-1; i++ {
+	for i := 0; i < loginFreeFailures-2; i++ {
 		postLogin(handler, "admin", "guess", nil)
 	}
 	counter.clearDown = true
@@ -187,9 +135,12 @@ func TestSignInIsRefusedWhenTheCounterCannotBeCleared(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable || len(response.Result().Cookies()) != 0 || len(recording.keys) != 0 {
 		t.Fatalf("sign-in with an uncleared count: %d cookies=%v session store calls=%d", response.Code, response.Result().Cookies(), len(recording.keys))
 	}
+	if got := logLines(logs); got != 1 {
+		t.Fatalf("want one log line, got %d:\n%s", got, logs.String())
+	}
 	ctx := context.Background()
 	if count, _, _ := counter.SignInFailures(ctx, loginAccountKey("admin")); count != loginFreeFailures-1 {
-		t.Fatalf("count = %d, want the %d earlier failures kept", count, loginFreeFailures-1)
+		t.Fatalf("count = %d, want the earlier failures and the refused attempt (%d)", count, loginFreeFailures-1)
 	}
 	counter.clearDown = false
 	if got := postLogin(handler, "admin", "correct-password", nil); got.Header().Get("Location") != "/console" {
@@ -197,6 +148,64 @@ func TestSignInIsRefusedWhenTheCounterCannotBeCleared(t *testing.T) {
 	}
 	if count, _, _ := counter.SignInFailures(ctx, loginAccountKey("admin")); count != 0 {
 		t.Fatalf("a sign-in left %d failures", count)
+	}
+}
+
+// gatedAccounts holds every password check until want checks are waiting
+// or a deadline passes, so concurrent attempts overlap: a throttle that
+// checks first and counts afterwards lets every one of them through.
+type gatedAccounts struct {
+	arrived chan struct{}
+	want    int
+}
+
+func (g *gatedAccounts) VerifyLocalAccount(subject, password string) bool {
+	g.arrived <- struct{}{}
+	deadline := time.After(500 * time.Millisecond)
+	for len(g.arrived) < g.want {
+		select {
+		case <-deadline:
+			return false
+		case <-time.After(time.Millisecond):
+		}
+	}
+	return false
+}
+func (g *gatedAccounts) LocalAccountActive(string) bool { return true }
+
+// Guesses sent in parallel across replicas are admitted no faster than the
+// schedule: each attempt is counted before its password is checked, so at
+// most loginFreeFailures of a burst reach the password check.
+func TestParallelGuessesAcrossReplicasAreThrottled(t *testing.T) {
+	const burst = 24
+	shared := store.New()
+	accounts := &gatedAccounts{arrived: make(chan struct{}, burst), want: burst}
+	clock := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+	handlers := make([]http.Handler, 3)
+	for i := range handlers {
+		manager, handler := replica(shared, accounts)
+		manager.now = func() time.Time { return clock }
+		handlers[i] = handler
+	}
+	results := make(chan string, burst)
+	for i := 0; i < burst; i++ {
+		go func() {
+			results <- postLogin(handlers[i%len(handlers)], "dana", "guess", nil).Header().Get("Location")
+		}()
+	}
+	var invalid, throttled int
+	for i := 0; i < burst; i++ {
+		switch location := <-results; {
+		case strings.Contains(location, "error=invalid"):
+			invalid++
+		case strings.Contains(location, "error=throttled"):
+			throttled++
+		default:
+			t.Fatalf("unexpected response: %s", location)
+		}
+	}
+	if checked := len(accounts.arrived); invalid != loginFreeFailures || throttled != burst-loginFreeFailures || checked != loginFreeFailures {
+		t.Fatalf("burst of %d: %d checked (%d invalid), %d throttled; want %d checked", burst, checked, invalid, throttled, loginFreeFailures)
 	}
 }
 

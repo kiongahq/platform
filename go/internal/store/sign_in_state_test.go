@@ -65,7 +65,9 @@ func TestFileStoreLocalSessionsStayBoundedAndOffDisk(t *testing.T) {
 	}
 }
 
-// Failure counters are bounded the same way: every recorded failure drops
+func admitAll(int, time.Time) bool { return true }
+
+// Failure counters are bounded the same way: every admitted attempt drops
 // the counters past their window, so a stream of guessed names cannot grow
 // the set beyond those failed within the last window. They never reach the
 // data file.
@@ -75,11 +77,11 @@ func TestFileStoreSignInFailuresStayBoundedAndOffDisk(t *testing.T) {
 	ctx := context.Background()
 	old := time.Now().Add(-time.Hour)
 	for i := 0; i < 500; i++ {
-		if _, _, err := repo.RecordSignInFailure(ctx, fmt.Sprint("old-", i), old, 15*time.Minute); err != nil {
+		if _, _, _, err := repo.ReserveSignInAttempt(ctx, fmt.Sprint("old-", i), old, 15*time.Minute, admitAll); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := repo.RecordSignInFailure(ctx, "live-account-hash", time.Now(), 15*time.Minute); err != nil {
+	if _, _, _, err := repo.ReserveSignInAttempt(ctx, "live-account-hash", time.Now(), 15*time.Minute, admitAll); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(repo.signIn.failures); got != 1 {
@@ -103,7 +105,7 @@ func TestFileStoreSignInFailuresAreCapped(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 	repo.signIn.failures = map[string]memoryFailures{"hash": {count: MaxSignInFailures, last: now, expires: now.Add(time.Minute)}}
-	if count, _, err := repo.RecordSignInFailure(ctx, "hash", now, time.Minute); err != nil || count != MaxSignInFailures {
+	if _, count, _, err := repo.ReserveSignInAttempt(ctx, "hash", now, time.Minute, admitAll); err != nil || count != MaxSignInFailures {
 		t.Fatalf("count = %d (%v), want the cap %d", count, err, MaxSignInFailures)
 	}
 }

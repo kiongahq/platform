@@ -11,7 +11,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -42,10 +41,10 @@ type LocalSessionStore interface {
 	// LocalSession returns found=false for an unknown or revoked session.
 	LocalSession(ctx context.Context, tokenHash string) (subject string, expires time.Time, found bool, err error)
 	RevokeLocalSession(ctx context.Context, tokenHash string) error
-	// RecordSignInFailure atomically counts one failure for the account
-	// hash; a counter idle for more than window starts again at 1.
-	RecordSignInFailure(ctx context.Context, account string, now time.Time, window time.Duration) (failures int, last time.Time, err error)
-	SignInFailures(ctx context.Context, account string) (failures int, last time.Time, err error)
+	// ReserveSignInAttempt atomically decides, through admit, whether an
+	// attempt for the account hash may go ahead and, if so, counts it as a
+	// failure; a counter idle for more than window is passed as zero.
+	ReserveSignInAttempt(ctx context.Context, account string, now time.Time, window time.Duration, admit func(failures int, last time.Time) bool) (admitted bool, failures int, last time.Time, err error)
 	ClearSignInFailures(ctx context.Context, account string) error
 }
 
@@ -64,12 +63,14 @@ func localSessionKey(token string) string {
 // a minute. A counter is forgotten loginFailureTTL after its latest failure.
 //
 // The counters live in the shared store, so the limit holds across every
-// gateway replica. When the store cannot be read, the sign-in is refused
-// before the password is checked (no guess goes unmetered). When a failure
-// cannot be recorded, it is counted in this replica's memory instead, and
-// the delay is the longer of the two, so a store that reads but cannot
-// write (a failover, a full disk) still leaves at least the per-replica
-// limit in place.
+// gateway replica. Each attempt first reserves its place: in one atomic
+// step the store checks the delay and counts the attempt as a failure, and
+// only then is the password checked; a right password clears the count. So
+// guesses sent in parallel, to one replica or many, are admitted no faster
+// than the schedule allows. When the store cannot reserve or clear, the
+// sign-in is refused with 503 and no password is checked unmetered. Sign-in
+// needs the store to record the session anyway, so this locks out no one
+// whom a working store would let in.
 const (
 	loginFreeFailures = 5
 	loginMaxDelay     = time.Minute
@@ -86,9 +87,6 @@ type LocalSessionManager struct {
 	password string
 	accounts LocalAccounts
 	sessions LocalSessionStore
-	// fallback holds only failures the shared store could not record.
-	mu       sync.RWMutex
-	fallback map[string]loginFailures
 	now      func() time.Time
 }
 
@@ -107,7 +105,7 @@ func NewLocalSessionManager(username, password string, sessions LocalSessionStor
 		panic("auth: local sessions need a session store")
 	}
 	manager := &LocalSessionManager{username: username, password: password, sessions: sessions,
-		fallback: map[string]loginFailures{}, now: time.Now}
+		now: time.Now}
 	if len(accounts) > 0 {
 		manager.accounts = accounts[0]
 	}
@@ -182,9 +180,9 @@ func (s *LocalSessionManager) login(w http.ResponseWriter, r *http.Request) {
 	}
 	username := r.FormValue("username")
 	account := loginAccountKey(username)
-	wait, err := s.loginDelay(r.Context(), account)
+	wait, err := s.reserve(r.Context(), account)
 	if err != nil {
-		log.Printf("local sign-in: could not read the failed sign-in count, refusing the attempt: %q", err.Error())
+		log.Printf("local sign-in: could not reserve the attempt in the shared store, refusing it: %q", err.Error())
 		deny(w, http.StatusServiceUnavailable, "could not check sign-in attempts")
 		return
 	}
@@ -194,7 +192,7 @@ func (s *LocalSessionManager) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.verify(username, r.FormValue("password")) {
-		s.recordFailure(r.Context(), account)
+		// Already counted by the reservation.
 		http.Redirect(w, r, "/login?error=invalid&return_to="+url.QueryEscape(safeReturnTo(r.FormValue("return_to"))), http.StatusFound)
 		return
 	}
@@ -218,10 +216,6 @@ func (s *LocalSessionManager) login(w http.ResponseWriter, r *http.Request) {
 		deny(w, http.StatusServiceUnavailable, "could not create session")
 		return
 	}
-	s.mu.Lock()
-	delete(s.fallback, account)
-	s.pruneLocked(now)
-	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure follows requestIsHTTPS(r)
 		Name: localSessionCookie, Value: token, Path: "/", Expires: expires, MaxAge: int(localSessionTTL.Seconds()),
 		HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode,
@@ -229,22 +223,23 @@ func (s *LocalSessionManager) login(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, safeReturnTo(r.FormValue("return_to")), http.StatusFound) // #nosec G710 -- target is safeReturnTo-sanitized
 }
 
-// loginDelay is how long the account must wait before its next attempt: the
-// longer of the shared counter's delay and this replica's fallback counter's.
-func (s *LocalSessionManager) loginDelay(ctx context.Context, account string) (time.Duration, error) {
-	count, last, err := s.sessions.SignInFailures(ctx, account)
-	if err != nil {
+// reserve admits the account's next attempt, counting it as a failure, or
+// returns how long the account must still wait. The decision and the count
+// are one atomic step in the shared store.
+func (s *LocalSessionManager) reserve(ctx context.Context, account string) (time.Duration, error) {
+	now := s.now()
+	var wait time.Duration
+	admitted, _, _, err := s.sessions.ReserveSignInAttempt(ctx, account, now, loginFailureTTL, func(count int, last time.Time) bool {
+		wait = failureDelay(loginFailures{count: count, last: last}, now)
+		return wait <= 0
+	})
+	if err != nil || admitted {
 		return 0, err
 	}
-	now := s.now()
-	shared := failureDelay(loginFailures{count: count, last: last}, now)
-	s.mu.RLock()
-	local := failureDelay(s.fallback[account], now)
-	s.mu.RUnlock()
-	return max(shared, local), nil
+	return wait, nil
 }
 
-// failureDelay is the wait one counter imposes at now.
+// failureDelay is the wait a counter imposes at now.
 func failureDelay(failed loginFailures, now time.Time) time.Duration {
 	if failed.count < loginFreeFailures {
 		return 0
@@ -254,36 +249,6 @@ func failureDelay(failed loginFailures, now time.Time) time.Duration {
 		delay = min(time.Second<<shift, loginMaxDelay)
 	}
 	return failed.last.Add(delay).Sub(now)
-}
-
-// recordFailure counts a failed attempt in the shared store, or in this
-// replica's memory when the store cannot record it.
-func (s *LocalSessionManager) recordFailure(ctx context.Context, account string) {
-	now := s.now()
-	_, _, err := s.sessions.RecordSignInFailure(ctx, account, now, loginFailureTTL)
-	if err == nil {
-		return
-	}
-	log.Printf("local sign-in: could not record a failed sign-in in the shared store, counting it on this replica: %q", err.Error())
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	failed := s.fallback[account]
-	if now.Sub(failed.last) > loginFailureTTL {
-		failed.count = 0
-	}
-	s.fallback[account] = loginFailures{count: failed.count + 1, last: now}
-	s.pruneLocked(now)
-}
-
-// pruneLocked drops stale fallback counters so the map does not grow without
-// bound. The caller holds s.mu. Expired shared counters are purged by the
-// store.
-func (s *LocalSessionManager) pruneLocked(now time.Time) {
-	for account, failed := range s.fallback {
-		if now.Sub(failed.last) > loginFailureTTL {
-			delete(s.fallback, account)
-		}
-	}
 }
 
 // requestIsHTTPS reports whether the browser reached the gateway over TLS,
