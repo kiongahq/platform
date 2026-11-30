@@ -409,3 +409,47 @@ func TestFunctionsWithAHostFollowHostNameRules(t *testing.T) {
 		t.Fatalf("internal function with a digit first: %d %s", got.Code, got.Body.String())
 	}
 }
+
+// unreadableProfiles is a store that cannot read access profiles.
+type unreadableProfiles struct{ store.Repository }
+
+func (unreadableProfiles) AccessFor(string) (api.UserAccess, error) {
+	return api.UserAccess{}, errors.New("connection refused")
+}
+
+// A profile that cannot be read denies: the roles a session carries never
+// stand in for it, so an administrator suspended in the store stays out.
+func TestSignInDeniesWhenTheProfileCannotBeRead(t *testing.T) {
+	h := newFunctionSSOHarness(t)
+	router := ApplicationHostRouter(http.NotFoundHandler(), unreadableProfiles{h.repo})
+	session := signAppToken(appToken{Kind: "session", Workload: workloadFunction, App: "reports", Subject: "suspended-admin", Roles: []string{auth.RoleAdmin}, Expires: 1 << 40})
+	request := httptest.NewRequest(http.MethodGet, "http://reports.apps.example.com/", nil)
+	request.AddCookie(&http.Cookie{Name: appSessionCookie, Value: session})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("profile store down: %d", recorder.Code)
+	}
+	h.nothingReachedTheFunction(t)
+}
+
+// unreadableFunctionRecords fails the function read a deploy makes before it
+// applies anything.
+type unreadableFunctionRecords struct{ *store.Store }
+
+func (unreadableFunctionRecords) Function(string) (api.Function, error) {
+	return api.Function{}, errors.New("connection refused")
+}
+
+// A function deploy that cannot tell whether its name is new answers 503
+// and applies nothing, so the check after the save is never skipped.
+func TestFunctionDeployFailsClosedWhenFunctionsCannotBeRead(t *testing.T) {
+	harness := newKubeHarness(t)
+	harness.server = New(unreadableFunctionRecords{store.New()}, nil)
+	if got := harness.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"prj-demo","name":"ledger","image":"registry/x:1","visibility":"sso"}`); got.Code != http.StatusServiceUnavailable {
+		t.Fatalf("function store down: %d %s", got.Code, got.Body.String())
+	}
+	if _, err := harness.dynamic.Resource(functionsGVR).Namespace(testNamespace).Get(context.Background(), "ledger", metav1.GetOptions{}); err == nil {
+		t.Fatal("a KiongaFunction was applied without the name check")
+	}
+}

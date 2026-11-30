@@ -225,7 +225,11 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_, existed := s.store.Function(req.Name)
-	isNew := errors.Is(existed, store.ErrNotFound)
+	if existed != nil && !errors.Is(existed, store.ErrNotFound) {
+		writeNameTaken(w, existed, req.Name, "application")
+		return
+	}
+	isNew := existed != nil
 	object, err := applyWorkload(r.Context(), access.dynamic, functionsGVR, functionObject(req, access.namespace))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "deploy_failed", "Kubernetes rejected the function: "+err.Error())

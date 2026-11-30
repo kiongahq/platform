@@ -422,11 +422,17 @@ func noAccess(w http.ResponseWriter, workload edgeWorkload) {
 // subjectPrincipal rebuilds a principal from the access profile, as the
 // API's role middleware does. Without a profile the given roles stand (an
 // identity-provider administrator); a user role without a profile is not
-// provisioned and is denied by auth.Allowed.
+// provisioned and is denied by auth.Allowed. When the profile cannot be
+// read the subject is denied: a suspended profile must never fall back to
+// the roles a ticket or session carries.
 func (s *Server) subjectPrincipal(subject string, roles []string) auth.Principal {
 	access, err := s.store.AccessFor(subject)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return auth.Principal{Subject: subject, Roles: roles}
+	}
+	if err != nil {
+		log.Printf("sign-in: reading the access profile of %q failed, denying: %q", subject, err.Error())
+		return auth.Principal{Subject: subject, Disabled: true}
 	}
 	return auth.Principal{Subject: subject, Roles: []string{access.Role}, Services: access.Services, ProjectIDs: access.ProjectIDs, Disabled: access.Disabled, Provisioned: true}
 }
