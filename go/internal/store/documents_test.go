@@ -81,3 +81,8 @@ func TestStoreLocalSessions(t *testing.T) {
 func TestFileSealedCredentials(t *testing.T) {
 	storetest.SealedCredentials(t, store.New(filepath.Join(t.TempDir(), "state.json")), "file")
 }
+
+func TestStoreSignInFailures(t *testing.T) {
+	repo := store.New()
+	storetest.SignInFailures(t, repo, repo, "file")
+}

@@ -10,8 +10,9 @@ import (
 )
 
 // SignInState is the short-lived sign-in state every gateway replica must
-// agree on: which single-use tokens were already redeemed, and which local
-// (password) sessions are live. PostgreSQL shares it between replicas; the
+// agree on: which single-use tokens were already redeemed, which local
+// (password) sessions are live, and how many local sign-ins failed recently
+// for each account. PostgreSQL shares it between replicas; the
 // file store keeps it in the one process that can serve that store.
 //
 // Callers treat every error as a refusal: a store that cannot answer never
@@ -29,10 +30,26 @@ type SignInState interface {
 	LocalSession(ctx context.Context, tokenHash string) (subject string, expires time.Time, found bool, err error)
 	// RevokeLocalSession removes a session; an unknown hash is not an error.
 	RevokeLocalSession(ctx context.Context, tokenHash string) error
-	// PurgeExpiredSignInState drops expired redemption records and sessions.
-	// The write paths also purge, so neither set grows without bound.
+	// RecordSignInFailure counts one failed sign-in for account (a hash,
+	// never a name) at now and returns the new count and the time of the
+	// latest failure. A counter whose latest failure is more than window
+	// before now starts again at 1. The increment is atomic: failures
+	// recorded at once through several replicas are all counted.
+	RecordSignInFailure(ctx context.Context, account string, now time.Time, window time.Duration) (failures int, last time.Time, err error)
+	// SignInFailures returns the account's counter; zero values if none.
+	SignInFailures(ctx context.Context, account string) (failures int, last time.Time, err error)
+	// ClearSignInFailures drops the account's counter after a sign-in.
+	ClearSignInFailures(ctx context.Context, account string) error
+	// PurgeExpiredSignInState drops expired redemption records, sessions
+	// and failure counters. The write paths also purge, so no set grows
+	// without bound.
 	PurgeExpiredSignInState(ctx context.Context) error
 }
+
+// MaxSignInFailures caps a failure counter. Throttling reaches its longest
+// delay long before this; the cap only keeps a counter under attack from
+// overflowing.
+const MaxSignInFailures = 1_000_000
 
 // ErrAlreadyRedeemed reports a second use of a single-use token.
 var ErrAlreadyRedeemed = errors.New("token already redeemed")
@@ -50,6 +67,13 @@ type signInMemory struct {
 	mu       sync.Mutex
 	redeemed map[string]time.Time
 	sessions map[string]memorySession
+	failures map[string]memoryFailures
+}
+
+type memoryFailures struct {
+	count   int
+	last    time.Time
+	expires time.Time
 }
 
 type memorySession struct {
@@ -67,6 +91,11 @@ func (m *signInMemory) purgeLocked(now time.Time) {
 	for key, session := range m.sessions {
 		if now.After(session.expires) {
 			delete(m.sessions, key)
+		}
+	}
+	for key, failed := range m.failures {
+		if now.After(failed.expires) {
+			delete(m.failures, key)
 		}
 	}
 }
@@ -115,6 +144,44 @@ func (s *Store) RevokeLocalSession(_ context.Context, tokenHash string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.sessions, tokenHash)
+	return nil
+}
+
+func (s *Store) RecordSignInFailure(_ context.Context, account string, now time.Time, window time.Duration) (int, time.Time, error) {
+	m := &s.signIn
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failures == nil {
+		m.failures = map[string]memoryFailures{}
+	}
+	failed, found := m.failures[account]
+	if !found || failed.expires.Before(now) {
+		failed = memoryFailures{count: 1, last: now}
+	} else {
+		failed.count = min(failed.count+1, MaxSignInFailures)
+		if now.After(failed.last) {
+			failed.last = now
+		}
+	}
+	failed.expires = failed.last.Add(window)
+	m.failures[account] = failed
+	m.purgeLocked(now)
+	return failed.count, failed.last, nil
+}
+
+func (s *Store) SignInFailures(_ context.Context, account string) (int, time.Time, error) {
+	m := &s.signIn
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	failed := m.failures[account]
+	return failed.count, failed.last, nil
+}
+
+func (s *Store) ClearSignInFailures(_ context.Context, account string) error {
+	m := &s.signIn
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.failures, account)
 	return nil
 }
 
@@ -179,12 +246,67 @@ func (p *Postgres) RevokeLocalSession(ctx context.Context, tokenHash string) err
 	return err
 }
 
+// RecordSignInFailure is one statement, so the row lock serialises
+// replicas counting the same account: none reads a count that another is
+// about to replace. A counter past its window restarts at 1 in the same
+// statement. last_failure and expires_at never move backwards, so a replica
+// whose clock is slightly behind cannot shorten another replica's delay.
+func (p *Postgres) RecordSignInFailure(ctx context.Context, account string, now time.Time, window time.Duration) (int, time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, signInStateTimeout)
+	defer cancel()
+	var failures int
+	var last time.Time
+	err := p.pool.QueryRow(ctx, `INSERT INTO sign_in_failures AS f (tenant_id,account_hash,failures,last_failure,expires_at)
+		VALUES ($1,$2,1,$3,$4)
+		ON CONFLICT (tenant_id,account_hash) DO UPDATE SET
+			failures = CASE WHEN f.expires_at < $3 THEN 1 ELSE LEAST(f.failures+1, $5) END,
+			last_failure = CASE WHEN f.expires_at < $3 THEN $3 ELSE GREATEST(f.last_failure, $3) END,
+			expires_at = CASE WHEN f.expires_at < $3 THEN $4 ELSE GREATEST(f.expires_at, $4) END
+		RETURNING failures, last_failure`,
+		p.tenant, account, now, now.Add(window), MaxSignInFailures).Scan(&failures, &last)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	// Best effort: the count above stands, and the hourly purge reports a
+	// store that cannot delete.
+	_, _ = p.pool.Exec(ctx, `DELETE FROM sign_in_failures WHERE tenant_id=$1 AND expires_at<$2`, p.tenant, now)
+	return failures, last, nil
+}
+
+func (p *Postgres) SignInFailures(ctx context.Context, account string) (int, time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, signInStateTimeout)
+	defer cancel()
+	var failures int
+	var last time.Time
+	err := p.pool.QueryRow(ctx, `SELECT failures,last_failure FROM sign_in_failures WHERE tenant_id=$1 AND account_hash=$2`,
+		p.tenant, account).Scan(&failures, &last)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, time.Time{}, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	return failures, last, nil
+}
+
+func (p *Postgres) ClearSignInFailures(ctx context.Context, account string) error {
+	ctx, cancel := context.WithTimeout(ctx, signInStateTimeout)
+	defer cancel()
+	_, err := p.pool.Exec(ctx, `DELETE FROM sign_in_failures WHERE tenant_id=$1 AND account_hash=$2`, p.tenant, account)
+	return err
+}
+
 func (p *Postgres) PurgeExpiredSignInState(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, signInStateTimeout)
 	defer cancel()
-	if _, err := p.pool.Exec(ctx, `DELETE FROM redeemed_tokens WHERE tenant_id=$1 AND expires_at<now()`, p.tenant); err != nil {
-		return err
+	for _, statement := range []string{
+		`DELETE FROM redeemed_tokens WHERE tenant_id=$1 AND expires_at<now()`,
+		`DELETE FROM local_sessions WHERE tenant_id=$1 AND expires_at<now()`,
+		`DELETE FROM sign_in_failures WHERE tenant_id=$1 AND expires_at<now()`,
+	} {
+		if _, err := p.pool.Exec(ctx, statement, p.tenant); err != nil {
+			return err
+		}
 	}
-	_, err := p.pool.Exec(ctx, `DELETE FROM local_sessions WHERE tenant_id=$1 AND expires_at<now()`, p.tenant)
-	return err
+	return nil
 }

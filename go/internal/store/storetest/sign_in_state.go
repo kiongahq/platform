@@ -153,3 +153,130 @@ func LocalSessions(t *testing.T, first, second store.SignInState, suffix string)
 		t.Fatal("the purge removed a live session")
 	}
 }
+
+// SignInFailures checks the contract behind the shared sign-in throttle.
+// first and second are two handles on the same shared state, as two gateway
+// replicas hold: failures recorded through either add up to one count,
+// concurrent increments are never lost, a counter idle for longer than the
+// window starts again, clearing one account leaves the others, and expired
+// counters are purged. suffix keeps keys unique when a database is reused.
+func SignInFailures(t *testing.T, first, second store.SignInState, suffix string) {
+	t.Helper()
+	ctx := context.Background()
+	const window = 15 * time.Minute
+	start := time.Now().UTC().Truncate(time.Second)
+
+	account := "account-" + suffix
+	if count, last, err := second.SignInFailures(ctx, account); err != nil || count != 0 || !last.IsZero() {
+		t.Fatalf("unknown account: count=%d last=%s err=%v", count, last, err)
+	}
+	for i, handle := range []store.SignInState{first, second, first} {
+		at := start.Add(time.Duration(i) * time.Second)
+		count, last, err := handle.RecordSignInFailure(ctx, account, at, window)
+		if err != nil || count != i+1 || !last.Equal(at) {
+			t.Fatalf("failure %d: count=%d last=%s err=%v; want %d at %s", i+1, count, last, err, i+1, at)
+		}
+	}
+	for name, handle := range map[string]store.SignInState{"first": first, "second": second} {
+		if count, last, err := handle.SignInFailures(ctx, account); err != nil || count != 3 || !last.Equal(start.Add(2*time.Second)) {
+			t.Fatalf("%s handle reads count=%d last=%s err=%v; want 3", name, count, last, err)
+		}
+	}
+	// A failure stamped earlier than the latest one (a replica whose clock
+	// is behind) still counts but does not move the latest failure back.
+	if count, last, err := second.RecordSignInFailure(ctx, account, start, window); err != nil || count != 4 || !last.Equal(start.Add(2*time.Second)) {
+		t.Fatalf("late-stamped failure: count=%d last=%s err=%v", count, last, err)
+	}
+
+	// Concurrent increments through both handles are all counted, and each
+	// caller sees a distinct count: no read-modify-write race.
+	raced := "raced-" + suffix
+	const attempts = 24
+	seen := make(map[int]bool, attempts)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var failures int
+	for i := 0; i < attempts; i++ {
+		handle := first
+		if i%2 == 1 {
+			handle = second
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			count, _, err := handle.RecordSignInFailure(ctx, raced, start, window)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				failures++
+				return
+			}
+			seen[count] = true
+		}()
+	}
+	wg.Wait()
+	if count, _, err := first.SignInFailures(ctx, raced); failures != 0 || err != nil || count != attempts || len(seen) != attempts {
+		t.Fatalf("concurrent failures: final count %d (err %v), %d distinct results, %d errors; want %d, %d, 0", count, err, len(seen), failures, attempts, attempts)
+	}
+
+	// The window is measured from the latest failure: exactly at the edge
+	// the count continues, one moment later it starts again at 1.
+	// The times lie in the past so that the purge each failure runs leaves
+	// the live counters above alone.
+	edge := "edge-" + suffix
+	edgeStart := start.Add(-2*window - time.Second)
+	if _, _, err := first.RecordSignInFailure(ctx, edge, edgeStart, window); err != nil {
+		t.Fatal(err)
+	}
+	if count, _, err := second.RecordSignInFailure(ctx, edge, edgeStart.Add(window), window); err != nil || count != 2 {
+		t.Fatalf("failure at the window edge: count=%d err=%v; want 2", count, err)
+	}
+	later := edgeStart.Add(2*window + time.Second)
+	if count, last, err := first.RecordSignInFailure(ctx, edge, later, window); err != nil || count != 1 || !last.Equal(later) {
+		t.Fatalf("failure after the window: count=%d last=%s err=%v; want a fresh count of 1", count, last, err)
+	}
+
+	// Clearing one account leaves the others.
+	if err := second.ClearSignInFailures(ctx, account); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if count, _, err := first.SignInFailures(ctx, account); err != nil || count != 0 {
+		t.Fatalf("after clear: count=%d err=%v", count, err)
+	}
+	if count, _, _ := first.SignInFailures(ctx, raced); count != attempts {
+		t.Fatalf("clearing one account changed another: %d", count)
+	}
+	if err := first.ClearSignInFailures(ctx, "never-"+suffix); err != nil {
+		t.Fatalf("clearing an unknown account must not fail: %v", err)
+	}
+
+	// A counter past its window is purged by an explicit purge, and by the
+	// next recorded failure, while live counters are kept.
+	stale := "stale-" + suffix
+	if _, _, err := first.RecordSignInFailure(ctx, stale, time.Now().Add(-2*window), window); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.PurgeExpiredSignInState(ctx); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if count, _, _ := first.SignInFailures(ctx, stale); count != 0 {
+		t.Fatalf("the expired counter was not purged: %d", count)
+	}
+	live := "live-" + suffix
+	if _, _, err := first.RecordSignInFailure(ctx, live, time.Now(), window); err != nil {
+		t.Fatal(err)
+	}
+	stale2 := "stale2-" + suffix
+	if _, _, err := first.RecordSignInFailure(ctx, stale2, time.Now().Add(-2*window), window); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := second.RecordSignInFailure(ctx, "fresh-"+suffix, time.Now(), window); err != nil {
+		t.Fatal(err)
+	}
+	if count, _, _ := first.SignInFailures(ctx, stale2); count != 0 {
+		t.Fatalf("a new failure did not purge the expired counter: %d", count)
+	}
+	if count, _, _ := second.SignInFailures(ctx, live); count != 1 {
+		t.Fatalf("the purge removed a live counter: %d", count)
+	}
+}

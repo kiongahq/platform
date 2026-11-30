@@ -293,8 +293,8 @@ func TestRemovedLocalAccountLosesItsSessionOnEveryReplica(t *testing.T) {
 	}
 }
 
-// Throttling is unchanged: counted per account in each replica, and a
-// throttled attempt creates no session.
+// A throttled attempt creates no session, and failed or throttled attempts
+// never reach the session table.
 func TestLocalThrottlingStillAppliesWithASharedStore(t *testing.T) {
 	recording := &recordingSessions{LocalSessionStore: store.New()}
 	_, handler := replica(recording)
