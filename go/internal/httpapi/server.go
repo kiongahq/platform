@@ -382,7 +382,9 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	value := principal(r)
 	projects := filterProjects(s.store.Projects(), value)
-	runs := filterRuns(s.store.Runs(), allowedProjectIDs(s.store, value))
+	// The same rules as the run list: project scope, then pipeline:Read per
+	// run, with logs removed where logs:Read is denied.
+	runs := s.authorizerFor(r).visibleRuns(filterRuns(s.store.Runs(), allowedProjectIDs(s.store, value)))
 	if projectID := r.URL.Query().Get("project_id"); projectID != "" {
 		if !projectAllowed(s.store, value, projectID) {
 			writeError(w, 403, "forbidden", "Project is not assigned to you")
