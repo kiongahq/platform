@@ -326,6 +326,10 @@ func (s *Server) saveApplication(w http.ResponseWriter, r *http.Request, access 
 		writeError(w, http.StatusConflict, "conflict", "a Kubernetes application named "+req.Name+" belongs to another project")
 		return
 	}
+	if s.functionNameTaken(r.Context(), access, req.Name) {
+		writeError(w, http.StatusConflict, "conflict", "a function named "+req.Name+" exists; functions and applications cannot share a name")
+		return
+	}
 	draft := api.Application{Name: req.Name, ProjectID: req.ProjectID, Image: req.Image, Source: req.Source, Port: req.Port, Env: req.Env, SecretRefs: req.SecretRefs,
 		Resources: req.Resources, Replicas: *req.Replicas, Scaling: *req.Scaling, HealthPath: req.HealthPath, Visibility: req.Visibility, RunAsUser: req.RunAsUser, RedeployedAt: previous.RedeployedAt}
 	object, err := applyWorkload(r.Context(), access.dynamic, applicationsGVR, applicationObject(draft, access.namespace))
@@ -654,4 +658,28 @@ func checkWorkloadSecrets(ctx context.Context, access *kubeAccess, refs []string
 		}
 	}
 	return issues, nil
+}
+
+// applicationNameTaken reports whether an application record or
+// KiongaApplication resource carries name. Functions and applications share
+// the host <name>.<base> and the operator's object names, so a function may
+// not take an application's name. A failed resource read counts as taken.
+func (s *Server) applicationNameTaken(ctx context.Context, access *kubeAccess, name string) bool {
+	if _, err := store.GetApplication(s.store, name); !errors.Is(err, store.ErrNotFound) {
+		return true
+	}
+	_, err := access.dynamic.Resource(applicationsGVR).Namespace(access.namespace).Get(ctx, applicationObjectName(name), metav1.GetOptions{})
+	return !apierrors.IsNotFound(err)
+}
+
+// functionNameTaken is applicationNameTaken for an application that would
+// take a function's name.
+func (s *Server) functionNameTaken(ctx context.Context, access *kubeAccess, name string) bool {
+	for _, function := range s.store.Functions() {
+		if function.Name == name {
+			return true
+		}
+	}
+	_, err := access.dynamic.Resource(functionsGVR).Namespace(access.namespace).Get(ctx, name, metav1.GetOptions{})
+	return !apierrors.IsNotFound(err)
 }

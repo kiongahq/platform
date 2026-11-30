@@ -28,7 +28,17 @@ import (
 	"github.com/kiongahq/platform/pkg/api"
 )
 
-// Sign-in proxy for applications with visibility sso.
+// Sign-in proxy for applications and functions with visibility sso.
+//
+// Applications and functions share one host family: the operator gives an
+// sso workload of either kind the host <name>.<base> and the same gateway
+// route, so the gateway resolves a host name among both kinds. A name
+// belongs to one workload only: deploying a function with an application's
+// name, or the reverse, is refused (409), and a name that both kinds carry
+// (records from before that rule) is served as neither (409 at the host and
+// on both console routes). Below, "application" means either kind; the
+// console route is /applications/<name>/sso or /functions/<name>/sso, and
+// access needs the applications or the functions service respectively.
 //
 // The operator sends the Ingress for <app>.<KIONGA_APPLICATIONS_BASE_DOMAIN>
 // to the gateway (an ExternalName Service <app>-sso), and records the real
@@ -74,7 +84,8 @@ const (
 
 func init() {
 	registerRoutes(func(s *Server, mux *http.ServeMux) {
-		mux.HandleFunc("GET /applications/{name}/sso", s.applicationSignIn)
+		mux.HandleFunc("GET /applications/{name}/sso", func(w http.ResponseWriter, r *http.Request) { s.workloadSignIn(w, r, workloadApplication) })
+		mux.HandleFunc("GET /functions/{name}/sso", func(w http.ResponseWriter, r *http.Request) { s.workloadSignIn(w, r, workloadFunction) })
 	})
 }
 
@@ -82,9 +93,13 @@ type appToken struct {
 	Kind string `json:"k"`
 	// ID is a ticket's unique id, recorded when the ticket is redeemed.
 	// Sessions carry none.
-	ID      string `json:"i,omitempty"`
-	App     string `json:"a"`
-	Subject string `json:"s"`
+	ID string `json:"i,omitempty"`
+	// Workload is the kind the token is for: empty for an application
+	// (the form tokens had before functions could be sso, so sessions issued
+	// then stay valid) or "function".
+	Workload string `json:"w,omitempty"`
+	App      string `json:"a"`
+	Subject  string `json:"s"`
 	// Roles carries the console-time roles for subjects without an access
 	// profile (identity-provider administrators); a profile always wins.
 	Roles   []string `json:"r,omitempty"`
@@ -141,8 +156,14 @@ func signAppToken(token appToken) string {
 	return base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// verifyAppToken checks the signature, kind, application and expiry.
+// verifyAppToken checks an application token; see verifyWorkloadToken.
 func verifyAppToken(raw, kind, app string, now time.Time) (appToken, error) {
+	return verifyWorkloadToken(raw, kind, workloadApplication, app, now)
+}
+
+// verifyWorkloadToken checks the signature, token kind, workload kind, name
+// and expiry.
+func verifyWorkloadToken(raw, kind, workload, app string, now time.Time) (appToken, error) {
 	var token appToken
 	payloadPart, signaturePart, found := strings.Cut(raw, ".")
 	if !found {
@@ -164,13 +185,99 @@ func verifyAppToken(raw, kind, app string, now time.Time) (appToken, error) {
 	if err := json.Unmarshal(payload, &token); err != nil {
 		return token, errors.New("malformed")
 	}
-	if token.Kind != kind || token.App != app || token.Subject == "" {
+	if token.Kind != kind || tokenWorkload(token) != workload || token.App != app || token.Subject == "" {
 		return token, errors.New("not for this application")
 	}
 	if now.Unix() > token.Expires {
 		return token, errors.New("expired")
 	}
 	return token, nil
+}
+
+// tokenWorkload is the workload kind a token was signed for. An application
+// token carries no kind; any other value names exactly one kind.
+func tokenWorkload(token appToken) string {
+	if token.Workload == "" {
+		return workloadApplication
+	}
+	if token.Workload == workloadFunction {
+		return workloadFunction
+	}
+	return "unknown"
+}
+
+const (
+	workloadApplication = "application"
+	workloadFunction    = "function"
+)
+
+// edgeWorkload is the sso workload a host name resolves to.
+type edgeWorkload struct {
+	Kind      string // workloadApplication or workloadFunction
+	Name      string
+	ProjectID string
+}
+
+// consolePath is the console route that hands out tickets for the workload.
+func (w edgeWorkload) consolePath() string {
+	if w.Kind == workloadFunction {
+		return "/functions/" + url.PathEscape(w.Name) + "/sso"
+	}
+	return "/applications/" + url.PathEscape(w.Name) + "/sso"
+}
+
+// tokenKind is the Workload field of the workload's tokens.
+func (w edgeWorkload) tokenKind() string {
+	if w.Kind == workloadFunction {
+		return workloadFunction
+	}
+	return ""
+}
+
+var (
+	errEdgeNotFound  = errors.New("no sso workload of this name")
+	errEdgeAmbiguous = errors.New("an application and a function share this name")
+)
+
+// resolveEdgeWorkload finds the sso workload called name. It looks among
+// applications and functions; a name both carry is errEdgeAmbiguous whatever
+// their visibility, so neither can take the other's host. A store failure
+// reading the application is returned as is, never read as "no application".
+func (s *Server) resolveEdgeWorkload(name string) (edgeWorkload, error) {
+	app, appErr := store.GetApplication(s.store, name)
+	if appErr != nil && !errors.Is(appErr, store.ErrNotFound) {
+		return edgeWorkload{}, appErr
+	}
+	var function *api.Function
+	for _, item := range s.store.Functions() {
+		if item.Name == name {
+			function = &item
+			break
+		}
+	}
+	switch {
+	case appErr == nil && function != nil:
+		log.Printf("sign-in: application and function %q share a name; serving neither", name)
+		return edgeWorkload{}, errEdgeAmbiguous
+	case appErr == nil && app.Visibility == "sso":
+		return edgeWorkload{Kind: workloadApplication, Name: app.Name, ProjectID: app.ProjectID}, nil
+	case function != nil && function.Visibility == "sso":
+		return edgeWorkload{Kind: workloadFunction, Name: function.Name, ProjectID: function.ProjectID}, nil
+	}
+	return edgeWorkload{}, errEdgeNotFound
+}
+
+// writeEdgeLookupError answers a failed resolveEdgeWorkload.
+func writeEdgeLookupError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, errEdgeAmbiguous):
+		http.Error(w, "An application and a function share this name, so neither is served. Rename one of them.", http.StatusConflict)
+	case errors.Is(err, errEdgeNotFound):
+		http.NotFound(w, r)
+	default:
+		log.Printf("sign-in: workload lookup failed: %q", err.Error())
+		http.Error(w, "Sign-in is temporarily unavailable. Try again.", http.StatusServiceUnavailable)
+	}
 }
 
 const appTicketRefused = "Sign-in link expired, already used or invalid. Open the application again."
@@ -199,11 +306,11 @@ func (s *Server) redeemAppTicket(r *http.Request, ticket appToken) error {
 	expires := time.Unix(ticket.Expires, 0).Add(appTicketRecordMargin)
 	err := s.store.RedeemOnce(r.Context(), appTicketPurpose, ticket.App+"/"+ticket.ID, expires)
 	if errors.Is(err, store.ErrAlreadyRedeemed) {
-		log.Printf("application %q sign-in: ticket for %q was presented again and refused", ticket.App, ticket.Subject)
+		log.Printf("%s %q sign-in: ticket for %q was presented again and refused", tokenWorkload(ticket), ticket.App, ticket.Subject)
 		return err
 	}
 	if err != nil {
-		log.Printf("application %q sign-in: could not record the ticket, refusing it: %q", ticket.App, err.Error())
+		log.Printf("%s %q sign-in: could not record the ticket, refusing it: %q", tokenWorkload(ticket), ticket.App, err.Error())
 		return errAppTicketStore
 	}
 	return nil
@@ -292,14 +399,23 @@ func ApplicationHostRouter(next http.Handler, repository store.Repository) http.
 	})
 }
 
-// applicationAccess reports whether a subject may use an application now:
-// an enabled profile with the applications service and the application's
-// project. Administrators and operators pass.
-func (s *Server) applicationAccess(principal auth.Principal, app api.Application) bool {
-	if principal.Disabled || !auth.Allowed(principal, http.MethodGet, "/api/v1/applications") {
+// workloadAccess reports whether a subject may use a workload now: an
+// enabled profile with the workload's service (applications or functions)
+// and the workload's project. Administrators and operators pass.
+func (s *Server) workloadAccess(principal auth.Principal, workload edgeWorkload) bool {
+	service := "/api/v1/applications"
+	if workload.Kind == workloadFunction {
+		service = "/api/v1/functions"
+	}
+	if principal.Disabled || !auth.Allowed(principal, http.MethodGet, service) {
 		return false
 	}
-	return projectAllowed(s.store, principal, app.ProjectID)
+	return projectAllowed(s.store, principal, workload.ProjectID)
+}
+
+// noAccess is the refusal for a subject without access to the workload.
+func noAccess(w http.ResponseWriter, workload edgeWorkload) {
+	http.Error(w, "Your account has no access to this "+workload.Kind+"'s project.", http.StatusForbidden)
 }
 
 // subjectPrincipal rebuilds a principal from the access profile, as the
@@ -314,24 +430,28 @@ func (s *Server) subjectPrincipal(subject string, roles []string) auth.Principal
 	return auth.Principal{Subject: subject, Roles: []string{access.Role}, Services: access.Services, ProjectIDs: access.ProjectIDs, Disabled: access.Disabled, Provisioned: true}
 }
 
-// applicationSignIn runs on the console origin behind normal sign-in and
-// hands a short ticket to the application host.
-func (s *Server) applicationSignIn(w http.ResponseWriter, r *http.Request) {
+// workloadSignIn runs on the console origin behind normal sign-in and hands
+// a short ticket to the host of the application or function (kind) named in
+// the path.
+func (s *Server) workloadSignIn(w http.ResponseWriter, r *http.Request, kind string) {
 	w.Header().Set("Cache-Control", "no-store")
 	value, signedIn := auth.PrincipalFrom(r.Context())
 	if !signedIn || value.Subject == "" {
 		http.Redirect(w, r, "/auth/login?return_to="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 		return
 	}
-	app, err := store.GetApplication(s.store, r.PathValue("name"))
-	if err != nil || app.Visibility != "sso" {
-		http.NotFound(w, r)
+	app, err := s.resolveEdgeWorkload(r.PathValue("name"))
+	if err == nil && app.Kind != kind {
+		err = errEdgeNotFound
+	}
+	if err != nil {
+		writeEdgeLookupError(w, r, err)
 		return
 	}
 	// Non-API routes skip the role middleware, so resolve the profile here.
 	value = s.subjectPrincipal(value.Subject, value.Roles)
-	if !s.applicationAccess(value, app) {
-		http.Error(w, "Your account has no access to this application's project.", http.StatusForbidden)
+	if !s.workloadAccess(value, app) {
+		noAccess(w, app)
 		return
 	}
 	base := applicationsBaseDomain()
@@ -344,23 +464,23 @@ func (s *Server) applicationSignIn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Sign-in is temporarily unavailable. Try again.", http.StatusServiceUnavailable)
 		return
 	}
-	ticket := signAppToken(appToken{Kind: "ticket", ID: id, App: app.Name, Subject: value.Subject, Roles: value.Roles, Next: safeAppNext(r.URL.Query().Get("next")), Expires: time.Now().Add(appTicketTTL).Unix()})
+	ticket := signAppToken(appToken{Kind: "ticket", ID: id, Workload: app.tokenKind(), App: app.Name, Subject: value.Subject, Roles: value.Roles, Next: safeAppNext(r.URL.Query().Get("next")), Expires: time.Now().Add(appTicketTTL).Unix()})
 	target := "https://" + app.Name + "." + base + appSSOPath + "?ticket=" + url.QueryEscape(ticket)
 	http.Redirect(w, r, target, http.StatusFound) // #nosec G710 -- host is <validated application name>.<configured base domain>
 }
 
-// applicationEdge serves one sso application host.
+// applicationEdge serves one sso application or function host.
 func (s *Server) applicationEdge(w http.ResponseWriter, r *http.Request, name string) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	app, err := store.GetApplication(s.store, name)
-	if err != nil || app.Visibility != "sso" {
-		http.NotFound(w, r)
+	app, err := s.resolveEdgeWorkload(name)
+	if err != nil {
+		writeEdgeLookupError(w, r, err)
 		return
 	}
 	now := time.Now()
 	if r.URL.Path == appSSOPath {
 		w.Header().Set("Cache-Control", "no-store")
-		ticket, err := verifyAppToken(r.URL.Query().Get("ticket"), "ticket", name, now)
+		ticket, err := verifyWorkloadToken(r.URL.Query().Get("ticket"), "ticket", app.Kind, name, now)
 		if err == nil {
 			err = s.redeemAppTicket(r, ticket)
 		}
@@ -374,11 +494,11 @@ func (s *Server) applicationEdge(w http.ResponseWriter, r *http.Request, name st
 			http.Error(w, appTicketRefused, http.StatusUnauthorized)
 			return
 		}
-		if !s.applicationAccess(s.subjectPrincipal(ticket.Subject, ticket.Roles), app) {
-			http.Error(w, "Your account has no access to this application's project.", http.StatusForbidden)
+		if !s.workloadAccess(s.subjectPrincipal(ticket.Subject, ticket.Roles), app) {
+			noAccess(w, app)
 			return
 		}
-		session := signAppToken(appToken{Kind: "session", App: name, Subject: ticket.Subject, Roles: ticket.Roles, Expires: now.Add(appSessionTTL).Unix()})
+		session := signAppToken(appToken{Kind: "session", Workload: app.tokenKind(), App: name, Subject: ticket.Subject, Roles: ticket.Roles, Expires: now.Add(appSessionTTL).Unix()})
 		http.SetCookie(w, &http.Cookie{Name: appSessionCookie, Value: session, Path: "/", MaxAge: int(appSessionTTL.Seconds()), HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 		http.Redirect(w, r, safeAppNext(ticket.Next), http.StatusSeeOther) // #nosec G710 -- local path validated by safeAppNext
 		return
@@ -386,7 +506,7 @@ func (s *Server) applicationEdge(w http.ResponseWriter, r *http.Request, name st
 	cookie, err := r.Cookie(appSessionCookie)
 	var session appToken
 	if err == nil {
-		session, err = verifyAppToken(cookie.Value, "session", name, now)
+		session, err = verifyWorkloadToken(cookie.Value, "session", app.Kind, name, now)
 	}
 	if err != nil {
 		origin := applicationConsoleOrigin()
@@ -394,7 +514,7 @@ func (s *Server) applicationEdge(w http.ResponseWriter, r *http.Request, name st
 			http.Error(w, "Sign-in is not configured for applications (KIONGA_ALLOWED_ORIGIN).", http.StatusServiceUnavailable)
 			return
 		}
-		target := origin + "/applications/" + url.PathEscape(name) + "/sso?next=" + url.QueryEscape(r.URL.RequestURI())
+		target := origin + app.consolePath() + "?next=" + url.QueryEscape(r.URL.RequestURI())
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "Sign in to continue.", http.StatusUnauthorized)
 			return
@@ -402,13 +522,13 @@ func (s *Server) applicationEdge(w http.ResponseWriter, r *http.Request, name st
 		http.Redirect(w, r, target, http.StatusFound) // #nosec G710 -- console origin is operator configuration
 		return
 	}
-	if !s.applicationAccess(s.subjectPrincipal(session.Subject, session.Roles), app) {
-		http.Error(w, "Your account has no access to this application's project.", http.StatusForbidden)
+	if !s.workloadAccess(s.subjectPrincipal(session.Subject, session.Roles), app) {
+		noAccess(w, app)
 		return
 	}
-	upstream, err := s.applicationUpstream(r, name)
+	upstream, err := s.workloadUpstream(r, app)
 	if err != nil {
-		http.Error(w, "The application is not reachable yet: "+err.Error(), http.StatusServiceUnavailable)
+		http.Error(w, "The "+app.Kind+" is not reachable yet: "+err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	proxy := &httputil.ReverseProxy{
@@ -425,23 +545,28 @@ func (s *Server) applicationEdge(w http.ResponseWriter, r *http.Request, name st
 			stripCookie(out.Out, appSessionCookie)
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			log.Printf("application %s proxy: %v", name, err)
-			http.Error(w, "The application did not answer.", http.StatusBadGateway)
+			log.Printf("%s %q proxy: %q", app.Kind, name, err.Error())
+			http.Error(w, "The "+app.Kind+" did not answer.", http.StatusBadGateway)
 		},
 	}
 	proxy.ServeHTTP(w, r)
 }
 
-// applicationUpstream reads where the operator says the application runs:
-// the kionga.dev/upstream annotation, else status.internalURL.
-func (s *Server) applicationUpstream(r *http.Request, name string) (*url.URL, error) {
+// workloadUpstream reads where the operator says the workload runs: the
+// kionga.dev/upstream annotation of its KiongaApplication or KiongaFunction,
+// else status.internalURL.
+func (s *Server) workloadUpstream(r *http.Request, workload edgeWorkload) (*url.URL, error) {
 	access, err := s.kube()
 	if err != nil {
 		return nil, errKubernetesUnavailable
 	}
-	object, err := access.dynamic.Resource(applicationsGVR).Namespace(access.namespace).Get(r.Context(), applicationObjectName(name), metav1.GetOptions{})
+	resource, objectName := applicationsGVR, applicationObjectName(workload.Name)
+	if workload.Kind == workloadFunction {
+		resource, objectName = functionsGVR, workload.Name
+	}
+	object, err := access.dynamic.Resource(resource).Namespace(access.namespace).Get(r.Context(), objectName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, errors.New("the application resource does not exist")
+		return nil, errors.New("the " + workload.Kind + " resource does not exist")
 	}
 	if err != nil {
 		return nil, err

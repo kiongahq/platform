@@ -204,6 +204,12 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, "conflict", "a function named "+req.Name+" belongs to another project")
 		return
 	}
+	// A function and an application share the host <name>.<base> and the
+	// object names the operator creates, so one name is one workload.
+	if s.applicationNameTaken(r.Context(), access, req.Name) {
+		writeError(w, http.StatusConflict, "conflict", "an application named "+req.Name+" exists; functions and applications cannot share a name")
+		return
+	}
 	object, err := applyWorkload(r.Context(), access.dynamic, functionsGVR, functionObject(req, access.namespace))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "deploy_failed", "Kubernetes rejected the function: "+err.Error())
