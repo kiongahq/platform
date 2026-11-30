@@ -41,7 +41,9 @@ export function triggerLabel(value: unknown): string {
  * the owner to an email only for callers allowed to see it (administrators,
  * operators and the owner) and is the subject for everyone else. Gateways that
  * do not send it fall back to the signed-in identity's own email, then the
- * subject. Missing owner shows "Unknown".
+ * subject. Runs those gateways recorded may store the submitter's token email
+ * as the owner, so the signed-in identity's email also counts as theirs.
+ * Missing owner shows "Unknown".
  */
 export function ownerLabel(
   subject: unknown,
@@ -52,9 +54,11 @@ export function ownerLabel(
   if (resolved) return resolved;
   const owner = typeof subject === "string" ? subject.trim() : "";
   if (!owner) return "Unknown";
-  return identity?.subject === owner && identity.email
-    ? identity.email
-    : owner;
+  const email = identity?.email?.trim() ?? "";
+  const mine =
+    identity?.subject === owner ||
+    (email !== "" && email.toLowerCase() === owner.toLowerCase());
+  return mine && email ? email : owner;
 }
 export function Pipelines({
   identity,
