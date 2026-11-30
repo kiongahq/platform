@@ -18,7 +18,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/kiongahq/platform/internal/pipelinespec"
 	"github.com/kiongahq/platform/pkg/api"
+	kiongav1 "github.com/kiongahq/platform/pkg/kube/v1alpha1"
 )
 
 // Functions on Kubernetes are KiongaFunction resources: the operator runs
@@ -97,10 +99,73 @@ func functionSpec(req api.DeployFunctionRequest) map[string]any {
 	if req.RunAsUser != nil {
 		spec["runAsUser"] = *req.RunAsUser
 	}
-	// Request annotations stay on the function record. KiongaFunction has no
-	// spec.annotations, so the API server would drop them, or refuse the
-	// object where unknown fields are an error.
+	// The schedule annotation becomes spec.schedules, which the operator runs
+	// as CronJobs. The other annotations stay on the function record only:
+	// KiongaFunction has no spec.annotations, so the API server would drop
+	// them, or refuse the object where unknown fields are an error.
+	if schedules := functionSchedules(req.Annotations); len(schedules) > 0 {
+		list := make([]any, 0, len(schedules))
+		for _, expression := range schedules {
+			list = append(list, map[string]any{"cron": expression})
+		}
+		spec["schedules"] = list
+	}
 	return spec
+}
+
+// Trigger types the console's Deploy function form offers, by the name the
+// form uses. The function list reports the ones this install runs.
+const (
+	functionTriggerHTTP  = "http"
+	functionTriggerAsync = "async"
+	functionTriggerCron  = "cron"
+	functionTriggerKafka = "kafka"
+)
+
+// functionTriggers lists the triggers this install can run. On Kubernetes
+// the operator runs schedules as CronJobs and nothing consumes topics. On
+// Compose the annotations go to faasd unchanged, and its cron-connector and
+// kafka-connector act on them when they are installed.
+func functionTriggers() []string {
+	if kubernetesMode() {
+		return []string{functionTriggerHTTP, functionTriggerAsync, functionTriggerCron}
+	}
+	return []string{functionTriggerHTTP, functionTriggerAsync, functionTriggerCron, functionTriggerKafka}
+}
+
+// cronFunctionTopic is the OpenFaaS topic a scheduled function subscribes to.
+const cronFunctionTopic = "cron-function"
+
+// functionSchedules splits the schedule annotation into normalized
+// five-field expressions.
+func functionSchedules(annotations map[string]string) []string {
+	var schedules []string
+	for _, expression := range strings.Split(annotations["schedule"], ";") {
+		if expression = strings.Join(strings.Fields(expression), " "); expression != "" {
+			schedules = append(schedules, expression)
+		}
+	}
+	return schedules
+}
+
+// validateKubernetesFunctionTriggers refuses triggers that nothing on
+// Kubernetes would act on, so a deploy never stores an inert trigger.
+func validateKubernetesFunctionTriggers(annotations map[string]string) error {
+	for _, topic := range strings.Split(annotations["topic"], ",") {
+		if topic = strings.TrimSpace(topic); topic != "" && topic != cronFunctionTopic {
+			return fmt.Errorf("topic triggers (%s) are not available on Kubernetes installs: nothing consumes topics there; use a schedule, or invoke the function from your consumer", topic)
+		}
+	}
+	schedules := functionSchedules(annotations)
+	if len(schedules) > kiongav1.MaxFunctionSchedules {
+		return fmt.Errorf("at most %d schedules are allowed on Kubernetes", kiongav1.MaxFunctionSchedules)
+	}
+	for _, expression := range schedules {
+		if _, _, err := pipelinespec.ParseCron(expression, "UTC"); err != nil {
+			return fmt.Errorf("schedule: %v", err)
+		}
+	}
+	return nil
 }
 
 func functionObject(req api.DeployFunctionRequest, namespace string) *unstructured.Unstructured {
@@ -113,7 +178,18 @@ func mapFunctionStatus(object *unstructured.Unstructured) (string, int, string) 
 		return "missing", 0, "the KiongaFunction resource does not exist"
 	}
 	state, message := mapApplicationStatus(object)
-	return state, readWorkloadStatus(object).ReadyReplicas, message
+	status := readWorkloadStatus(object)
+	// A schedule the operator could not set up does not stop the function
+	// from serving calls, but the person who set it must see it.
+	if scheduled, ok := status.condition("Scheduled"); ok && strings.EqualFold(scheduled.Status, "False") && scheduled.Message != "" {
+		note := "schedule not running: " + scheduled.Message
+		if message == "" {
+			message = note
+		} else {
+			message += "; " + note
+		}
+	}
+	return state, status.ReadyReplicas, message
 }
 
 type kubeFunctions struct {
@@ -192,6 +268,10 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("function names on Kubernetes are at most %d characters", api.MaxWorkloadNameLength))
 		return
 	}
+	if err := validateKubernetesFunctionTriggers(req.Annotations); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "unsupported_trigger", err.Error())
+		return
+	}
 	// Function names are global. Never overwrite a resource that belongs to
 	// another project, whether a record says so or the resource's label does.
 	for _, existing := range s.store.Functions() {
@@ -240,7 +320,7 @@ func (s *Server) listKubernetesFunctions(w http.ResponseWriter, r *http.Request,
 	for i := range persisted {
 		persisted[i].Status, persisted[i].Replicas, persisted[i].Message = mapFunctionStatus(live[persisted[i].Name])
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "runtime": "kubernetes", "items": persisted, "total": len(persisted)})
+	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "runtime": "kubernetes", "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 }
 
 func (s *Server) deleteKubernetesFunction(w http.ResponseWriter, r *http.Request, name string) bool {

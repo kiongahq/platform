@@ -78,10 +78,7 @@ func applyScaling(ctx context.Context, c client.Client, owner client.Object, pla
 	namespace := owner.GetNamespace()
 	hpaKey := client.ObjectKey{Name: target.Deployment, Namespace: namespace}
 	routeKey := client.ObjectKey{Name: RouteServiceName(target.Deployment), Namespace: namespace}
-	direct := fmt.Sprintf("http://%s", serviceFQDN(target.Service, namespace))
-	if target.ServicePort != 80 {
-		direct = fmt.Sprintf("%s:%d", direct, target.ServicePort)
-	}
+	endpoint, routeHost := workloadEndpoint(plan, target, namespace, config)
 	if plan.Metric == kiongav1.ScalingMetricRequests {
 		if err := deleteIfOwned(ctx, c, &autoscalingv2.HorizontalPodAutoscaler{}, hpaKey, owner); err != nil {
 			return "", "", err
@@ -120,7 +117,7 @@ func applyScaling(ctx context.Context, c client.Client, owner client.Object, pla
 		}); err != nil {
 			return "", "", err
 		}
-		return fmt.Sprintf("http://%s:%d", serviceFQDN(routeKey.Name, namespace), config.InterceptorPort), serviceFQDN(routeKey.Name, namespace), nil
+		return endpoint, routeHost, nil
 	}
 	if err := deleteHTTPScaledObject(ctx, c, target.Deployment, owner); err != nil {
 		return "", "", err
@@ -129,7 +126,7 @@ func applyScaling(ctx context.Context, c client.Client, owner client.Object, pla
 		return "", "", err
 	}
 	if plan.Max <= plan.Min {
-		return direct, "", deleteIfOwned(ctx, c, &autoscalingv2.HorizontalPodAutoscaler{}, hpaKey, owner)
+		return endpoint, "", deleteIfOwned(ctx, c, &autoscalingv2.HorizontalPodAutoscaler{}, hpaKey, owner)
 	}
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Name: hpaKey.Name, Namespace: namespace}}
 	_, err := controllerutil.CreateOrUpdate(ctx, c, hpa, func() error {
@@ -144,7 +141,22 @@ func applyScaling(ctx context.Context, c client.Client, owner client.Object, pla
 		}
 		return controllerutil.SetControllerReference(owner, hpa, c.Scheme())
 	})
-	return direct, "", err
+	return endpoint, "", err
+}
+
+// workloadEndpoint is where in-cluster callers reach a workload: the route
+// Service through the KEDA HTTP interceptor, with the route host as the Host
+// header, for requests scaling; the workload's Service otherwise (no host).
+func workloadEndpoint(plan ScalingPlan, target scalingTarget, namespace string, config WorkloadConfig) (string, string) {
+	if plan.Metric == kiongav1.ScalingMetricRequests {
+		route := serviceFQDN(RouteServiceName(target.Deployment), namespace)
+		return fmt.Sprintf("http://%s:%d", route, config.InterceptorPort), route
+	}
+	direct := fmt.Sprintf("http://%s", serviceFQDN(target.Service, namespace))
+	if target.ServicePort != 80 {
+		direct = fmt.Sprintf("%s:%d", direct, target.ServicePort)
+	}
+	return direct, ""
 }
 
 // deleteHTTPScaledObject removes an owned HTTPScaledObject. On a cluster

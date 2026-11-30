@@ -42,6 +42,10 @@ func TestFunctionsReportUnconfiguredHonestly(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"configured":false`) {
 		t.Fatalf("unexpected: %d %s", response.Code, response.Body.String())
 	}
+	// Compose hands annotations to faasd, whose connectors run every trigger.
+	if !strings.Contains(response.Body.String(), `"triggers":["http","async","cron","kafka"]`) {
+		t.Fatalf("triggers: %s", response.Body.String())
+	}
 }
 
 func TestFunctionDeployListInvoke(t *testing.T) {

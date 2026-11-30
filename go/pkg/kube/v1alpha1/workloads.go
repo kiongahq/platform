@@ -193,8 +193,35 @@ type KiongaApplicationList struct {
 type KiongaFunction struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              WorkloadSpec   `json:"spec"`
+	Spec              FunctionSpec   `json:"spec"`
 	Status            WorkloadStatus `json:"status,omitempty"`
+}
+
+// MaxFunctionSchedules bounds spec.schedules. Each schedule is one CronJob
+// named <function>-cron-<index>, which must fit the 52 character CronJob
+// name limit with a 45 character function name.
+const MaxFunctionSchedules = 10
+
+// FunctionSchedule invokes the function on a cron schedule.
+type FunctionSchedule struct {
+	// Cron is a five-field cron expression (minute hour day month weekday),
+	// evaluated in UTC.
+	// +kubebuilder:validation:MinLength=9
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^\S+(\s+\S+){4}$`
+	Cron string `json:"cron"`
+}
+
+// FunctionSpec is a workload plus the triggers that invoke it.
+type FunctionSpec struct {
+	WorkloadSpec `json:",inline"`
+	// Schedules invoke the function with an empty POST on each cron slot, in
+	// UTC. Each becomes a CronJob that the function owns. A slot is skipped
+	// while the previous invocation of the same schedule still runs, and a
+	// failed invocation is not retried.
+	// +kubebuilder:validation:MaxItems=10
+	// +optional
+	Schedules []FunctionSchedule `json:"schedules,omitempty"`
 }
 
 // +kubebuilder:object:root=true

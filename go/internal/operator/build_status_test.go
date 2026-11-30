@@ -194,7 +194,7 @@ func TestFailedRebuildIsFailedWhileThePreviousVersionServes(t *testing.T) {
 
 func TestFunctionRebuildIsNotReadyUntilItsOwnImageIsServing(t *testing.T) {
 	source := &kiongav1.SourceSpec{Git: "https://github.com/acme/billing.git", Ref: "main"}
-	fn := &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "billing", Namespace: testNamespace, Generation: 1}, Spec: kiongav1.WorkloadSpec{Source: source}}
+	fn := &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "billing", Namespace: testNamespace, Generation: 1}, Spec: kiongav1.FunctionSpec{WorkloadSpec: kiongav1.WorkloadSpec{Source: source}}}
 	c := testClient(testScheme(t), fn)
 	reconciler := &WorkloadReconciler{Client: c, Kind: FunctionKind, Config: testConfig()}
 	reconcileOnce(t, reconciler, "billing")

@@ -304,7 +304,7 @@ func TestApplicationNameMustFitDNSLabel(t *testing.T) {
 }
 
 func TestFunctionDefaultsToInternalScaleToZero(t *testing.T) {
-	fn := &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "resize", Namespace: testNamespace}, Spec: kiongav1.WorkloadSpec{Image: "resize:1"}}
+	fn := &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "resize", Namespace: testNamespace}, Spec: kiongav1.FunctionSpec{WorkloadSpec: kiongav1.WorkloadSpec{Image: "resize:1"}}}
 	c := testClient(testScheme(t, HTTPScaledObjectGVK), fn)
 	reconciler := &WorkloadReconciler{Client: c, Kind: FunctionKind, Config: testConfig(), Capabilities: Capabilities{KEDAHTTP: true}}
 	reconcileOnce(t, reconciler, "resize")
@@ -344,7 +344,7 @@ func TestFunctionDefaultsToInternalScaleToZero(t *testing.T) {
 }
 
 func TestFunctionWithoutKEDAKeepsOneReplica(t *testing.T) {
-	fn := &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "resize", Namespace: testNamespace}, Spec: kiongav1.WorkloadSpec{Image: "resize:1"}}
+	fn := &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "resize", Namespace: testNamespace}, Spec: kiongav1.FunctionSpec{WorkloadSpec: kiongav1.WorkloadSpec{Image: "resize:1"}}}
 	c := testClient(testScheme(t), fn)
 	reconcileOnce(t, &WorkloadReconciler{Client: c, Kind: FunctionKind, Config: testConfig()}, "resize")
 	var hpa autoscalingv2.HorizontalPodAutoscaler
@@ -692,7 +692,7 @@ func TestGatewayContractFields(t *testing.T) {
 }
 
 func TestFunctionPodsCarryFunctionLabel(t *testing.T) {
-	fn := &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "resize", Namespace: testNamespace}, Spec: kiongav1.WorkloadSpec{Image: "resize:1"}}
+	fn := &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "resize", Namespace: testNamespace}, Spec: kiongav1.FunctionSpec{WorkloadSpec: kiongav1.WorkloadSpec{Image: "resize:1"}}}
 	c := testClient(testScheme(t), fn)
 	reconcileOnce(t, &WorkloadReconciler{Client: c, Kind: FunctionKind, Config: testConfig()}, "resize")
 	var deployment appsv1.Deployment

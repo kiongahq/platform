@@ -5,6 +5,7 @@ import React from "react";
 import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
 import { applicationFormValues, applicationRequest } from "../features/operations/Applications";
+import { functionTriggerOptions } from "../features/operations/Resources";
 import type { Identity } from "../lib/types";
 const identity: Identity = {
   subject: "admin",
@@ -95,7 +96,11 @@ function app(view: string, extra = {}) {
 }
 test("function deployment maps Kafka trigger and environment into the existing API request", async () => {
   setup({
-    "/api/v1/functions": { configured: true, items: [] },
+    "/api/v1/functions": {
+      configured: true,
+      triggers: ["http", "async", "cron", "kafka"],
+      items: [],
+    },
     "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
     "POST /api/v1/functions": { name: "score" },
   });
@@ -135,6 +140,101 @@ test("function deployment maps Kafka trigger and environment into the existing A
   });
   assert.equal("trigger_type" in body, false);
   assert.equal("trigger_source" in body, false);
+});
+test("function triggers the gateway does not report are disabled with a reason", async () => {
+  setup({
+    "/api/v1/functions": {
+      configured: true,
+      runtime: "kubernetes",
+      triggers: ["http", "async", "cron"],
+      items: [],
+    },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+    "POST /api/v1/functions": { name: "score" },
+  });
+  const view = app("functions");
+  await waitFor(() =>
+    assert.equal(
+      (view.getByRole("button", { name: "Deploy function" }) as HTMLButtonElement)
+        .disabled,
+      false,
+    ),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Deploy function" }));
+  const trigger = view.getByLabelText(/^Trigger/) as HTMLSelectElement;
+  const states = Object.fromEntries(
+    Array.from(trigger.options).map((item) => [item.value, item.disabled]),
+  );
+  assert.deepEqual(states, { http: false, async: false, cron: false, kafka: true });
+  assert.ok(
+    view.getByText(
+      "Kafka triggers are not available on Kubernetes: nothing consumes topics there.",
+    ),
+  );
+  // A disabled trigger is refused at submit as well, before any request.
+  fireEvent.change(view.getByLabelText(/^Name/), { target: { value: "score" } });
+  fireEvent.change(view.getByLabelText("OCI image"), {
+    target: { value: "registry.example/score:1" },
+  });
+  fireEvent.change(trigger, { target: { value: "kafka" } });
+  fireEvent.change(view.getByLabelText(/Cron expression or Kafka topic/), {
+    target: { value: "events.scored" },
+  });
+  fireEvent.submit(view.getByLabelText("OCI image").closest("form")!);
+  await waitFor(() =>
+    assert.ok(view.getByText(/kafka trigger is not available on this install/)),
+  );
+  assert.equal(calls.find((call) => call.method === "POST"), undefined);
+});
+test("a schedule trigger on Kubernetes still reaches the API", async () => {
+  setup({
+    "/api/v1/functions": {
+      configured: true,
+      runtime: "kubernetes",
+      triggers: ["http", "async", "cron"],
+      items: [],
+    },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+    "POST /api/v1/functions": { name: "nightly" },
+  });
+  const view = app("functions");
+  await waitFor(() =>
+    assert.equal(
+      (view.getByRole("button", { name: "Deploy function" }) as HTMLButtonElement)
+        .disabled,
+      false,
+    ),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Deploy function" }));
+  fireEvent.change(view.getByLabelText(/^Name/), { target: { value: "nightly" } });
+  fireEvent.change(view.getByLabelText("OCI image"), {
+    target: { value: "registry.example/nightly:1" },
+  });
+  fireEvent.change(view.getByLabelText(/^Trigger/), { target: { value: "cron" } });
+  fireEvent.change(view.getByLabelText(/Cron expression or Kafka topic/), {
+    target: { value: "0 3 * * *" },
+  });
+  fireEvent.submit(view.getByLabelText("OCI image").closest("form")!);
+  await waitFor(() => assert.ok(calls.find((call) => call.method === "POST")));
+  assert.deepEqual(calls.find((call) => call.method === "POST")!.body.annotations, {
+    "io.kionga.invocation": "sync",
+    topic: "cron-function",
+    schedule: "0 3 * * *",
+  });
+});
+test("a gateway that reports no triggers gets only http and async", () => {
+  assert.deepEqual(
+    functionTriggerOptions({ configured: true }).map((item: any) => [
+      item.value,
+      Boolean(item.disabled),
+    ]),
+    [
+      ["http", false],
+      ["async", false],
+      ["cron", true],
+      ["kafka", true],
+    ],
+  );
 });
 test("read-only identity cannot deploy or invoke functions", async () => {
   setup({

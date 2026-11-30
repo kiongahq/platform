@@ -150,9 +150,50 @@ On Kubernetes, `POST /api/v1/functions` creates a `KiongaFunction` (`image`,
 carries `run_as_user`; see [Container user](#container-user)). Compose keeps
 faasd, which ignores `run_as_user`.
 
-Request `annotations` (`schedule`, `topic`, `io.kionga.invocation`) are kept
-on the function record and are not written to the `KiongaFunction`, which has
-no such field. Nothing on Kubernetes acts on them.
+Request `annotations` are kept on the function record. Only `schedule`
+reaches the `KiongaFunction`; `KiongaFunction` has no field for the others.
+
+### Triggers
+
+`GET /api/v1/functions` reports the triggers the install runs in `triggers`:
+`["http", "async", "cron"]` on Kubernetes, `["http", "async", "cron",
+"kafka"]` on Compose (faasd receives the annotations unchanged and its
+cron-connector and kafka-connector act on them when they are installed). The
+console's Deploy function form disables the others and says why.
+
+Schedules. A deploy with `annotations.topic` `cron-function` and
+`annotations.schedule` (five-field cron expressions, several separated by
+`;`, at most 10) becomes `spec.schedules [{cron}]`. The operator keeps one
+CronJob per entry, `<function>-cron-<index>`, owned by the function, so
+removing an entry or the function removes it. Each CronJob:
+
+- runs in UTC (`timeZone: Etc/UTC`);
+- skips a slot while the previous call of the same schedule still runs
+  (`concurrencyPolicy: Forbid`);
+- calls once per slot, never retried (`backoffLimit: 0`), within 180 seconds;
+- skips a slot it missed by more than 300 seconds
+  (`startingDeadlineSeconds`), so downtime never replays old slots;
+- keeps the last 3 succeeded and 3 failed Jobs.
+
+The Job runs the operator image (`KIONGA_FUNCTION_TRIGGER_IMAGE` on the
+operator) with `invoke-function`, which sends an empty `POST /` with
+`X-Kionga-Trigger: schedule` where the gateway sends a call: through the KEDA
+HTTP interceptor with the function's route host (this wakes a function at
+zero replicas), or to its Service when it scales on CPU. A non-2xx answer
+fails the Job; its pod log records the status, size and duration. The pods
+carry `kionga.dev/component=function-schedule`, run as user 65532 with a
+read-only root filesystem and no service account token.
+
+The `Scheduled` condition on the `KiongaFunction` is `True` with the
+expressions, or `False` with reason `TriggerImageNotConfigured`,
+`InvalidSchedule` or `InvalidName`; the gateway appends a `False` message to
+the function's `message`. The operator needs get, list, watch, create, update
+and delete on `cronjobs` (batch) in the workload namespace.
+
+Topics. Nothing on Kubernetes consumes a topic, so a deploy whose
+`annotations.topic` names anything but `cron-function` answers `422
+unsupported_trigger`, as does an invalid cron expression or more than 10
+schedules; nothing is created.
 
 Invocations of a function scaled on requests go to the KEDA HTTP add-on
 interceptor with the function's host in the `Host` header: `status.host`
