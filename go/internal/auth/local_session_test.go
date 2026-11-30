@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"github.com/kiongahq/platform/internal/store"
 	"net/http"
 	"net/http/httptest"
@@ -219,16 +220,30 @@ func TestLocalLoginDelayIsCapped(t *testing.T) {
 	manager := NewLocalSessionManager("admin", "correct-password", store.New())
 	clock := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	manager.now = func() time.Time { return clock }
+	ctx := context.Background()
+	account := loginAccountKey("admin")
+	// Fail 45 times, each attempt as soon as the throttle allows.
 	for i := 0; i < loginFreeFailures+40; i++ {
-		manager.recordFailure("admin")
+		wait, err := manager.reserve(ctx, account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wait > 0 {
+			clock = clock.Add(wait)
+			if wait, err = manager.reserve(ctx, account); err != nil || wait != 0 {
+				t.Fatalf("attempt %d after waiting: wait=%s err=%v", i, wait, err)
+			}
+		}
 	}
-	if wait := manager.loginDelay("admin"); wait != loginMaxDelay {
-		t.Fatalf("delay = %s, want %s", wait, loginMaxDelay)
+	if wait, err := manager.reserve(ctx, account); err != nil || wait != loginMaxDelay {
+		t.Fatalf("delay = %s (%v), want %s", wait, err, loginMaxDelay)
 	}
 	clock = clock.Add(loginFailureTTL + time.Second)
-	manager.recordFailure("admin")
-	if wait := manager.loginDelay("admin"); wait != 0 {
-		t.Fatalf("stale failures were not forgotten: %s", wait)
+	if wait, err := manager.reserve(ctx, account); err != nil || wait != 0 {
+		t.Fatalf("stale failures were not forgotten: %s (%v)", wait, err)
+	}
+	if wait, err := manager.reserve(ctx, account); err != nil || wait != 0 {
+		t.Fatalf("the count did not start again after the window: %s (%v)", wait, err)
 	}
 }
 
