@@ -95,7 +95,7 @@ func TestImageRefusedUnderRunAsNonRootSurfacesInStatus(t *testing.T) {
 	}{
 		"application whose image runs as root":   {ApplicationKind, application("billing", kiongav1.WorkloadSpec{Image: "billing:1"}), kubeletRunsAsRoot, ReasonImageRunsAsRoot, "runs as root"},
 		"application whose image names its user": {ApplicationKind, application("billing", kiongav1.WorkloadSpec{Image: "billing:1"}), kubeletNonNumericUser, ReasonImageUserNotNumeric, "names its user"},
-		"function whose image runs as root":      {FunctionKind, &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "billing", Namespace: testNamespace, Generation: 1}, Spec: kiongav1.WorkloadSpec{Image: "billing:1"}}, kubeletRunsAsRoot, ReasonImageRunsAsRoot, "runs as root"},
+		"function whose image runs as root":      {FunctionKind, &kiongav1.KiongaFunction{ObjectMeta: metav1.ObjectMeta{Name: "billing", Namespace: testNamespace, Generation: 1}, Spec: kiongav1.FunctionSpec{WorkloadSpec: kiongav1.WorkloadSpec{Image: "billing:1"}}}, kubeletRunsAsRoot, ReasonImageRunsAsRoot, "runs as root"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := testClient(testScheme(t), test.object)

@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -493,6 +495,10 @@ func TestKubernetesFunctionSpecHoldsOnlyDeclaredFields(t *testing.T) {
 	if annotations, _ := jsonBody(t, deployed)["annotations"].(map[string]any); annotations["schedule"] != "0 * * * *" {
 		t.Fatalf("the record must keep the annotations: %s", deployed.Body.String())
 	}
+	// The schedule reaches the operator as spec.schedules.
+	if schedules, _ := harness.object(t, functionsGVR, "nightly").Object["spec"].(map[string]any)["schedules"].([]any); len(schedules) != 1 || schedules[0].(map[string]any)["cron"] != "0 * * * *" {
+		t.Fatalf("spec.schedules: %#v", harness.object(t, functionsGVR, "nightly").Object["spec"])
+	}
 	declared := crdSpecFields(t, "kionga.dev_kiongafunctions.yaml")
 	for field := range harness.object(t, functionsGVR, "nightly").Object["spec"].(map[string]any) {
 		if !declared[field] {
@@ -547,5 +553,72 @@ func TestKubernetesFunctionVisibility(t *testing.T) {
 	}
 	if spec := harness.object(t, functionsGVR, "fn").Object["spec"].(map[string]any); spec["visibility"] != "sso" {
 		t.Fatalf("visibility not dispatched: %#v", spec)
+	}
+}
+
+func TestKubernetesFunctionSchedulesAndTopics(t *testing.T) {
+	harness := newKubeHarness(t)
+	projectID := createTestProject(t, harness.server)
+	deploy := func(name, annotations string) *httptest.ResponseRecorder {
+		return harness.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"`+projectID+`","name":"`+name+`","image":"registry/fn:1","annotations":`+annotations+`}`)
+	}
+	// Two schedules, extra spaces normalized.
+	if response := deploy("nightly", `{"topic":"cron-function","schedule":"0  3 * * *; */15 * * * *"}`); response.Code != http.StatusAccepted {
+		t.Fatalf("deploy: %d %s", response.Code, response.Body.String())
+	}
+	schedules, _ := harness.object(t, functionsGVR, "nightly").Object["spec"].(map[string]any)["schedules"].([]any)
+	if len(schedules) != 2 || schedules[0].(map[string]any)["cron"] != "0 3 * * *" || schedules[1].(map[string]any)["cron"] != "*/15 * * * *" {
+		t.Fatalf("spec.schedules: %#v", schedules)
+	}
+	// Redeploying without the schedule removes spec.schedules.
+	if response := deploy("nightly", `{"io.kionga.invocation":"sync"}`); response.Code != http.StatusAccepted {
+		t.Fatalf("redeploy: %d %s", response.Code, response.Body.String())
+	}
+	if _, found := harness.object(t, functionsGVR, "nightly").Object["spec"].(map[string]any)["schedules"]; found {
+		t.Fatalf("a removed schedule must leave the spec: %#v", harness.object(t, functionsGVR, "nightly").Object["spec"])
+	}
+
+	refused := map[string]string{
+		"kafka topic":                 `{"topic":"orders"}`,
+		"topic beside schedule":       `{"topic":"cron-function,orders","schedule":"0 3 * * *"}`,
+		"invalid cron":                `{"topic":"cron-function","schedule":"61 * * * *"}`,
+		"cron topic without schedule": `{"topic":"cron-function"}`,
+		"too many schedules":          `{"topic":"cron-function","schedule":"` + strings.TrimSuffix(strings.Repeat("0 3 * * *;", 11), ";") + `"}`,
+	}
+	for name, annotations := range refused {
+		t.Run(name, func(t *testing.T) {
+			response := deploy("refused", annotations)
+			if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "unsupported_trigger") {
+				t.Fatalf("want 422 unsupported_trigger, got %d %s", response.Code, response.Body.String())
+			}
+			if _, err := harness.dynamic.Resource(functionsGVR).Namespace(testNamespace).Get(context.Background(), "refused", metav1.GetOptions{}); err == nil {
+				t.Fatal("a refused trigger must not create the function")
+			}
+		})
+	}
+}
+
+func TestKubernetesFunctionListReportsTriggers(t *testing.T) {
+	harness := newKubeHarness(t)
+	listed := harness.do(t, http.MethodGet, "/api/v1/functions", "")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", listed.Code, listed.Body.String())
+	}
+	triggers, _ := jsonBody(t, listed)["triggers"].([]any)
+	if fmt.Sprint(triggers) != "[http async cron]" {
+		t.Fatalf("Kubernetes runs schedules, not topics: %v", triggers)
+	}
+}
+
+func TestKubernetesFunctionStatusShowsAScheduleProblem(t *testing.T) {
+	object := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "nightly", "generation": int64(1)}, "status": map[string]any{
+		"phase": "Ready", "observedGeneration": int64(1), "readyReplicas": int64(1),
+		"conditions": []any{
+			map[string]any{"type": "Ready", "status": "True", "reason": "Available", "message": "1 replica available"},
+			map[string]any{"type": "Scheduled", "status": "False", "reason": "TriggerImageNotConfigured", "message": "the operator has no KIONGA_FUNCTION_TRIGGER_IMAGE, so schedules do not run"},
+		}}}}
+	state, _, message := mapFunctionStatus(object)
+	if state != "ready" || message != "1 replica available; schedule not running: the operator has no KIONGA_FUNCTION_TRIGGER_IMAGE, so schedules do not run" {
+		t.Fatalf("%s %q", state, message)
 	}
 }

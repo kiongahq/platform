@@ -1025,7 +1025,7 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.openfaas()
 	if client == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "items": persisted, "total": len(persisted)})
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 		return
 	}
 	live, err := client.ListFunctions(r.Context())
@@ -1050,7 +1050,7 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 			persisted = append(persisted, api.Function{Name: item.Name, Image: item.Image, Replicas: item.Replicas, Status: "unmanaged"})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "items": persisted, "total": len(persisted)})
+	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 }
 
 func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {

@@ -84,6 +84,39 @@ export function Overview({ project, onNavigate }: OperationsProps) {
   );
 }
 
+// The function triggers the console offers. The gateway's function list
+// reports which ones this install runs ("triggers"); the others stay in the
+// list, disabled, so nobody configures a trigger that never fires. A gateway
+// that reports nothing gets the two every runtime has.
+const FUNCTION_TRIGGERS = ["http", "async", "cron", "kafka"];
+const ALWAYS_AVAILABLE_TRIGGERS = ["http", "async"];
+function availableTriggers(data: any): string[] {
+  return Array.isArray(data?.triggers)
+    ? data.triggers.filter((value: unknown) => typeof value === "string")
+    : ALWAYS_AVAILABLE_TRIGGERS;
+}
+export function functionTriggerOptions(data: any) {
+  const available = availableTriggers(data);
+  return FUNCTION_TRIGGERS.map((value) =>
+    available.includes(value)
+      ? option(value)
+      : {
+          value,
+          label: `${value} (not available on this install)`,
+          disabled: true,
+        },
+  );
+}
+export function functionTriggerHelp(data: any): string | undefined {
+  const missing = FUNCTION_TRIGGERS.filter(
+    (value) => !availableTriggers(data).includes(value),
+  );
+  if (!missing.length) return undefined;
+  return data?.runtime === "kubernetes" && missing.join() === "kafka"
+    ? "Kafka triggers are not available on Kubernetes: nothing consumes topics there."
+    : `Not available on this install: ${missing.join(", ")}.`;
+}
+
 export function Functions({ identity, project }: OperationsProps) {
   const query = useResource("/api/v1/functions"),
     projects = useResource("/api/v1/project-options");
@@ -213,12 +246,13 @@ export function Functions({ identity, project }: OperationsProps) {
                 name: "trigger_type",
                 label: "Trigger",
                 type: "select",
-                options: ["http", "async", "cron", "kafka"].map(option),
+                options: functionTriggerOptions(query.data),
+                help: functionTriggerHelp(query.data),
               },
               {
                 name: "trigger_source",
                 label: "Cron expression or Kafka topic",
-                help: "Required for scheduled and Kafka triggers.",
+                help: "Required for scheduled and Kafka triggers. Cron expressions have five fields and run in UTC.",
               },
             ]}
             submit="Deploy function"
@@ -227,6 +261,10 @@ export function Functions({ identity, project }: OperationsProps) {
                 "io.kionga.invocation":
                   value.trigger_type === "async" ? "async" : "sync",
               };
+              if (!availableTriggers(query.data).includes(value.trigger_type))
+                throw new Error(
+                  `The ${value.trigger_type} trigger is not available on this install.`,
+                );
               if (value.trigger_type === "cron") {
                 if (!value.trigger_source)
                   throw new Error("A cron expression is required.");

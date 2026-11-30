@@ -90,6 +90,9 @@ type WorkloadKind struct {
 	Status          func(client.Object) *kiongav1.WorkloadStatus
 	ContainerName   string
 	ScaledToZeroMsg string
+	// Schedules returns spec.schedules; nil for kinds that have none. The
+	// reconciler keeps one CronJob per schedule.
+	Schedules func(client.Object) []kiongav1.FunctionSchedule
 }
 
 // ApplicationKind reconciles KiongaApplication: sso by default, served at
@@ -129,8 +132,9 @@ var FunctionKind = WorkloadKind{
 		}
 		return objects
 	},
-	Spec:   func(o client.Object) *kiongav1.WorkloadSpec { return &o.(*kiongav1.KiongaFunction).Spec },
-	Status: func(o client.Object) *kiongav1.WorkloadStatus { return &o.(*kiongav1.KiongaFunction).Status },
+	Spec:      func(o client.Object) *kiongav1.WorkloadSpec { return &o.(*kiongav1.KiongaFunction).Spec.WorkloadSpec },
+	Status:    func(o client.Object) *kiongav1.WorkloadStatus { return &o.(*kiongav1.KiongaFunction).Status },
+	Schedules: func(o client.Object) []kiongav1.FunctionSchedule { return o.(*kiongav1.KiongaFunction).Spec.Schedules },
 }
 
 // WorkloadReconciler turns a KiongaApplication or KiongaFunction into a
@@ -176,6 +180,13 @@ func (r *WorkloadReconciler) Reconcile(ctx context.Context, request ctrl.Request
 	spec, status := r.Kind.Spec(object), r.Kind.Status(object)
 	before := status.DeepCopy()
 	result, err := r.reconcile(ctx, object, spec, status)
+	if r.Kind.Schedules != nil {
+		// Schedules follow the spec even when the workload itself cannot be
+		// deployed yet, so removing a schedule always stops it.
+		if scheduleErr := r.reconcileSchedules(ctx, object, spec, status); scheduleErr != nil && err == nil {
+			return ctrl.Result{}, scheduleErr
+		}
+	}
 	var bad errInvalid
 	if errors.As(err, &bad) {
 		status.Phase = "Failed"
@@ -560,6 +571,9 @@ func (r *WorkloadReconciler) SetupWithManager(manager ctrl.Manager) error {
 		// A rotated workload Secret must roll the pods that load it.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workloadsUsingSecret),
 			builder.WithPredicates(workloadSecretChanged))
+	if r.Kind.Schedules != nil {
+		controller = controller.Owns(&batchv1.CronJob{})
+	}
 	if r.Capabilities.KEDAHTTP {
 		scaled := &unstructured.Unstructured{}
 		scaled.SetGroupVersionKind(HTTPScaledObjectGVK)
