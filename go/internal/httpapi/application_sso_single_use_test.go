@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"log"
 	"net/http"
@@ -148,14 +149,14 @@ func TestApplicationTicketRefusalsRecordNothing(t *testing.T) {
 	otherApp.App = "docs"
 	session := valid
 	session.Kind = "session"
-	forged := signAppToken(valid)
-	forged = forged[:len(forged)-2] + "xx"
+	forged := forgeSignature(t, signAppToken(valid))
 	for name, raw := range map[string]string{
 		"expired":            signAppToken(expired),
 		"without an id":      signAppToken(withoutID),
 		"for another app":    signAppToken(otherApp),
 		"a session token":    signAppToken(session),
 		"a forged signature": forged,
+		"a second spelling":  respellSignature(t, signAppToken(valid)),
 		"not a token":        "nonsense",
 		"empty":              "",
 	} {
@@ -239,4 +240,45 @@ type newlineFailure struct{ store.Repository }
 
 func (newlineFailure) RedeemOnce(context.Context, string, string, time.Time) error {
 	return errors.New("connection refused\n2026/01/01 00:00:00 forged line")
+}
+
+// forgeSignature flips one bit of the decoded signature, so the result never
+// verifies. (Replacing the last characters with fixed text left the bytes
+// unchanged about once in a thousand runs and made the test flaky.)
+func forgeSignature(t *testing.T, token string) string {
+	t.Helper()
+	payload, signature, _ := strings.Cut(token, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(signature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[0] ^= 0x01
+	return payload + "." + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// respellSignature sets an unused trailing bit of the signature's last
+// character: a lenient decoder reads the same bytes, so the valid signature
+// gets a second spelling.
+func respellSignature(t *testing.T, token string) string {
+	t.Helper()
+	payload, signature, _ := strings.Cut(token, ".")
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(alphabet, signature[len(signature)-1])
+	respelled := signature[:len(signature)-1] + string(alphabet[last^1])
+	if respelled == signature {
+		t.Fatal("respelling did not change the signature")
+	}
+	if decoded, err := base64.RawURLEncoding.DecodeString(respelled); err != nil || !bytes.Equal(decoded, mustDecode(t, signature)) {
+		t.Fatalf("respelled signature should decode to the same bytes leniently: %v", err)
+	}
+	return payload + "." + respelled
+}
+
+func mustDecode(t *testing.T, value string) []byte {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
