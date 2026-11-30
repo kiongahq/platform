@@ -241,7 +241,7 @@ func TestUpdateActiveRuntimeIsVerifiedBeforeItChanges(t *testing.T) {
 		t.Fatalf("change under a queued run: %d %s", busy.Code, busy.Body.String())
 	}
 	unchanged("a change under a queued run")
-	if _, err := repository.CancelRun(run.ID, "admin"); err != nil {
+	if _, err := repository.CancelRun(run.ID, "admin", "admin"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -410,7 +410,7 @@ func TestRuntimeDoesNotChangeUnderARunSubmittedBeforeTheWrite(t *testing.T) {
 		}
 		for _, run := range base.Runs() {
 			if run.Status == "queued" {
-				if _, err := base.CancelRun(run.ID, "admin"); err != nil {
+				if _, err := base.CancelRun(run.ID, "admin", "admin"); err != nil {
 					t.Fatal(err)
 				}
 			}

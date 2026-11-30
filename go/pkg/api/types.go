@@ -303,6 +303,9 @@ type SubmitPipelineRequest struct {
 	ScheduledFor *time.Time `json:"-"`
 	// PolicyDecision is set by the server's preflight, never from JSON.
 	PolicyDecision string `json:"-"`
+	// OwnerSubject is the submitter's subject, set by the server, never from
+	// JSON. When empty the store records the audit actor as the owner.
+	OwnerSubject string `json:"-"`
 }
 
 type JobResources struct {

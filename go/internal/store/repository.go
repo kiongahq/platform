@@ -43,8 +43,12 @@ type Repository interface {
 	Connections() []api.Connection
 	Audit() []api.AuditEvent
 	Run(string) (api.PipelineRun, error)
-	CancelRun(string, string) (api.PipelineRun, error)
-	RetryRun(string, string) (api.PipelineRun, error)
+	// CancelRun(runID, by, actor): by names the canceller in the run's log
+	// (a subject, never an email); actor is the audit actor.
+	CancelRun(string, string, string) (api.PipelineRun, error)
+	// RetryRun(runID, owner, actor): owner is the new run's owner subject;
+	// actor is the audit actor.
+	RetryRun(string, string, string) (api.PipelineRun, error)
 	SetRunEngine(string, string) (api.PipelineRun, error)
 	UpdateRunStep(string, api.UpdateRunStepRequest, string) (api.PipelineRun, error)
 	CreateProject(api.CreateProjectRequest, ...string) (api.Project, error)

@@ -96,15 +96,15 @@ func RuntimeGuard(t *testing.T, repository store.Repository) {
 	refused("under a running run")
 
 	// A finished run releases it; a retry holds it again.
-	if _, err := repository.CancelRun(run.ID, "admin"); err != nil {
+	if _, err := repository.CancelRun(run.ID, "admin", "admin"); err != nil {
 		t.Fatal(err)
 	}
-	retry, err := repository.RetryRun(run.ID, "admin")
+	retry, err := repository.RetryRun(run.ID, "admin", "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
 	refused("under a retried run")
-	if _, err := repository.CancelRun(retry.ID, "admin"); err != nil {
+	if _, err := repository.CancelRun(retry.ID, "admin", "admin"); err != nil {
 		t.Fatal(err)
 	}
 	activated, err := repository.ActivateConnection(candidate, "admin")

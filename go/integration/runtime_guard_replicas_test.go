@@ -213,7 +213,7 @@ func TestPostgresRuntimeGuardAcrossReplicas(t *testing.T) {
 			t.Fatalf("the runtime changed under a queued run: active is %s", got)
 		}
 		for _, run := range inFlight() {
-			if _, err := submitter.CancelRun(run.ID, "admin"); err != nil {
+			if _, err := submitter.CancelRun(run.ID, "admin", "admin"); err != nil {
 				t.Fatal(err)
 			}
 		}
