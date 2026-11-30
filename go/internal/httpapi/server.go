@@ -380,20 +380,28 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	// The dashboard summarises other endpoints, so it applies their rules on
+	// top of the assignment and workspace scope it always had (the policy
+	// authorizer does not know a workspace token's project): projects need
+	// project:Read, runs follow the run list (pipeline:Read, logs removed
+	// without logs:Read), and component health is shown only to callers who
+	// may read /api/v1/components.
 	value := principal(r)
-	projects := filterProjects(s.store.Projects(), value)
-	// The same rules as the run list: project scope, then pipeline:Read per
-	// run, with logs removed where logs:Read is denied.
-	runs := s.authorizerFor(r).visibleRuns(filterRuns(s.store.Runs(), allowedProjectIDs(s.store, value)))
+	a := s.authorizerFor(r)
+	projects := a.visibleProjects(filterProjects(s.store.Projects(), value))
+	runs := a.visibleRuns(filterRuns(s.store.Runs(), allowedProjectIDs(s.store, value)))
 	if projectID := r.URL.Query().Get("project_id"); projectID != "" {
-		if !projectAllowed(s.store, value, projectID) {
+		if !projectAllowed(s.store, value, projectID) || !a.allowed(policy.ProjectRead, policy.ProjectResource(projectID)) {
 			writeError(w, 403, "forbidden", "Project is not assigned to you")
 			return
 		}
 		projects = slices.DeleteFunc(projects, func(p api.Project) bool { return p.ID != projectID })
 		runs = filterRuns(runs, map[string]bool{projectID: true})
 	}
-	components := platform.Components(s.store.Connections())
+	var components []api.Component
+	if auth.Allowed(value, http.MethodGet, "/api/v1/components") {
+		components = platform.Components(s.store.Connections())
+	}
 	active, healthy := 0, 0
 	for _, run := range runs {
 		if run.Status == "running" || run.Status == "queued" {

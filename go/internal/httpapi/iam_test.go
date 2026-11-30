@@ -547,7 +547,41 @@ func TestDashboardRecentRunsFollowRunVisibility(t *testing.T) {
 	if len(got.RecentRuns) != 0 || got.ActiveRuns != 0 {
 		t.Fatalf("pipeline:Read deny not honored on the dashboard: %+v", got)
 	}
-	if list := f.user(http.MethodGet, "/api/v1/runs", ""); strings.Contains(list.Body.String(), f.run1) {
-		t.Fatalf("run list and dashboard disagree: %s", list.Body)
+	if list := f.user(http.MethodGet, "/api/v1/pipelines/runs", ""); list.Code != http.StatusOK || strings.Contains(list.Body.String(), f.run1) {
+		t.Fatalf("run list and dashboard disagree: %d %s", list.Code, list.Body)
 	}
+}
+
+// Project counts follow project:Read like /api/v1/projects, and component
+// health reaches only callers who may read /api/v1/components.
+func TestDashboardProjectsAndComponentsFollowTheirEndpoints(t *testing.T) {
+	f := newIAMFixture(t)
+	read := func(response *httptest.ResponseRecorder) api.Dashboard {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("dashboard: %d %s", response.Code, response.Body)
+		}
+		var value api.Dashboard
+		if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	admin := read(f.admin(http.MethodGet, "/api/v1/dashboard", ""))
+	if admin.Total == 0 {
+		t.Fatalf("admin should see component health: %+v", admin)
+	}
+	if components := f.user(http.MethodGet, "/api/v1/components", ""); components.Code != http.StatusForbidden {
+		t.Fatalf("fixture user should not read components: %d", components.Code)
+	}
+	user := read(f.user(http.MethodGet, "/api/v1/dashboard", ""))
+	if user.Projects != 1 || user.Total != 0 || user.Healthy != 0 {
+		t.Fatalf("user dashboard before deny: %+v", user)
+	}
+	createPolicy(t, f, `{"name":"Hide alpha","statements":[{"sid":"HideAlpha","effect":"deny","actions":["project:Read"],"resources":["kionga:project/`+f.p1+`"]}]}`)
+	expectStatus(t, f.admin(http.MethodPost, "/api/v1/admin/iam/attachments", `{"policy_id":"hide-alpha","principal_type":"user","principal_id":"`+f.userName+`"}`), http.StatusCreated, "attach deny")
+	if got := read(f.user(http.MethodGet, "/api/v1/dashboard", "")); got.Projects != 0 {
+		t.Fatalf("project:Read deny not honored in the project count: %+v", got)
+	}
+	expectStatus(t, f.user(http.MethodGet, "/api/v1/dashboard?project_id="+f.p1, ""), http.StatusForbidden, "dashboard for a denied project")
 }
