@@ -192,8 +192,8 @@ and delete on `cronjobs` (batch) in the workload namespace.
 
 Topics. Nothing on Kubernetes consumes a topic, so a deploy whose
 `annotations.topic` names anything but `cron-function` answers `422
-unsupported_trigger`, as does an invalid cron expression or more than 10
-schedules; nothing is created.
+unsupported_trigger`, as does `cron-function` without a schedule, an invalid
+cron expression or more than 10 schedules; nothing is created.
 
 Invocations of a function scaled on requests go to the KEDA HTTP add-on
 interceptor with the function's host in the `Host` header: `status.host`

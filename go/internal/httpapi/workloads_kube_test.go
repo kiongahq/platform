@@ -579,10 +579,11 @@ func TestKubernetesFunctionSchedulesAndTopics(t *testing.T) {
 	}
 
 	refused := map[string]string{
-		"kafka topic":           `{"topic":"orders"}`,
-		"topic beside schedule": `{"topic":"cron-function,orders","schedule":"0 3 * * *"}`,
-		"invalid cron":          `{"topic":"cron-function","schedule":"61 * * * *"}`,
-		"too many schedules":    `{"topic":"cron-function","schedule":"` + strings.TrimSuffix(strings.Repeat("0 3 * * *;", 11), ";") + `"}`,
+		"kafka topic":                 `{"topic":"orders"}`,
+		"topic beside schedule":       `{"topic":"cron-function,orders","schedule":"0 3 * * *"}`,
+		"invalid cron":                `{"topic":"cron-function","schedule":"61 * * * *"}`,
+		"cron topic without schedule": `{"topic":"cron-function"}`,
+		"too many schedules":          `{"topic":"cron-function","schedule":"` + strings.TrimSuffix(strings.Repeat("0 3 * * *;", 11), ";") + `"}`,
 	}
 	for name, annotations := range refused {
 		t.Run(name, func(t *testing.T) {

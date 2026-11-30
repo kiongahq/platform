@@ -157,6 +157,9 @@ func validateKubernetesFunctionTriggers(annotations map[string]string) error {
 		}
 	}
 	schedules := functionSchedules(annotations)
+	if strings.TrimSpace(annotations["topic"]) != "" && len(schedules) == 0 {
+		return fmt.Errorf("topic %s needs a schedule: nothing consumes topics on Kubernetes", cronFunctionTopic)
+	}
 	if len(schedules) > kiongav1.MaxFunctionSchedules {
 		return fmt.Errorf("at most %d schedules are allowed on Kubernetes", kiongav1.MaxFunctionSchedules)
 	}
