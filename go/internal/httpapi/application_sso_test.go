@@ -204,11 +204,12 @@ func TestAppTokens(t *testing.T) {
 		"wrong app":  func() error { _, err := verifyAppToken(token, "ticket", "docs", now); return err },
 		"expired":    func() error { _, err := verifyAppToken(token, "ticket", "billing", now.Add(2*time.Minute)); return err },
 		"tampered": func() error {
+			// Counts as refused only when the MAC check refuses it.
 			_, err := verifyAppToken(forgeSignature(t, token), "ticket", "billing", now)
-			if err == nil || err.Error() != "bad signature" {
-				return nil // must be refused by the MAC check, not earlier
+			if err != nil && err.Error() == "bad signature" {
+				return err
 			}
-			return err
+			return nil
 		},
 		"not a token": func() error { _, err := verifyAppToken("nonsense", "ticket", "billing", now); return err },
 	} {
