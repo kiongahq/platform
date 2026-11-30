@@ -242,18 +242,19 @@ var (
 // resolveEdgeWorkload finds the sso workload called name. It looks among
 // applications and functions; a name both carry is errEdgeAmbiguous whatever
 // their visibility, so neither can take the other's host. A store failure
-// reading the application is returned as is, never read as "no application".
+// reading either kind is returned as is, never read as "none of this kind".
 func (s *Server) resolveEdgeWorkload(name string) (edgeWorkload, error) {
 	app, appErr := store.GetApplication(s.store, name)
 	if appErr != nil && !errors.Is(appErr, store.ErrNotFound) {
 		return edgeWorkload{}, appErr
 	}
+	found, fnErr := s.store.Function(name)
+	if fnErr != nil && !errors.Is(fnErr, store.ErrNotFound) {
+		return edgeWorkload{}, fnErr
+	}
 	var function *api.Function
-	for _, item := range s.store.Functions() {
-		if item.Name == name {
-			function = &item
-			break
-		}
+	if fnErr == nil {
+		function = &found
 	}
 	switch {
 	case appErr == nil && function != nil:

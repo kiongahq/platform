@@ -32,6 +32,9 @@ type Repository interface {
 	UpsertPipelineDefinition(string, api.UpsertPipelineDefinitionRequest, string) (api.PipelineDefinition, error)
 	SetPipelineTriggerState(string, int, TriggerState) (api.PipelineDefinition, error)
 	Functions() []api.Function
+	// Function returns one function, ErrNotFound, or the read error, so a
+	// caller deciding access never mistakes a failed read for "none".
+	Function(string) (api.Function, error)
 	UpsertFunction(api.DeployFunctionRequest, string, string) (api.Function, error)
 	DeleteFunction(string, string) error
 	Models() []api.Model

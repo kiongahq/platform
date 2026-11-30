@@ -432,6 +432,21 @@ func (s *Store) UpsertFunction(req api.DeployFunctionRequest, owner, actor strin
 	return fn, s.persist()
 }
 
+func (s *Store) Function(name string) (api.Function, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, fn := range s.data.Functions {
+		if fn.Name == name {
+			return clone([]api.Function{fn})[0], nil
+		}
+	}
+	return api.Function{}, ErrNotFound
+}
+
+func (p *Postgres) Function(name string) (api.Function, error) {
+	return get[api.Function](p, "function", name)
+}
+
 func (s *Store) DeleteFunction(name, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

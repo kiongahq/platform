@@ -289,3 +289,123 @@ func TestFunctionHostFailsClosedWhenApplicationsCannotBeRead(t *testing.T) {
 	}
 	h.nothingReachedTheFunction(t)
 }
+
+// unreadableFunctions is a store that cannot read function records.
+type unreadableFunctions struct{ store.Repository }
+
+func (unreadableFunctions) Function(string) (api.Function, error) {
+	return api.Function{}, errors.New("connection refused")
+}
+
+// A store failure reading functions is never taken for "no function": an sso
+// application of the name is not served past an unseen function.
+func TestApplicationHostFailsClosedWhenFunctionsCannotBeRead(t *testing.T) {
+	h := newSSOHarness(t)
+	router := ApplicationHostRouter(http.NotFoundHandler(), unreadableFunctions{h.repo})
+	session := signAppToken(appToken{Kind: "session", App: "billing", Subject: "alice", Expires: 1 << 40})
+	request := httptest.NewRequest(http.MethodGet, "http://billing.apps.example.com/", nil)
+	request.AddCookie(&http.Cookie{Name: appSessionCookie, Value: session})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("function store down: %d", recorder.Code)
+	}
+	select {
+	case <-h.received:
+		t.Fatal("the application was served past an unreadable function store")
+	default:
+	}
+}
+
+// racingApplication plays a concurrent application create that lands between
+// a function deploy's first name check and its save.
+type racingApplication struct {
+	*store.Store
+	t *testing.T
+}
+
+func (r racingApplication) UpsertFunction(req api.DeployFunctionRequest, owner, actor string) (api.Function, error) {
+	if _, err := store.SaveApplication(r.Store, normalizedApplication(r.t, req.Name), true, "admin", "apps.example.com", "race"); err != nil {
+		r.t.Fatal(err)
+	}
+	return r.Store.UpsertFunction(req, owner, actor)
+}
+
+// racingFunction plays a concurrent function deploy that lands between an
+// application create's first name check and its save.
+type racingFunction struct {
+	*store.Store
+	t    *testing.T
+	once *bool
+}
+
+func (r racingFunction) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if kind == store.ApplicationKind && !*r.once {
+		*r.once = true
+		if _, err := r.Store.UpsertFunction(api.DeployFunctionRequest{ProjectID: "prj-demo", Name: id, Image: "registry/x:1", Visibility: "sso"}, "admin", "race"); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	return r.Store.UpdateDocument(kind, id, fn, action, actor)
+}
+
+// Two deploys of different kinds racing for one name never both stay: the
+// one that saves second sees the other in its check after the save, removes
+// its resource and record, and answers 409.
+func TestNameRaceBetweenKindsLeavesOneWorkload(t *testing.T) {
+	t.Run("function deploy loses to an application", func(t *testing.T) {
+		harness := newKubeHarness(t)
+		repo := store.New()
+		harness.server = New(racingApplication{repo, t}, nil)
+		if got := harness.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"prj-demo","name":"ledger","image":"registry/x:1","visibility":"sso"}`); got.Code != http.StatusConflict {
+			t.Fatalf("racing function deploy: %d %s", got.Code, got.Body.String())
+		}
+		if _, err := repo.Function("ledger"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("the function record stayed: %v", err)
+		}
+		if _, err := harness.dynamic.Resource(functionsGVR).Namespace(testNamespace).Get(context.Background(), "ledger", metav1.GetOptions{}); err == nil {
+			t.Fatal("the KiongaFunction stayed")
+		}
+		if _, err := store.GetApplication(repo, "ledger"); err != nil {
+			t.Fatalf("the application must stay: %v", err)
+		}
+	})
+	t.Run("application create loses to a function", func(t *testing.T) {
+		harness := newKubeHarness(t)
+		repo := store.New()
+		once := false
+		harness.server = New(racingFunction{repo, t, &once}, nil)
+		if got := harness.do(t, http.MethodPost, "/api/v1/applications", createAppBody("prj-demo", "")); got.Code != http.StatusConflict {
+			t.Fatalf("racing application create: %d %s", got.Code, got.Body.String())
+		}
+		if _, err := store.GetApplication(repo, "billing"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("the application record stayed: %v", err)
+		}
+		if _, err := harness.dynamic.Resource(applicationsGVR).Namespace(testNamespace).Get(context.Background(), "billing", metav1.GetOptions{}); err == nil {
+			t.Fatal("the KiongaApplication stayed")
+		}
+		if _, err := repo.Function("billing"); err != nil {
+			t.Fatalf("the function must stay: %v", err)
+		}
+	})
+}
+
+// A function with a host follows the application host rules; an internal
+// function keeps the wider function name rules.
+func TestFunctionsWithAHostFollowHostNameRules(t *testing.T) {
+	h := newFunctionSSOHarness(t)
+	for _, visibility := range []string{"sso", "public"} {
+		for _, name := range []string{"1reports", "api", "workbench-x"} {
+			if got := h.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"prj-demo","name":"`+name+`","image":"registry/x:1","visibility":"`+visibility+`"}`); got.Code != http.StatusBadRequest {
+				t.Fatalf("%s function %q: %d %s", visibility, name, got.Code, got.Body.String())
+			}
+		}
+	}
+	t.Setenv("KIONGA_ALLOWED_ORIGIN", "https://ops.apps.example.com")
+	if got := h.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"prj-demo","name":"ops","image":"registry/x:1","visibility":"sso"}`); got.Code != http.StatusBadRequest {
+		t.Fatalf("function on the console host: %d", got.Code)
+	}
+	if got := h.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"prj-demo","name":"1reports","image":"registry/x:1"}`); got.Code != http.StatusAccepted {
+		t.Fatalf("internal function with a digit first: %d %s", got.Code, got.Body.String())
+	}
+}

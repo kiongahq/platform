@@ -120,6 +120,10 @@ or creating or updating an application with a function's name, answers `409
 conflict`. A name that both kinds already carry (records from before this
 rule) is served as neither: its host and both console routes answer `409`
 until one of them is renamed.
+A function with `visibility: sso` or `public` follows the application host
+name rules (starts with a letter, no reserved platform name or prefix, not
+the console host); an `internal` function keeps the wider function name rules.
+If the name check cannot be made, the deploy answers `503`.
 
 For `visibility: sso` the operator sends the workload's host to the
 gateway (an ExternalName Service `<name>-sso`, `KIONGA_SSO_UPSTREAM` on the

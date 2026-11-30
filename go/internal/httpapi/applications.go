@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
@@ -326,8 +327,8 @@ func (s *Server) saveApplication(w http.ResponseWriter, r *http.Request, access 
 		writeError(w, http.StatusConflict, "conflict", "a Kubernetes application named "+req.Name+" belongs to another project")
 		return
 	}
-	if s.functionNameTaken(r.Context(), access, req.Name) {
-		writeError(w, http.StatusConflict, "conflict", "a function named "+req.Name+" exists; functions and applications cannot share a name")
+	if err := s.functionNameTaken(r.Context(), access, req.Name); err != nil {
+		writeNameTaken(w, err, req.Name, "function")
 		return
 	}
 	draft := api.Application{Name: req.Name, ProjectID: req.ProjectID, Image: req.Image, Source: req.Source, Port: req.Port, Env: req.Env, SecretRefs: req.SecretRefs,
@@ -347,6 +348,21 @@ func (s *Server) saveApplication(w http.ResponseWriter, r *http.Request, access 
 		}
 		writeMutation(w, saved, err, http.StatusAccepted)
 		return
+	}
+	if create {
+		if err := s.functionNameTaken(r.Context(), access, req.Name); err != nil {
+			// A function of this name was deployed while this application was
+			// created: take the application back (see errNameTaken).
+			cleanup := context.WithoutCancel(r.Context())
+			if cleanupErr := deleteWorkload(cleanup, access.dynamic, applicationsGVR, access.namespace, applicationObjectName(req.Name)); cleanupErr != nil {
+				log.Printf("remove KiongaApplication %q after a name race: %v", req.Name, cleanupErr)
+			}
+			if cleanupErr := store.DeleteApplication(s.store, req.Name, actor(r)); cleanupErr != nil {
+				log.Printf("remove application record %q after a name race: %v", req.Name, cleanupErr)
+			}
+			writeNameTaken(w, err, req.Name, "function")
+			return
+		}
 	}
 	saved = withLiveStatus(saved, object)
 	writeJSON(w, map[bool]int{true: http.StatusCreated, false: http.StatusAccepted}[create], saved)
@@ -660,26 +676,56 @@ func checkWorkloadSecrets(ctx context.Context, access *kubeAccess, refs []string
 	return issues, nil
 }
 
-// applicationNameTaken reports whether an application record or
-// KiongaApplication resource carries name. Functions and applications share
-// the host <name>.<base> and the operator's object names, so a function may
-// not take an application's name. A failed resource read counts as taken.
-func (s *Server) applicationNameTaken(ctx context.Context, access *kubeAccess, name string) bool {
-	if _, err := store.GetApplication(s.store, name); !errors.Is(err, store.ErrNotFound) {
-		return true
+// Functions and applications share the host <name>.<base> and the object
+// names the operator creates, so one name is one workload. A deploy checks
+// the other kind before it applies anything, and a deploy that creates a
+// new name checks again after saving its record. Two racing deploys of
+// different kinds then cannot both stay: whichever saves second always sees
+// the other in its second check (save, then read), so at least one removes
+// itself and answers 409.
+
+var errNameTaken = errors.New("name taken by the other workload kind")
+
+// applicationNameTaken returns errNameTaken when an application record or
+// KiongaApplication resource carries name, or the error that prevented the
+// check.
+func (s *Server) applicationNameTaken(ctx context.Context, access *kubeAccess, name string) error {
+	if _, err := store.GetApplication(s.store, name); err == nil {
+		return errNameTaken
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
-	_, err := access.dynamic.Resource(applicationsGVR).Namespace(access.namespace).Get(ctx, applicationObjectName(name), metav1.GetOptions{})
-	return !apierrors.IsNotFound(err)
+	return kubeNameTaken(ctx, access, applicationsGVR, applicationObjectName(name))
 }
 
-// functionNameTaken is applicationNameTaken for an application that would
-// take a function's name.
-func (s *Server) functionNameTaken(ctx context.Context, access *kubeAccess, name string) bool {
-	for _, function := range s.store.Functions() {
-		if function.Name == name {
-			return true
-		}
+// functionNameTaken is applicationNameTaken for functions.
+func (s *Server) functionNameTaken(ctx context.Context, access *kubeAccess, name string) error {
+	if _, err := s.store.Function(name); err == nil {
+		return errNameTaken
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
-	_, err := access.dynamic.Resource(functionsGVR).Namespace(access.namespace).Get(ctx, name, metav1.GetOptions{})
-	return !apierrors.IsNotFound(err)
+	return kubeNameTaken(ctx, access, functionsGVR, name)
+}
+
+func kubeNameTaken(ctx context.Context, access *kubeAccess, resource schema.GroupVersionResource, name string) error {
+	_, err := access.dynamic.Resource(resource).Namespace(access.namespace).Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		return errNameTaken
+	case apierrors.IsNotFound(err):
+		return nil
+	}
+	return err
+}
+
+// writeNameTaken answers a failed cross-kind name check: 409 when the other
+// kind holds the name, 503 when the check could not be made.
+func writeNameTaken(w http.ResponseWriter, err error, name, other string) {
+	if errors.Is(err, errNameTaken) {
+		writeError(w, http.StatusConflict, "conflict", "a"+map[bool]string{true: "n", false: ""}[other == "application"]+" "+other+" named "+name+" exists; functions and applications cannot share a name")
+		return
+	}
+	log.Printf("checking whether %q is taken failed: %q", name, err.Error())
+	writeError(w, http.StatusServiceUnavailable, "unavailable", "could not check whether the name "+name+" is free; try again")
 }

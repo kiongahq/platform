@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -18,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -204,12 +206,26 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, "conflict", "a function named "+req.Name+" belongs to another project")
 		return
 	}
-	// A function and an application share the host <name>.<base> and the
-	// object names the operator creates, so one name is one workload.
-	if s.applicationNameTaken(r.Context(), access, req.Name) {
-		writeError(w, http.StatusConflict, "conflict", "an application named "+req.Name+" exists; functions and applications cannot share a name")
+	// A function with a host follows the application host rules: a DNS
+	// label that starts with a letter, no platform host name, not the
+	// console host.
+	if req.Visibility != "internal" {
+		if err := api.ValidateApplicationName(req.Name); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "name: "+err.Error()+" (functions with visibility "+req.Visibility+" get a host)")
+			return
+		}
+		if host := installHost(); host != "" && host == req.Name+"."+applicationsBaseDomain() {
+			writeError(w, http.StatusBadRequest, "invalid_request", "name: the function host would collide with the console host")
+			return
+		}
+	}
+	// One name is one workload (see errNameTaken).
+	if err := s.applicationNameTaken(r.Context(), access, req.Name); err != nil {
+		writeNameTaken(w, err, req.Name, "application")
 		return
 	}
+	_, existed := s.store.Function(req.Name)
+	isNew := errors.Is(existed, store.ErrNotFound)
 	object, err := applyWorkload(r.Context(), access.dynamic, functionsGVR, functionObject(req, access.namespace))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "deploy_failed", "Kubernetes rejected the function: "+err.Error())
@@ -219,6 +235,21 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		writeMutation(w, item, err, http.StatusAccepted)
 		return
+	}
+	if isNew {
+		if err := s.applicationNameTaken(r.Context(), access, req.Name); err != nil {
+			// An application of this name was created while this function
+			// was deployed: take the function back (see errNameTaken).
+			cleanup := context.WithoutCancel(r.Context())
+			if cleanupErr := deleteWorkload(cleanup, access.dynamic, functionsGVR, access.namespace, req.Name); cleanupErr != nil {
+				log.Printf("remove KiongaFunction %q after a name race: %v", req.Name, cleanupErr)
+			}
+			if cleanupErr := s.store.DeleteFunction(req.Name, actor(r)); cleanupErr != nil {
+				log.Printf("remove function record %q after a name race: %v", req.Name, cleanupErr)
+			}
+			writeNameTaken(w, err, req.Name, "application")
+			return
+		}
 	}
 	item.Status, item.Replicas, item.Message = mapFunctionStatus(object)
 	if item.Status == "ready" || item.Status == "scaled-to-zero" {
