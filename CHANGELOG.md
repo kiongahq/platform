@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.4](https://github.com/kiongahq/platform/compare/v0.2.3...v0.2.4) (2026-11-30)
+
+
+### Features
+
+* **functions:** run function schedules on Kubernetes as CronJobs ([#169](https://github.com/kiongahq/platform/issues/169)) ([e97db18](https://github.com/kiongahq/platform/commit/e97db18a13e93cd9a47f67a83ee3019e5348a79c))
+
+
+### Fixes
+
+* **auth:** count failed local sign-ins in the store every replica shares ([#167](https://github.com/kiongahq/platform/issues/167)) ([b5838f0](https://github.com/kiongahq/platform/commit/b5838f03504fe3d9f02975b8f02e92a7dc256749))
+* **gateway:** apply the run, project and component rules to the dashboard ([#171](https://github.com/kiongahq/platform/issues/171)) ([7421e35](https://github.com/kiongahq/platform/commit/7421e35a4dfeed9d61590af4c379b4cbfa183aaf))
+* **gateway:** decode sign-in tokens strictly; make the forged-signature test deterministic ([#172](https://github.com/kiongahq/platform/issues/172)) ([a7aac06](https://github.com/kiongahq/platform/commit/a7aac0684e2975d64cc061232d90558d64a73f04))
+* **gateway:** serialize runtime changes with pipeline submission ([#168](https://github.com/kiongahq/platform/issues/168)) ([c6cb7c5](https://github.com/kiongahq/platform/commit/c6cb7c5ffcb46464383fb0e6bf8175c035a75c5f))
+* **gateway:** serve sso functions through the sign-in edge ([#165](https://github.com/kiongahq/platform/issues/165)) ([b932cc3](https://github.com/kiongahq/platform/commit/b932cc3bede22932aec58d585e6454f5e19e8cc3))
+* **gateway:** store the submitter's subject as run owner ([#166](https://github.com/kiongahq/platform/issues/166)) ([7158dfc](https://github.com/kiongahq/platform/commit/7158dfc01486b440a2965614df7d351b09567e7b))
+
 ## [0.2.3](https://github.com/kiongahq/platform/compare/v0.2.2...v0.2.3) (2026-11-29)
 
 
