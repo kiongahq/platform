@@ -111,20 +111,34 @@ with `400 invalid_request`. A stream with no resume point starts each pod at
 the first of its last `tail` lines; when several lines share that line's
 timestamp all of them are sent, so a pod can deliver a few more than `tail`.
 
-### Sign-in for `sso` applications
+### Sign-in for `sso` applications and functions
 
-For `visibility: sso` the operator sends the application's host to the
+Applications and functions share the host family `<name>.<base>`, and a
+`visibility: sso` function signs callers in exactly as an application does.
+One name is one workload: deploying a function with an application's name,
+or creating or updating an application with a function's name, answers `409
+conflict`. A name that both kinds already carry (records from before this
+rule) is served as neither: its host and both console routes answer `409`
+until one of them is renamed.
+A function with `visibility: sso` or `public` follows the application host
+name rules (starts with a letter, no reserved platform name or prefix, not
+the console host); an `internal` function keeps the wider function name rules.
+If the name check cannot be made, the deploy answers `503`.
+
+For `visibility: sso` the operator sends the workload's host to the
 gateway (an ExternalName Service `<name>-sso`, `KIONGA_SSO_UPSTREAM` on the
 operator) and records the upstream in the annotation `kionga.dev/upstream`
 (else `status.internalURL`). The gateway, with
 `KIONGA_APPLICATIONS_BASE_DOMAIN` and `KIONGA_ALLOWED_ORIGIN` set:
 
 1. redirects a request without an application session to
-   `<console>/applications/<name>/sso?next=<path>`, which needs a signed-in
+   `<console>/applications/<name>/sso?next=<path>` (for a function
+   `<console>/functions/<name>/sso?next=<path>`), which needs a signed-in
    console session (signed-out visitors go to sign-in and come back);
-2. checks the caller may use the application's project (applications
-   service, project assignment, not suspended), then hands a signed ticket
-   (60 seconds, this application only, single use) to
+2. checks the caller may use the workload's project (the applications
+   service for an application, the functions service for a function, project
+   assignment, not suspended), then hands a signed ticket (60 seconds, this
+   workload only, single use) to
    `https://<name>.<base>/_kionga/sso`;
 3. records the ticket as used, sets a host-only `kionga_app_session` cookie
    (8 hours) and returns to the path;
@@ -139,13 +153,19 @@ store when it is redeemed (PostgreSQL, shared by every replica; in memory for
 the single-process file store) and refuses a second use on any replica with
 `401`. If the store cannot record the redemption the ticket is refused with
 `503`; opening the application again starts a new sign-in. No extra service
-or setting is needed. Public and internal applications are never served by
-the gateway.
+or setting is needed. A function's tickets and sessions are marked as a
+function's (an application's carry no mark, as before), so neither is ever
+accepted for the other kind under the same name. Public and internal applications and functions are
+never served by the gateway.
+
+On Compose there is no host per workload: applications run only on
+Kubernetes, and faasd functions are reached through
+`/api/v1/functions/<name>/invoke` whatever their `visibility`.
 
 ## Functions
 
 On Kubernetes, `POST /api/v1/functions` creates a `KiongaFunction` (`image`,
-`port` 8080, `env`, `resources`, `visibility` (default `internal`, or `sso` or `public`), `replicas {min: 0, max: 5}` and `scaling
+`port` 8080, `env`, `resources`, `visibility` (default `internal`, or `sso`, see [Sign-in](#sign-in-for-sso-applications-and-functions), or `public`), `replicas {min: 0, max: 5}` and `scaling
 {metric: requests, target: 100}` by default, and `runAsUser` when the request
 carries `run_as_user`; see [Container user](#container-user)). Compose keeps
 faasd, which ignores `run_as_user`.

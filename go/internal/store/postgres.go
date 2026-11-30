@@ -437,31 +437,31 @@ func (p *Postgres) SubmitPipeline(req api.SubmitPipelineRequest, actors ...strin
 	now := time.Now().UTC()
 	run := api.PipelineRun{ID: id("run"), ProjectID: req.ProjectID, Name: req.Name, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: req.DefinitionID, ExecutionMode: mode, Parameters: req.Parameters, Steps: steps, Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Run accepted by control plane"}}}
 	applyRunProvenance(&run, definition, req, first(actors))
-	return run, p.write("pipeline_run", run.ID, run, "pipeline.submitted", first(actors), nil)
+	return run, p.insertRun(run, "pipeline.submitted", first(actors), nil)
 }
 
 func (p *Postgres) Run(runID string) (api.PipelineRun, error) {
 	return get[api.PipelineRun](p, "pipeline_run", runID)
 }
-func (p *Postgres) CancelRun(runID, actor string) (api.PipelineRun, error) {
+func (p *Postgres) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 	return mutate(p, "pipeline_run", runID, func(run *api.PipelineRun) error {
 		if run.Status == "succeeded" || run.Status == "failed" || run.Status == "cancelled" {
 			return errors.New("completed runs cannot be cancelled")
 		}
 		run.Status, run.UpdatedAt = "cancelled", time.Now().UTC()
-		run.Logs = append(run.Logs, api.RunLog{Timestamp: run.UpdatedAt, Level: "warning", Message: "Run cancelled by " + actor})
+		run.Logs = append(run.Logs, api.RunLog{Timestamp: run.UpdatedAt, Level: "warning", Message: "Run cancelled by " + by})
 		return nil
 	}, "pipeline.cancelled", actor, nil)
 }
-func (p *Postgres) RetryRun(runID, actor string) (api.PipelineRun, error) {
+func (p *Postgres) RetryRun(runID, owner, actor string) (api.PipelineRun, error) {
 	previous, err := p.Run(runID)
 	if err != nil {
 		return api.PipelineRun{}, err
 	}
 	now := time.Now().UTC()
 	run := api.PipelineRun{ID: id("run"), ProjectID: previous.ProjectID, Name: previous.Name, ParentRunID: previous.ID, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: previous.DefinitionID, ExecutionMode: previous.ExecutionMode, Parameters: previous.Parameters, Steps: resetSteps(previous.Steps), Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Retry created from " + previous.ID}}}
-	run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, actor
-	return run, p.write("pipeline_run", run.ID, run, "pipeline.retried", actor, map[string]any{"parent_run_id": previous.ID})
+	run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, owner
+	return run, p.insertRun(run, "pipeline.retried", actor, map[string]any{"parent_run_id": previous.ID})
 }
 
 // SetRunEngine links a control-plane run to its execution engine run id.

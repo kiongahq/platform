@@ -56,6 +56,10 @@ func TestFileStoreRevokesTokensWhenAccessIsWithdrawn(t *testing.T) {
 	storetest.TokenRevocation(t, store.New(filepath.Join(t.TempDir(), "state.json")), "file")
 }
 
+func TestStoreRuntimeGuard(t *testing.T) {
+	storetest.RuntimeGuard(t, store.New(filepath.Join(t.TempDir(), "state.json")))
+}
+
 func TestStoreConnections(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	storetest.Connections(t, store.New(path))
@@ -80,4 +84,9 @@ func TestStoreLocalSessions(t *testing.T) {
 
 func TestFileSealedCredentials(t *testing.T) {
 	storetest.SealedCredentials(t, store.New(filepath.Join(t.TempDir(), "state.json")), "file")
+}
+
+func TestStoreSignInFailures(t *testing.T) {
+	repo := store.New()
+	storetest.SignInFailures(t, repo, repo, "file")
 }

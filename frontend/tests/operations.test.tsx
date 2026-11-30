@@ -6,6 +6,7 @@ import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
 import { applicationFormValues, applicationRequest } from "../features/operations/Applications";
 import { functionTriggerOptions } from "../features/operations/Resources";
+import { ownerLabel } from "../features/operations/Pipelines";
 import type { Identity } from "../lib/types";
 const identity: Identity = {
   subject: "admin",
@@ -878,6 +879,27 @@ test("run dialog shows another owner's subject and a schedule or API trigger", a
   const api = openRun({ ...baseRun, owner_subject: "svc-trainer", trigger: "api" });
   dialog = await waitFor(() => api.getByRole("dialog", { name: "Nightly" }));
   await waitFor(() => assert.equal(fact(dialog, "trigger"), "API"));
+});
+
+test("run dialog counts a run stored under the signed-in email as theirs", async () => {
+  // Older gateways stored the submitter's token email as owner_subject and
+  // send no owner_label.
+  const view = openRun({ ...baseRun, owner_subject: "Admin@Example.com", trigger: "manual" });
+  const dialog = await waitFor(() => view.getByRole("dialog", { name: "Nightly" }));
+  await waitFor(() => assert.equal(fact(dialog, "owner"), "admin@example.com"));
+});
+
+test("ownerLabel matches the owner by subject or email only", () => {
+  const me = { subject: "u-1", email: "me@example.com" };
+  assert.equal(ownerLabel("u-1", me), "me@example.com");
+  assert.equal(ownerLabel("ME@example.com", me), "me@example.com");
+  assert.equal(ownerLabel("other@example.com", me), "other@example.com");
+  assert.equal(ownerLabel("u-2", me), "u-2");
+  // Without an email on the identity nothing matches by email.
+  assert.equal(ownerLabel("u-1", { subject: "u-1", email: "" }), "u-1");
+  assert.equal(ownerLabel("", { subject: "", email: "" }), "Unknown");
+  // The gateway's label wins.
+  assert.equal(ownerLabel("u-1", me, "u-1"), "u-1");
 });
 
 test("run dialog shows Unknown for runs recorded without an owner or trigger", async () => {

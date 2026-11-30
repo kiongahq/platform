@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -148,6 +149,19 @@ func TestPostgresConnections(t *testing.T) {
 	storetest.Connections(t, repository)
 }
 
+func TestPostgresRuntimeGuard(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	repository, err := store.OpenPostgres(context.Background(), databaseURL, fmt.Sprintf("runtime-guard-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	storetest.RuntimeGuard(t, repository)
+}
+
 // Two connections stand for two gateway replicas on one database.
 func TestPostgresSingleUseTokensAcrossReplicas(t *testing.T) {
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
@@ -168,6 +182,7 @@ func TestPostgresSingleUseTokensAcrossReplicas(t *testing.T) {
 	defer second.Close()
 	storetest.SingleUseTokens(t, first, second, suffix)
 	storetest.LocalSessions(t, first, second, suffix)
+	storetest.SignInFailures(t, first, second, suffix)
 
 	// Another tenant on the same database shares nothing.
 	other, err := store.OpenPostgres(context.Background(), databaseURL, tenant+"-other")
@@ -233,6 +248,138 @@ func TestPostgresLocalSessionsAcrossGateways(t *testing.T) {
 		if response := call(gateway, http.MethodGet, "/api/v1/me", "", cookie); response.Code != http.StatusUnauthorized {
 			t.Fatalf("gateway %d accepted the session after sign-out on gateway 1: %d", i, response.Code)
 		}
+	}
+}
+
+// Two gateways, each with its own connection pool and session manager, on
+// one database: failed sign-ins spread over both count against one limit,
+// so the second gateway throttles an account it has seen fail only twice.
+func TestPostgresSignInThrottleAcrossGateways(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	tenant := fmt.Sprintf("sign-in-throttle-%d", time.Now().UnixNano())
+	gateways := make([]http.Handler, 2)
+	for i := range gateways {
+		repository, err := store.OpenPostgres(context.Background(), databaseURL, tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer repository.Close()
+		gateways[i] = auth.NewLocalSessionManager("admin", "correct-password", repository).Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+	}
+	login := func(gateway http.Handler, username, password string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/auth/local/login", strings.NewReader("username="+username+"&password="+password))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		gateway.ServeHTTP(response, request)
+		return response
+	}
+	// Five misses (the free allowance), alternating gateways: three on
+	// gateway 0, two on gateway 1.
+	for i := 0; i < 5; i++ {
+		if response := login(gateways[i%2], "admin", "guess"); !strings.Contains(response.Header().Get("Location"), "error=invalid") {
+			t.Fatalf("attempt %d: %d %s", i, response.Code, response.Header().Get("Location"))
+		}
+	}
+	for i, gateway := range gateways {
+		response := login(gateway, "admin", "correct-password")
+		if !strings.Contains(response.Header().Get("Location"), "error=throttled") || len(response.Result().Cookies()) != 0 {
+			t.Fatalf("gateway %d let the account through after 5 failures spread over 2 gateways: %d %s", i, response.Code, response.Header().Get("Location"))
+		}
+	}
+	if response := login(gateways[1], "someone-else", "guess"); !strings.Contains(response.Header().Get("Location"), "error=invalid") {
+		t.Fatalf("another account was throttled: %s", response.Header().Get("Location"))
+	}
+}
+
+// burstGate holds every password check of a burst until each request has
+// either reached the check or been answered without one. A throttle that
+// checks first and counts afterwards then lets every request reach the
+// check before any failure is counted; one that reserves first lets only
+// the admitted ones through. No timing is involved: the deadline only turns
+// a hang into a failure.
+type burstGate struct {
+	mu      sync.Mutex
+	total   int
+	settled int
+	checked int
+	open    chan struct{}
+}
+
+func newBurstGate(total int) *burstGate { return &burstGate{total: total, open: make(chan struct{})} }
+
+func (g *burstGate) settle() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.settled++
+	if g.settled == g.total {
+		close(g.open)
+	}
+}
+
+func (g *burstGate) VerifyLocalAccount(string, string) bool {
+	g.mu.Lock()
+	g.checked++
+	g.mu.Unlock()
+	g.settle()
+	select {
+	case <-g.open:
+	case <-time.After(30 * time.Second):
+	}
+	return false
+}
+func (g *burstGate) LocalAccountActive(string) bool { return true }
+
+// A burst of parallel guesses spread over two gateways on one database:
+// each attempt is counted before its password is checked, under the row
+// lock, so only the five free attempts reach the password check.
+func TestPostgresParallelGuessesAcrossGatewaysAreThrottled(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	const burst = 24
+	tenant := fmt.Sprintf("sign-in-burst-%d", time.Now().UnixNano())
+	accounts := newBurstGate(burst)
+	gateways := make([]http.Handler, 2)
+	for i := range gateways {
+		repository, err := store.OpenPostgres(context.Background(), databaseURL, tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer repository.Close()
+		gateways[i] = auth.NewLocalSessionManager("admin", "correct-password", repository, accounts).Handler(http.NotFoundHandler())
+	}
+	results := make(chan string, burst)
+	for i := 0; i < burst; i++ {
+		go func() {
+			request := httptest.NewRequest(http.MethodPost, "/auth/local/login", strings.NewReader("username=dana&password=guess"))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			response := httptest.NewRecorder()
+			gateways[i%2].ServeHTTP(response, request)
+			if !strings.Contains(response.Header().Get("Location"), "error=invalid") { // answered without a password check
+				accounts.settle()
+			}
+			results <- fmt.Sprint(response.Code, " ", response.Header().Get("Location"))
+		}()
+	}
+	var invalid, throttled int
+	for i := 0; i < burst; i++ {
+		switch result := <-results; {
+		case strings.Contains(result, "error=invalid"):
+			invalid++
+		case strings.Contains(result, "error=throttled"):
+			throttled++
+		default:
+			t.Fatalf("unexpected response: %s", result)
+		}
+	}
+	if checked := accounts.checked; checked != 5 || invalid != 5 || throttled != burst-5 {
+		t.Fatalf("burst of %d over 2 gateways: %d passwords checked, %d invalid, %d throttled; want 5 checked", burst, checked, invalid, throttled)
 	}
 }
 

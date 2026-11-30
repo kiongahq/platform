@@ -32,6 +32,9 @@ type Repository interface {
 	UpsertPipelineDefinition(string, api.UpsertPipelineDefinitionRequest, string) (api.PipelineDefinition, error)
 	SetPipelineTriggerState(string, int, TriggerState) (api.PipelineDefinition, error)
 	Functions() []api.Function
+	// Function returns one function, ErrNotFound, or the read error, so a
+	// caller deciding access never mistakes a failed read for "none".
+	Function(string) (api.Function, error)
 	UpsertFunction(api.DeployFunctionRequest, string, string) (api.Function, error)
 	DeleteFunction(string, string) error
 	Models() []api.Model
@@ -40,8 +43,12 @@ type Repository interface {
 	Connections() []api.Connection
 	Audit() []api.AuditEvent
 	Run(string) (api.PipelineRun, error)
-	CancelRun(string, string) (api.PipelineRun, error)
-	RetryRun(string, string) (api.PipelineRun, error)
+	// CancelRun(runID, by, actor): by names the canceller in the run's log
+	// (a subject, never an email); actor is the audit actor.
+	CancelRun(string, string, string) (api.PipelineRun, error)
+	// RetryRun(runID, owner, actor): owner is the new run's owner subject;
+	// actor is the audit actor.
+	RetryRun(string, string, string) (api.PipelineRun, error)
 	SetRunEngine(string, string) (api.PipelineRun, error)
 	UpdateRunStep(string, api.UpdateRunStepRequest, string) (api.PipelineRun, error)
 	CreateProject(api.CreateProjectRequest, ...string) (api.Project, error)
@@ -58,9 +65,12 @@ type Repository interface {
 	CreateConnection(api.CreateConnectionRequest, string) (api.Connection, error)
 	// UpdateConnection replaces a connection's name, service, address and
 	// credential reference; the bool records a passing check of the new target.
+	// A change to an active runtime is refused with ErrRunsActive while a
+	// pipeline is queued or running, checked in the same step as the write.
 	UpdateConnection(string, api.CreateConnectionRequest, bool, string) (api.Connection, error)
 	// ActivateConnection activates the connection the caller verified, and
-	// refuses when its target changed since (ErrConnectionChanged).
+	// refuses when its target changed since (ErrConnectionChanged) or while a
+	// pipeline is queued or running (ErrRunsActive).
 	ActivateConnection(api.Connection, string) (api.Connection, error)
 	UpdateConnectionStatus(string, string, string, string) (api.Connection, error)
 	// RecordConnectionCheck stores a check result for the record that was

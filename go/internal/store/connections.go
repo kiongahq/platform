@@ -22,6 +22,37 @@ var ErrConnectionTypeLocked = errors.New("an activated runtime connection cannot
 // or credential of an activated runtime connection without a passing check.
 var ErrConnectionUnverified = errors.New("an activated runtime connection must pass its check before its address or credential changes")
 
+// ErrRunsActive is returned when a write would change the active runtime
+// while a pipeline is queued or running.
+var ErrRunsActive = errors.New("wait for running and queued pipelines to finish before changing runtimes")
+
+// runsInFlight reports whether any run is queued or running.
+func runsInFlight(runs []api.PipelineRun) bool {
+	for _, run := range runs {
+		if run.Status == "queued" || run.Status == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+// changesRuntime reports whether writing next over previous (nil for a new
+// record) changes a runtime that new operations use: it activates a
+// connection, deactivates one, or moves an active one to another service,
+// address or credential. Such a write must not land while a pipeline is
+// queued or running, or the run would see its runtime change under it.
+func changesRuntime(previous *api.Connection, next api.Connection) bool {
+	wasActive := previous != nil && previous.ActivatedAt != nil
+	switch {
+	case next.ActivatedAt == nil:
+		return wasActive
+	case !wasActive || !previous.ActivatedAt.Equal(*next.ActivatedAt):
+		return true
+	default:
+		return !sameConnectionTarget(*previous, next)
+	}
+}
+
 // ValidateConnectionRequest holds the rules create and update share.
 func ValidateConnectionRequest(req api.CreateConnectionRequest) error {
 	if req.Name == "" || req.Type == "" || req.SecretRef == "" {
@@ -109,6 +140,11 @@ func (s *Store) UpdateConnection(connectionID string, req api.CreateConnectionRe
 		if err != nil {
 			return api.Connection{}, err
 		}
+		// Submission appends runs under the same mutex, so this check and the
+		// write below are one step for it.
+		if changesRuntime(&current, updated) && runsInFlight(s.data.Runs) {
+			return api.Connection{}, ErrRunsActive
+		}
 		s.data.Connections[i] = updated
 		s.record("connection.updated", "connection", connectionID, actor, map[string]any{"changed": changed})
 		return updated, s.persist()
@@ -188,7 +224,7 @@ func findConnection(items []api.Connection, id string) (api.Connection, error) {
 // ActivateConnection activates the connection the caller verified. If its
 // service, address or credential changed since, nothing is activated and
 // ErrConnectionChanged is returned, so an unchecked target never becomes the
-// runtime.
+// runtime. While a pipeline is queued or running it returns ErrRunsActive.
 func (s *Store) ActivateConnection(verified api.Connection, actor string) (api.Connection, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -199,6 +235,9 @@ func (s *Store) ActivateConnection(verified api.Connection, actor string) (api.C
 		}
 		if !sameConnectionTarget(*c, verified) {
 			return api.Connection{}, ErrConnectionChanged
+		}
+		if runsInFlight(s.data.Runs) {
+			return api.Connection{}, ErrRunsActive
 		}
 		*c = activated(*c, time.Now().UTC())
 		s.record("connection.activated", "connection", c.ID, actor, nil)
@@ -225,6 +264,12 @@ func (p *Postgres) ActivateConnection(verified api.Connection, actor string) (ap
 // returns the record to write, so name uniqueness and the activation rules
 // hold across concurrent requests and gateway replicas. Connections are
 // documents, so there is no index to enforce this.
+//
+// A write that changes the runtime (changesRuntime) also takes the runtime
+// lock exclusively and refuses with ErrRunsActive while a run is queued or
+// running. Run inserts hold the same lock shared (insertRun), so on every
+// replica a run is either committed before this check, and seen by it, or
+// inserted after this write commits, and dispatched to the new runtime.
 func (p *Postgres) connectionWrite(action, actor string, decide func([]api.Connection) (api.Connection, map[string]any, error)) (api.Connection, error) {
 	ctx := context.Background()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -261,10 +306,59 @@ func (p *Postgres) connectionWrite(action, actor string, decide func([]api.Conne
 	if err != nil {
 		return api.Connection{}, err
 	}
+	var previous *api.Connection
+	if found, findErr := findConnection(existing, next.ID); findErr == nil {
+		previous = &found
+	}
+	if changesRuntime(previous, next) {
+		if err = p.lockRuntime(ctx, tx, true); err != nil {
+			return api.Connection{}, err
+		}
+		// Read committed: this statement starts after the lock is held, so
+		// it sees every run whose insert committed before.
+		var busy bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM platform_resources WHERE tenant_id=$1 AND kind='pipeline_run' AND payload->>'status' IN ('queued','running'))`, p.tenant).Scan(&busy); err != nil {
+			return api.Connection{}, err
+		}
+		if busy {
+			return api.Connection{}, ErrRunsActive
+		}
+	}
 	if err = p.writeTx(ctx, tx, "connection", next.ID, next, action, actor, metadata); err != nil {
 		return api.Connection{}, err
 	}
 	return next, tx.Commit(ctx)
+}
+
+// lockRuntime takes the tenant's runtime lock for the rest of tx: exclusive
+// for a runtime change, shared for a run insert, so inserts do not wait for
+// each other.
+func (p *Postgres) lockRuntime(ctx context.Context, tx pgx.Tx, exclusive bool) error {
+	statement := `SELECT pg_advisory_xact_lock_shared(hashtext($1::text || '/runtime'))`
+	if exclusive {
+		statement = `SELECT pg_advisory_xact_lock(hashtext($1::text || '/runtime'))`
+	}
+	_, err := tx.Exec(ctx, statement, p.tenant)
+	return err
+}
+
+// insertRun records a new queued run under the shared runtime lock, so a
+// runtime change on any replica either sees this run and refuses, or commits
+// before it. See connectionWrite.
+func (p *Postgres) insertRun(run api.PipelineRun, action, actor string, metadata map[string]any) error {
+	ctx := context.Background()
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err = p.lockRuntime(ctx, tx, false); err != nil {
+		return err
+	}
+	if err = p.writeTx(ctx, tx, "pipeline_run", run.ID, run, action, actor, metadata); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // RecordConnectionCheck stores the result of a check of the given record. The

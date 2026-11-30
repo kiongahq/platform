@@ -220,7 +220,9 @@ reference, so deleting the custom resource deletes them.
   `<name>-sso`. The annotation `kionga.dev/upstream` carries the internal URL
   that the gateway proxies to once the user has signed in. Without an
   upstream, an sso host is not published at all. The ingress controller must
-  accept ExternalName backends.
+  accept ExternalName backends. Applications and functions share the host
+  family, so the gateway resolves an sso host among both kinds, and one name
+  is one workload (a second kind under a taken name is refused with 409).
 - **Secrets.** `secretRefs` loads only Secrets labelled
   `kionga.dev/workload-secret=true`. Platform Secrets in the same namespace
   stay out of reach. Changing a Secret's data rolls the pods.
