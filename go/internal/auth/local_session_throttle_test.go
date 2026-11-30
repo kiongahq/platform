@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,27 +152,43 @@ func TestSignInIsRefusedWhenTheCounterCannotBeCleared(t *testing.T) {
 	}
 }
 
-// gatedAccounts holds every password check until want checks are waiting
-// or a deadline passes, so concurrent attempts overlap: a throttle that
-// checks first and counts afterwards lets every one of them through.
-type gatedAccounts struct {
-	arrived chan struct{}
-	want    int
+// burstGate holds every password check of a burst until each request has
+// either reached the check or been answered without one. A throttle that
+// checks first and counts afterwards then lets every request reach the
+// check before any failure is counted; one that reserves first lets only
+// the admitted ones through. No timing is involved: the deadline only turns
+// a hang into a failure.
+type burstGate struct {
+	mu      sync.Mutex
+	total   int
+	settled int
+	checked int
+	open    chan struct{}
 }
 
-func (g *gatedAccounts) VerifyLocalAccount(subject, password string) bool {
-	g.arrived <- struct{}{}
-	deadline := time.After(500 * time.Millisecond)
-	for len(g.arrived) < g.want {
-		select {
-		case <-deadline:
-			return false
-		case <-time.After(time.Millisecond):
-		}
+func newBurstGate(total int) *burstGate { return &burstGate{total: total, open: make(chan struct{})} }
+
+func (g *burstGate) settle() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.settled++
+	if g.settled == g.total {
+		close(g.open)
+	}
+}
+
+func (g *burstGate) VerifyLocalAccount(string, string) bool {
+	g.mu.Lock()
+	g.checked++
+	g.mu.Unlock()
+	g.settle()
+	select {
+	case <-g.open:
+	case <-time.After(30 * time.Second):
 	}
 	return false
 }
-func (g *gatedAccounts) LocalAccountActive(string) bool { return true }
+func (g *burstGate) LocalAccountActive(string) bool { return true }
 
 // Guesses sent in parallel across replicas are admitted no faster than the
 // schedule: each attempt is counted before its password is checked, so at
@@ -179,7 +196,7 @@ func (g *gatedAccounts) LocalAccountActive(string) bool { return true }
 func TestParallelGuessesAcrossReplicasAreThrottled(t *testing.T) {
 	const burst = 24
 	shared := store.New()
-	accounts := &gatedAccounts{arrived: make(chan struct{}, burst), want: burst}
+	accounts := newBurstGate(burst)
 	clock := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	handlers := make([]http.Handler, 3)
 	for i := range handlers {
@@ -190,7 +207,11 @@ func TestParallelGuessesAcrossReplicasAreThrottled(t *testing.T) {
 	results := make(chan string, burst)
 	for i := 0; i < burst; i++ {
 		go func() {
-			results <- postLogin(handlers[i%len(handlers)], "dana", "guess", nil).Header().Get("Location")
+			location := postLogin(handlers[i%len(handlers)], "dana", "guess", nil).Header().Get("Location")
+			if !strings.Contains(location, "error=invalid") { // answered without a password check
+				accounts.settle()
+			}
+			results <- location
 		}()
 	}
 	var invalid, throttled int
@@ -204,7 +225,7 @@ func TestParallelGuessesAcrossReplicasAreThrottled(t *testing.T) {
 			t.Fatalf("unexpected response: %s", location)
 		}
 	}
-	if checked := len(accounts.arrived); invalid != loginFreeFailures || throttled != burst-loginFreeFailures || checked != loginFreeFailures {
+	if checked := accounts.checked; invalid != loginFreeFailures || throttled != burst-loginFreeFailures || checked != loginFreeFailures {
 		t.Fatalf("burst of %d: %d checked (%d invalid), %d throttled; want %d checked", burst, checked, invalid, throttled, loginFreeFailures)
 	}
 }

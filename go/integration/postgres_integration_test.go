@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -282,26 +283,43 @@ func TestPostgresSignInThrottleAcrossGateways(t *testing.T) {
 	}
 }
 
-// gatedAccounts holds every password check until want checks are waiting
-// or a deadline passes, so concurrent sign-ins overlap.
-type gatedAccounts struct {
-	arrived chan struct{}
-	want    int
+// burstGate holds every password check of a burst until each request has
+// either reached the check or been answered without one. A throttle that
+// checks first and counts afterwards then lets every request reach the
+// check before any failure is counted; one that reserves first lets only
+// the admitted ones through. No timing is involved: the deadline only turns
+// a hang into a failure.
+type burstGate struct {
+	mu      sync.Mutex
+	total   int
+	settled int
+	checked int
+	open    chan struct{}
 }
 
-func (g *gatedAccounts) VerifyLocalAccount(string, string) bool {
-	g.arrived <- struct{}{}
-	deadline := time.After(500 * time.Millisecond)
-	for len(g.arrived) < g.want {
-		select {
-		case <-deadline:
-			return false
-		case <-time.After(time.Millisecond):
-		}
+func newBurstGate(total int) *burstGate { return &burstGate{total: total, open: make(chan struct{})} }
+
+func (g *burstGate) settle() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.settled++
+	if g.settled == g.total {
+		close(g.open)
+	}
+}
+
+func (g *burstGate) VerifyLocalAccount(string, string) bool {
+	g.mu.Lock()
+	g.checked++
+	g.mu.Unlock()
+	g.settle()
+	select {
+	case <-g.open:
+	case <-time.After(30 * time.Second):
 	}
 	return false
 }
-func (g *gatedAccounts) LocalAccountActive(string) bool { return true }
+func (g *burstGate) LocalAccountActive(string) bool { return true }
 
 // A burst of parallel guesses spread over two gateways on one database:
 // each attempt is counted before its password is checked, under the row
@@ -313,7 +331,7 @@ func TestPostgresParallelGuessesAcrossGatewaysAreThrottled(t *testing.T) {
 	}
 	const burst = 24
 	tenant := fmt.Sprintf("sign-in-burst-%d", time.Now().UnixNano())
-	accounts := &gatedAccounts{arrived: make(chan struct{}, burst), want: burst}
+	accounts := newBurstGate(burst)
 	gateways := make([]http.Handler, 2)
 	for i := range gateways {
 		repository, err := store.OpenPostgres(context.Background(), databaseURL, tenant)
@@ -330,6 +348,9 @@ func TestPostgresParallelGuessesAcrossGatewaysAreThrottled(t *testing.T) {
 			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			response := httptest.NewRecorder()
 			gateways[i%2].ServeHTTP(response, request)
+			if !strings.Contains(response.Header().Get("Location"), "error=invalid") { // answered without a password check
+				accounts.settle()
+			}
 			results <- fmt.Sprint(response.Code, " ", response.Header().Get("Location"))
 		}()
 	}
@@ -344,7 +365,7 @@ func TestPostgresParallelGuessesAcrossGatewaysAreThrottled(t *testing.T) {
 			t.Fatalf("unexpected response: %s", result)
 		}
 	}
-	if checked := len(accounts.arrived); checked != 5 || invalid != 5 || throttled != burst-5 {
+	if checked := accounts.checked; checked != 5 || invalid != 5 || throttled != burst-5 {
 		t.Fatalf("burst of %d over 2 gateways: %d passwords checked, %d invalid, %d throttled; want 5 checked", burst, checked, invalid, throttled)
 	}
 }
