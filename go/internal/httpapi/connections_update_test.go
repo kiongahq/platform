@@ -347,3 +347,73 @@ func TestRuntimeDoesNotChangeUnderARunSubmittedDuringTheCheck(t *testing.T) {
 		t.Fatalf("runtime changed under a run: %+v", got)
 	}
 }
+
+// submitBeforeWrite stands for a pipeline submitted on another replica in the
+// instant after the gateway's checks and before its runtime write: every
+// runtime write first records a queued run, then proceeds.
+type submitBeforeWrite struct {
+	store.Repository
+	projectID string
+	runs      atomic.Int64
+}
+
+func (r *submitBeforeWrite) submit() {
+	if _, err := r.Repository.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: r.projectID, Name: "train"}, "someone-else"); err != nil {
+		panic(err)
+	}
+	r.runs.Add(1)
+}
+
+func (r *submitBeforeWrite) ActivateConnection(verified api.Connection, actor string) (api.Connection, error) {
+	r.submit()
+	return r.Repository.ActivateConnection(verified, actor)
+}
+
+func (r *submitBeforeWrite) UpdateConnection(id string, req api.CreateConnectionRequest, verified bool, actor string) (api.Connection, error) {
+	r.submit()
+	return r.Repository.UpdateConnection(id, req, verified, actor)
+}
+
+// The check for pipelines in flight and the runtime write are one step: a
+// pipeline submitted after the gateway's checks still holds the runtime.
+func TestRuntimeDoesNotChangeUnderARunSubmittedBeforeTheWrite(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("true")) }))
+	defer upstream.Close()
+	base := store.New()
+	project, err := base.CreateProject(api.CreateProjectRequest{Name: "Runtime project"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := connectionFixture(t, base, "pipelines", "prefect", upstream.URL+"/api")
+	if current, err = base.ActivateConnection(current, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	candidate := connectionFixture(t, base, "pipelines-next", "prefect", upstream.URL+"/api/")
+	racing := &submitBeforeWrite{Repository: base, projectID: project.ID}
+	admin := connectionServer(racing, localAdmin)
+	cases := map[string]struct{ method, path, body string }{
+		"activation":     {http.MethodPost, "/api/v1/connections/" + candidate.ID + "/activate", `{}`},
+		"address change": {http.MethodPut, "/api/v1/connections/" + current.ID, connectionBody("pipelines", "prefect", upstream.URL+"/api/v2", "none")},
+	}
+	for name, tc := range cases {
+		before := racing.runs.Load()
+		response := call(t, admin, tc.method, tc.path, tc.body)
+		if racing.runs.Load() != before+1 {
+			t.Fatalf("%s: the racing submission did not run", name)
+		}
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "runs_active") {
+			t.Fatalf("%s under a run submitted before the write: %d %s", name, response.Code, response.Body.String())
+		}
+		selected := (&Server{store: base}).activeConnection("prefect")
+		if selected == nil || selected.ID != current.ID || selected.Endpoint != current.Endpoint {
+			t.Fatalf("%s changed the runtime under a queued run: %+v", name, selected)
+		}
+		for _, run := range base.Runs() {
+			if run.Status == "queued" {
+				if _, err := base.CancelRun(run.ID, "admin"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}

@@ -103,11 +103,22 @@ func (s *Server) verifyRuntime(w http.ResponseWriter, r *http.Request, c api.Con
 		writeError(w, 422, "connection_failed", err.Error())
 		return false
 	}
-	// The service check can take seconds; a pipeline submitted meanwhile must
-	// not have its runtime changed under it. This narrows the gap to the write
-	// that follows; it is not a lock shared with pipeline submission.
-	if s.runsInFlight() {
-		writeError(w, 409, "runs_active", "Wait for running and queued pipelines to finish before changing runtimes.")
+	// The runs check above only refuses early, before the service check. A
+	// pipeline submitted after it is caught by the store, which checks for
+	// runs in flight in the same step as the runtime write, under a lock that
+	// pipeline submission shares (store.ErrRunsActive, writeRuntimeError).
+	return true
+}
+
+// writeRuntimeError answers the refusals a runtime write can return from the
+// store. It reports false when err is none of them.
+func writeRuntimeError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, store.ErrRunsActive):
+		writeError(w, http.StatusConflict, "runs_active", "Wait for running and queued pipelines to finish before changing runtimes.")
+	case errors.Is(err, store.ErrConnectionChanged):
+		writeError(w, http.StatusConflict, "connection_changed", err.Error())
+	default:
 		return false
 	}
 	return true
@@ -135,10 +146,10 @@ func (s *Server) activateConnection(w http.ResponseWriter, r *http.Request) {
 	if !s.verifyRuntime(w, r, *c) {
 		return
 	}
-	// The store activates only the target verified above.
+	// The store activates only the target verified above, and only while no
+	// pipeline is in flight.
 	item, err := s.store.ActivateConnection(*c, actor(r))
-	if errors.Is(err, store.ErrConnectionChanged) {
-		writeError(w, http.StatusConflict, "connection_changed", err.Error())
+	if writeRuntimeError(w, err) {
 		return
 	}
 	writeMutation(w, item, err, http.StatusOK)
@@ -192,6 +203,10 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request) {
 	// and the write: nothing was saved.
 	if errors.Is(err, store.ErrConnectionTypeLocked) || errors.Is(err, store.ErrConnectionUnverified) {
 		writeError(w, http.StatusConflict, "active_runtime", err.Error())
+		return
+	}
+	// A pipeline submitted after the checks above: nothing was saved.
+	if writeRuntimeError(w, err) {
 		return
 	}
 	writeMutation(w, item, err, http.StatusOK)
