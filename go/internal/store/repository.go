@@ -61,9 +61,12 @@ type Repository interface {
 	CreateConnection(api.CreateConnectionRequest, string) (api.Connection, error)
 	// UpdateConnection replaces a connection's name, service, address and
 	// credential reference; the bool records a passing check of the new target.
+	// A change to an active runtime is refused with ErrRunsActive while a
+	// pipeline is queued or running, checked in the same step as the write.
 	UpdateConnection(string, api.CreateConnectionRequest, bool, string) (api.Connection, error)
 	// ActivateConnection activates the connection the caller verified, and
-	// refuses when its target changed since (ErrConnectionChanged).
+	// refuses when its target changed since (ErrConnectionChanged) or while a
+	// pipeline is queued or running (ErrRunsActive).
 	ActivateConnection(api.Connection, string) (api.Connection, error)
 	UpdateConnectionStatus(string, string, string, string) (api.Connection, error)
 	// RecordConnectionCheck stores a check result for the record that was
