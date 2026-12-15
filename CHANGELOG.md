@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.6](https://github.com/kiongahq/platform/compare/v0.2.5...v0.2.6) (2026-12-15)
+
+
+### Fixes
+
+* **workspaces:** keep access requests out of lifecycle commands ([#176](https://github.com/kiongahq/platform/issues/176)) ([ce2a592](https://github.com/kiongahq/platform/commit/ce2a59210ed3f7184128ad03d9bedbfa486535d9))
+
 ## [0.2.5](https://github.com/kiongahq/platform/compare/v0.2.4...v0.2.5) (2026-12-15)
 
 
