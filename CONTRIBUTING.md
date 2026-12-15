@@ -7,8 +7,8 @@ how the code is organized before you make a larger change.
 
 Prerequisites:
 
-- Go 1.26. `go/go.mod` declares `go 1.26.0` with `toolchain go1.26.11`; a newer
-  local Go downloads that toolchain automatically.
+- Go 1.26. `go/go.mod` declares `go 1.26.0` with `toolchain go1.26.12`.
+  With `GOTOOLCHAIN=auto`, Go downloads that toolchain if the local one is older.
 - Node.js 22 and npm, for the console tests (the version CI uses).
 - Docker, for the PostgreSQL integration tests and the images.
 - ripgrep (`rg`), used by `make verify`.
