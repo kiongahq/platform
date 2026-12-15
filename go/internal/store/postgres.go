@@ -877,7 +877,8 @@ func topicForAction(action string) string {
 		return "kionga.tool.commands"
 	case strings.HasPrefix(action, "connection."):
 		return "kionga.connection.commands"
-	case strings.HasPrefix(action, "access."):
+	case action == "access.upserted" || action == "access.deleted":
+		// Access requests and reviews are audit records, not workspace grants.
 		return "kionga.workspace.commands"
 	default:
 		return ""

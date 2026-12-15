@@ -177,3 +177,35 @@ func TestDispatcherAcknowledgesNonResourceCommands(t *testing.T) {
 		t.Fatalf("non-resource commands must not touch the cluster: %v", actions)
 	}
 }
+
+func TestWorkspaceBatchDrainsLegacyAccessRequests(t *testing.T) {
+	client := fake.NewSimpleDynamicClient(runtime.NewScheme())
+	dispatcher := NewDispatcher(client, "team-a")
+	events := []string{}
+	consumer := &workerConsumer{events: &events}
+	worker := NewLifecycleWorker(consumer, dispatcher)
+	worker.attempts = 1
+	var records []KafkaRecord
+	for i, action := range []string{"access.requested", "access.request_approved", "access.request_rejected"} {
+		value, err := json.Marshal(LifecycleCommand{ID: "request-1", Kind: "access_request", Action: action, Resource: json.RawMessage(`{"subject":"test-user"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, KafkaRecord{Topic: "kionga.workspace.commands", Offset: int64(i), Value: value})
+	}
+	if err := worker.ProcessBatch(context.Background(), records); err != nil {
+		t.Fatal(err)
+	}
+	if consumer.commitCalls != 1 || len(client.Actions()) != 0 {
+		t.Fatalf("commits=%d, cluster actions=%v", consumer.commitCalls, client.Actions())
+	}
+	for _, bad := range []KafkaRecord{
+		{Topic: "kionga.agent.commands", Value: records[0].Value},
+		{Topic: records[0].Topic, Value: []byte(`{"kind":"access_request","action":"access.upserted","resource":{}}`)},
+		{Topic: records[0].Topic, Value: []byte(`{"kind":"unknown","resource":{}}`)},
+	} {
+		if err := worker.ProcessBatch(context.Background(), []KafkaRecord{bad}); err == nil || consumer.commitCalls != 1 {
+			t.Fatal("unexpected command was not rejected before commit")
+		}
+	}
+}
