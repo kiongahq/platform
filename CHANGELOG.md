@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.5](https://github.com/kiongahq/platform/compare/v0.2.4...v0.2.5) (2026-12-15)
+
+
+### Fixes
+
+* **security:** upgrade Go to 1.26.12 and x/net to v0.64.0 ([#174](https://github.com/kiongahq/platform/issues/174)) ([63c8df2](https://github.com/kiongahq/platform/commit/63c8df2feeef6014f9e36a869d357e7afff3b2f8))
+
 ## [0.2.4](https://github.com/kiongahq/platform/compare/v0.2.3...v0.2.4) (2026-12-06)
 
 
