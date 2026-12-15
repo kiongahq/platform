@@ -49,6 +49,16 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 	var plural, kind string
 	var spec map[string]any
 	switch command.Kind {
+	case "access_request":
+		// Older gateways published sign-up and review records on the workspace
+		// topic. Drain those offsets on upgrade without provisioning access.
+		if record.Topic == "kionga.workspace.commands" {
+			switch command.Action {
+			case "access.requested", "access.request_approved", "access.request_rejected":
+				return nil
+			}
+		}
+		return fmt.Errorf("unexpected access request action %q on %q", command.Action, record.Topic)
 	case "pipeline_run", "agent_session", "agent_trace":
 		// Not cluster resources. On Kubernetes the gateway runs pipeline nodes
 		// as Jobs itself (internal/k8sexec); sessions and traces are records.

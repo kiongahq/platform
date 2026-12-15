@@ -122,7 +122,10 @@ a separate Node.js server.
   role and policy check; a resolved account that is disabled has no access.
 - **Durable mutations.** In PostgreSQL, a mutation writes the resource, its audit
   event and its outbox record in one transaction. The outbox worker publishes to
-  Kafka after commit.
+  Kafka after commit. Access requests and reviews are audit events only.
+  A workspace command requires a user access upsert or deletion. On upgrade,
+  the integration worker acknowledges older request and review messages on
+  the workspace topic without provisioning anything.
 - **Pure core logic.** `policy`, `pipelinespec` and `execution` do no I/O and read no
   clock they are not given, so they are tested as tables.
 - **Production fails closed.** With `KIONGA_ENVIRONMENT=production` the gateway
