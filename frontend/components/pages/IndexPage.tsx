@@ -21,10 +21,10 @@ export function IndexPage() {
           <div className="hero-content">
             <div className="hero-copy">
               <div className="hero-terminal-label">kionga / your infrastructure</div>
-              <h1>Run your ML work in one place.</h1>
+              <h1>One platform to build ML models. Generative AI. Agents.</h1>
               <p>
-                Workspaces, pipelines, model serving and agents on
-                infrastructure you control.
+                Create classical ML models, generative AI applications, and
+                agents. Build and run them together on infrastructure you control.
               </p>
               <div className="button-row">
                 <a className="button primary" href="#workspaces">

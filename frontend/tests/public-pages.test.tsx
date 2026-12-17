@@ -57,7 +57,7 @@ test('product landing excludes editorial content and does not fetch publication 
   const requests: string[] = [];
   setup('/', path => { requests.push(path); return {items: []}; });
   const view=render(<IndexPage/>);
-  await waitFor(()=>assert.match(view.container.textContent||'',/Run your ML work/));
+  await waitFor(()=>assert.match(view.container.textContent||'',/One platform to build ML models\. Generative AI\. Agents\./));
   assert.deepEqual(requests, []);
   assert.equal(view.container.querySelector('#landing-blog-grid'), null);
   assert.equal(view.container.querySelector('a[href="/blog"]'), null);
