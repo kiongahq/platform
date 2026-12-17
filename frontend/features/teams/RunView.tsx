@@ -100,7 +100,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
               onSelect={selectWorker}
             />
             <div className="team-run-grid">
-              {chosen ? <Transcript key={chosen.id} persona={workerPersona(run, chosen)} runId={id} worker={chosen} events={events} /> : <p className="empty-state">No workers have started yet.</p>}
+              {chosen ? <Transcript running={run.status === "running"} key={chosen.id} persona={workerPersona(run, chosen)} runId={id} worker={chosen} events={events} /> : <p className="empty-state">No workers have started yet.</p>}
               <div className="team-run-side">
                 <MessageFeed events={events} workers={workers} />
                 <SendMessage run={run} workers={workers} writable={writable} onSent={live.refresh} />
@@ -274,7 +274,7 @@ const deliveredFrom = (source?: string) =>
       : source?.startsWith("worker:")
         ? `From ${source.slice("worker:".length)}`
         : "Delivered to worker";
-function Transcript({ runId, worker, events, persona }: { persona?: Persona; runId: string; worker: TeamWorker; events: RunEvent[] }) {
+function Transcript({ runId, worker, events, persona, running }: { running: boolean; persona?: Persona; runId: string; worker: TeamWorker; events: RunEvent[] }) {
   const [detail, setDetail] = useState<TeamWorker | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
@@ -303,7 +303,7 @@ function Transcript({ runId, worker, events, persona }: { persona?: Persona; run
   return (
     <section className="team-transcript" id="team-transcript" aria-labelledby="team-transcript-title">
       <h2 id="team-transcript-title">Transcript of <span className="team-mono">{worker.agent}</span></h2>
-      {persona && <span className="persona-identity"><Portrait shape={persona.avatar} active={worker.status === "running"} />{persona.display_name}</span>}
+      {persona && <span className="persona-identity"><Portrait shape={persona.avatar} active={running && worker.status === "running"} />{persona.display_name}</span>}
       {(current?.task || worker.task) && (
         <details className="team-task">
           <summary>Assigned task</summary>

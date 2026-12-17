@@ -13,6 +13,8 @@ import { useUnsaved } from "@/hooks/useUnsaved";
 import { items, hasService, type Entity } from "@/lib/types";
 import { DataState, Feedback, type ViewProps } from "@/features/shared/View";
 import {
+  activeEdge,
+  type NodeActivity,
   blankGraph as starterGraph,
   connectionIssue,
   fromGraph,
@@ -23,6 +25,7 @@ import {
   type GraphEdge,
 } from "./graph";
 import { DesignStudio } from "./DesignStudio";
+import { Portrait } from "@/features/persona/Persona";
 import { ModelPersonality } from "./ModelPersonality";
 function blankGraph(project = ""): GraphDraft {
   return { ...starterGraph(project), nodes: [], edges: [] };
@@ -129,7 +132,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (window.matchMedia)
       setPaletteOpen(!window.matchMedia("(max-width: 640px)").matches);
   }, []);
-  const [nodeStatus, setNodeStatus] = useState<Record<string, { status: string; port?: string }>>({});
+  const [nodeStatus, setNodeStatus] = useState<NodeActivity>({});
   const generation = useRef(0);
   const current = useRef(state.draft);
   current.current = state.draft;
@@ -937,8 +940,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     from: edge.from,
                     to: edge.to,
                     port: edge.from_port || "out",
-                    status: nodeStatus[edge.to]?.status === "running" &&
-                      nodeStatus[edge.from]?.port === (edge.from_port || "out") ? "running" : undefined,
+                    status: activeEdge(edge, nodeStatus) ? "running" : undefined,
                     label:
                       edge.from_port && edge.from_port !== "out"
                         ? edge.from_port
@@ -1014,6 +1016,32 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     ),
                   }))}
                 />
+                {writable && !draft.nodes.length && (
+                  <div className="design-start">
+                    <div className="design-start-art" aria-hidden="true">
+                      <svg viewBox="0 0 240 88" fill="none" stroke="currentColor">
+                        <path d="M23 44H217" opacity=".5" />
+                        <path className="route-pulse" pathLength="100" strokeDasharray="9 91" d="M23 44H217" />
+                        <rect x="3" y="34" width="20" height="20" rx="6" />
+                        <path d="M9 44h8m-3-3 3 3-3 3M217 44l10-10 10 10-10 10Z" strokeWidth="1.8" />
+                        <circle cx="120" cy="44" r="41" strokeDasharray="2 6" />
+                      </svg>
+                      <Portrait shape="orbit" active />
+                    </div>
+                    <strong>Start your graph</strong>
+                    <p>Drag a component here or start with a connected pair.</p>
+                    <button type="button" onClick={() => {
+                      const { nodes, edges } = starterGraph(draft.project_id);
+                      update({ ...draft, nodes, edges });
+                      setSelected([]);
+                      setConnecting(null);
+                      requestAnimationFrame(() => {
+                        flow.current?.fit();
+                        scroller.current?.querySelector<HTMLElement>('[data-design-select="input"]')?.focus({preventScroll:true});
+                      });
+                    }}>Add input and output</button>
+                  </div>
+                )}
               </div>
             </div>
             <aside className="graph-inspector">
@@ -1260,7 +1288,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             else if (status === "end") {
               // Keep the outcomes. An interrupted node can have no final event.
               setNodeStatus(old => Object.fromEntries(Object.entries(old).filter(
-                ([, node]) => node.status !== "running" && node.status !== "retrying",
+                ([, node]) => !["running", "retrying", "waiting"].includes(node.status),
               )));
             } else setNodeStatus({});
           }}

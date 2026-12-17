@@ -116,6 +116,8 @@ export function DesignStudio({
       const status = (
         {
           "node.started": "running",
+          "approval.requested": "waiting",
+          "approval.resolved": "running",
           "node.retrying": "retrying",
           "node.completed": "succeeded",
           "node.failed": "failed",
@@ -269,7 +271,8 @@ export function DesignStudio({
     "operations",
     "settings",
   ];
-  const pending = events.filter(
+  const activeRun = run && !events.some(event => ["run.completed", "run.failed", "run.cancelled"].includes(event.type));
+  const pending = activeRun ? events.filter(
     (event) =>
       event.type === "approval.requested" &&
       !events.some(
@@ -278,7 +281,7 @@ export function DesignStudio({
           (resolved.approval_id || resolved.approval?.id) ===
             (event.approval_id || event.approval?.id),
       ),
-  );
+  ) : [];
   return (
     <section className="designer-studio">
       <dl className="stat-row" id="design-kpis">
@@ -365,10 +368,11 @@ export function DesignStudio({
                   )}
                 </div>
               ))}
-              {(delta || (run && !events.some(event => ["run.completed", "run.failed", "run.cancelled"].includes(event.type)))) && (
+              {activeRun && (
                 <div>
                   <b>Agent</b>
-                  {delta ? <p>{delta}</p> : <p className="agent-waiting">Working…</p>}
+                  {delta && <p>{delta}</p>}
+                  {pending.length ? <p>Waiting for approval</p> : !delta && <p className="agent-waiting">Working…</p>}
                 </div>
               )}
             </div>

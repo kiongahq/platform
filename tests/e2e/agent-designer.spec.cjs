@@ -3,6 +3,14 @@ const {test, expect, ADMIN, signIn, screenshotPath} = require('./fixtures.cjs');
 test('native agent canvas saves and reloads a connected graph', async ({page}, testInfo) => {
   await signIn(page, ADMIN, '/console/agent-designer');
   await expect(page.locator('#agent-designer')).toBeVisible();
+  await expect(page.locator('.design-node')).toHaveCount(0);
+  const start = page.getByRole('button', {name: 'Add input and output'});
+  await start.click();
+  await expect(page.locator('.design-node')).toHaveCount(2);
+  await expect(page.locator('.design-edge')).toHaveCount(1);
+  await page.getByRole('button', {name:'Undo', exact:true}).click();
+  await expect(start).toBeVisible();
+  await start.press('Enter');
   await expect(page.locator('.design-node')).toHaveCount(2);
   if (!(await page.locator('[data-design-add="prompt"]').isVisible())) await page.getByText('Components', {exact:true}).click();
   await page.locator('[data-design-add="prompt"]').click();

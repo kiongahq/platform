@@ -94,6 +94,9 @@ or the coordinator to open its transcript. The count shows completed specialists
 The status text distinguishes a failed worker from one waiting for approval.
 A follow-up can reopen a completed worker.
 
+The designer opens on an empty canvas. Drag in a component or select **Add
+input and output** to create a connected pair. Undo removes the pair.
+
 The designer marks running nodes and highlights incoming connections from the
 selected output ports. The node labels keep the outcome visible when the
 animation ends.

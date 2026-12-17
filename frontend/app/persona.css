@@ -97,7 +97,7 @@
 .swarm-station > span { min-width: 0; overflow-wrap: anywhere; }
 .swarm-station .station-mark { width: 36px; height: 36px; color: #95cdff; flex: none; }
 .swarm-hub .swarm-station { background: linear-gradient(120deg,#1f4060,#13263d); border-color: #719ec1; }
-.strategy-map .swarm-station:is(button:hover, [aria-pressed="true"]) {
+.strategy-map .swarm-station:is(button:not(:disabled):hover, [aria-pressed="true"]) {
   border-color: #87ebff; background: #1a3954; box-shadow: inset 0 0 0 1px #87ebff;
 }
 .strategy-map .swarm-station:disabled { opacity: 1; border-style: dashed; }
@@ -144,7 +144,7 @@
 }
 .design-node-card.run-succeeded .node-activity { color: var(--color-success); }
 .design-node-card.run-failed .node-activity { color: var(--color-danger); }
-.design-node-card.run-retrying .node-activity { color: var(--color-warning); }
+.design-node-card:is(.run-retrying,.run-waiting) .node-activity { color: var(--color-warning); }
 .design-node-card.run-running::before {
   content: ""; position: absolute; inset: 0 12px auto; height: 3px; border-radius: 6px;
   background: linear-gradient(90deg, var(--color-accent), #49d4fd, var(--color-accent)) 0 0 / 200% 100%;
@@ -164,5 +164,22 @@
   .app-sidebar a:is(:hover,:focus-visible) .agent-mark { animation: portrait-swell .45s ease; }
   .design-node-card.run-running::before { animation: node-scan 1.5s linear 3; }
   .agent-flow-surface .edge-active .react-flow__edge-path { animation: route-trace 1.5s linear 3; }
-  .loading-state::before, .agent-waiting::before { animation: orbit-wait 1.4s linear 3; }
+  .loading-state::before, .agent-waiting::before { animation: orbit-wait 1.4s linear infinite; }
 }
+
+.agent-flow-surface { position: relative; }
+.design-start {
+  position: absolute; inset: 0; display: grid; justify-items: center; align-content: center;
+  gap: 10px; pointer-events: none; text-align: center; color: var(--color-ink);
+}
+.design-start-art {
+  position: relative; width: min(80%, 260px); color: var(--color-accent);
+}
+.design-start-art > svg:first-child { display: block; width: 100%; }
+.design-start-art .persona-portrait {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 27%; height: auto; border-radius: 50%; box-shadow: 0 0 26px #328add42;
+}
+.design-start strong { font: 600 22px/1.2 var(--font-display); }
+.design-start p { max-width: min(82%, 32ch); font-size: 14px; margin: 0; }
+.design-start button { pointer-events: auto; margin-top: 6px; }

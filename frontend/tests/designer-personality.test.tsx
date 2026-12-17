@@ -3,6 +3,7 @@ import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { activeEdge } from "../features/designer/graph";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
 import { PROFILES } from "../features/persona/profiles";
 
@@ -137,4 +138,43 @@ test("node activity follows the event stream and stops on cancellation", async (
   await waitFor(() => assert.equal(activity(), undefined), {timeout:3000});
   assert.equal(view.queryByText("Working…"), null);
   assert.equal(view.container.querySelector('[data-design-node="input"] .node-activity')?.textContent,"succeeded");
+});
+
+test("only the selected output feeds an active edge, including error and branch ports", () => {
+  const edge = {from:"source", to:"target"};
+  const target = {status:"running"};
+  for (const port of ["true", "false", "error", "out"]) {
+    const source = {status:port === "error" ? "failed" : "succeeded", port};
+    assert.equal(activeEdge(edge, {source, target}), port === "out");
+    for (const from_port of ["true", "false", "error", "out"]) {
+      assert.equal(activeEdge({...edge, from_port}, {source, target}), from_port === port);
+    }
+    assert.equal(activeEdge({...edge, from_port:port}, {source, target:{status:"waiting"}}), false);
+  }
+});
+
+test("the designer pauses activity during approval and resumes on resolution", async () => {
+  const {view} = await designer("Hello").open();
+  const fixture = globalThis.fetch;
+  let call = 0;
+  const events = [
+    {type:"approval.requested", approval_id:"check", node_id:"chat"},
+    {type:"approval.resolved", approval_id:"check", node_id:"chat"},
+    {type:"run.cancelled"},
+  ];
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).includes("/runs/run-1/events")) return fixture(url, options);
+    const event = events[call++];
+    return Response.json({events:[{...event,seq:call}],done:call === events.length});
+  };
+  const input = view.getByRole("textbox", {name:"Message"});
+  fireEvent.change(input, {target:{value:"Test"}});
+  fireEvent.submit(input.closest("form")!);
+  const status = () => view.container.querySelector('[data-design-node="chat"] .node-activity')?.textContent;
+  await view.findByText("Waiting for approval");
+  assert.equal(status(), "waiting");
+  assert.equal(view.queryByText("Working…"), null);
+  await view.findByText("Working…", {}, {timeout:3000});
+  assert.equal(status(), "running");
+  await waitFor(() => assert.equal(status(), undefined), {timeout:3000});
 });
