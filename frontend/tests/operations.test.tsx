@@ -811,9 +811,29 @@ test("application detail shows conditions, logs and events and redeploys", async
   await waitFor(() => assert.ok(calls.some((call) => call.method === "POST" && call.path === "/api/v1/applications/billing/redeploy")));
 });
 
-test("model deploy asks for a canary weight and shows the deployment reason", async () => {
+for (const capability of [false, undefined]) {
+  test(`model deployment warns about replacement without split support (${capability})`, async () => {
+    setup({
+      "/api/v1/models": { canary_split: capability, items: [
+        { id: "m1", project_id: "p1", name: "Churn", version: "4", deployment_status: "serving", canary_weight: 20 },
+      ] },
+      "/api/v1/project-options": { items: [] },
+      "POST /api/v1/models/m1/deploy": { id: "m1", deployment_status: "serving" },
+    }, "http://localhost/console/models");
+    const view = app("models", { identity: appWriter });
+    await waitFor(() => view.getByText(capability === false ? /20% recorded only/ : /20% requested, routing unknown/));
+    fireEvent.click(view.getByRole("button", { name: "Deploy" }));
+    assert.ok(view.getByText(/replaces.*does not split traffic/i));
+    assert.ok(view.getByText(capability === false ? /stops the previous server/ : /did not confirm canary support/));
+    assert.equal(view.queryByLabelText(/^Canary weight/), null);
+    fireEvent.click(view.getAllByRole("button", { name: "Deploy" }).at(-1)!);
+    await waitFor(() => assert.deepEqual(calls.find((call) => call.method === "POST")?.body, { canary_weight: 0 }));
+  });
+}
+
+test("Kubernetes model deploy asks for a canary weight and shows the deployment reason", async () => {
   setup({
-    "/api/v1/models": { items: [{ id: "m1", project_id: "p1", name: "Churn", version: "4", stage: "production", gate_status: "passed", deployment_status: "failed", deployment_message: "artifact not found", artifact_uri: "models:/churn/4" }] },
+    "/api/v1/models": { canary_split: true, items: [{ id: "m1", project_id: "p1", name: "Churn", version: "4", stage: "production", gate_status: "passed", deployment_status: "failed", deployment_message: "artifact not found", artifact_uri: "models:/churn/4" }] },
     "/api/v1/project-options": { items: [] },
     "POST /api/v1/models/m1/deploy": { id: "m1", deployment_status: "pending" },
   }, "http://localhost/console/models");
