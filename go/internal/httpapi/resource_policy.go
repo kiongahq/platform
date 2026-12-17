@@ -41,26 +41,26 @@ func (s *Server) requireAgent(w http.ResponseWriter, r *http.Request, action str
 	return false
 }
 
-func (s *Server) requireFunction(w http.ResponseWriter, r *http.Request, action string) bool {
+func (s *Server) requireFunction(w http.ResponseWriter, r *http.Request, action string) (string, bool) {
 	name := r.PathValue("name")
 	item, err := s.store.Function(name)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "could not check function access")
-		return false
+		return "", false
 	}
 	if err == nil {
 		if !projectAllowed(s.store, principal(r), item.ProjectID) {
 			writeError(w, http.StatusNotFound, "not_found", "function not found")
-			return false
+			return "", false
 		}
-		return s.requireResource(w, r, action, policy.FunctionResource(item.ProjectID, name))
+		return item.ProjectID, s.requireResource(w, r, action, policy.FunctionResource(item.ProjectID, name))
 	}
 	// Only privileged operators may target unmanaged OpenFaaS functions.
-	if !privileged(principal(r)) {
+	if kubernetesMode() || !privileged(principal(r)) {
 		writeError(w, http.StatusNotFound, "not_found", "function not found")
-		return false
+		return "", false
 	}
-	return s.requireResource(w, r, action, policy.FunctionResource("unmanaged", name))
+	return "unmanaged", s.requireResource(w, r, action, policy.FunctionResource("unmanaged", name))
 }
 
 // Only for paths with an independent grant, such as catalog summaries

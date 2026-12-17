@@ -1216,15 +1216,18 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, busy := s.functionWrites.LoadOrStore(name, struct{}{}); busy {
-		writeError(w, http.StatusNotFound, "not_found", "function not found")
+		if _, ok := s.requireFunction(w, r, policy.FunctionDelete); ok {
+			writeNameTaken(w, errNameTaken, name)
+		}
 		return
 	}
 	defer s.functionWrites.Delete(name)
-	if !s.requireFunction(w, r, policy.FunctionDelete) {
+	project, ok := s.requireFunction(w, r, policy.FunctionDelete)
+	if !ok {
 		return
 	}
 	if kubernetesMode() {
-		if !s.deleteKubernetesFunction(w, r, name) {
+		if !s.deleteKubernetesFunction(w, r, name, project) {
 			return
 		}
 	} else {
@@ -1246,10 +1249,11 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
-	if !s.requireFunction(w, r, policy.FunctionInvoke) {
+	project, ok := s.requireFunction(w, r, policy.FunctionInvoke)
+	if !ok {
 		return
 	}
-	client := s.functionRuntime()
+	client := s.functionRuntime(project)
 	if client == nil {
 		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 		return
@@ -1271,10 +1275,11 @@ func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
-	if !s.requireFunction(w, r, policy.FunctionInvoke) {
+	project, ok := s.requireFunction(w, r, policy.FunctionInvoke)
+	if !ok {
 		return
 	}
-	runtime := s.functionRuntime()
+	runtime := s.functionRuntime(project)
 	if runtime == nil {
 		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 		return

@@ -125,7 +125,7 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 			failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: err.Error()}, "system")
 			return failed
 		}
-		if s.functionRuntime() == nil {
+		if s.functionRuntime(run.ProjectID) == nil {
 			for _, job := range definition.Jobs {
 				run, _ = s.reportStep(run.ID, api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: "Not run: no function runtime is configured (Kubernetes, or OPENFAAS_URL / an OpenFaaS connection on Compose)"}, "system")
 			}
@@ -176,7 +176,7 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 }
 
 func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRun, definition api.PipelineDefinition) {
-	client := s.functionRuntime()
+	client := s.functionRuntime(run.ProjectID)
 	if client == nil {
 		return
 	}

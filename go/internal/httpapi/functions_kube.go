@@ -46,13 +46,13 @@ type functionInvoker interface {
 
 // functionRuntime returns the invoker for this install, or nil when no
 // function runtime is configured.
-func (s *Server) functionRuntime() functionInvoker {
+func (s *Server) functionRuntime(project string) functionInvoker {
 	if kubernetesMode() {
 		access, err := s.kube()
 		if err != nil {
 			return nil
 		}
-		return kubeFunctions{access: access, server: s}
+		return kubeFunctions{access: access, project: project}
 	}
 	if client := s.openfaas(); client != nil {
 		return client
@@ -197,8 +197,8 @@ func mapFunctionStatus(object *unstructured.Unstructured) (string, int, string) 
 }
 
 type kubeFunctions struct {
-	access *kubeAccess
-	server *Server
+	access  *kubeAccess
+	project string
 }
 
 // target resolves where to send a call for a function resource.
@@ -227,7 +227,10 @@ func (k kubeFunctions) Invoke(ctx context.Context, name string, payload []byte) 
 		return nil, fmt.Errorf("function %s is not deployed", name)
 	}
 	if err != nil {
-		return nil, err
+		return nil, errors.New("could not read the deployed function")
+	}
+	if k.project == "" || object.GetLabels()["kionga.dev/project"] != k.project {
+		return nil, fmt.Errorf("function %s is not deployed", name)
 	}
 	if status := readWorkloadStatus(object); !status.previousBuildDeployed() {
 		if reason := status.failureReason("Ready"); reason != "" {
@@ -300,7 +303,7 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "deploy_failed", "Kubernetes rejected the function: "+err.Error())
+		writeError(w, http.StatusBadGateway, "deploy_failed", "Kubernetes rejected the function")
 		return
 	}
 	item, err := s.store.UpsertFunction(req, principal(r).Subject, actor(r))
@@ -339,7 +342,7 @@ func (s *Server) listKubernetesFunctions(w http.ResponseWriter, r *http.Request,
 	}
 	list, err := access.dynamic.Resource(functionsGVR).Namespace(access.namespace).List(r.Context(), metav1.ListOptions{})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "kubernetes_unavailable", "reading function status failed: "+err.Error())
+		writeError(w, http.StatusBadGateway, "kubernetes_unavailable", "reading function status failed")
 		return
 	}
 	live := map[string]*unstructured.Unstructured{}
@@ -347,19 +350,44 @@ func (s *Server) listKubernetesFunctions(w http.ResponseWriter, r *http.Request,
 		live[list.Items[i].GetName()] = &list.Items[i]
 	}
 	for i := range persisted {
-		persisted[i].Status, persisted[i].Replicas, persisted[i].Message = mapFunctionStatus(live[persisted[i].Name])
+		object := live[persisted[i].Name]
+		if object != nil && object.GetLabels()["kionga.dev/project"] != persisted[i].ProjectID {
+			object = nil
+		}
+		persisted[i].Status, persisted[i].Replicas, persisted[i].Message = mapFunctionStatus(object)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "runtime": "kubernetes", "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 }
 
-func (s *Server) deleteKubernetesFunction(w http.ResponseWriter, r *http.Request, name string) bool {
+func (s *Server) deleteKubernetesFunction(w http.ResponseWriter, r *http.Request, name, project string) bool {
 	access, err := s.kube()
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "kubernetes_unavailable", errKubernetesUnavailable.Error())
 		return false
 	}
-	if err := deleteWorkload(r.Context(), access.dynamic, functionsGVR, access.namespace, name); err != nil {
-		writeError(w, http.StatusBadGateway, "delete_failed", err.Error())
+	resources := access.dynamic.Resource(functionsGVR).Namespace(access.namespace)
+	object, err := resources.Get(r.Context(), name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return true // the record is all that remains
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "delete_failed", "could not verify the deployed function")
+		return false
+	}
+	if project == "" || object.GetLabels()["kionga.dev/project"] != project {
+		writeNameTaken(w, errNameTaken, name)
+		return false
+	}
+	// Delete only the revision whose ownership we verified.
+	uid, version := object.GetUID(), object.GetResourceVersion()
+	opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}}
+	err = resources.Delete(r.Context(), name, opts)
+	if apierrors.IsConflict(err) {
+		writeNameTaken(w, errNameTaken, name)
+		return false
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		writeError(w, http.StatusBadGateway, "delete_failed", "could not delete the deployed function")
 		return false
 	}
 	return true

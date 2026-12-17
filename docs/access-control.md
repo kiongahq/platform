@@ -82,6 +82,9 @@ requires deployment access to both the unmanaged function and the target
 project. New names require a successful OpenFaaS inventory check. Use one
 gateway writer in Compose and avoid out-of-band changes during deployment.
 The inventory check and provider update are separate operations.
+On Kubernetes, invocation and deletion require registration and a matching
+project label on the live function. Reconcile orphaned resources with a
+cluster operator. A missing runtime does not prevent registry cleanup.
 
 Function names are shared across projects. A deployment can reveal that
 a name is unavailable (409) without identifying the owner or workload kind.
