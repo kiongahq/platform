@@ -3,6 +3,7 @@ import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { Preview } from "../features/persona/Preview";
 import { Speak } from "../features/persona/Persona";
 
 afterEach(cleanup);
@@ -108,4 +109,19 @@ test("a voice list that stays empty times out and ignores late arrivals", (conte
   engine.load();
   assert.equal(engine.spoken.length, 0);
   assert.equal(engine.cancelled(), 0);
+});
+
+test("the preview reacts to a real speech start and ignores cancelled callbacks", () => {
+  const engine = device();
+  const view = render(<Preview name="Mira" persona={{avatar:"orbit",voice:"calm"}} sample="Hello" />);
+  const speaking = () => view.container.querySelector(".persona-sample")?.getAttribute("data-speaking");
+  fireEvent.click(view.getByRole("button", {name:"Preview voice"}));
+  const [utterance] = engine.spoken;
+  assert.equal(speaking(), "false");
+  const start = () => act(() => utterance.onstart!.call(utterance, {} as SpeechSynthesisEvent));
+  start();
+  assert.equal(speaking(), "true");
+  fireEvent.click(view.getByRole("button", {name:"Stop playback"}));
+  start();
+  assert.equal(speaking(), "false");
 });

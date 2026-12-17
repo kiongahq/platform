@@ -129,7 +129,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (window.matchMedia)
       setPaletteOpen(!window.matchMedia("(max-width: 640px)").matches);
   }, []);
-  const [nodeStatus, setNodeStatus] = useState<Record<string, string>>({});
+  const [nodeStatus, setNodeStatus] = useState<Record<string, { status: string; port?: string }>>({});
   const generation = useRef(0);
   const current = useRef(state.draft);
   current.current = state.draft;
@@ -937,6 +937,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     from: edge.from,
                     to: edge.to,
                     port: edge.from_port || "out",
+                    status: nodeStatus[edge.to]?.status === "running" &&
+                      nodeStatus[edge.from]?.port === (edge.from_port || "out") ? "running" : undefined,
                     label:
                       edge.from_port && edge.from_port !== "out"
                         ? edge.from_port
@@ -952,7 +954,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     dragHandle: ".graph-node-body",
                     content: (
                       <div
-                        className={`design-node design-node-card${selected.includes(node.id) ? " selected" : ""}${nodeStatus[node.id] ? ` run-${nodeStatus[node.id]}` : ""}`}
+                        className={`design-node design-node-card${selected.includes(node.id) ? " selected" : ""}${nodeStatus[node.id]?.status ? ` run-${nodeStatus[node.id].status}` : ""}`}
                         data-design-node={node.id}
                       >
                         {node.kind !== "input" && (
@@ -972,6 +974,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           role="button"
                           tabIndex={0}
                           aria-label={`${node.kind} ${node.name} ${node.id}`}
+                          aria-description={nodeStatus[node.id]?.status}
                           aria-pressed={selected.includes(node.id)}
                           onClick={() => setSelected([node.id])}
                           onKeyDown={(event) => {
@@ -981,7 +984,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                             }
                           }}
                         >
-                          <span>{node.kind}</span>
+                          <span>{node.kind}{nodeStatus[node.id]?.status &&
+                            <b className="node-activity">{nodeStatus[node.id].status}</b>}</span>
                           <strong>{node.name}</strong>
                           <code>{node.id}</code>
                         </div>
@@ -1251,9 +1255,15 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           onValidate={validate}
           onIssueNode={(id) => setSelected([id])}
           onSettingsChange={(settings) => update({ ...draft, settings })}
-          onNodeStatus={(id, status) =>
-            setNodeStatus((old) => (id ? { ...old, [id]: status } : {}))
-          }
+          onNodeStatus={(id, status, port) => {
+            if (id) setNodeStatus(old => ({ ...old, [id]: { status, port } }));
+            else if (status === "end") {
+              // Keep the outcomes. An interrupted node can have no final event.
+              setNodeStatus(old => Object.fromEntries(Object.entries(old).filter(
+                ([, node]) => node.status !== "running" && node.status !== "retrying",
+              )));
+            } else setNodeStatus({});
+          }}
         />
       </DataState>
     </section>

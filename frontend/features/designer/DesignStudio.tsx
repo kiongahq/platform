@@ -35,7 +35,7 @@ export function DesignStudio({
   onValidate: () => Promise<unknown>;
   onIssueNode: (id: string) => void;
   onSettingsChange: (settings: Entity) => void;
-  onNodeStatus: (id: string, status: string) => void;
+  onNodeStatus: (id: string, status: string, port?: string) => void;
 }) {
   const [tab, setTab] = useState("playground"),
     [voice, setVoice] = useState<Voice>("steady"),
@@ -69,6 +69,8 @@ export function DesignStudio({
     abort = useRef<AbortController | null>(null),
     lastInput = useRef("");
   useEffect(() => {
+    onNodeStatus("", "");
+    setDelta("");
     setEvents([]);
     setTurns([]);
     setRun(null);
@@ -95,8 +97,9 @@ export function DesignStudio({
       source: EventSource | null = null,
       timer: ReturnType<typeof setTimeout> | undefined;
     const done = () => {
-      if (finished) return;
+      if (finished || controller.signal.aborted) return;
       finished = true;
+      onNodeStatus("", "end");
       source?.close();
       clearTimeout(timer);
       setRun(null);
@@ -119,7 +122,11 @@ export function DesignStudio({
           "node.skipped": "skipped",
         } as Record<string, string>
       )[event.type];
-      if (event.node_id && status) onNodeStatus(event.node_id, status);
+      if (event.node_id && status) {
+        const port = status === "succeeded" ? event.port || "out" : status === "failed" ? "error" : undefined;
+        onNodeStatus(event.node_id, status, port);
+      }
+      if (["run.completed", "run.failed", "run.cancelled"].includes(event.type)) onNodeStatus("", "end");
       if (event.type === "run.completed") {
         setMessage(
           `Succeeded${event.duration_ms !== undefined ? ` in ${event.duration_ms} ms` : ""}.`,
@@ -358,10 +365,10 @@ export function DesignStudio({
                   )}
                 </div>
               ))}
-              {delta && (
+              {(delta || (run && !events.some(event => ["run.completed", "run.failed", "run.cancelled"].includes(event.type)))) && (
                 <div>
                   <b>Agent</b>
-                  <p>{delta}</p>
+                  {delta ? <p>{delta}</p> : <p className="agent-waiting">Working…</p>}
                 </div>
               )}
             </div>

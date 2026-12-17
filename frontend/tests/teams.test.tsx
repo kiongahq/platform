@@ -7,6 +7,7 @@ import React from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { Icon } from "../components/ui/Icon";
 import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
+import { SwarmProgress } from "../features/teams/Orchestration";
 import { RunView } from "../features/teams/RunView";
 import type { TeamRun, TeamWorker } from "../features/teams/types";
 import { activeTime, canResume, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
@@ -1065,4 +1066,38 @@ test("the decision panel creates three independent specialists and keeps the coo
   assert.equal(body.coordinator.persona.display_name, "Chair");
   assert.deepEqual(body.members, agents.map(a=>"adf-"+a.name));
   assert.equal(sent("POST","/api/v1/team-runs").length, 0);
+});
+
+
+test("the swarm map distinguishes queued, waiting, active and terminal workers and opens the coordinator", () => {
+  const run: TeamRun = {
+    id: "run", team_id: "team", status: "running", coordinator_id: "leader",
+    snapshot: { team: {orchestration: "swarm"}, members: ["one","two","three"].map(name => ({name})) },
+  };
+  const workers: TeamWorker[] = [
+    {id: "leader", agent: "coordinator", status: "queued"},
+    {id: "1", agent: "one", status: "running"},
+    {id: "2", agent: "two", status: "waiting_approval"},
+    {id: "3", agent: "three", status: "completed"},
+  ];
+  let selected = "";
+  const map = () => <SwarmProgress run={run} workers={workers} onSelect={id => { selected = id; }} />;
+  const view = render(map());
+  const pulses = () => view.container.querySelectorAll(".route-pulse").length;
+  assert.equal(pulses(), 1);
+  view.getByText("1 of 3 completed");
+  view.getByText("waiting approval");
+  fireEvent.click(view.getByRole("button", {name: /Coordinator/}));
+  assert.equal(selected, "leader");
+  run.status = "cancelled";
+  view.rerender(map());
+  assert.equal(pulses(), 0, "a stale running worker cannot animate a terminal run");
+  run.status = "running";
+  workers[1].status = "failed";
+  workers[2].status = "completed";
+  workers[0].status = "running";
+  view.rerender(map());
+  assert.equal(pulses(), 0);
+  view.getByText("2 of 3 completed");
+  view.getByRole("button", {name: /Coordinator running/});
 });

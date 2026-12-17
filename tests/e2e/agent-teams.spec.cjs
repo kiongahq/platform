@@ -61,6 +61,44 @@ test.describe('agent teams', () => {
     expect(new Set(paths).size).toBe(3);
   });
 
+  test('portrait motion can be paused and follows the device motion preference', async ({page}) => {
+    const project = await firstProject(page);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.goto(`/console/agent-definitions?resource=new&project=${encodeURIComponent(project)}`);
+    await page.getByRole('button', {name:/Mira/}).click();
+    const preview = page.locator('.persona-sample canvas');
+    await preview.scrollIntoViewIfNeeded();
+    const frame = () => preview.evaluate(canvas => {
+      const ctx = canvas.getContext('2d');
+      const bytes = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      return bytes.reduce((sum, byte) => sum + byte, 0);
+    });
+    const initial = await frame();
+    expect(initial).toBeGreaterThan(0);
+    await expect.poll(frame).not.toBe(initial);
+    await page.getByRole('button', {name:'Pause animation'}).click();
+    await expect(page.getByRole('button', {name:'Play animation'})).toBeVisible();
+    const paused = await frame();
+    await page.waitForTimeout(150);
+    expect(await frame()).toBe(paused);
+    await page.getByRole('button', {name:'Play animation'}).click();
+    await expect.poll(frame).not.toBe(paused);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await expect(page.locator('.persona-motion')).toBeHidden();
+    await page.getByRole('button', {name:/Pax/}).click();
+    await expect(page.locator('.persona-sample')).toHaveAttribute('data-shape','spark');
+    await expect.poll(frame).not.toBe(paused);
+    const still = await frame();
+    await page.waitForTimeout(150);
+    expect(await frame()).toBe(still);
+    await page.getByRole('button', {name:/Nori/}).click();
+    await expect.poll(frame).not.toBe(still);
+    await expect(page.getByRole('button', {name:'Preview voice'})).toBeVisible();
+    await page.getByRole('button', {name:/Custom/}).click();
+    await expect(preview).toHaveCount(0);
+    await assertLayout(page, 'reduced motion');
+  });
+
   test('personality and swarm settings survive a save and reload', async ({page}, testInfo) => {
     const project = await firstProject(page);
     await page.goto(`/console/agent-definitions?resource=new&project=${encodeURIComponent(project)}`);

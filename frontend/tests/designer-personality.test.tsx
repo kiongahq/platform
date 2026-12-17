@@ -114,3 +114,27 @@ test("the playground offers on-demand voice only for the agent's completed respo
   assert.equal(view.queryByRole("button", { name: "Listen to reply" }), null);
   assert.ok(view.getByText("Check the proposal against the handbook."));
 });
+
+test("node activity follows the event stream and stops on cancellation", async () => {
+  const {view} = await designer("Hello").open();
+  const fetchFixture = globalThis.fetch;
+  let started = false;
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).includes("/runs/run-1/events")) return fetchFixture(url, options);
+    if (started) return Response.json({events:[{type:"run.cancelled",seq:3}],done:true});
+    started = true;
+    return Response.json({events:[
+      {type:"node.completed",seq:1,node_id:"input"},
+      {type:"node.started",seq:2,node_id:"chat"},
+    ],done:false});
+  };
+  const input = view.getByRole("textbox", {name:"Message"});
+  fireEvent.change(input, {target:{value:"Test"}});
+  fireEvent.submit(input.closest("form")!);
+  const activity = () => view.container.querySelector('[data-design-node="chat"] .node-activity')?.textContent;
+  await waitFor(() => assert.equal(activity(), "running"));
+  view.getByText("Working…");
+  await waitFor(() => assert.equal(activity(), undefined), {timeout:3000});
+  assert.equal(view.queryByText("Working…"), null);
+  assert.equal(view.container.querySelector('[data-design-node="input"] .node-activity')?.textContent,"succeeded");
+});

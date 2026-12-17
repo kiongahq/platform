@@ -1,5 +1,6 @@
 "use client";
-import { Portrait, Speak } from "../persona/Persona";
+import { Preview } from "../persona/Preview";
+import { Portrait } from "../persona/Persona";
 import { PROFILES, type Persona } from "../persona/profiles";
 import { SelectField, TextField } from "./shared";
 import type { FieldErrors } from "./validation";
@@ -29,19 +30,17 @@ export function PersonaEditor({ value, onChange, disabled, errors, coordinator =
         ))}
         <button type="button" aria-pressed={!!value && !profile}
           onClick={() => onChange({ voice: "off", avatar: "none" })}>
+          <svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" aria-hidden="true">
+            <circle cx="20" cy="20" r="18" strokeDasharray="2 3" />
+            <path d="M13 20h14M20 13v14" strokeWidth="2" strokeLinecap="round" />
+          </svg>
           <span>Custom<small>Start blank</small></span>
         </button>
       </div>
       {value && <>
         <div className="persona-fields">
-          <div className="persona-sample">
-            <Portrait shape={value.avatar} />
-            <strong>{value.display_name?.trim() || (coordinator ? "Coordinator" : "Agent")}</strong>
-            <small>Sample line</small>
-            <p>{sample}</p>
-            <Speak voice={value.voice} avatar={value.avatar} label="Preview voice"
-              text={sample} />
-          </div>
+          <Preview persona={value} disabled={disabled} sample={sample}
+            name={value.display_name?.trim() || (coordinator ? "Coordinator" : "Agent")} />
           <div className="persona-controls">
             <TextField id={id + "-display_name"} label="Display name" disabled={disabled}
               value={value.display_name ?? ""} error={errors[key + ".display_name"]}

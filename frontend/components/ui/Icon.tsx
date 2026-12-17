@@ -1,28 +1,69 @@
 import type { SVGProps } from "react";
-import AccountTreeOutlinedIcon from "@mui/icons-material/AccountTreeOutlined";
-import GroupsOutlinedIcon from "@mui/icons-material/GroupsOutlined";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
-import ManageHistoryOutlinedIcon from "@mui/icons-material/ManageHistoryOutlined";
 import SaveAsIcon from "@mui/icons-material/SaveAs";
-import SmartToyOutlinedIcon from "@mui/icons-material/SmartToyOutlined";
 import RocketLaunchOutlinedIcon from "@mui/icons-material/RocketLaunchOutlined";
 import LanguageOutlinedIcon from "@mui/icons-material/LanguageOutlined";
 const materialIcons = {
-  "agent-designer": AccountTreeOutlinedIcon,
-  "agent-definitions": SmartToyOutlinedIcon,
-  "agent-teams": GroupsOutlinedIcon,
-  "team-runs": ManageHistoryOutlinedIcon,
   langflow: HubOutlinedIcon,
   applications: RocketLaunchOutlinedIcon,
   website: LanguageOutlinedIcon,
   storage: SaveAsIcon,
   bucket: SaveAsIcon,
 };
-/** Shared Material icons for navigation and resource actions. */
-export function Icon({
-  name,
-  ...props
-}: SVGProps<SVGSVGElement> & { name: string }) {
+// Distinct silhouettes at sidebar scale, sharing the circular nodes and routes
+// of the full-size team map.
+const agentMarks = {
+  "agent-designer": (
+    <>
+      <path d="M8 12h3V5h5m-5 7v7h5" />
+      <circle cx="5" cy="12" r="3" />
+      <rect x="16" y="2" width="6" height="6" rx="2" />
+      <path d="m19 16 3 3-3 3-3-3Z" />
+    </>
+  ),
+  "agent-definitions": (
+    <>
+      <path d="M12 2C6 2 2 7 2 12s4 10 10 10 10-5 10-10S18 2 12 2Z" strokeDasharray="12 3.7" />
+      <ellipse cx="12" cy="12" rx="5" ry="9" transform="rotate(40 12 12)" />
+      <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+    </>
+  ),
+  "agent-teams": (
+    <>
+      <path d="m10 7-4 8m8-8 4 8M8 18h8" />
+      <circle cx="12" cy="5" r="3" />
+      <circle cx="5" cy="18" r="3" />
+      <circle cx="19" cy="18" r="3" />
+      <circle cx="12" cy="13" r="1" fill="currentColor" />
+    </>
+  ),
+  "team-runs": (
+    <>
+      <path d="M2 12h5l3-6 4 12 3-6h5M5 5a10 10 0 0 1 14 0m0 14a10 10 0 0 1-14 0" />
+    </>
+  ),
+};
+
+export function Icon({ name, ...props }: SVGProps<SVGSVGElement> & { name: string }) {
+  if (Object.hasOwn(agentMarks, name))
+    return (
+      <svg
+        {...props}
+        data-testid={name}
+        className={`material-icon agent-mark ${props.className || ""}`}
+        style={{ width: 20, height: 20, ...props.style }}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        aria-hidden="true"
+        focusable="false"
+      >
+        {agentMarks[name as keyof typeof agentMarks]}
+      </svg>
+    );
   const MaterialIcon = materialIcons[name as keyof typeof materialIcons];
   if (MaterialIcon) {
     const { color, shapeRendering, ...svgProps } = props;

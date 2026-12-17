@@ -135,7 +135,7 @@ export const GraphCanvas = forwardRef<
     () =>
       edges.map((edge) => ({
         id: edge.id,
-        className: "design-edge",
+        className: edge.status === "running" ? "design-edge edge-active" : "design-edge",
         source: edge.from,
         target: edge.to,
         sourceHandle: edge.port,

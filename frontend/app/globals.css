@@ -508,7 +508,10 @@ button, .button, .button-link { white-space: nowrap; }
   .nav-auto.nav-icons .app-sidebar .wordmark > span, .nav-auto.nav-icons .app-sidebar nav a > span,
   .nav-auto.nav-icons .workspace-links a > span, .nav-auto.nav-icons .nav-group-label { opacity: 0; visibility: hidden; pointer-events: none; }
   .nav-auto .app-sidebar .wordmark img { width: 40px; flex-shrink: 0; }
-  .nav-auto .app-sidebar nav a > span, .nav-auto .workspace-links a > span, .nav-auto .nav-group-label, .nav-auto .app-sidebar .wordmark > span { transition: opacity .16s ease, visibility .16s; }
+  /* Collapse labels immediately. Fading through the background obscures them
+     during the initial switch to icon navigation. The panel still slides. */
+  .nav-auto.nav-peek .app-sidebar nav a > span { transition: transform .16s ease; }
+  .nav-auto.nav-icons .app-sidebar nav a > span { transform: translateX(-4px); }
   .nav-auto .nav-group-label, .nav-auto .app-sidebar .wordmark > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sidebar-resizer:focus-visible { background: var(--color-accent); outline-offset: -2px; }
 }

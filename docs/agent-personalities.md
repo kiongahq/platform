@@ -80,3 +80,20 @@ Release the updated agent-team schemas before deploying the gateway and
 console together. Older gateways reject the new fields, and old editors can
 lose them when saving a revision. Existing teams default to adaptive mode.
 Existing agents have no personality or voice until one is selected.
+
+## Read the activity view
+
+Orbit, Spark and Wave each have a distinct shape and motion. **Pause animation**
+holds the preview still while you edit. It does not stop voice playback. The
+preview changes pace during playback using speech start and stop events. It
+does not record or analyze audio. The console honors reduced motion.
+
+In the team editor the lines show which specialists report to the coordinator.
+During a run, a pulse marks a specialist starting work. Select a specialist
+or the coordinator to open its transcript. The count shows completed specialists.
+The status text distinguishes a failed worker from one waiting for approval.
+A follow-up can reopen a completed worker.
+
+The designer marks running nodes and highlights incoming connections from the
+selected output ports. The node labels keep the outcome visible when the
+animation ends.

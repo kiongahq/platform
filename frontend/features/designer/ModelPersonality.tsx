@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { Select } from "@/components/ui/Select";
-import { Speak } from "@/features/persona/Persona";
+import { Preview } from "@/features/persona/Preview";
 import { PROFILES } from "@/features/persona/profiles";
 
 // Keep the graph portable. A preset is an ordinary paragraph in the model's
@@ -28,8 +28,7 @@ export function ModelPersonality({ system, limit, onApply }: {
           <option key={profile.name} value={profile.name}>{profile.name} · {profile.role}</option>
         ))}
       </Select>
-      <q>{preview.sample}</q>
-      <Speak text={preview.sample} avatar={preview.avatar} voice={preview.voice} label="Preview voice" />
+      <Preview persona={preview} name={preview.name} sample={preview.sample} />
       <small>{preview.style}</small>
       {existing ? (
         <small role="status">This style is in your system instructions. Edit it below to make it your own.</small>

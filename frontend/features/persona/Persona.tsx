@@ -5,17 +5,29 @@ import type { Avatar, Voice } from "./profiles";
 export function Portrait({ shape, active = false }: { shape?: Avatar; active?: boolean }) {
   if (!shape || shape === "none") return null;
   return (
-    <svg className="persona-portrait" data-shape={shape} data-active={active} viewBox="0 0 80 80" aria-hidden="true" fill="none" stroke="currentColor">
-      {shape === "orbit" && <>
-        {[0, 60, 120].map(angle =>
-          <ellipse key={angle} cx="40" cy="40" rx="33" ry="14" strokeWidth="2" transform={`rotate(${angle} 40 40)`} />)}
-        <circle cx="40" cy="40" r="7" fill="currentColor" />
-        <circle cx="13" cy="32" r="4" fill="currentColor" />
-      </>}
-      {shape === "spark" && Array.from({ length: 16 }, (_, i) =>
-        <path key={i} d={`M40 27V${i % 2 ? 16 : 7}`} transform={`rotate(${i * 22.5} 40 40)`} strokeLinecap="round" strokeWidth={i % 2 ? 2.5 : 5} />)}
-      {shape === "wave" && [8, 18, 36, 24, 50, 64, 34, 20, 38, 22, 8].map((height, i) =>
-        <path key={i} d={`M${10 + i * 6} ${40 - height / 2}v${height}`} strokeWidth="4" strokeLinecap="round" style={{ animationDelay: `${i * -73}ms` }} />)}
+    <svg className="persona-portrait" data-shape={shape} data-active={active} viewBox="0 0 64 64" aria-hidden="true" fill="none" stroke="currentColor">
+      <circle cx="32" cy="32" r="31" fill="#0a1629" strokeOpacity=".45" />
+      <circle cx="32" cy="32" r="27" strokeDasharray="1 4.3" opacity=".56" />
+      <g className="portrait-form" strokeLinejoin="round">
+        {shape === "orbit" && <>
+          {Array.from({length: 10}, (_, i) =>
+            <ellipse key={i} cx="32" cy="32" rx="22" ry="11" strokeWidth={i%2 ? "1.8" : "1.1"}
+              opacity={i%2 ? ".89" : ".43"} transform={`rotate(${i*18} 32 32)`} />)}
+          <circle cx="32" cy="32" r="5" fill="currentColor"/>
+          <circle cx="32" cy="32" r="2" fill="white"/>
+        </>}
+        {shape === "spark" && <>
+          {[0,22.5,45,67.5].map((a,i) =>
+            <path key={a} transform={`rotate(${a} 32 32)`} opacity={i%2 ? ".46" : "1"}
+              d="M32 6 38 26 58 32 38 38 32 58 26 38 6 32 26 26Z" fill="currentColor" fillOpacity=".12" strokeWidth="1.7" />)}
+          <path d="M32 26 38 32 32 38 26 32Z" fill="white" />
+        </>}
+        {shape === "wave" && Array.from({length: 8}, (_,i) => (
+          <path key={i} strokeWidth="1.8" opacity={1-i*.065}
+            d={`M6 32 Q17 ${28-i*3} 24 ${38-i*3} T40 ${30+i*2} Q48 ${20+i*4} 58 32`}
+            transform="rotate(-22 32 32)" />
+        ))}
+      </g>
     </svg>
   );
 }
@@ -29,8 +41,8 @@ const tuning = {
 // Speech synthesis has one queue per window. Only stop playback we started.
 // Split long reports at word boundaries for engines with utterance length limits.
 let stopCurrent: (() => void) | undefined;
-export function Speak({ text, voice, avatar, label = "Listen" }: {
-  text: string; voice?: Voice; avatar?: Avatar; label?: string;
+export function Speak({ text, voice, avatar, onSpeaking, label = "Listen" }: {
+  text: string; voice?: Voice; avatar?: Avatar; label?: string; onSpeaking?: (active: boolean) => void;
 }) {
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState("");
@@ -68,6 +80,7 @@ export function Speak({ text, voice, avatar, label = "Listen" }: {
       clearWait();
       stopCurrent = stop.current = undefined;
       setPlaying(false);
+      onSpeaking?.(false);
       if (cancel && local) engine.cancel();
     };
     stopCurrent = stop.current = finish;
@@ -109,6 +122,9 @@ export function Speak({ text, voice, avatar, label = "Listen" }: {
       try {
         const utterance = new SpeechSynthesisUtterance(part);
         Object.assign(utterance, tuning[voice as keyof typeof tuning], { voice: local, lang: local.lang });
+        utterance.onstart = () => {
+          if (stop.current === finish) onSpeaking?.(true);
+        };
         utterance.onend = next;
         utterance.onerror = fail;
         engine.speak(utterance);
