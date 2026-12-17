@@ -576,15 +576,6 @@ func enforceFunctionQuota(repository store.Repository, value auth.Principal) err
 	return nil
 }
 
-func functionAllowed(repository store.Repository, value auth.Principal, name string) bool {
-	for _, function := range repository.Functions() {
-		if function.Name == name {
-			return projectAllowed(repository, value, function.ProjectID)
-		}
-	}
-	return privileged(value)
-}
-
 func storageAllowed(repository store.Repository, value auth.Principal, bucket string) bool {
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return true

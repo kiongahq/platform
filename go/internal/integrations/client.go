@@ -351,8 +351,14 @@ func (o OpenFaaS) ListFunctions(ctx context.Context) ([]Function, error) {
 	if err := json.Unmarshal(raw, &listed); err != nil {
 		return nil, err
 	}
+	if listed == nil {
+		return nil, errors.New("expected an OpenFaaS function list")
+	}
 	functions := make([]Function, 0, len(listed))
 	for _, item := range listed {
+		if item.Name == "" {
+			return nil, errors.New("OpenFaaS returned a function without a name")
+		}
 		functions = append(functions, Function{Name: item.Name, Image: item.Image, Replicas: item.Replicas, Labels: item.Labels})
 	}
 	return functions, nil

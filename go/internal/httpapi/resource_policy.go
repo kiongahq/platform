@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 
 	"github.com/kiongahq/platform/internal/policy"
+	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -41,10 +43,12 @@ func (s *Server) requireAgent(w http.ResponseWriter, r *http.Request, action str
 
 func (s *Server) requireFunction(w http.ResponseWriter, r *http.Request, action string) bool {
 	name := r.PathValue("name")
-	for _, item := range s.store.Functions() {
-		if item.Name != name {
-			continue
-		}
+	item, err := s.store.Function(name)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "could not check function access")
+		return false
+	}
+	if err == nil {
 		if !projectAllowed(s.store, principal(r), item.ProjectID) {
 			writeError(w, http.StatusNotFound, "not_found", "function not found")
 			return false

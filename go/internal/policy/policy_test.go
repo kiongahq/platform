@@ -289,6 +289,16 @@ func TestNewResourceBaselines(t *testing.T) {
 				if got := Evaluate([]Binding{{Policy: p}}, req).Allowed; got != (tc.read || role != RoleViewer) {
 					t.Errorf("%s unexpected allow=%v", role, got)
 				}
+				if role == RoleAdmin {
+					broad := bind("group:restricted", deny("All", []string{"*"}, []string{"*"}))
+					explicit := bind("user:owner", allow("One", []string{tc.action}, []string{tc.resource}))
+					for _, bindings := range [][]Binding{{{Policy: p}, broad, explicit}, {explicit, broad, {Policy: p}}} {
+						d := Evaluate(bindings, req)
+						if d.Allowed || !strings.HasPrefix(d.DecidedBy, "group-restricted@") {
+							t.Fatalf("wildcard denial must override baseline and exact grant: %+v", d)
+						}
+					}
+				}
 				if role == RoleUser {
 					empty, _ := Baseline(role, BaselineSubject{})
 					if Evaluate([]Binding{{Policy: empty}}, req).Allowed {

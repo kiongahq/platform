@@ -232,3 +232,138 @@ func TestResourcePolicyCatalogOnly(t *testing.T) {
 	}
 	expectStatus(t, f.user("GET", "/api/v1/models", ""), 403, "catalog cannot open registry")
 }
+
+func TestStorageProxyRejectsUpstreamErrors(t *testing.T) {
+	f := newIAMFixture(t)
+	f.provision(f.userName, "user", []string{f.p1}, "storage")
+	for _, tc := range []struct {
+		path   string
+		status int
+		body   string
+	}{
+		{"buckets", 302, "private-store.local"},
+		{"buckets", 502, `{"error":"private-store.local"}`},
+		{"buckets", 200, `{"buckets":"private-store.local"}`},
+		{"objects?bucket=test", 401, `{"error":"private-store.local"}`},
+		{"object?bucket=test&key=internal", 500, "private-store.local"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirected" {
+					t.Error("gateway followed a storage redirect")
+					return
+				}
+				w.Header().Set("Location", "/redirected")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer proxy.Close()
+			t.Setenv("STORAGE_PROXY_URL", proxy.URL)
+			request := f.admin
+			if tc.path == "buckets" {
+				request = f.user
+			}
+			response := request("GET", "/api/v1/storage/"+tc.path, "")
+			expectStatus(t, response, 502, "upstream error")
+			if body := response.Body.String(); strings.Contains(body, "private-store") || strings.Contains(body, "unmarshal") || !strings.Contains(body, "storage_unreachable") {
+				t.Fatalf("expected a safe storage error, got %s", body)
+			}
+		})
+	}
+}
+
+func TestFunctionNameCollisionAndUnmanagedAccess(t *testing.T) {
+	f := newIAMFixture(t)
+	f.provision(f.userName, "user", []string{f.p1}, "functions")
+	f.provision("root", "admin", nil)
+	t.Setenv("KIONGA_RUNTIME", "compose")
+	var mutations atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/system/functions" {
+			_, _ = w.Write([]byte(`[{"name":"remote","image":"private:1"},{"name":"occupied","image":"private:1"}]`))
+			return
+		}
+		mutations.Add(1)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+	t.Setenv("OPENFAAS_URL", upstream.URL)
+	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{Name: "occupied", ProjectID: f.p2, Image: "private:1"}, "operator", "root"); err != nil {
+		t.Fatal(err)
+	}
+	const base = "/api/v1/functions"
+	deploy := func(name string) string {
+		return fmt.Sprintf(`{"name":%q,"project_id":%q,"image":"replacement:1"}`, name, f.p1)
+	}
+	for _, name := range []string{"occupied", "remote", "absent"} {
+		for _, route := range []struct{ method, suffix string }{{"POST", "/invoke"}, {"POST", "/invoke-async"}, {"DELETE", ""}} {
+			res := f.user(route.method, base+"/"+name+route.suffix, "")
+			expectStatus(t, res, 404, "hidden function")
+			if decodeBody[deniedBody](t, res).Message != "function not found" {
+				t.Fatal(res.Body)
+			}
+		}
+	}
+	if got := f.user("GET", base, ""); got.Code != 200 || strings.Contains(got.Body.String(), "private:1") {
+		t.Fatal(got.Body)
+	}
+	for _, name := range []string{"occupied", "remote"} {
+		res := f.user("POST", base, deploy(name))
+		expectStatus(t, res, 409, "name unavailable")
+		if decodeBody[deniedBody](t, res).Message != "workload name unavailable" {
+			t.Fatal(res.Body)
+		}
+	}
+	if mutations.Load() != 0 {
+		t.Fatal("collision reached runtime")
+	}
+	stored, err := f.repo.Function("occupied")
+	if err != nil || stored.ProjectID != f.p2 || stored.Image != "private:1" {
+		t.Fatalf("changed record: %+v %v", stored, err)
+	}
+	expectStatus(t, f.user("POST", base, deploy("available")), 202, "create in assigned project")
+	expectStatus(t, f.user("POST", base, deploy("available")), 202, "same project update")
+	expectStatus(t, f.admin("POST", base+"/remote/invoke", "{}"), 200, "operator may invoke unmanaged")
+	if got := f.admin("GET", base, ""); !strings.Contains(got.Body.String(), `"status":"unmanaged"`) {
+		t.Fatal(got.Body)
+	}
+	before := mutations.Load()
+	createPolicy(t, f, `{"name":"Block unmanaged","statements":[{"effect":"deny","actions":["*"],"resources":["kionga:project/unmanaged/function/*"]}]}`)
+	expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", `{"policy_id":"block-unmanaged","principal_type":"user","principal_id":"root"}`), 201, "attach")
+	if got := f.admin("GET", base, ""); got.Code != 200 || strings.Contains(got.Body.String(), `"remote"`) || !strings.Contains(got.Body.String(), `"available"`) {
+		t.Fatal(got.Body)
+	}
+	for _, route := range []struct{ method, path string }{{"POST", "/remote/invoke"}, {"POST", "/remote/invoke-async"}, {"DELETE", "/remote"}, {"POST", ""}} {
+		res := f.admin(route.method, base+route.path, deploy("remote"))
+		expectStatus(t, res, 403, "explicit deny on unmanaged function")
+	}
+	if mutations.Load() != before {
+		t.Fatal("unmanaged denial reached runtime")
+	}
+}
+
+func TestFunctionNameLookupFailsClosed(t *testing.T) {
+	f := newIAMFixture(t)
+	f.provision(f.userName, "user", []string{f.p1}, "functions")
+	t.Setenv("KIONGA_RUNTIME", "compose")
+	for _, body := range []string{"null", "[{}]", "private-error"} {
+		t.Run(body, func(t *testing.T) {
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Error("mutation attempted after an inconclusive lookup")
+				}
+				if body == "private-error" {
+					w.WriteHeader(http.StatusBadGateway)
+				}
+				_, _ = w.Write([]byte(body))
+			}))
+			defer provider.Close()
+			t.Setenv("OPENFAAS_URL", provider.URL)
+			response := f.user("POST", "/api/v1/functions", fmt.Sprintf(`{"name":"check","project_id":%q,"image":"new:1"}`, f.p1))
+			expectStatus(t, response, 503, "inconclusive provider lookup")
+			if strings.Contains(response.Body.String(), "private-error") || len(f.repo.Functions()) != 0 {
+				t.Fatal(response.Body)
+			}
+		})
+	}
+}

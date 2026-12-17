@@ -20,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/kiongahq/platform/internal/pipelinespec"
-	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 	kiongav1 "github.com/kiongahq/platform/pkg/kube/v1alpha1"
 )
@@ -260,7 +259,7 @@ func (k kubeFunctions) Invoke(ctx context.Context, name string, payload []byte) 
 // request while KEDA scales from zero.
 var functionHTTPClient = &http.Client{Timeout: 2 * time.Minute}
 
-func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request, req api.DeployFunctionRequest) {
+func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request, req api.DeployFunctionRequest, isNew bool) {
 	access, err := s.kube()
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "kubernetes_unavailable", errKubernetesUnavailable.Error())
@@ -275,18 +274,6 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 	}
 	if err := validateKubernetesFunctionTriggers(req.Annotations); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "unsupported_trigger", err.Error())
-		return
-	}
-	// Function names are global. Never overwrite a resource that belongs to
-	// another project, whether a record says so or the resource's label does.
-	for _, existing := range s.store.Functions() {
-		if existing.Name == req.Name && existing.ProjectID != req.ProjectID {
-			writeError(w, http.StatusConflict, "conflict", "a function named "+req.Name+" belongs to another project")
-			return
-		}
-	}
-	if existing, getErr := access.dynamic.Resource(functionsGVR).Namespace(access.namespace).Get(r.Context(), req.Name, metav1.GetOptions{}); getErr == nil && existing.GetLabels()["kionga.dev/project"] != req.ProjectID {
-		writeError(w, http.StatusConflict, "conflict", "a function named "+req.Name+" belongs to another project")
 		return
 	}
 	// A function with a host follows the application host rules: a DNS
@@ -304,16 +291,14 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 	}
 	// One name is one workload (see errNameTaken).
 	if err := s.applicationNameTaken(r.Context(), access, req.Name); err != nil {
-		writeNameTaken(w, err, req.Name, "application")
+		writeNameTaken(w, err, req.Name)
 		return
 	}
-	_, existed := s.store.Function(req.Name)
-	if existed != nil && !errors.Is(existed, store.ErrNotFound) {
-		writeNameTaken(w, existed, req.Name, "application")
-		return
-	}
-	isNew := existed != nil
 	object, err := applyWorkload(r.Context(), access.dynamic, functionsGVR, functionObject(req, access.namespace))
+	if errors.Is(err, errNameTaken) || apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
+		writeNameTaken(w, errNameTaken, req.Name)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "deploy_failed", "Kubernetes rejected the function: "+err.Error())
 		return
@@ -334,7 +319,7 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 			if cleanupErr := s.store.DeleteFunction(req.Name, actor(r)); cleanupErr != nil {
 				log.Printf("remove function record %q after a name race: %v", req.Name, cleanupErr)
 			}
-			writeNameTaken(w, err, req.Name, "application")
+			writeNameTaken(w, err, req.Name)
 			return
 		}
 	}

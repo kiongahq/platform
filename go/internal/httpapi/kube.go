@@ -127,6 +127,11 @@ func applyWorkload(ctx context.Context, client dynamic.Interface, gvr schema.Gro
 	if err != nil {
 		return nil, err
 	}
+	// Check the same revision used by Update. A concurrent change must
+	// conflict on resourceVersion instead of changing the owner silently.
+	if gvr == functionsGVR && existing.GetLabels()["kionga.dev/project"] != object.GetLabels()["kionga.dev/project"] {
+		return nil, errNameTaken
+	}
 	updated := existing.DeepCopy()
 	updated.Object["spec"] = object.Object["spec"]
 	updated.SetLabels(object.GetLabels())

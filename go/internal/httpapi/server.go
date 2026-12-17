@@ -33,8 +33,9 @@ type Server struct {
 	store  store.Repository
 	static fs.FS
 
-	realtimeMu sync.RWMutex
-	realtime   map[string]map[string]any
+	realtimeMu     sync.RWMutex
+	functionWrites sync.Map // name -> struct{} while deploying or deleting
+	realtime       map[string]map[string]any
 
 	executions runExecutions
 
@@ -836,19 +837,27 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 		if token := os.Getenv("KIONGA_INTERNAL_TOKEN"); token != "" {
 			request.Header.Set("Authorization", "Bearer "+token)
 		}
-		client := &http.Client{Timeout: 20 * time.Second}
+		client := &http.Client{
+			Timeout:       20 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 		response, err := client.Do(request) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL, LANGFUSE_URL, SERVING_MANAGER_URL); paths are fixed or escaped
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "storage_unreachable", storageUnreachable)
 			return
 		}
 		defer func() { _ = response.Body.Close() }()
-		if path == "/buckets" && response.StatusCode == http.StatusOK {
+		const readFailure = "Storage Explorer could not read from the storage proxy. Check proxy logs and object-store access."
+		if response.StatusCode != http.StatusOK {
+			writeError(w, http.StatusBadGateway, "storage_unreachable", readFailure)
+			return
+		}
+		if path == "/buckets" {
 			var payload struct {
 				Buckets []map[string]any `json:"buckets"`
 			}
 			if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-				writeError(w, http.StatusBadGateway, "storage_unreachable", err.Error())
+				writeError(w, http.StatusBadGateway, "storage_unreachable", readFailure)
 				return
 			}
 			restricted := slices.Contains(principal(r).Roles, auth.RoleUser)
@@ -1136,25 +1145,57 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 		return
 	}
-	for _, existing := range s.store.Functions() {
-		if existing.Name == req.Name && existing.ProjectID != req.ProjectID {
-			writeError(w, http.StatusConflict, "conflict", "a function with this name belongs to another project")
-			return
-		}
-	}
 	if err := enforceFunctionResources(s.store, principal(r), req); err != nil {
 		writeError(w, http.StatusForbidden, "resource_not_provisioned", err.Error())
 		return
 	}
-	if existing := functionAllowed(s.store, principal(r), req.Name); !existing {
+	// Serialize same-name mutations within the single-operator gateway.
+	if _, busy := s.functionWrites.LoadOrStore(req.Name, struct{}{}); busy {
+		writeNameTaken(w, errNameTaken, req.Name)
+		return
+	}
+	defer s.functionWrites.Delete(req.Name)
+	existing, err := s.store.Function(req.Name)
+	isNew := errors.Is(err, store.ErrNotFound)
+	if err != nil && !isNew {
+		writeNameTaken(w, err, req.Name)
+		return
+	}
+	if isNew || existing.ProjectID != req.ProjectID {
 		if err := enforceFunctionQuota(s.store, principal(r)); err != nil {
 			writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
 			return
 		}
 	}
-	if kubernetesMode() {
-		s.deployKubernetesFunction(w, r, req)
+	if !isNew && existing.ProjectID != req.ProjectID {
+		writeNameTaken(w, errNameTaken, req.Name)
 		return
+	}
+	if kubernetesMode() {
+		s.deployKubernetesFunction(w, r, req, isNew)
+		return
+	}
+	// OpenFaaS PUT can also replace a function outside the registry. Only
+	// operators with a grant on both resources may adopt such a function.
+	if isNew {
+		live, err := client.ListFunctions(r.Context())
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "could not check workload names")
+			return
+		}
+		for _, fn := range live {
+			if fn.Name != req.Name {
+				continue
+			}
+			if !privileged(principal(r)) {
+				writeNameTaken(w, errNameTaken, req.Name)
+				return
+			}
+			if !s.requireResource(w, r, policy.FunctionDeploy, policy.FunctionResource("unmanaged", req.Name)) {
+				return
+			}
+			break
+		}
 	}
 	limits, requests := map[string]string{}, map[string]string{}
 	if req.CPU != "" {
@@ -1174,6 +1215,11 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if _, busy := s.functionWrites.LoadOrStore(name, struct{}{}); busy {
+		writeError(w, http.StatusNotFound, "not_found", "function not found")
+		return
+	}
+	defer s.functionWrites.Delete(name)
 	if !s.requireFunction(w, r, policy.FunctionDelete) {
 		return
 	}

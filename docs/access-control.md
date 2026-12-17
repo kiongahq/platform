@@ -59,8 +59,11 @@ so compare the actual user's effective-policy view when investigating a decision
 Use `GET /api/v1/iam/catalog` for the action list and examples. A direct
 request must pass its existing role, service, assignment and ownership
 checks and the policy decision. Managed baselines preserve those grants.
-Review existing wildcard denies before upgrading. They now cover additional
-actions. Filter lists before calculating totals or probing runtimes.
+Before upgrading, simulate representative requests for each affected user
+and group. An existing deny on `*` or a matching action pattern such as
+`function:*` applies to the new actions too. It overrides an exact allow
+and the administrator baseline. Check the resource pattern before narrowing
+a deny. Lists are filtered before totals or runtime probes.
 
 | Resource | Actions |
 | --- | --- |
@@ -74,7 +77,16 @@ actions. Filter lists before calculating totals or probing runtimes.
 
 Creation checks use a literal wildcard when the ID is generated. Function
 names are known before deployment. Unmanaged OpenFaaS functions use the
-project segment `unmanaged` and require privileged access. Bucket names
+project segment `unmanaged` and require privileged access. Adopting one
+requires deployment access to both the unmanaged function and the target
+project. New names require a successful OpenFaaS inventory check. Use one
+gateway writer in Compose and avoid out-of-band changes during deployment.
+The inventory check and provider update are separate operations.
+
+Function names are shared across projects. A deployment can reveal that
+a name is unavailable (409) without identifying the owner or workload kind.
+For ordinary users, invoking or deleting an unassigned or unmanaged function
+returns the same 404 as a missing function. Bucket names
 apply across connections. List and content access are independent.
 
 A denial of a read action hides that item from lists and related discovery
