@@ -72,6 +72,30 @@ func DefaultTeam(team TeamContent) TeamContent {
 	return team
 }
 
+func validatePersona(p *Persona, path string) []string {
+	if p == nil {
+		return nil
+	}
+	var issues []string
+	if p.DisplayName != "" && (strings.TrimSpace(p.DisplayName) == "" || utf8.RuneCountInString(p.DisplayName) > 64) {
+		issues = append(issues, path+".display_name: use 1-64 characters")
+	}
+	if p.Style != "" && (strings.TrimSpace(p.Style) == "" || utf8.RuneCountInString(p.Style) > 1200) {
+		issues = append(issues, path+".style: use 1-1200 characters")
+	}
+	switch p.Avatar {
+	case "", "orbit", "spark", "wave", "none":
+	default:
+		issues = append(issues, path+".avatar: choose orbit, spark, wave or none")
+	}
+	switch p.Voice {
+	case "", "off", "calm", "bright", "steady":
+	default:
+		issues = append(issues, path+".voice: choose off, calm, bright or steady")
+	}
+	return issues
+}
+
 // ValidateDefinition returns every problem with a definition's content.
 func ValidateDefinition(d DefinitionContent) []string {
 	issues := []string{}
@@ -88,6 +112,7 @@ func ValidateDefinition(d DefinitionContent) []string {
 	if strings.TrimSpace(d.Instructions) == "" || utf8.RuneCountInString(d.Instructions) > 32000 {
 		add("instructions: required, at most 32000 characters")
 	}
+	issues = append(issues, validatePersona(d.Persona, "persona")...)
 	if d.Model != PlatformModel {
 		add("model: must be %s", PlatformModel)
 	}
@@ -178,6 +203,16 @@ func ValidateTeam(team TeamContent) []string {
 	}
 	if strings.TrimSpace(team.Coordinator.Instructions) == "" || utf8.RuneCountInString(team.Coordinator.Instructions) > 32000 {
 		add("coordinator.instructions: required, at most 32000 characters")
+	}
+	issues = append(issues, validatePersona(team.Coordinator.Persona, "coordinator.persona")...)
+	switch team.Orchestration {
+	case "", OrchestrationAdaptive:
+	case OrchestrationSwarm:
+		if len(team.Members) > team.Limits.MaxWorkersTotal {
+			add("limits.max_workers_total: swarm needs one worker per member")
+		}
+	default:
+		add("orchestration: choose adaptive or swarm")
 	}
 	if team.Coordinator.Model != PlatformModel {
 		add("coordinator.model: must be %s", PlatformModel)

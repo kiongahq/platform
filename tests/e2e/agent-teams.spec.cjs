@@ -61,6 +61,37 @@ test.describe('agent teams', () => {
     expect(new Set(paths).size).toBe(3);
   });
 
+  test('personality and swarm settings survive a save and reload', async ({page}, testInfo) => {
+    const project = await firstProject(page);
+    await page.goto(`/console/agent-definitions?resource=new&project=${encodeURIComponent(project)}`);
+    const name = unique('specialist');
+    await page.locator('#definition-name').fill(name);
+    await page.getByRole('button', {name: /Mira/}).click();
+    await page.locator('#definition-persona-display_name').fill('Amara');
+    await page.locator('#definition-description').fill('Explains decisions');
+    await page.locator('#definition-instructions').fill('Explain the options.');
+    await page.locator('.persona-editor').screenshot({path: screenshotPath(testInfo, 'personality')});
+    await assertLayout(page, 'agent personality');
+    await page.locator('#definition-save').click();
+    await expect(page.locator('#definition-revision')).toContainText('Revision 1');
+    await page.reload();
+    await expect(page.locator('#definition-persona-display_name')).toHaveValue('Amara');
+    await expect(page.locator('#definition-persona-voice')).toHaveValue('calm');
+    await page.goto(`/console/agent-teams?resource=new&project=${encodeURIComponent(project)}`);
+    await page.locator('#team-name').fill(unique('panel'));
+    await page.getByRole('button', {name:/Parallel swarm/}).click();
+    await page.getByRole('button', {name:/Nori/}).click();
+    await page.locator('#team-coordinator-instructions').fill('Compare the reports.');
+    await page.getByRole('checkbox', {name:new RegExp(name)}).check();
+    await expect(page.locator('.strategy-map')).toContainText(name);
+    await assertLayout(page, 'swarm editor');
+    await page.locator('#team-save').click();
+    await expect(page.locator('#team-revision')).toContainText('Revision 1');
+    await page.reload();
+    await expect(page.getByRole('button', {name:/Parallel swarm/})).toHaveAttribute('aria-pressed','true');
+    await expect(page.locator('#team-coordinator-persona-display_name')).toHaveValue('Nori');
+  });
+
   test('an agent can be created with the keyboard, and invalid input is refused with focus on the problems', async ({page}, testInfo) => {
     const project = await firstProject(page);
     await page.goto(`/console/agent-definitions?resource=new&project=${encodeURIComponent(project)}`);

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import localFont from "next/font/local";
 import "@xyflow/react/dist/style.css";
 import "./globals.css";
+import "./persona.css";
 
 const body = localFont({ src: [
   { path: "../public/fonts/ibm-plex-sans-400.ttf", weight: "400" },

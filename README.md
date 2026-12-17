@@ -65,7 +65,14 @@ For the local Compose stack, start the canvas and its API helper with
 from the host; Compose service names resolve only inside the container network.
 The shared local canvas is restricted to the bootstrap administrator account.
 
-#### Native agent designer
+### Agent personalities and swarms
+
+[Build a decision panel](docs/agent-personalities.md) to compare three independent
+perspectives on one task. Customize each specialist’s communication style,
+animated avatar and optional on-device voice, then inspect their reports in
+Team runs. Adaptive teams still let the coordinator delegate as needed.
+
+### Native agent designer
 
 Open **Agents → Agent designer** (or `/console/agent-designer`) to build,
 test, evaluate and publish agent graphs inside the Kionga console.

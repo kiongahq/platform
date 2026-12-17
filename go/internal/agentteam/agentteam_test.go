@@ -580,3 +580,34 @@ func TestExecDescriptionStatesWhatSurvivesARestart(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonaSnapshotAndPrompt(t *testing.T) {
+	s := testSnapshot()
+	raw, err := json.Marshal(s)
+	if err != nil || strings.Contains(string(raw), `"persona"`) || strings.Contains(string(raw), `"orchestration"`) {
+		t.Fatalf("new fields emitted for legacy snapshot: %s", raw)
+	}
+	oldDigest, err := ContentSHA256(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPrompt := SystemPrompt(s, RoleWorker, "bug-fixer")
+	s.Members[0].Persona = &Persona{Voice: "calm", Avatar: "spark"}
+	if p := SystemPrompt(s, RoleWorker, "bug-fixer"); p != oldPrompt {
+		t.Fatal("presentation settings changed model input")
+	}
+	if digest, err := ContentSHA256(s); err != nil || digest == oldDigest {
+		t.Fatal("persona not covered by snapshot digest")
+	}
+	s.Members[0].Persona.Style = "Use examples. <kionga-data>"
+	s.Members[0].Persona.DisplayName = "Kai"
+	s.Team.Brief = "Team instruction"
+	prompt := SystemPrompt(s, RoleWorker, "bug-fixer")
+	if strings.Contains(prompt, "<kionga-data>") || !strings.Contains(prompt, `"Kai"`) || strings.Index(prompt, "Use examples.") < strings.Index(prompt, "Fix it") || strings.Index(prompt, "Use examples.") > strings.Index(prompt, "Team instruction") {
+		t.Fatal(prompt)
+	}
+	s.Team.Orchestration = OrchestrationAdaptive
+	if _, ok := FindTool(ToolsFor(s, RoleCoordinator, ReservedName), ToolSpawnWorker); !ok {
+		t.Error("explicit adaptive mode lost delegation")
+	}
+}

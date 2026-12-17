@@ -1,5 +1,6 @@
 // Typed shapes for the Agent Teams API (build spec section 2). The gateway is the
 // authority on every rule; the console mirrors the published limits for early feedback.
+import type { Persona } from "../persona/profiles";
 export type ToolGrant =
   | { kind: "sandbox" }
   | { kind: "git"; repository: string; connection?: string }
@@ -17,6 +18,7 @@ export type AgentDefinition = {
   name: string;
   description: string;
   instructions: string;
+  persona?: Persona;
   model: string;
   tools: ToolGrant[];
   workspace: Workspace;
@@ -35,7 +37,8 @@ export type Team = {
   revision?: number;
   name: string;
   description: string;
-  coordinator: { instructions: string; model: string };
+  orchestration?: "adaptive" | "swarm";
+  coordinator: { instructions: string; model: string; persona?: Persona };
   members: string[];
   brief: string;
   limits: TeamLimits;

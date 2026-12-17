@@ -23,6 +23,7 @@ import {
   type GraphEdge,
 } from "./graph";
 import { DesignStudio } from "./DesignStudio";
+import { ModelPersonality } from "./ModelPersonality";
 function blankGraph(project = ""): GraphDraft {
   return { ...starterGraph(project), nodes: [], edges: [] };
 }
@@ -1049,7 +1050,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                                 ...own,
                               ]
                             : own;
-                      return (
+                      const control = (
                         <label className="field" key={field.key}>
                           {field.label}
                           {field.type === "enum" ? (
@@ -1141,6 +1142,21 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           )}
                           <small>{field.help}</small>
                         </label>
+                      );
+                      if (!writable || selectedNode.kind !== "model" || field.key !== "system") return control;
+                      return (
+                        <div className="field" key={selectedNode.id + "-personality"}>
+                          {(selectedNode.config?.model || "llm") === "llm" ? (
+                            <ModelPersonality
+                              system={String(value)}
+                              limit={field.max_length || 8000}
+                              onApply={system => updateNode({ config: { ...selectedNode.config, system } })}
+                            />
+                          ) : (
+                            <small>Choose the platform chat model to use personality and system instructions.</small>
+                          )}
+                          {control}
+                        </div>
                       );
                     },
                   )}

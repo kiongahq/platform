@@ -14,6 +14,8 @@ import {
   Status,
   type Field,
 } from "@/features/shared/View";
+import { Speak } from "@/features/persona/Persona";
+import { PROFILES, type Voice } from "@/features/persona/profiles";
 import { AgentOperations } from "@/features/agents/AgentsView";
 import type { GraphDraft } from "./graph";
 export function DesignStudio({
@@ -36,6 +38,7 @@ export function DesignStudio({
   onNodeStatus: (id: string, status: string) => void;
 }) {
   const [tab, setTab] = useState("playground"),
+    [voice, setVoice] = useState<Voice>("steady"),
     [error, setError] = useState(""),
     [message, setMessage] = useState(""),
     [run, setRun] = useState<Entity | null>(null),
@@ -125,7 +128,7 @@ export function DesignStudio({
         setDelta("");
         setTurns((old) => [
           ...old,
-          { role: "Agent", text: output || "(empty reply)" },
+          { role: "Agent", text: output },
         ]);
         setLast({ input: lastInput.current, output });
         setHistory((old) =>
@@ -323,6 +326,18 @@ export function DesignStudio({
       >
         {tab === "playground" && (
           <>
+            {turns.some(turn => turn.role === "Agent" && turn.text) && (
+              <label className="field">
+                Playback voice
+                <Select aria-label="Playback voice" value={voice} onChange={event => setVoice(event.target.value as Voice)}>
+                  <option value="off">Off</option>
+                  {PROFILES.map(profile => (
+                    <option key={profile.name} value={profile.voice}>{profile.name} · {profile.voice}</option>
+                  ))}
+                </Select>
+                <small>Listen on this device. Voice settings apply only to this playground.</small>
+              </label>
+            )}
             <div
               className="chat-log"
               id="design-chat-log"
@@ -332,7 +347,15 @@ export function DesignStudio({
               {turns.map((turn, i) => (
                 <div key={i}>
                   <b>{turn.role}</b>
-                  <p>{turn.text}</p>
+                  <p>{turn.text || "(empty reply)"}</p>
+                  {turn.role === "Agent" && (
+                    <Speak
+                      text={turn.text}
+                      voice={voice}
+                      avatar={PROFILES.find(profile => profile.voice === voice)?.avatar}
+                      label="Listen to reply"
+                    />
+                  )}
                 </div>
               ))}
               {delta && (

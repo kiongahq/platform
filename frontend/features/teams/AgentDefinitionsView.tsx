@@ -17,6 +17,8 @@ import {
   setSearchParam,
   type SaveConflict,
 } from "./shared";
+import { PersonaEditor } from "./PersonaEditor";
+import { Portrait } from "../persona/Persona";
 import { ToolPicker } from "./ToolPicker";
 import type { AgentDefinition, List } from "./types";
 import {
@@ -75,7 +77,11 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate }
           <ResourceTable
             rows={rows}
             columns={[
-              { key: "name", label: "Name" },
+              { key: "name", label: "Name", render: (row) => (
+                <span className="persona-identity"><Portrait shape={row.persona?.avatar} />
+                  <span>{row.name}{row.persona?.display_name && <small>{row.persona.display_name}</small>}</span>
+                </span>
+              ) },
               { key: "description", label: "When to use" },
               { key: "workspace", label: "Workspace" },
               { key: "tools", label: "Tools", render: (row) => (row.tools || []).length },
@@ -237,6 +243,7 @@ export function DefinitionForm({
       <div className="form-grid">
         <ProjectField id="definition-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value })} />
         <TextField id="definition-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} help="Lowercase letters, digits and hyphens. The coordinator starts this agent by name." onChange={(value) => change({ name: value })} />
+        <PersonaEditor disabled={disabled} errors={errors} value={draft.persona} onChange={persona => change({ persona })} />
         <TextField id="definition-description" label="When to use" required multiline rows={3} value={draft.description} error={errors.description} disabled={disabled} help={`Shown to the coordinator. At most ${TEXT_LIMITS.description.toLocaleString("en")} characters.`} onChange={(value) => change({ description: value })} />
         <TextField id="definition-instructions" label="Instructions" required multiline rows={10} value={draft.instructions} error={errors.instructions} disabled={disabled} help={`This agent's system prompt. At most ${TEXT_LIMITS.instructions.toLocaleString("en")} characters.`} onChange={(value) => change({ instructions: value })} />
         <SelectField id="definition-model" label="Model" value={draft.model} error={errors.model} disabled={disabled} options={MODEL_OPTIONS} onChange={(value) => change({ model: value })} />
