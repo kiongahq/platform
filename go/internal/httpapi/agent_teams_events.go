@@ -86,6 +86,35 @@ func eventError(code, message string) *teamEventError {
 
 func teamEventPageID(runID string, page int) string { return runID + ":" + strconv.Itoa(page) }
 
+// appendTeamStart installs the initial events together before the scheduler
+// can pick up a run. The tail survives paging, so even a late idempotent
+// retry can fill a missing start after partial creation without duplicating it.
+func appendTeamStart(docs store.Documents, run agentteam.Run) {
+	_, err := store.UpdateDoc(docs, teamEventTailKind, run.ID, func(tail teamEventTail, exists bool) (teamEventTail, error) {
+		if exists {
+			return tail, store.ErrSkipWrite
+		}
+		tail.RunID = run.ID
+		add := func(event teamEvent) {
+			tail.NextSeq++
+			event.RunID, event.Seq, event.TS = run.ID, tail.NextSeq, run.CreatedAt
+			tail.Events = append(tail.Events, event)
+		}
+		task := preview(run.Input)
+		add(teamEvent{Type: "run.started", Status: agentteam.RunRunning, InputPreview: task})
+		add(teamEvent{Type: "worker.spawned", WorkerID: run.CoordinatorID, Agent: agentteam.ReservedName, Role: agentteam.RoleCoordinator, Status: agentteam.WorkerQueued})
+		if run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
+			for i, member := range run.Snapshot.Members {
+				add(teamEvent{Type: "worker.spawned", WorkerID: run.WorkerIDs[i+1], Agent: member.Name, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, InputPreview: task})
+			}
+		}
+		return tail, nil
+	}, "", "")
+	if err != nil {
+		log.Printf("team run %s: start events not recorded: %v", run.ID, err)
+	}
+}
+
 // appendTeamEvent never fails a run: losing an event is better than losing work.
 func appendTeamEvent(docs store.Documents, event teamEvent) {
 	if err := writeTeamEvent(docs, event, false); err != nil {

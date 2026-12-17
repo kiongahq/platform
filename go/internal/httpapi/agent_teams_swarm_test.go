@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kiongahq/platform/internal/agentteam"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 func swarmTeam(body map[string]any) {
@@ -191,4 +194,121 @@ func TestTeamSwarmWaitsForFollowupReport(t *testing.T) {
 	if final.Report != "summary" || len(calls) != 4 || !isCoordinator(calls[3]) || !strings.Contains(lastMessage(calls[3]), "confirmed result") {
 		t.Fatalf("expected a synthesis only after both reports: %s, %d model calls", h.describeWorkers(id), len(calls))
 	}
+}
+
+func TestTeamSwarmResumeAfterAccessLoss(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	h.profile(h.starter.Subject, nil)
+	team := h.team([]string{h.definition("one", nil), h.definition("two", nil)}, swarmTeam)
+	id := h.start(team, false)
+	first := h.workerNamed(id, "one")
+	second := h.workerNamed(id, "two")
+	h.runner.set(func(_ context.Context, r turnRequest) (turnResponse, error) {
+		if isCoordinator(r) {
+			return reply("summary"), nil
+		}
+		return reply("report " + r.WorkerID), nil
+	})
+	h.engine.runWorker(context.Background(), id, first.ID, false)
+	if h.worker(first.ID).Status != agentteam.WorkerCompleted {
+		t.Fatal(h.describeWorkers(id))
+	}
+	h.profile(h.starter.Subject, func(req *api.UpsertUserAccessRequest) { req.Disabled = true })
+	run := h.drive(id)
+	if run.Status != agentteam.RunFailed || run.Error != agentteam.ErrOwnerAccessLost || h.worker(second.ID).Status != agentteam.WorkerCancelled {
+		t.Fatal(h.describeWorkers(id))
+	}
+	// An operator's resume cannot restore access for the original starter.
+	h.api("POST", "/api/v1/team-runs/"+id+"/resume", "", 202)
+	if failed := h.drive(id); failed.Error != agentteam.ErrOwnerAccessLost || len(h.runner.requests()) != 1 {
+		t.Fatal("made progress with a disabled starter")
+	}
+	h.profile(h.starter.Subject, nil)
+	h.api("POST", "/api/v1/team-runs/"+id+"/resume", "", 202)
+	final := h.drive(id)
+	calls := h.runner.requests()
+	if len(calls) != 3 || calls[0].WorkerID != first.ID || calls[1].WorkerID != second.ID || !isCoordinator(calls[2]) || final.Status != agentteam.RunSucceeded {
+		t.Fatalf("expected each specialist once before synthesis, got %d calls: %s", len(calls), h.describeWorkers(id))
+	}
+	for _, worker := range []agentteam.Worker{first, second} {
+		count := 0
+		for _, m := range calls[2].Messages {
+			if strings.Contains(m.Content, "report "+worker.ID) {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("received %d reports from %s", count, worker.Agent)
+		}
+	}
+}
+
+type interruptSwarmCreation struct {
+	store.Repository
+	workers int
+}
+
+func (s *interruptSwarmCreation) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if kind == teamWorkerKind {
+		s.workers++
+		if s.workers == 3 {
+			return nil, errors.New("second specialist failed to save")
+		}
+	}
+	return s.Repository.UpdateDocument(kind, id, fn, action, actor)
+}
+
+func TestTeamSwarmRetryAfterPartialCreate(t *testing.T) {
+	h := newTeamHarness(t, &interruptSwarmCreation{Repository: store.New()})
+	team := h.team([]string{h.definition("one", nil), h.definition("two", nil)}, swarmTeam)
+	body := mustJSON(t, map[string]any{"team_id": team, "input": "Compare options", "idempotency_key": "create"})
+	h.api("POST", "/api/v1/team-runs", body, 500)
+	run := decodeTeam[teamRunView](t, h.api("POST", "/api/v1/team-runs", body, 200))
+	h.api("POST", "/api/v1/team-runs", body, 200)
+	events := h.allEvents(run.ID)
+	if len(events) != 4 || events[0].Type != "run.started" {
+		t.Fatalf("start events after retries: %s", eventTypes(events))
+	}
+	for i, id := range run.WorkerIDs {
+		if e := events[i+1]; e.Seq != i+2 || e.Type != "worker.spawned" || e.WorkerID != id {
+			t.Fatalf("wrong event %+v for worker %s", e, id)
+		}
+	}
+}
+
+// A gateway can lose access between saving a report and delivering it, or
+// between starting a sandbox call and saving its result. Neither action
+// should be repeated after an operator restores access.
+func TestTeamSwarmResumeInterruptedCallsAndReports(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	id := h.start(h.team([]string{h.definition("one", sandboxMember(sandboxGrant)), h.definition("two", nil)}, swarmTeam), false)
+	h.crashWith(id, toolCall(agentteam.ToolExec, map[string]string{"command": "make build"}))
+	completed := h.workerNamed(id, "two")
+	agentteam.Complete(&completed, "saved report")
+	h.saveWorker(completed)
+	h.engine.failRun(id, agentteam.ErrOwnerAccessLost, "lost access")
+	h.api("POST", "/api/v1/team-runs/"+id+"/resume", "", 409)
+	failed := h.drive(id)
+	h.engine.notifyCoordinator(failed, completed)
+	if !h.worker(completed.ID).NotifyPending || !swarmPending(failed, h.workers(id)) {
+		t.Fatal("an undelivered report must survive a closed coordinator")
+	}
+	h.runner.set(func(_ context.Context, r turnRequest) (turnResponse, error) {
+		if isCoordinator(r) {
+			return reply("summary"), nil
+		}
+		return reply("interrupted"), nil
+	})
+	h.api("POST", "/api/v1/team-runs/"+id+"/resume", "", 202)
+	final := h.drive(id)
+	calls := h.runner.requests()
+	if final.Status != agentteam.RunSucceeded || len(calls) != 2 || !strings.Contains(lastMessage(calls[0]), agentteam.ErrOutcomeUnknown) || len(h.sandbox.execs) != 0 {
+		t.Fatalf("interrupted call was lost or repeated: %s", h.describeWorkers(id))
+	}
+	for _, message := range calls[1].Messages {
+		if strings.Contains(message.Content, "saved report") {
+			return
+		}
+	}
+	t.Fatal("a completed specialist's pending report was lost")
 }

@@ -236,6 +236,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	appendTeamStart(s.store, saved)
 	if err := teamIndexSet(s.store, runID, !saved.Terminal() || saved.SettledAt == nil); err != nil {
 		writeError(w, 500, "save_failed", "could not schedule the run")
 		return
@@ -243,14 +244,6 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	status := 202
 	if replay {
 		status = 200
-	} else {
-		appendTeamEvent(s.store, teamEvent{Type: "run.started", RunID: runID, Status: agentteam.RunRunning, InputPreview: preview(req.Input)})
-		appendTeamEvent(s.store, teamEvent{Type: "worker.spawned", RunID: runID, WorkerID: coordinatorID, Agent: agentteam.ReservedName, Role: agentteam.RoleCoordinator, Status: agentteam.WorkerQueued})
-		if saved.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
-			for i, member := range saved.Snapshot.Members {
-				appendTeamEvent(s.store, teamEvent{Type: "worker.spawned", RunID: saved.ID, WorkerID: saved.WorkerIDs[i+1], Agent: member.Name, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, InputPreview: preview(saved.Input)})
-			}
-		}
 	}
 	kickTeamScheduler()
 	writeJSON(w, status, s.teamRunDetail(r, saved))
@@ -530,6 +523,9 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 	case run.Status != agentteam.RunRunning && run.Status != agentteam.RunFailed:
 		writeError(w, 409, "not_resumable", "Only a running or failed run can resume.")
 		return
+	case run.Status == agentteam.RunFailed && run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm && run.SettledAt == nil:
+		writeError(w, 409, "not_resumable", "Wait for the failed swarm to stop its workers before resuming.")
+		return
 	case run.Error == agentteam.ErrBudgetExceeded:
 		writeError(w, 409, "not_resumable", "This run stopped on a budget limit.")
 		return
@@ -538,9 +534,10 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	workers := teamWorkers(s.store, run)
+	swarm := run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm
 	requeue := 0
 	for _, worker := range workers {
-		if worker.Status == agentteam.WorkerFailed && worker.LastErrorResumable {
+		if (worker.Status == agentteam.WorkerFailed && worker.LastErrorResumable) || (swarm && worker.Status == agentteam.WorkerCancelled) {
 			requeue++
 		}
 	}
@@ -577,9 +574,10 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 	for _, worker := range workers {
 		_, err := store.UpdateDoc(s.store, teamWorkerKind, worker.ID, func(current agentteam.Worker, _ bool) (agentteam.Worker, error) {
 			changed := agentteam.Requeue(&current)
-			// The settle sweep cancels a coordinator when its run fails. Nothing
-			// else can drive the run, so the person's resume restarts it.
-			if current.Role == agentteam.RoleCoordinator && current.Status == agentteam.WorkerCancelled {
+			// A failed run's settle sweep also cancels unfinished specialists.
+			// Swarm rosters are fixed. Requeue the same workers so their leases
+			// recover interrupted calls and their spent budgets remain in force.
+			if (current.Role == agentteam.RoleCoordinator || swarm) && current.Status == agentteam.WorkerCancelled {
 				current.Status = agentteam.WorkerQueued
 				changed = true
 			}

@@ -50,3 +50,48 @@ test("local playback splits reports, ignores stale callbacks and stops on naviga
   view.unmount();
   assert.equal(engine.cancelled(),2);
 });
+
+function delayedDevice() {
+  const deviceState = device();
+  const events = new window.EventTarget();
+  const engine = window.speechSynthesis;
+  const voices = engine.getVoices;
+  Object.assign(engine, {
+    getVoices: () => [],
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+  });
+  return {
+    ...deviceState,
+    load: () => act(() => {
+      engine.getVoices = voices;
+      events.dispatchEvent(new window.Event("voiceschanged"));
+    }),
+  };
+}
+
+test("a first click waits for a local voice and starts only once", () => {
+  const engine = delayedDevice();
+  const view = render(<Speak voice="steady" text="Hello" />);
+  fireEvent.click(view.getByRole("button"));
+  assert.equal(view.queryByRole("status"), null);
+  assert.equal(engine.spoken.length, 0);
+  engine.load();
+  engine.load();
+  assert.equal(engine.spoken.length, 1);
+  assert.equal(engine.spoken[0].voice?.localService, true);
+});
+
+test("a pending request can be stopped or discarded without cancelling other audio", () => {
+  const engine = delayedDevice();
+  const view = render(<Speak voice="calm" text="First" />);
+  fireEvent.click(view.getByRole("button"));
+  fireEvent.click(view.getByRole("button", { name: "Stop playback" }));
+  fireEvent.click(view.getByRole("button"));
+  view.rerender(<Speak voice="calm" text="Second" />);
+  fireEvent.click(view.getByRole("button", { name: "Listen" }));
+  view.unmount();
+  engine.load();
+  assert.equal(engine.spoken.length, 0);
+  assert.equal(engine.cancelled(), 0);
+});

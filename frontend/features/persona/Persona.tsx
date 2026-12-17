@@ -36,6 +36,9 @@ export function Speak({ text, voice, avatar, label = "Listen" }: {
   const [error, setError] = useState("");
   const stop = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
+    if (voice && voice !== "off") window.speechSynthesis?.getVoices();
+  }, [voice]);
+  useEffect(() => {
     setError("");
     return () => stop.current?.();
   }, [text, voice]);
@@ -44,27 +47,51 @@ export function Speak({ text, voice, avatar, label = "Listen" }: {
   function play() {
     if (stop.current) return stop.current();
     const engine = window.speechSynthesis;
-    // Do not send private reports to a hosted voice service.
-    const voices = engine?.getVoices().filter(item => item.localService) || [];
-    const local = voices.find(item => item.default) ||
-      voices.find(item => item.lang.split("-")[0] === navigator.language.split("-")[0]) || voices[0];
-    if (!local || !window.SpeechSynthesisUtterance) {
-      setError("No on-device voice available. Enable a local system voice and try again.");
+    const unavailable = "No on-device voice available. Enable a local system voice and try again.";
+    if (!engine || !window.SpeechSynthesisUtterance) {
+      setError(unavailable);
       return;
     }
     stopCurrent?.();
     setError("");
     let offset = 0;
+    let timer: number | undefined;
+    let local: SpeechSynthesisVoice | undefined;
+    const clearWait = () => {
+      if (timer === undefined) return;
+      window.clearTimeout(timer);
+      timer = undefined;
+      engine.removeEventListener("voiceschanged", start);
+    };
     const finish = (cancel = true) => {
       if (stop.current !== finish) return;
+      clearWait();
       stopCurrent = stop.current = undefined;
       setPlaying(false);
-      if (cancel) engine.cancel();
+      if (cancel && local) engine.cancel();
     };
     stopCurrent = stop.current = finish;
     setPlaying(true);
+
+    // Some browsers populate the voice list asynchronously on first use.
+    function start() {
+      if (stop.current !== finish || local) return;
+      const available = engine.getVoices();
+      if (!available.length && timer !== undefined) return;
+      clearWait();
+      // Do not send private reports to a hosted voice service.
+      const voices = available.filter(item => item.localService);
+      local = voices.find(item => item.default) ||
+        voices.find(item => item.lang.split("-")[0] === navigator.language.split("-")[0]) || voices[0];
+      if (!local) {
+        finish(false);
+        setError(unavailable);
+        return;
+      }
+      next();
+    }
     function next() {
-      if (stop.current !== finish) return;
+      if (!local || stop.current !== finish) return;
       if (offset >= text.length) return finish(false);
       let end = Math.min(offset + 200, text.length);
       if (end < text.length) {
@@ -87,7 +114,15 @@ export function Speak({ text, voice, avatar, label = "Listen" }: {
         engine.speak(utterance);
       } catch { fail(); }
     }
-    next();
+    if (!engine.getVoices().length && engine.addEventListener) {
+      engine.addEventListener("voiceschanged", start);
+      timer = window.setTimeout(() => {
+        clearWait();
+        start();
+      }, 3000);
+    } else {
+      start();
+    }
   }
 
   return (

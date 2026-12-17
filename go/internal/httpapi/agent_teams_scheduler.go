@@ -182,8 +182,17 @@ func (e *teamEngine) processRun(ctx context.Context, runID string) {
 // A swarm hands back to the coordinator only after every report or failure
 // reaches its inbox. LiveWorkers includes terminal workers with a pending hand-back.
 func swarmPending(run agentteam.Run, workers []agentteam.Worker) bool {
-	return run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm &&
-		(len(workers) != len(run.WorkerIDs) || agentteam.LiveWorkers(workers) > 0)
+	if run.Snapshot.Team.Orchestration != agentteam.OrchestrationSwarm {
+		return false
+	}
+	// A replica can scan between requeuing the coordinator and requeuing
+	// a cancelled specialist. That specialist has not handed back yet.
+	for _, worker := range workers {
+		if worker.Role == agentteam.RoleWorker && worker.Status == agentteam.WorkerCancelled {
+			return true
+		}
+	}
+	return len(workers) != len(run.WorkerIDs) || agentteam.LiveWorkers(workers) > 0
 }
 
 // driveRun enforces run-wide rules and schedules eligible workers. It reports
@@ -812,7 +821,7 @@ func (e *teamEngine) notifyCoordinator(run agentteam.Run, worker agentteam.Worke
 		current.UpdatedAt = e.now()
 		return current, nil
 	}, "", "")
-	if err != nil && !errors.Is(err, agentteam.ErrWorkerClosed) {
+	if err != nil && (!errors.Is(err, agentteam.ErrWorkerClosed) || run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm) {
 		return
 	}
 	_, err = store.UpdateDoc(e.docs(), teamWorkerKind, worker.ID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
@@ -859,8 +868,11 @@ func (e *teamEngine) endRun(runID, status, code, message, report, action string)
 func (e *teamEngine) settleRun(ctx context.Context, run agentteam.Run, workers []agentteam.Worker) {
 	now := e.now()
 	settled := true
+	// A completed specialist may still owe the coordinator its report when
+	// access is lost. Preserve it until a resume can deliver it once.
+	preserveReports := run.Status == agentteam.RunFailed && run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm
 	for _, worker := range workers {
-		if worker.NotifyPending {
+		if worker.NotifyPending && !preserveReports {
 			e.clearNotify(worker.ID)
 		}
 		if worker.Terminal() {
