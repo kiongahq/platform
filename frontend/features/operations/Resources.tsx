@@ -401,6 +401,10 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
     [notebookProject, setNotebookProject] = useState(project),
     [deploying, setDeploying] = useState<RecordData | null>(null);
   const action = useAction(query.reload);
+  // Older gateways do not report the capability. Offer only a full deployment
+  // until the gateway confirms it can route requests to two versions.
+  const canSplit = query.data?.canary_split === true;
+  const bundled = query.data?.canary_split === false;
   const rows = scoped(items(query.data), project);
   useEffect(() => {
     if (resource) {
@@ -447,7 +451,11 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                   <>
                     <Status value={row.deployment_status} />
                     {row.canary_weight > 0 && row.canary_weight < 100 && (
-                      <small> canary {row.canary_weight}%</small>
+                      <small>
+                        {" "}{canSplit ? `canary target ${row.canary_weight}%`
+                          : bundled ? `${row.canary_weight}% recorded only`
+                          : `${row.canary_weight}% requested, routing unknown`}
+                      </small>
                     )}
                     {row.deployment_message && (
                       <small className="deployment-message"> {row.deployment_message}</small>
@@ -638,24 +646,32 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
       )}
       {deploying && (
         <Modal title={`Deploy ${deploying.name} v${deploying.version}`} onClose={() => setDeploying(null)}>
-          <p>
-            The deployment stays pending until the model server reports
-            ready. A canary weight between 1 and 99 sends that share of
-            invocations to this version and the rest to the version already
-            serving.
-          </p>
+          {canSplit ? (
+            <p>
+              Once this version is ready, a canary weight from 1 to 99 sends that
+              percentage of traffic to it. The rest goes to the stable version,
+              which must already be serving.
+            </p>
+          ) : (
+            <p>
+              This deployment replaces any server for this model name and does not split traffic.
+              {" "}{bundled
+                ? "Bundled serving stops the previous server before starting this version. Requests may fail during the switch."
+                : "The gateway did not confirm canary support. Only full deployment is available here."}
+            </p>
+          )}
           <Form
             initial={{ canary_weight: 0 }}
-            fields={[
+            fields={canSplit ? [
               { name: "canary_weight", label: "Canary weight (%)", type: "number", min: 0, max: 100, help: "0 or 100 replaces the serving version." },
-            ]}
+            ] : []}
             submit="Deploy"
             onSubmit={async (value) => {
               await action.run(
                 () =>
                   request(`/api/v1/models/${encode(deploying.id)}/deploy`, {
                     method: "POST",
-                    body: { canary_weight: Number(value.canary_weight || 0) },
+                    body: { canary_weight: canSplit ? Number(value.canary_weight || 0) : 0 },
                   }),
                 "Deployment requested; it shows serving once the model server is ready.",
               );

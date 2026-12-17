@@ -276,6 +276,10 @@ func TestKubernetesModelDeployFailsClosedWhenKubernetesRefuses(t *testing.T) {
 
 func TestKubernetesCanarySplitsInvocationsByWeight(t *testing.T) {
 	harness := newKubeHarness(t)
+	listed := harness.do(t, http.MethodGet, "/api/v1/models", "")
+	if jsonBody(t, listed)["canary_split"] != true {
+		t.Fatalf("expected Kubernetes to advertise canary splitting: %s", listed.Body.String())
+	}
 	projectID := createTestProject(t, harness.server)
 	stableID := registerModelVersion(t, harness.server, projectID, "3")
 	canaryID := registerModelVersion(t, harness.server, projectID, "4")
