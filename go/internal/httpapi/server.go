@@ -23,9 +23,10 @@ import (
 	"github.com/kiongahq/platform/internal/pipelinespec"
 	"github.com/kiongahq/platform/internal/platform"
 	"github.com/kiongahq/platform/internal/policy"
-	"github.com/kiongahq/platform/internal/runtimeconfig"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 type Server struct {
@@ -42,10 +43,15 @@ type Server struct {
 	teamRunnerClient  teamRunner
 	teamSandboxClient teamSandbox
 	teamHealth        sandboxHealthCache
+
+	// canary splits model invocations between stable and canary versions.
+	canary canarySplitter
 }
 
 func New(data store.Repository, static fs.FS) http.Handler {
-	ensureSeedBlog(data)
+	if blogAuthoringEnabled() {
+		ensureSeedBlog(data)
+	}
 	server := &Server{store: data, static: static, realtime: map[string]map[string]any{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", server.health)
@@ -66,6 +72,8 @@ func New(data store.Repository, static fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/v1/project-options", server.projectOptions)
 	mux.HandleFunc("GET /api/v1/workspaces", server.workspaces)
 	mux.HandleFunc("POST /api/v1/workspaces/{kind}/launch", server.launchWorkspace)
+	mux.HandleFunc("POST /api/v1/workspaces/{kind}/start", server.startWorkspace)
+	mux.HandleFunc("POST /api/v1/workspaces/{kind}/stop", server.stopWorkspace)
 	mux.HandleFunc("GET /api/v1/langflow-workspaces", server.langflowWorkspaces)
 	mux.HandleFunc("POST /api/v1/langflow-workspaces", server.createLangflowWorkspace)
 	mux.HandleFunc("POST /api/v1/langflow-workspaces/{id}/launch", server.launchLangflowWorkspace)
@@ -149,6 +157,7 @@ func New(data store.Repository, static fs.FS) http.Handler {
 	mux.HandleFunc("POST /api/v1/tools", server.registerTool)
 	mux.HandleFunc("GET /api/v1/connections", server.connections)
 	mux.HandleFunc("POST /api/v1/connections", server.createConnection)
+	mux.HandleFunc("PUT /api/v1/connections/{id}", server.updateConnection)
 	mux.HandleFunc("POST /api/v1/connections/{id}/test", server.testConnection)
 	mux.HandleFunc("POST /api/v1/connections/{id}/activate", server.activateConnection)
 	mux.HandleFunc("GET /api/v1/audit", server.audit)
@@ -164,7 +173,7 @@ func New(data store.Repository, static fs.FS) http.Handler {
 		}
 		return []string{access.Role}, access.Services, access.ProjectIDs, access.Disabled, true
 	}
-	return logging(securityHeaders(cors(crossOriginGuard(auth.RBACWithResolver(mux, resolver)))))
+	return logging(securityHeaders(blogGate(cors(crossOriginGuard(auth.RBACWithResolver(mux, resolver))))))
 }
 
 // me reports the caller's identity and effective permissions so the console
@@ -213,6 +222,10 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		"project_ids":    principal.ProjectIDs,
 		"provisioned":    principal.Provisioned,
 		"entitlements":   accessFor(s.store, principal),
+		// defaults are deployment-configured values the console prefills.
+		// agent_image is the runtime image the gateway deploys native agents
+		// with; empty when none is configured.
+		"defaults": map[string]string{"agent_image": nativeAgentImage()},
 	})
 }
 
@@ -367,18 +380,28 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	// The dashboard summarises other endpoints, so it applies their rules on
+	// top of the assignment and workspace scope it always had (the policy
+	// authorizer does not know a workspace token's project): projects need
+	// project:Read, runs follow the run list (pipeline:Read, logs removed
+	// without logs:Read), and component health is shown only to callers who
+	// may read /api/v1/components.
 	value := principal(r)
-	projects := filterProjects(s.store.Projects(), value)
-	runs := filterRuns(s.store.Runs(), allowedProjectIDs(s.store, value))
+	a := s.authorizerFor(r)
+	projects := a.visibleProjects(filterProjects(s.store.Projects(), value))
+	runs := a.visibleRuns(filterRuns(s.store.Runs(), allowedProjectIDs(s.store, value)))
 	if projectID := r.URL.Query().Get("project_id"); projectID != "" {
-		if !projectAllowed(s.store, value, projectID) {
+		if !projectAllowed(s.store, value, projectID) || !a.allowed(policy.ProjectRead, policy.ProjectResource(projectID)) {
 			writeError(w, 403, "forbidden", "Project is not assigned to you")
 			return
 		}
 		projects = slices.DeleteFunc(projects, func(p api.Project) bool { return p.ID != projectID })
 		runs = filterRuns(runs, map[string]bool{projectID: true})
 	}
-	components := platform.Components(s.store.Connections())
+	var components []api.Component
+	if auth.Allowed(value, http.MethodGet, "/api/v1/components") {
+		components = platform.Components(s.store.Connections())
+	}
 	active, healthy := 0, 0
 	for _, run := range runs {
 		if run.Status == "running" || run.Status == "queued" {
@@ -393,6 +416,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	if len(runs) > 5 {
 		runs = runs[:5]
 	}
+	runs = s.ownerLabelsFor(r).present(runs)
 	writeJSON(w, http.StatusOK, api.Dashboard{
 		Projects: len(projects), ActiveRuns: active, Healthy: healthy, Total: len(components),
 		RecentRuns: runs, OnboardingPct: readinessFor(s.store).Percent,
@@ -542,7 +566,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runs(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.authorizerFor(r).visibleRuns(s.store.Runs()))
+	writeJSON(w, http.StatusOK, s.ownerLabelsFor(r).runs(s.authorizerFor(r).visibleRuns(s.store.Runs())))
 }
 func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 	item, err := s.store.Run(r.PathValue("id"))
@@ -552,7 +576,7 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 			err = store.ErrNotFound
 		}
 	}
-	writeMutation(w, item, err, http.StatusOK)
+	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusOK)
 }
 
 // runFor loads a run the caller may read and checks action on it. It writes
@@ -576,7 +600,7 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.runFor(w, r, policy.PipelineRun); !ok {
 		return
 	}
-	item, err := s.store.CancelRun(r.PathValue("id"), actor(r))
+	item, err := s.store.CancelRun(r.PathValue("id"), runOwnerSubject(r), actor(r))
 	if err == nil && s.stopRunExecution(item.ID) {
 		log.Printf("run %s cancelled: stopping its in-process workloads", item.ID)
 	}
@@ -588,7 +612,7 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 			log.Printf("prefect cancel failed for run %s (%s): %v", item.ID, item.EngineRunID, cancelErr)
 		}
 	}
-	writeMutation(w, item, err, http.StatusOK)
+	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusOK)
 }
 
 // updateRunStep receives step transitions from the executing pipeline itself
@@ -607,7 +631,7 @@ func (s *Server) updateRunStep(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	item, err := s.reportStep(r.PathValue("id"), req, actor(r))
-	writeMutation(w, item, err, http.StatusOK)
+	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusOK)
 }
 func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.runFor(w, r, policy.PipelineRun); !ok {
@@ -617,11 +641,11 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
 		return
 	}
-	item, err := s.store.RetryRun(r.PathValue("id"), actor(r))
+	item, err := s.store.RetryRun(r.PathValue("id"), runOwnerSubject(r), actor(r))
 	if err == nil {
 		item = s.dispatchPipeline(r.Context(), item)
 	}
-	writeMutation(w, item, err, http.StatusAccepted)
+	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusAccepted)
 }
 
 func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
@@ -665,6 +689,7 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 	if principal(r).Credential == "api_token" {
 		req.Trigger = "api"
 	}
+	req.OwnerSubject = runOwnerSubject(r)
 	run, err := s.store.SubmitPipeline(req, actor(r))
 	if err != nil {
 		status := http.StatusUnprocessableEntity
@@ -675,7 +700,7 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run = s.dispatchPipeline(r.Context(), run)
-	writeJSON(w, http.StatusAccepted, run)
+	writeJSON(w, http.StatusAccepted, s.ownerLabelsFor(r).run(run))
 }
 
 func firstFailure(result PreflightResult) string {
@@ -994,9 +1019,13 @@ func (s *Server) openfaas() *integrations.OpenFaaS {
 
 func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 	persisted := filterFunctions(s.store.Functions(), allowedProjectIDs(s.store, principal(r)))
+	if kubernetesMode() {
+		s.listKubernetesFunctions(w, r, persisted)
+		return
+	}
 	client := s.openfaas()
 	if client == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "items": persisted, "total": len(persisted)})
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 		return
 	}
 	live, err := client.ListFunctions(r.Context())
@@ -1021,12 +1050,12 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 			persisted = append(persisted, api.Function{Name: item.Name, Image: item.Image, Replicas: item.Replicas, Status: "unmanaged"})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "items": persisted, "total": len(persisted)})
+	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 }
 
 func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	client := s.openfaas()
-	if client == nil {
+	if client == nil && !kubernetesMode() {
 		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 		return
 	}
@@ -1056,6 +1085,10 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if kubernetesMode() {
+		s.deployKubernetesFunction(w, r, req)
+		return
+	}
 	limits, requests := map[string]string{}, map[string]string{}
 	if req.CPU != "" {
 		limits["cpu"], requests["cpu"] = req.CPU, req.CPU
@@ -1078,14 +1111,20 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "function not found")
 		return
 	}
-	client := s.openfaas()
-	if client == nil {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
-		return
-	}
-	if err := client.DeleteFunction(r.Context(), name); err != nil {
-		writeError(w, http.StatusBadGateway, "delete_failed", err.Error())
-		return
+	if kubernetesMode() {
+		if !s.deleteKubernetesFunction(w, r, name) {
+			return
+		}
+	} else {
+		client := s.openfaas()
+		if client == nil {
+			writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+			return
+		}
+		if err := client.DeleteFunction(r.Context(), name); err != nil {
+			writeError(w, http.StatusBadGateway, "delete_failed", err.Error())
+			return
+		}
 	}
 	if err := s.store.DeleteFunction(name, actor(r)); err != nil {
 		writeMutation(w, struct{}{}, err, http.StatusNoContent)
@@ -1095,7 +1134,7 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
-	client := s.openfaas()
+	client := s.functionRuntime()
 	if client == nil {
 		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 		return
@@ -1120,8 +1159,8 @@ func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
-	client := s.openfaas()
-	if client == nil {
+	runtime := s.functionRuntime()
+	if runtime == nil {
 		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 		return
 	}
@@ -1134,6 +1173,11 @@ func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	client, ok := runtime.(*integrations.OpenFaaS)
+	if !ok {
+		s.invokeKubernetesFunctionAsync(w, runtime, r.PathValue("name"), payload)
+		return
+	}
 	callID, err := client.InvokeAsync(r.Context(), r.PathValue("name"), payload)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "invoke_failed", err.Error())
@@ -1144,6 +1188,13 @@ func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	items := filterModels(s.store.Models(), allowedProjectIDs(s.store, principal(r)))
+	if refreshed, err := s.refreshModelDeployments(r.Context(), items); err != nil {
+		// The registry stays readable; the deployment column keeps the last
+		// recorded status.
+		log.Printf("refresh model deployment status: %v", err)
+	} else {
+		items = refreshed
+	}
 	writeJSON(w, http.StatusOK, api.Page[api.Model]{Items: items, Total: len(items)})
 }
 
@@ -1184,29 +1235,40 @@ func (s *Server) deployModel(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
+	// On Kubernetes the deployment is a KiongaModelDeployment and stays
+	// pending until the operator reports the InferenceService Ready.
+	if kubernetesMode() {
+		s.deployKubernetesModel(w, r, r.PathValue("id"), req.CanaryWeight)
+		return
+	}
+	// On Compose a serving manager must start the model server. Without one
+	// nothing would run, so fail closed before recording anything.
+	managerURL := os.Getenv("SERVING_MANAGER_URL")
+	if managerURL == "" {
+		writeNotConfigured(w, "Model serving is not configured: SERVING_MANAGER_URL is not set, so Deploy cannot start a model server.", modelServingSteps)
+		return
+	}
 	item, err := s.store.DeployModel(r.PathValue("id"), req.CanaryWeight, actor(r))
 	if err != nil {
 		writeMutation(w, item, err, http.StatusAccepted)
 		return
 	}
-	// With a serving manager configured, deployment is real: an mlflow serve
-	// container starts and the live endpoint is recorded. Fail closed when the
-	// serving manager rejects it.
-	if managerURL := os.Getenv("SERVING_MANAGER_URL"); managerURL != "" {
-		// The serving manager answers once the model server is ready, which
-		// can take longer than the listener's 30s write timeout.
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(servingRequestTimeout() + 10*time.Second))
-		endpoint, deployErr := s.requestServing(r, managerURL, item)
-		if deployErr != nil {
-			item, _ = s.store.SetModelEndpoint(item.ID, "", "failed")
-			writeError(w, http.StatusBadGateway, "serving_failed", deployErr.Error())
-			return
-		}
-		if updated, setErr := s.store.SetModelEndpoint(item.ID, endpoint, "serving"); setErr == nil {
-			item = updated
-		}
+	// The serving manager answers once the model server is ready, which
+	// can take longer than the listener's 30s write timeout.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(servingRequestTimeout() + 10*time.Second))
+	endpoint, deployErr := s.requestServing(r, managerURL, item)
+	if deployErr != nil {
+		_, _ = s.store.SetModelEndpoint(item.ID, "", "failed", deployErr.Error())
+		writeError(w, http.StatusBadGateway, "serving_failed", deployErr.Error())
+		return
 	}
-	writeJSON(w, http.StatusAccepted, item)
+	if endpoint == "" {
+		_, _ = s.store.SetModelEndpoint(item.ID, "", "failed", "the serving manager returned no endpoint")
+		writeError(w, http.StatusBadGateway, "serving_failed", "the serving manager returned no endpoint")
+		return
+	}
+	item, err = s.store.SetModelEndpoint(item.ID, endpoint, "serving", "")
+	writeMutation(w, item, err, http.StatusAccepted)
 }
 
 // defaultServingRequestTimeout stays above the serving manager's own
@@ -1268,6 +1330,23 @@ func (s *Server) rollbackModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "model not found")
 		return
 	}
+	if kubernetesMode() {
+		model, _ := findModel(s.store.Models(), r.PathValue("id"))
+		if model.PreviousStage == "" {
+			writeError(w, http.StatusUnprocessableEntity, "validation_error", "no previous stage is available")
+			return
+		}
+		if status, message := s.rollbackKubernetesModel(r.Context(), model); status != 0 {
+			writeError(w, status, "rollback_failed", message)
+			return
+		}
+		item, err := s.store.RollbackModel(model.ID, actor(r))
+		if err == nil {
+			item, err = s.store.SetModelEndpoint(item.ID, "", "rolled_back", "")
+		}
+		writeMutation(w, item, err, http.StatusOK)
+		return
+	}
 	item, err := s.store.RollbackModel(r.PathValue("id"), actor(r))
 	if err == nil && os.Getenv("SERVING_MANAGER_URL") != "" {
 		// Best effort: remove the serving container for the rolled-back model.
@@ -1307,7 +1386,12 @@ func (s *Server) predictModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "model not found")
 		return
 	}
-	if model.EndpointURL == "" || !strings.HasPrefix(model.EndpointURL, "http") {
+	endpoint, version, err := s.modelTarget(r.Context(), r, *model)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "kubernetes_unavailable", err.Error())
+		return
+	}
+	if endpoint == "" || !strings.HasPrefix(endpoint, "http") {
 		writeError(w, http.StatusConflict, "not_serving", "model has no live serving endpoint")
 		return
 	}
@@ -1316,22 +1400,7 @@ func (s *Server) predictModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(model.EndpointURL, "/")+"/invocations", bytes.NewReader(body))
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "endpoint_unreachable", err.Error())
-		return
-	}
-	request.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 30 * time.Second}
-	response, err := client.Do(request)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "endpoint_unreachable", err.Error())
-		return
-	}
-	defer func() { _ = response.Body.Close() }()
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(response.StatusCode)
-	_, _ = io.Copy(w, response.Body)
+	proxyPrediction(w, r, endpoint, version, body)
 }
 
 func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
@@ -1388,18 +1457,62 @@ func (s *Server) agentTraffic(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, item, err, http.StatusOK)
 }
 
-// agentRuntimeEndpoint keeps Compose's shared runtime override while routing
-// Kubernetes traffic to the immutable ID-derived Service reconciled for the
-// selected agent.
-func agentRuntimeEndpoint(agentID string) string {
+// agentRuntimeEndpoint keeps Compose's shared runtime override. On
+// Kubernetes it is the agent's status.url, which the operator points at the
+// KEDA HTTP interceptor (through an ExternalName Service) when the agent
+// scales on requests: calling the agent's own Service would bypass the
+// interceptor and the agent would never scale on load. Before the operator
+// has published status.url it falls back to the ID-derived Service.
+func agentRuntimeEndpoint(ctx context.Context, agentID string) string {
+	return agentRuntimeEndpoints(ctx, []string{agentID})[agentID]
+}
+
+// agentRuntimeEndpoints resolves several agents with one list call.
+func agentRuntimeEndpoints(ctx context.Context, agentIDs []string) map[string]string {
+	endpoints := make(map[string]string, len(agentIDs))
 	if override := strings.TrimSpace(os.Getenv("AGENT_RUNTIME_URL")); override != "" {
-		return strings.TrimRight(override, "/")
+		for _, id := range agentIDs {
+			endpoints[id] = strings.TrimRight(override, "/")
+		}
+		return endpoints
 	}
-	namespace := strings.TrimSpace(os.Getenv("KIONGA_AGENT_NAMESPACE"))
-	if namespace == "" {
-		namespace = "default"
+	namespace := agentNamespace()
+	for _, id := range agentIDs {
+		endpoints[id] = fmt.Sprintf("http://%s.%s.svc", api.AgentDNSName(id), namespace)
 	}
-	return fmt.Sprintf("http://%s.%s.svc", api.AgentDNSName(agentID), namespace)
+	if !kubernetesMode() || len(agentIDs) == 0 {
+		return endpoints
+	}
+	access, err := kubeAccessFactory()
+	if err != nil {
+		return endpoints
+	}
+	resources := access.dynamic.Resource(agentIdentityResource).Namespace(namespace)
+	published := map[string]string{}
+	if len(agentIDs) == 1 {
+		if object, getErr := resources.Get(ctx, api.AgentDNSName(agentIDs[0]), metav1.GetOptions{}); getErr == nil {
+			published[object.GetName()], _, _ = unstructured.NestedString(object.Object, "status", "url")
+		}
+	} else if list, listErr := resources.List(ctx, metav1.ListOptions{}); listErr == nil {
+		for i := range list.Items {
+			published[list.Items[i].GetName()], _, _ = unstructured.NestedString(list.Items[i].Object, "status", "url")
+		}
+	}
+	for _, id := range agentIDs {
+		if value := published[api.AgentDNSName(id)]; value != "" {
+			if parsed, parseErr := url.Parse(value); parseErr == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" && parsed.User == nil {
+				endpoints[id] = strings.TrimRight(parsed.String(), "/")
+			}
+		}
+	}
+	return endpoints
+}
+
+func agentNamespace() string {
+	if namespace := strings.TrimSpace(os.Getenv("KIONGA_AGENT_NAMESPACE")); namespace != "" {
+		return namespace
+	}
+	return "default"
 }
 
 func setAgentRuntimeHeaders(request *http.Request, agent *api.Agent) {
@@ -1435,8 +1548,13 @@ func enrichAgentRuntimeReadiness(parent context.Context, agents []api.Agent) {
 	if len(agents) == 0 {
 		return
 	}
+	ids := make([]string, len(agents))
 	for index := range agents {
-		agents[index].EndpointURL = agentRuntimeEndpoint(agents[index].ID)
+		ids[index] = agents[index].ID
+	}
+	endpoints := agentRuntimeEndpoints(parent, ids)
+	for index := range agents {
+		agents[index].EndpointURL = endpoints[agents[index].ID]
 		agents[index].Status = "pending"
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
@@ -1491,7 +1609,7 @@ func (s *Server) invokeAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
 		return
 	}
-	runtime := agentRuntimeEndpoint(agent.ID)
+	runtime := agentRuntimeEndpoint(r.Context(), agent.ID)
 	if err := agentRuntimeReady(r.Context(), runtime, agent, 3*time.Second); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "agent_not_ready", "agent runtime is not ready")
 		return
@@ -1598,8 +1716,8 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 		writeDenied(w, decision)
 		return
 	}
-	if strings.HasPrefix(req.SecretRef, "env:") && !runtimeconfig.PlatformSecrets(req.Type).Permits(req.SecretRef) {
-		writeError(w, http.StatusUnprocessableEntity, "invalid_request", "Use env:KIONGA_PLATFORM_SECRET_<NAME>, or list the variable in KIONGA_PLATFORM_SECRET_REFS. The gateway's own secrets cannot be referenced.")
+	if message := connectionSecretIssue(req); message != "" {
+		writeError(w, http.StatusUnprocessableEntity, "invalid_request", message)
 		return
 	}
 	item, err := s.store.CreateConnection(req, actor(r))
@@ -1626,12 +1744,18 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 	if checkErr := checkConnection(r, *connection); checkErr != nil {
 		status, message = "unhealthy", checkErr.Error()
 	}
-	item, updateErr := s.store.UpdateConnectionStatus(connection.ID, status, message, actor(r))
+	// The result describes the target that was checked: the store refuses to
+	// record it for a connection that was edited meanwhile.
+	item, updateErr := s.store.RecordConnectionCheck(*connection, status, message, actor(r))
+	if errors.Is(updateErr, store.ErrConnectionChanged) {
+		writeError(w, http.StatusConflict, "connection_changed", updateErr.Error())
+		return
+	}
 	writeMutation(w, item, updateErr, http.StatusOK)
 }
 
-func (s *Server) audit(w http.ResponseWriter, _ *http.Request) {
-	items := s.store.Audit()
+func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
+	items := s.ownerLabelsFor(r).audit(s.store.Audit())
 	writeJSON(w, http.StatusOK, api.Page[api.AuditEvent]{Items: items, Total: len(items)})
 }
 

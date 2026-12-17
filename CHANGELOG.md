@@ -1,5 +1,123 @@
 # Changelog
 
+## [0.2.6](https://github.com/kiongahq/platform/compare/v0.2.5...v0.2.6) (2026-12-15)
+
+
+### Fixes
+
+* **workspaces:** keep access requests out of lifecycle commands ([#176](https://github.com/kiongahq/platform/issues/176)) ([ce2a592](https://github.com/kiongahq/platform/commit/ce2a59210ed3f7184128ad03d9bedbfa486535d9))
+
+## [0.2.5](https://github.com/kiongahq/platform/compare/v0.2.4...v0.2.5) (2026-12-15)
+
+
+### Fixes
+
+* **security:** upgrade Go to 1.26.12 and x/net to v0.64.0 ([#174](https://github.com/kiongahq/platform/issues/174)) ([63c8df2](https://github.com/kiongahq/platform/commit/63c8df2feeef6014f9e36a869d357e7afff3b2f8))
+
+## [0.2.4](https://github.com/kiongahq/platform/compare/v0.2.3...v0.2.4) (2026-12-06)
+
+
+### Features
+
+* **functions:** run function schedules on Kubernetes as CronJobs ([#169](https://github.com/kiongahq/platform/issues/169)) ([e97db18](https://github.com/kiongahq/platform/commit/e97db18a13e93cd9a47f67a83ee3019e5348a79c))
+
+
+### Fixes
+
+* **auth:** count failed local sign-ins in the store every replica shares ([#167](https://github.com/kiongahq/platform/issues/167)) ([b5838f0](https://github.com/kiongahq/platform/commit/b5838f03504fe3d9f02975b8f02e92a7dc256749))
+* **gateway:** apply the run, project and component rules to the dashboard ([#171](https://github.com/kiongahq/platform/issues/171)) ([7421e35](https://github.com/kiongahq/platform/commit/7421e35a4dfeed9d61590af4c379b4cbfa183aaf))
+* **gateway:** decode sign-in tokens strictly; make the forged-signature test deterministic ([#172](https://github.com/kiongahq/platform/issues/172)) ([a7aac06](https://github.com/kiongahq/platform/commit/a7aac0684e2975d64cc061232d90558d64a73f04))
+* **gateway:** serialize runtime changes with pipeline submission ([#168](https://github.com/kiongahq/platform/issues/168)) ([c6cb7c5](https://github.com/kiongahq/platform/commit/c6cb7c5ffcb46464383fb0e6bf8175c035a75c5f))
+* **gateway:** serve sso functions through the sign-in edge ([#165](https://github.com/kiongahq/platform/issues/165)) ([b932cc3](https://github.com/kiongahq/platform/commit/b932cc3bede22932aec58d585e6454f5e19e8cc3))
+* **gateway:** store the submitter's subject as run owner ([#166](https://github.com/kiongahq/platform/issues/166)) ([7158dfc](https://github.com/kiongahq/platform/commit/7158dfc01486b440a2965614df7d351b09567e7b))
+
+## [0.2.3](https://github.com/kiongahq/platform/compare/v0.2.2...v0.2.3) (2026-11-29)
+
+
+### Features
+
+* **keyring:** credential key in OpenBao transit ([33a3c89](https://github.com/kiongahq/platform/commit/33a3c89b009039d817466d7a97548b9af3d91259))
+
+
+### Fixes
+
+* **gateway:** let rewrap --apply raise its snapshot limits ([#164](https://github.com/kiongahq/platform/issues/164)) ([cc82a64](https://github.com/kiongahq/platform/commit/cc82a64acf12e29a629d1e55e3c1560d03c2547f))
+
+## [0.2.2](https://github.com/kiongahq/platform/compare/v0.2.1...v0.2.2) (2026-11-25)
+
+
+### Features
+
+* **connections:** edit connections and scope registered storage to the project ([8414b56](https://github.com/kiongahq/platform/commit/8414b56658d87faece037cbe892543fea995235c))
+* **console:** edit object storage connections and register storage from Langflow ([48b2d62](https://github.com/kiongahq/platform/commit/48b2d62e2b09e013d6c4c9d3eaf539d7b99ab2e5))
+* **console:** show agent GPU utilization and prefill the deploy image ([6d9c57b](https://github.com/kiongahq/platform/commit/6d9c57ba775dded54a4b261923799e6a9a10146d))
+* **console:** show run owner and trigger in the pipeline run dialog ([ff3e174](https://github.com/kiongahq/platform/commit/ff3e174db9b9bc29333b287e2a6f83a80184e424))
+* **gateway:** operator contract alignment, sign-in proxy for sso applications, opt-in blog authoring ([158f756](https://github.com/kiongahq/platform/commit/158f7562718958a269ed703d640a9beb0f63d0cb))
+* **gateway:** run owner label and per-pod log resume cursor ([1eb09a5](https://github.com/kiongahq/platform/commit/1eb09a5d963b236c5cddcd326bc2cc3076db51ca))
+* **models:** offer a model's own input example in the Test dialog ([1bd5ae3](https://github.com/kiongahq/platform/commit/1bd5ae34f916fa588113517bd172a510f615d24a))
+* **operator:** numeric user for applications and functions, and a clear failure for images that run as root ([490e2e1](https://github.com/kiongahq/platform/commit/490e2e1fcbcb444f6213293ae6e4a0089f503ada))
+* **workspaces:** start and stop JupyterLab and the IDE from the console ([6a8859a](https://github.com/kiongahq/platform/commit/6a8859af400c002cfffe6ebb536d45e5dc414d6b))
+
+
+### Fixes
+
+* **console:** label the model test payload instead of prefilling {} ([4ab50cb](https://github.com/kiongahq/platform/commit/4ab50cbd5bb584ae9175b6a41f4f9e8cc002fb66))
+* **console:** offer the engineer role when provisioning users ([b6584fc](https://github.com/kiongahq/platform/commit/b6584fc63a7479c8444ed3d017944215d15b1bff))
+* **gateway:** single-use application tickets and local sessions shared across replicas ([e6734ab](https://github.com/kiongahq/platform/commit/e6734ab13cfd200f2e9b9b9c114d5c2cb1dde4bd))
+* **operator:** a source workload is not Ready until the image built for its spec is serving ([3e09647](https://github.com/kiongahq/platform/commit/3e096473d3c26059642fdf5f8428b8da1661c597))
+* **operator:** match the fields the gateway reads and writes ([#146](https://github.com/kiongahq/platform/issues/146)) ([2e97195](https://github.com/kiongahq/platform/commit/2e9719521841d0df6e2fa7f3dcea5ecb57727849))
+
+## [0.2.1](https://github.com/kiongahq/platform/compare/v0.2.0...v0.2.1) (2026-11-23)
+
+
+### Fixes
+
+* **security:** gorilla/websocket with the GO-2026-6278 fix ([#143](https://github.com/kiongahq/platform/issues/143)) ([63919db](https://github.com/kiongahq/platform/commit/63919db24f48a84ea18663e7e827a6f09191b5ae))
+
+## [0.2.0](https://github.com/kiongahq/platform/compare/v0.1.0...v0.2.0) (2026-11-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* environment variables, headers and resource names are renamed.
+
+### Features
+
+* **agents:** agent teams gateway: resources, scheduler and tool dispatch ([#112](https://github.com/kiongahq/platform/issues/112)) ([46c9141](https://github.com/kiongahq/platform/commit/46c91411bf49559a11336eda57a4befe97838ed1))
+* **brand:** the mountain mark replaces the K logo ([#129](https://github.com/kiongahq/platform/issues/129)) ([ba6f1ca](https://github.com/kiongahq/platform/commit/ba6f1cadd08913b88ce7cc6555d401f314017b9a))
+* **builders:** expose empty agent and pipeline starting points ([5ecfe26](https://github.com/kiongahq/platform/commit/5ecfe26f69a2c58ab95fcbeeed4d12a85996fd4d))
+* **console:** agent teams console ([#113](https://github.com/kiongahq/platform/issues/113)) ([d00b1e5](https://github.com/kiongahq/platform/commit/d00b1e5337b9759218bacd2dfa48ded70fb4ea22))
+* **console:** auto-collapse the sidebar to icons until the pointer is on it ([#127](https://github.com/kiongahq/platform/issues/127)) ([ce432b9](https://github.com/kiongahq/platform/commit/ce432b9e8288e8cc05d0dd77c0c269503548d0ab))
+* **operator:** application, function and model deployment controllers ([#142](https://github.com/kiongahq/platform/issues/142)) ([509e486](https://github.com/kiongahq/platform/commit/509e4869c35e0f43d1f6a890572b9b1cf260f5df))
+* **projects:** offer start-from-scratch creation by default ([393d5d9](https://github.com/kiongahq/platform/commit/393d5d950b7056f76b626fe2bb8cf52d9243d4e0))
+* **projects:** support creation without a scaffold template ([be7a1dd](https://github.com/kiongahq/platform/commit/be7a1dd02853b713e727f212403a0c4a067b685a))
+* rename mlaiops to kionga ([#125](https://github.com/kiongahq/platform/issues/125)) ([7938c78](https://github.com/kiongahq/platform/commit/7938c7872c7a72c31d6e299772a0bc869e3a36fd))
+* **sandbox:** sandbox manager, drivers, client and gVisor attack suite ([#114](https://github.com/kiongahq/platform/issues/114)) ([8b08959](https://github.com/kiongahq/platform/commit/8b08959d8074e39cbf78f3f1bc1b3396e1f2520d))
+* **studio:** preserve navigation shell and refine icon-based editor ([5f2c421](https://github.com/kiongahq/platform/commit/5f2c421e9db4dfe0c8589b84755070721bd63b68))
+
+
+### Fixes
+
+* **agents:** give each agent its own runtime token ([#118](https://github.com/kiongahq/platform/issues/118)) ([34c5b0d](https://github.com/kiongahq/platform/commit/34c5b0d553607f57003e41171f35beb8dec142ab))
+* **console:** animate sidebar expansion without shifting content ([8b4e4de](https://github.com/kiongahq/platform/commit/8b4e4de3e40b74b926b479213f00c2c0da7356c2))
+* **console:** open the application's dropdown list in every browser ([#121](https://github.com/kiongahq/platform/issues/121)) ([dd15cb4](https://github.com/kiongahq/platform/commit/dd15cb4922b10a7958438753b6adb23c59c3e518))
+* **designer:** keep dragged nodes visible ([#120](https://github.com/kiongahq/platform/issues/120)) ([b739ce0](https://github.com/kiongahq/platform/commit/b739ce09724996c5d9f2f9dec42bf0f5f761f709))
+* **ingest:** accept unknown fields on step reports and traces ([#107](https://github.com/kiongahq/platform/issues/107)) ([867ce32](https://github.com/kiongahq/platform/commit/867ce32d3cf8076fc939248e37318d9825531a7e))
+* **knowledge:** restrict env: references on knowledge bases and API connections ([#111](https://github.com/kiongahq/platform/issues/111)) ([4998934](https://github.com/kiongahq/platform/commit/4998934fdca2c89ad0974d1520eaac2400dc9a17))
+* P1 security and durability fixes, plus runtime and trace-proxy counterparts ([#104](https://github.com/kiongahq/platform/issues/104)) ([aa611fd](https://github.com/kiongahq/platform/commit/aa611fd0c2bc867ecbfadbef911be66331b308b6))
+* resolve open CodeQL code-scanning alerts ([#106](https://github.com/kiongahq/platform/issues/106)) ([212c3a0](https://github.com/kiongahq/platform/commit/212c3a00c0e5b55483b4208207faf208aa6c8d02))
+* **security:** Go 1.26.11 for net/http GO-2026-6859 ([#128](https://github.com/kiongahq/platform/issues/128)) ([dd4846d](https://github.com/kiongahq/platform/commit/dd4846de67003530fb8ce6ae762c716ad769da10))
+
+
+### Documentation
+
+* explain template-free creation and resource constraints ([0dc8ccf](https://github.com/kiongahq/platform/commit/0dc8ccf9faccdf9cc4a9a1a261941e94ddf6bece))
+
+
+### Maintenance
+
+* bump contracts to the kionga rename ([#126](https://github.com/kiongahq/platform/issues/126)) ([cb67405](https://github.com/kiongahq/platform/commit/cb67405cfecd425c65292d77b5d7370e15e80bff))
+
 ## 0.1.0 (2026-11-02)
 
 

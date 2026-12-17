@@ -437,31 +437,31 @@ func (p *Postgres) SubmitPipeline(req api.SubmitPipelineRequest, actors ...strin
 	now := time.Now().UTC()
 	run := api.PipelineRun{ID: id("run"), ProjectID: req.ProjectID, Name: req.Name, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: req.DefinitionID, ExecutionMode: mode, Parameters: req.Parameters, Steps: steps, Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Run accepted by control plane"}}}
 	applyRunProvenance(&run, definition, req, first(actors))
-	return run, p.write("pipeline_run", run.ID, run, "pipeline.submitted", first(actors), nil)
+	return run, p.insertRun(run, "pipeline.submitted", first(actors), nil)
 }
 
 func (p *Postgres) Run(runID string) (api.PipelineRun, error) {
 	return get[api.PipelineRun](p, "pipeline_run", runID)
 }
-func (p *Postgres) CancelRun(runID, actor string) (api.PipelineRun, error) {
+func (p *Postgres) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 	return mutate(p, "pipeline_run", runID, func(run *api.PipelineRun) error {
 		if run.Status == "succeeded" || run.Status == "failed" || run.Status == "cancelled" {
 			return errors.New("completed runs cannot be cancelled")
 		}
 		run.Status, run.UpdatedAt = "cancelled", time.Now().UTC()
-		run.Logs = append(run.Logs, api.RunLog{Timestamp: run.UpdatedAt, Level: "warning", Message: "Run cancelled by " + actor})
+		run.Logs = append(run.Logs, api.RunLog{Timestamp: run.UpdatedAt, Level: "warning", Message: "Run cancelled by " + by})
 		return nil
 	}, "pipeline.cancelled", actor, nil)
 }
-func (p *Postgres) RetryRun(runID, actor string) (api.PipelineRun, error) {
+func (p *Postgres) RetryRun(runID, owner, actor string) (api.PipelineRun, error) {
 	previous, err := p.Run(runID)
 	if err != nil {
 		return api.PipelineRun{}, err
 	}
 	now := time.Now().UTC()
 	run := api.PipelineRun{ID: id("run"), ProjectID: previous.ProjectID, Name: previous.Name, ParentRunID: previous.ID, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: previous.DefinitionID, ExecutionMode: previous.ExecutionMode, Parameters: previous.Parameters, Steps: resetSteps(previous.Steps), Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Retry created from " + previous.ID}}}
-	run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, actor
-	return run, p.write("pipeline_run", run.ID, run, "pipeline.retried", actor, map[string]any{"parent_run_id": previous.ID})
+	run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, owner
+	return run, p.insertRun(run, "pipeline.retried", actor, map[string]any{"parent_run_id": previous.ID})
 }
 
 // SetRunEngine links a control-plane run to its execution engine run id.
@@ -546,18 +546,20 @@ func (p *Postgres) DeployModel(modelID string, weight int, actor string) (api.Mo
 	if model.GateStatus != "passed" {
 		return model, errors.New("model evaluation gates have not passed")
 	}
-	model.DeploymentStatus, model.CanaryWeight, model.EndpointURL = "deploying", weight, "/v1/models/"+model.Name+":predict"
+	// Pending until a runtime reports the workload ready; never a
+	// placeholder endpoint that suggests something is serving.
+	model.DeploymentStatus, model.CanaryWeight, model.EndpointURL, model.DeploymentMessage = "pending", weight, "", ""
 	return model, p.write("model", model.ID, model, "model.deployed", actor, map[string]any{"canary_weight": weight})
 }
 
 // SetModelEndpoint records the live serving endpoint after the serving
 // manager has actually started the model server.
-func (p *Postgres) SetModelEndpoint(modelID, endpoint, status string) (api.Model, error) {
+func (p *Postgres) SetModelEndpoint(modelID, endpoint, status, message string) (api.Model, error) {
 	model, err := get[api.Model](p, "model", modelID)
 	if err != nil {
 		return model, err
 	}
-	model.EndpointURL, model.DeploymentStatus = endpoint, status
+	model.EndpointURL, model.DeploymentStatus, model.DeploymentMessage = endpoint, status, message
 	return model, p.write("model", model.ID, model, "model.endpoint_updated", "system", map[string]any{"endpoint": endpoint, "status": status})
 }
 
@@ -580,7 +582,7 @@ func (p *Postgres) DeployAgent(req api.DeployAgentRequest, actor string) (api.Ag
 	if !p.exists("project", req.ProjectID) {
 		return api.Agent{}, ErrNotFound
 	}
-	agent := api.Agent{ID: id("agt"), ProjectID: req.ProjectID, OwnerSubject: req.OwnerSubject, Name: req.Name, Version: req.Version, Image: req.Image, GraphModule: req.GraphModule, FlowJSON: req.FlowJSON, SnapshotID: req.SnapshotID, SnapshotRev: req.SnapshotRev, LLMBackend: req.LLMBackend, Status: "pending", Replicas: req.Replicas, Autoscaling: req.Autoscaling, Resources: req.Resources, Tools: req.Tools, CreatedAt: time.Now().UTC()}
+	agent := api.Agent{ID: id("agt"), ProjectID: req.ProjectID, OwnerSubject: req.OwnerSubject, Name: req.Name, Version: req.Version, Image: req.Image, GraphModule: req.GraphModule, FlowJSON: req.FlowJSON, SnapshotID: req.SnapshotID, SnapshotRev: req.SnapshotRev, LLMBackend: req.LLMBackend, Status: "pending", Replicas: req.Replicas, Autoscaling: req.Autoscaling, Scaling: req.Scaling, Resources: req.Resources, Tools: req.Tools, CreatedAt: time.Now().UTC()}
 	return agent, p.write("agent", agent.ID, agent, "agent.deployed", actor, nil)
 }
 
@@ -648,23 +650,6 @@ func (p *Postgres) ReportMaterialization(name string, entityCount int, actor str
 	return api.FeatureView{}, ErrNotFound
 }
 
-func (p *Postgres) CreateConnection(req api.CreateConnectionRequest, actor string) (api.Connection, error) {
-	if req.Name == "" || req.Type == "" || req.SecretRef == "" {
-		return api.Connection{}, errors.New("name, type and secret_ref are required")
-	}
-	connection := api.Connection{ID: id("conn"), Name: req.Name, Type: req.Type, Endpoint: req.Endpoint, SecretRef: req.SecretRef, Status: "pending", CreatedAt: time.Now().UTC()}
-	return connection, p.write("connection", connection.ID, connection, "connection.created", actor, nil)
-}
-
-func (p *Postgres) UpdateConnectionStatus(connectionID, status, message, actor string) (api.Connection, error) {
-	connection, err := get[api.Connection](p, "connection", connectionID)
-	if err != nil {
-		return connection, err
-	}
-	now := time.Now().UTC()
-	connection.Status, connection.Message, connection.CheckedAt = status, message, &now
-	return connection, p.write("connection", connection.ID, connection, "connection.checked", actor, map[string]any{"status": status})
-}
 func (p *Postgres) AgentSessions(agentID string) []api.AgentSession {
 	values := list[api.AgentSession](p, "agent_session")
 	result := []api.AgentSession{}
@@ -892,7 +877,8 @@ func topicForAction(action string) string {
 		return "kionga.tool.commands"
 	case strings.HasPrefix(action, "connection."):
 		return "kionga.connection.commands"
-	case strings.HasPrefix(action, "access."):
+	case action == "access.upserted" || action == "access.deleted":
+		// Access requests and reviews are audit records, not workspace grants.
 		return "kionga.workspace.commands"
 	default:
 		return ""

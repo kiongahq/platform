@@ -106,6 +106,9 @@ type Store struct {
 	data state
 	// logBuffer holds operational logs in memory (bounded); see logs.go.
 	logBuffer memoryLogs
+	// signIn holds redeemed single-use tokens and local sessions in memory
+	// (bounded by expiry); see sign_in_state.go.
+	signIn signInMemory
 }
 
 // New returns a store. With no path (or "") it is in-memory and seeded with
@@ -289,7 +292,7 @@ func (s *Store) Run(runID string) (api.PipelineRun, error) {
 	return api.PipelineRun{}, ErrNotFound
 }
 
-func (s *Store) CancelRun(runID, actor string) (api.PipelineRun, error) {
+func (s *Store) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.Runs {
@@ -298,7 +301,7 @@ func (s *Store) CancelRun(runID, actor string) (api.PipelineRun, error) {
 				return api.PipelineRun{}, errors.New("completed runs cannot be cancelled")
 			}
 			s.data.Runs[i].Status, s.data.Runs[i].UpdatedAt = "cancelled", time.Now().UTC()
-			s.data.Runs[i].Logs = append(s.data.Runs[i].Logs, api.RunLog{Timestamp: time.Now().UTC(), Level: "warning", Message: "Run cancelled by " + actor})
+			s.data.Runs[i].Logs = append(s.data.Runs[i].Logs, api.RunLog{Timestamp: time.Now().UTC(), Level: "warning", Message: "Run cancelled by " + by})
 			s.record("pipeline.cancelled", "pipeline_run", runID, actor, nil)
 			err := s.persist()
 			return clonePipelineRun(s.data.Runs[i]), err
@@ -307,7 +310,7 @@ func (s *Store) CancelRun(runID, actor string) (api.PipelineRun, error) {
 	return api.PipelineRun{}, ErrNotFound
 }
 
-func (s *Store) RetryRun(runID, actor string) (api.PipelineRun, error) {
+func (s *Store) RetryRun(runID, owner, actor string) (api.PipelineRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, previous := range s.data.Runs {
@@ -315,7 +318,7 @@ func (s *Store) RetryRun(runID, actor string) (api.PipelineRun, error) {
 			now := time.Now().UTC()
 			steps := resetSteps(previous.Steps)
 			run := api.PipelineRun{ID: id("run"), ProjectID: previous.ProjectID, Name: previous.Name, ParentRunID: previous.ID, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: previous.DefinitionID, ExecutionMode: previous.ExecutionMode, Parameters: previous.Parameters, Steps: steps, Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Retry created from " + previous.ID}}}
-			run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, actor
+			run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, owner
 			s.data.Runs = append([]api.PipelineRun{run}, s.data.Runs...)
 			s.record("pipeline.retried", "pipeline_run", run.ID, actor, map[string]any{"parent_run_id": previous.ID})
 			err := s.persist()
@@ -588,8 +591,10 @@ func (s *Store) DeployModel(modelID string, weight int, actor string) (api.Model
 			if s.data.Models[i].GateStatus != "passed" {
 				return api.Model{}, errors.New("model evaluation gates have not passed")
 			}
-			s.data.Models[i].DeploymentStatus, s.data.Models[i].CanaryWeight = "deploying", weight
-			s.data.Models[i].EndpointURL = "/v1/models/" + s.data.Models[i].Name + ":predict"
+			// Pending until a runtime reports the workload ready; never a
+			// placeholder endpoint that suggests something is serving.
+			s.data.Models[i].DeploymentStatus, s.data.Models[i].CanaryWeight = "pending", weight
+			s.data.Models[i].EndpointURL, s.data.Models[i].DeploymentMessage = "", ""
 			s.record("model.deployed", "model", modelID, actor, map[string]any{"canary_weight": weight})
 			return s.data.Models[i], s.persist()
 		}
@@ -599,13 +604,14 @@ func (s *Store) DeployModel(modelID string, weight int, actor string) (api.Model
 
 // SetModelEndpoint records the live serving endpoint after the serving
 // manager (or KServe on Kubernetes) has actually started the model server.
-func (s *Store) SetModelEndpoint(modelID, endpoint, status string) (api.Model, error) {
+func (s *Store) SetModelEndpoint(modelID, endpoint, status, message string) (api.Model, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.Models {
 		if s.data.Models[i].ID == modelID {
 			s.data.Models[i].EndpointURL = endpoint
 			s.data.Models[i].DeploymentStatus = status
+			s.data.Models[i].DeploymentMessage = message
 			return s.data.Models[i], s.persist()
 		}
 	}
@@ -638,7 +644,7 @@ func (s *Store) DeployAgent(req api.DeployAgentRequest, actor string) (api.Agent
 	if !hasProject(s.data.Projects, req.ProjectID) {
 		return api.Agent{}, ErrNotFound
 	}
-	a := api.Agent{ID: id("agt"), ProjectID: req.ProjectID, OwnerSubject: req.OwnerSubject, Name: req.Name, Version: req.Version, Image: req.Image, GraphModule: req.GraphModule, FlowJSON: req.FlowJSON, SnapshotID: req.SnapshotID, SnapshotRev: req.SnapshotRev, LLMBackend: req.LLMBackend, Replicas: req.Replicas, Autoscaling: req.Autoscaling, Resources: req.Resources, Tools: req.Tools, Status: "pending", CreatedAt: time.Now().UTC()}
+	a := api.Agent{ID: id("agt"), ProjectID: req.ProjectID, OwnerSubject: req.OwnerSubject, Name: req.Name, Version: req.Version, Image: req.Image, GraphModule: req.GraphModule, FlowJSON: req.FlowJSON, SnapshotID: req.SnapshotID, SnapshotRev: req.SnapshotRev, LLMBackend: req.LLMBackend, Replicas: req.Replicas, Autoscaling: req.Autoscaling, Scaling: req.Scaling, Resources: req.Resources, Tools: req.Tools, Status: "pending", CreatedAt: time.Now().UTC()}
 	s.data.Agents = append([]api.Agent{a}, s.data.Agents...)
 	s.record("agent.deployed", "agent", a.ID, actor, nil)
 	return a, s.persist()
@@ -794,15 +800,13 @@ func (s *Store) RegisterTool(req api.RegisterToolRequest, actor string) (api.Too
 }
 
 func (s *Store) CreateConnection(req api.CreateConnectionRequest, actor string) (api.Connection, error) {
-	if req.Name == "" || req.Type == "" || req.SecretRef == "" {
-		return api.Connection{}, errors.New("name, type and secret_ref are required")
+	if err := ValidateConnectionRequest(req); err != nil {
+		return api.Connection{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, v := range s.data.Connections {
-		if strings.EqualFold(v.Name, req.Name) {
-			return api.Connection{}, ErrConflict
-		}
+	if connectionNameTaken(s.data.Connections, req.Name, "") {
+		return api.Connection{}, ErrConflict
 	}
 	c := api.Connection{ID: id("conn"), Name: req.Name, Type: req.Type, Endpoint: req.Endpoint, SecretRef: req.SecretRef, Status: "pending", CreatedAt: time.Now().UTC()}
 	s.data.Connections = append([]api.Connection{c}, s.data.Connections...)

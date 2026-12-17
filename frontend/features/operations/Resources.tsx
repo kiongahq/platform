@@ -84,6 +84,39 @@ export function Overview({ project, onNavigate }: OperationsProps) {
   );
 }
 
+// The function triggers the console offers. The gateway's function list
+// reports which ones this install runs ("triggers"); the others stay in the
+// list, disabled, so nobody configures a trigger that never fires. A gateway
+// that reports nothing gets the two every runtime has.
+const FUNCTION_TRIGGERS = ["http", "async", "cron", "kafka"];
+const ALWAYS_AVAILABLE_TRIGGERS = ["http", "async"];
+function availableTriggers(data: any): string[] {
+  return Array.isArray(data?.triggers)
+    ? data.triggers.filter((value: unknown) => typeof value === "string")
+    : ALWAYS_AVAILABLE_TRIGGERS;
+}
+export function functionTriggerOptions(data: any) {
+  const available = availableTriggers(data);
+  return FUNCTION_TRIGGERS.map((value) =>
+    available.includes(value)
+      ? option(value)
+      : {
+          value,
+          label: `${value} (not available on this install)`,
+          disabled: true,
+        },
+  );
+}
+export function functionTriggerHelp(data: any): string | undefined {
+  const missing = FUNCTION_TRIGGERS.filter(
+    (value) => !availableTriggers(data).includes(value),
+  );
+  if (!missing.length) return undefined;
+  return data?.runtime === "kubernetes" && missing.join() === "kafka"
+    ? "Kafka triggers are not available on Kubernetes: nothing consumes topics there."
+    : `Not available on this install: ${missing.join(", ")}.`;
+}
+
 export function Functions({ identity, project }: OperationsProps) {
   const query = useResource("/api/v1/functions"),
     projects = useResource("/api/v1/project-options");
@@ -95,7 +128,11 @@ export function Functions({ identity, project }: OperationsProps) {
   return (
     <>
       <header className="page-header">
-        <p>OCI functions deployed through OpenFaaS.</p>
+        <p>
+          {query.data?.runtime === "kubernetes"
+            ? "OCI functions on Kubernetes, scaled to zero when idle and woken by the first request."
+            : "OCI functions deployed through faasd (OpenFaaS API)."}
+        </p>
         <button
           className="primary"
           disabled={
@@ -109,7 +146,12 @@ export function Functions({ identity, project }: OperationsProps) {
       {action.feedback}
       <State {...query} retry={query.reload}>
         <p className="feedback">
-          Runtime: {query.data?.configured ? "Connected" : "Not configured"}
+          Runtime:{" "}
+          {query.data?.runtime === "kubernetes"
+            ? "Kubernetes"
+            : query.data?.configured
+              ? "Connected"
+              : "Not configured"}
         </p>
         <Table
           rows={rows}
@@ -122,6 +164,11 @@ export function Functions({ identity, project }: OperationsProps) {
               render: (row) => <Status value={row.status} />,
             },
             { key: "replicas", label: "Replicas" },
+            {
+              key: "message",
+              label: "Detail",
+              render: (row) => row.message || "—",
+            },
             {
               key: "annotations",
               label: "Trigger",
@@ -199,12 +246,13 @@ export function Functions({ identity, project }: OperationsProps) {
                 name: "trigger_type",
                 label: "Trigger",
                 type: "select",
-                options: ["http", "async", "cron", "kafka"].map(option),
+                options: functionTriggerOptions(query.data),
+                help: functionTriggerHelp(query.data),
               },
               {
                 name: "trigger_source",
                 label: "Cron expression or Kafka topic",
-                help: "Required for scheduled and Kafka triggers.",
+                help: "Required for scheduled and Kafka triggers. Cron expressions have five fields and run in UTC.",
               },
             ]}
             submit="Deploy function"
@@ -213,6 +261,10 @@ export function Functions({ identity, project }: OperationsProps) {
                 "io.kionga.invocation":
                   value.trigger_type === "async" ? "async" : "sync",
               };
+              if (!availableTriggers(query.data).includes(value.trigger_type))
+                throw new Error(
+                  `The ${value.trigger_type} trigger is not available on this install.`,
+                );
               if (value.trigger_type === "cron") {
                 if (!value.trigger_source)
                   throw new Error("A cron expression is required.");
@@ -240,7 +292,7 @@ export function Functions({ identity, project }: OperationsProps) {
       {invoke && (
         <Modal title={`Invoke ${invoke.name}`} onClose={() => setInvoke(null)}>
           <Form
-            initial={{ payload: "{}" }}
+            initial={{ payload: "" }}
             fields={[{ name: "payload", label: "JSON payload", type: "json" }]}
             submit={
               invoke.annotations?.["io.kionga.invocation"] === "async"
@@ -267,6 +319,77 @@ export function Functions({ identity, project }: OperationsProps) {
   );
 }
 
+// The payload always starts empty. The placeholder is a labelled example,
+// never a value that could be mistaken for what the user typed: the generic
+// MLflow scoring format, or, when the gateway can read the model from MLflow,
+// this model's own sample. "Use example" is the only thing that fills it in.
+export const PREDICT_PLACEHOLDER = `Example of the MLflow scoring format only. Replace it with inputs that match this model's signature.\n{"dataframe_split": {"columns": ["feature_a", "feature_b"], "data": [[1.0, 2.0]]}}`;
+export const PREDICT_HELP =
+  "Sent to the model's /invocations endpoint. Accepted shapes: dataframe_split, dataframe_records, instances or inputs. Field names and types come from the model's signature in its MLmodel file.";
+// Keyed by the source the input-example route reports.
+export const PREDICT_SAMPLE_LABELS: Record<string, string> = {
+  input_example: "This model's saved input example.",
+  signature:
+    "Derived from this model's signature: the field names and types are the model's, the values are placeholders. Replace them before you predict.",
+};
+type PredictSample = { source: string; text: string };
+// Anything but a known source with an object payload counts as no sample.
+function predictSample(body: any): PredictSample | null {
+  const payload = body?.payload;
+  if (!PREDICT_SAMPLE_LABELS[body?.source] || !payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  return { source: body.source, text: JSON.stringify(payload, null, 2) };
+}
+export function ModelPredictForm({ model, onResult }: { model: RecordData; onResult: (value: unknown) => void }) {
+  const [sample, setSample] = useState<PredictSample | null>(null),
+    [filled, setFilled] = useState({ count: 0, payload: "" });
+  useEffect(() => {
+    const controller = new AbortController();
+    setSample(null);
+    // Not configured, no sample or unreachable: the generic example stays.
+    request(`/api/v1/models/${encode(model.id)}/input-example`, { signal: controller.signal })
+      .then((body) => { if (!controller.signal.aborted) setSample(predictSample(body)); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [model.id]);
+  return (
+    <>
+      {sample && (
+        <div className="stack" data-testid="predict-sample">
+          <small>{PREDICT_SAMPLE_LABELS[sample.source]}</small>
+          <div className="button-row">
+            <button type="button" onClick={() => setFilled((previous) => ({ count: previous.count + 1, payload: sample.text }))}>
+              Use example
+            </button>
+          </div>
+        </div>
+      )}
+      <Form
+        key={filled.count}
+        initial={{ payload: filled.payload }}
+        fields={[
+          {
+            name: "payload",
+            label: "Request payload",
+            type: "json",
+            required: true,
+            placeholder: sample ? `${PREDICT_SAMPLE_LABELS[sample.source]}\n${sample.text}` : PREDICT_PLACEHOLDER,
+            help: PREDICT_HELP,
+          },
+        ]}
+        submit="Predict"
+        onSubmit={async (value) =>
+          onResult(
+            await request(`/api/v1/models/${encode(model.id)}/predict`, {
+              method: "POST",
+              body: value.payload,
+            }),
+          )
+        }
+      />
+    </>
+  );
+}
+
 export function Models({ identity, project, resource, onNavigate }: OperationsProps) {
   const query = useResource("/api/v1/models"),
     projects = useResource("/api/v1/project-options");
@@ -275,7 +398,8 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
     [output, setOutput] = useState<unknown>(),
     [search, setSearch] = useState<RecordData[]>([]),
     [notebook, setNotebook] = useState(""),
-    [notebookProject, setNotebookProject] = useState(project);
+    [notebookProject, setNotebookProject] = useState(project),
+    [deploying, setDeploying] = useState<RecordData | null>(null);
   const action = useAction(query.reload);
   const rows = scoped(items(query.data), project);
   useEffect(() => {
@@ -319,7 +443,17 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
               {
                 key: "deployment_status",
                 label: "Deployment",
-                render: (row) => <Status value={row.deployment_status} />,
+                render: (row) => (
+                  <>
+                    <Status value={row.deployment_status} />
+                    {row.canary_weight > 0 && row.canary_weight < 100 && (
+                      <small> canary {row.canary_weight}%</small>
+                    )}
+                    {row.deployment_message && (
+                      <small className="deployment-message"> {row.deployment_message}</small>
+                    )}
+                  </>
+                ),
               },
               {
                 key: "metrics",
@@ -353,6 +487,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                       key={operation}
                       disabled={!can(identity, "models_write") || action.busy}
                       onClick={() =>
+                        operation === "deploy" ? setDeploying(row) :
                         void action
                           .run(
                             () =>
@@ -501,23 +636,37 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
           )}
         </Modal>
       )}
+      {deploying && (
+        <Modal title={`Deploy ${deploying.name} v${deploying.version}`} onClose={() => setDeploying(null)}>
+          <p>
+            The deployment stays pending until the model server reports
+            ready. A canary weight between 1 and 99 sends that share of
+            invocations to this version and the rest to the version already
+            serving.
+          </p>
+          <Form
+            initial={{ canary_weight: 0 }}
+            fields={[
+              { name: "canary_weight", label: "Canary weight (%)", type: "number", min: 0, max: 100, help: "0 or 100 replaces the serving version." },
+            ]}
+            submit="Deploy"
+            onSubmit={async (value) => {
+              await action.run(
+                () =>
+                  request(`/api/v1/models/${encode(deploying.id)}/deploy`, {
+                    method: "POST",
+                    body: { canary_weight: Number(value.canary_weight || 0) },
+                  }),
+                "Deployment requested; it shows serving once the model server is ready.",
+              );
+              setDeploying(null);
+            }}
+          />
+        </Modal>
+      )}
       {predict && (
         <Modal title={`Test ${predict.name}`} onClose={() => setPredict(null)}>
-          <Form
-            initial={{ payload: "{}" }}
-            fields={[
-              { name: "payload", label: "Request payload", type: "json" },
-            ]}
-            submit="Predict"
-            onSubmit={async (value) =>
-              setOutput(
-                await request(`/api/v1/models/${encode(predict.id)}/predict`, {
-                  method: "POST",
-                  body: value.payload,
-                }),
-              )
-            }
-          />
+          <ModelPredictForm model={predict} onResult={setOutput} />
           {output !== undefined && <Detail value={output} />}
         </Modal>
       )}

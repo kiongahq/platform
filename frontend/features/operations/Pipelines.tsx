@@ -24,6 +24,42 @@ import {
   type OperationsProps,
   type RecordData,
 } from "./shared";
+const triggerLabels: Record<string, string> = {
+  manual: "Manual",
+  schedule: "Schedule",
+  api: "API",
+  event: "Event",
+  retry: "Retry",
+};
+/** How a run started. Runs recorded before triggers existed show "Unknown". */
+export function triggerLabel(value: unknown): string {
+  const key = typeof value === "string" ? value.trim() : "";
+  return key ? (triggerLabels[key] ?? key) : "Unknown";
+}
+/**
+ * Who started a run. The gateway's owner_label wins when present: it resolves
+ * the owner to an email only for callers allowed to see it (administrators,
+ * operators and the owner) and is the subject for everyone else. Gateways that
+ * do not send it fall back to the signed-in identity's own email, then the
+ * subject. Runs those gateways recorded may store the submitter's token email
+ * as the owner, so the signed-in identity's email also counts as theirs.
+ * Missing owner shows "Unknown".
+ */
+export function ownerLabel(
+  subject: unknown,
+  identity?: { subject?: string; email?: string } | null,
+  label?: unknown,
+): string {
+  const resolved = typeof label === "string" ? label.trim() : "";
+  if (resolved) return resolved;
+  const owner = typeof subject === "string" ? subject.trim() : "";
+  if (!owner) return "Unknown";
+  const email = identity?.email?.trim() ?? "";
+  const mine =
+    identity?.subject === owner ||
+    (email !== "" && email.toLowerCase() === owner.toLowerCase());
+  return mine && email ? email : owner;
+}
 export function Pipelines({
   identity,
   project,
@@ -165,7 +201,11 @@ export function Pipelines({
             columns={[
               { key: "name", label: "Run" },
               { key: "project_id", label: "Project" },
-              { key: "trigger", label: "Trigger" },
+              {
+                key: "trigger",
+                label: "Trigger",
+                render: (row) => triggerLabel(row.trigger),
+              },
               {
                 key: "status",
                 label: "Status",
@@ -212,6 +252,12 @@ export function Pipelines({
                   value={{
                     run_id: run.data.id,
                     project: run.data.project_id,
+                    owner: ownerLabel(
+                      run.data.owner_subject,
+                      identity,
+                      run.data.owner_label,
+                    ),
+                    trigger: triggerLabel(run.data.trigger),
                     engine_run_id: run.data.engine_run_id,
                     execution_mode: run.data.execution_mode,
                     progress: run.data.progress,

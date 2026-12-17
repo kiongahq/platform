@@ -103,6 +103,19 @@ type WorkloadSpec struct {
 	// +kubebuilder:validation:Enum=public;sso;internal
 	// +optional
 	Visibility string `json:"visibility,omitempty"`
+	// RunAsUser is the numeric user the containers run as. Set it when the
+	// image runs as root or names its user instead of numbering it: pods
+	// always run with runAsNonRoot, so the kubelet refuses to start such an
+	// image unless it is given a non-root user id. Root (0) is not accepted.
+	// Empty keeps the image's own user.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483647
+	// +optional
+	RunAsUser *int64 `json:"runAsUser,omitempty"`
+	// RestartedAt is set (RFC 3339) by a redeploy. A new value rolls the pods
+	// and, for a source workload, builds the source again.
+	// +optional
+	RestartedAt string `json:"restartedAt,omitempty"`
 }
 
 // BuildStatus records the most recent source build.
@@ -130,6 +143,11 @@ type WorkloadStatus struct {
 	// InternalURL is the in-cluster address the gateway calls. With requests
 	// scaling it goes through the KEDA HTTP interceptor.
 	InternalURL string `json:"internalURL,omitempty"`
+	// Host is the Host header that routes a call through the KEDA HTTP
+	// interceptor to this workload. Empty when the workload scales on CPU.
+	Host string `json:"host,omitempty"`
+	// Message repeats the Ready condition message.
+	Message string `json:"message,omitempty"`
 	// Image is the image the Deployment runs.
 	Image              string       `json:"image,omitempty"`
 	ReadyReplicas      int32        `json:"readyReplicas,omitempty"`
@@ -175,8 +193,35 @@ type KiongaApplicationList struct {
 type KiongaFunction struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              WorkloadSpec   `json:"spec"`
+	Spec              FunctionSpec   `json:"spec"`
 	Status            WorkloadStatus `json:"status,omitempty"`
+}
+
+// MaxFunctionSchedules bounds spec.schedules. Each schedule is one CronJob
+// named <function>-cron-<index>, which must fit the 52 character CronJob
+// name limit with a 45 character function name.
+const MaxFunctionSchedules = 10
+
+// FunctionSchedule invokes the function on a cron schedule.
+type FunctionSchedule struct {
+	// Cron is a five-field cron expression (minute hour day month weekday),
+	// evaluated in UTC.
+	// +kubebuilder:validation:MinLength=9
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^\S+(\s+\S+){4}$`
+	Cron string `json:"cron"`
+}
+
+// FunctionSpec is a workload plus the triggers that invoke it.
+type FunctionSpec struct {
+	WorkloadSpec `json:",inline"`
+	// Schedules invoke the function with an empty POST on each cron slot, in
+	// UTC. Each becomes a CronJob that the function owns. A slot is skipped
+	// while the previous invocation of the same schedule still runs, and a
+	// failed invocation is not retried.
+	// +kubebuilder:validation:MaxItems=10
+	// +optional
+	Schedules []FunctionSchedule `json:"schedules,omitempty"`
 }
 
 // +kubebuilder:object:root=true

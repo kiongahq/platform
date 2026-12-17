@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import React from "react";
 import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
+import { applicationFormValues, applicationRequest } from "../features/operations/Applications";
+import { functionTriggerOptions } from "../features/operations/Resources";
+import { ownerLabel } from "../features/operations/Pipelines";
 import type { Identity } from "../lib/types";
 const identity: Identity = {
   subject: "admin",
@@ -94,7 +97,11 @@ function app(view: string, extra = {}) {
 }
 test("function deployment maps Kafka trigger and environment into the existing API request", async () => {
   setup({
-    "/api/v1/functions": { configured: true, items: [] },
+    "/api/v1/functions": {
+      configured: true,
+      triggers: ["http", "async", "cron", "kafka"],
+      items: [],
+    },
     "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
     "POST /api/v1/functions": { name: "score" },
   });
@@ -110,7 +117,7 @@ test("function deployment maps Kafka trigger and environment into the existing A
     ),
   );
   fireEvent.click(view.getByRole("button", { name: "Deploy function" }));
-  fireEvent.change(view.getByLabelText("Name"), { target: { value: "score" } });
+  fireEvent.change(view.getByLabelText(/^Name/), { target: { value: "score" } });
   fireEvent.change(view.getByLabelText("OCI image"), {
     target: { value: "registry.example/score:1" },
   });
@@ -134,6 +141,101 @@ test("function deployment maps Kafka trigger and environment into the existing A
   });
   assert.equal("trigger_type" in body, false);
   assert.equal("trigger_source" in body, false);
+});
+test("function triggers the gateway does not report are disabled with a reason", async () => {
+  setup({
+    "/api/v1/functions": {
+      configured: true,
+      runtime: "kubernetes",
+      triggers: ["http", "async", "cron"],
+      items: [],
+    },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+    "POST /api/v1/functions": { name: "score" },
+  });
+  const view = app("functions");
+  await waitFor(() =>
+    assert.equal(
+      (view.getByRole("button", { name: "Deploy function" }) as HTMLButtonElement)
+        .disabled,
+      false,
+    ),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Deploy function" }));
+  const trigger = view.getByLabelText(/^Trigger/) as HTMLSelectElement;
+  const states = Object.fromEntries(
+    Array.from(trigger.options).map((item) => [item.value, item.disabled]),
+  );
+  assert.deepEqual(states, { http: false, async: false, cron: false, kafka: true });
+  assert.ok(
+    view.getByText(
+      "Kafka triggers are not available on Kubernetes: nothing consumes topics there.",
+    ),
+  );
+  // A disabled trigger is refused at submit as well, before any request.
+  fireEvent.change(view.getByLabelText(/^Name/), { target: { value: "score" } });
+  fireEvent.change(view.getByLabelText("OCI image"), {
+    target: { value: "registry.example/score:1" },
+  });
+  fireEvent.change(trigger, { target: { value: "kafka" } });
+  fireEvent.change(view.getByLabelText(/Cron expression or Kafka topic/), {
+    target: { value: "events.scored" },
+  });
+  fireEvent.submit(view.getByLabelText("OCI image").closest("form")!);
+  await waitFor(() =>
+    assert.ok(view.getByText(/kafka trigger is not available on this install/)),
+  );
+  assert.equal(calls.find((call) => call.method === "POST"), undefined);
+});
+test("a schedule trigger on Kubernetes still reaches the API", async () => {
+  setup({
+    "/api/v1/functions": {
+      configured: true,
+      runtime: "kubernetes",
+      triggers: ["http", "async", "cron"],
+      items: [],
+    },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+    "POST /api/v1/functions": { name: "nightly" },
+  });
+  const view = app("functions");
+  await waitFor(() =>
+    assert.equal(
+      (view.getByRole("button", { name: "Deploy function" }) as HTMLButtonElement)
+        .disabled,
+      false,
+    ),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Deploy function" }));
+  fireEvent.change(view.getByLabelText(/^Name/), { target: { value: "nightly" } });
+  fireEvent.change(view.getByLabelText("OCI image"), {
+    target: { value: "registry.example/nightly:1" },
+  });
+  fireEvent.change(view.getByLabelText(/^Trigger/), { target: { value: "cron" } });
+  fireEvent.change(view.getByLabelText(/Cron expression or Kafka topic/), {
+    target: { value: "0 3 * * *" },
+  });
+  fireEvent.submit(view.getByLabelText("OCI image").closest("form")!);
+  await waitFor(() => assert.ok(calls.find((call) => call.method === "POST")));
+  assert.deepEqual(calls.find((call) => call.method === "POST")!.body.annotations, {
+    "io.kionga.invocation": "sync",
+    topic: "cron-function",
+    schedule: "0 3 * * *",
+  });
+});
+test("a gateway that reports no triggers gets only http and async", () => {
+  assert.deepEqual(
+    functionTriggerOptions({ configured: true }).map((item: any) => [
+      item.value,
+      Boolean(item.disabled),
+    ]),
+    [
+      ["http", false],
+      ["async", false],
+      ["cron", true],
+      ["kafka", true],
+    ],
+  );
 });
 test("read-only identity cannot deploy or invoke functions", async () => {
   setup({
@@ -272,7 +374,7 @@ test("policy editor preserves UTC condition semantics across form and JSON modes
   fireEvent.change(view.getByLabelText("Policy ID"), {
     target: { value: "office-hours" },
   });
-  fireEvent.change(view.getByLabelText("Name"), {
+  fireEvent.change(view.getByLabelText(/^Name/), {
     target: { value: "Office hours" },
   });
   fireEvent.click(view.getByRole("button", { name: "Add statement" }));
@@ -549,4 +651,279 @@ test("schedule changes refresh revision history while retaining the open definit
   await waitFor(() => assert.ok(view.getByText("Revision 2")));
   assert.ok(view.getByRole("dialog", {name: "Daily training"}));
   assert.ok(view.getByRole("button", {name: "Resume"}));
+});
+
+const appWriter = { ...identity, permissions: { applications_write: true, models_write: true } };
+test("applications show the not-configured state with enablement steps on Compose", async () => {
+  setup({
+    "/api/v1/applications": { __status: 409, body: { error: "not_configured", message: "Applications run only on Kubernetes. This install runs on Compose.", steps: ["Install Kionga on Kubernetes with the Helm chart.", "Set applications.baseDomain."] } },
+    "/api/v1/project-options": { items: [] },
+  }, "http://localhost/console/applications");
+  const view = app("applications", { identity: appWriter });
+  await waitFor(() => view.getByRole("heading", { name: "Applications are not enabled on this install" }));
+  assert.ok(view.getByText(/runs on Compose/));
+  assert.equal(view.getAllByRole("listitem").length, 2);
+  assert.equal(view.queryByRole("button", { name: "Deploy application" }), null);
+});
+
+test("applications list status, address and replicas, and create maps the form to the API", async () => {
+  setup({
+    "/api/v1/applications": { configured: true, base_domain: "apps.example.com", items: [{ name: "billing", project_id: "p1", status: "ready", url: "https://billing.apps.example.com", ready_replicas: 2, replicas: { min: 0, max: 4 }, scaling: { metric: "requests", target: 50 } }] },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Payments" }] },
+    "POST /api/v1/applications": { name: "docs-site", status: "pending" },
+  }, "http://localhost/console/applications");
+  const navigations: string[][] = [];
+  const view = app("applications", { identity: appWriter, onNavigate: (...args: string[]) => navigations.push(args) });
+  await waitFor(() => view.getByRole("link", { name: "billing.apps.example.com" }));
+  assert.equal(view.getByRole("link", { name: "billing.apps.example.com" }).getAttribute("href"), "https://billing.apps.example.com");
+  assert.ok(view.getByText("2 ready (0–4)"));
+  assert.ok(view.getByText("50 requests"));
+  fireEvent.click(view.getByRole("button", { name: "Deploy application" }));
+  fireEvent.change(view.getByLabelText(/^Source/), { target: { value: "git" } });
+  fireEvent.change(view.getByLabelText(/^Name/), { target: { value: "docs-site" } });
+  fireEvent.change(view.getByLabelText(/^Git repository/), { target: { value: "https://github.com/acme/docs.git" } });
+  fireEvent.change(view.getByLabelText(/^Minimum replicas/), { target: { value: "0" } });
+  fireEvent.change(view.getByLabelText(/^Secrets/), { target: { value: "docs-db, docs-api" } });
+  fireEvent.click(view.getAllByRole("button", { name: "Deploy application" }).at(-1)!);
+  await waitFor(() => assert.ok(calls.some((call) => call.method === "POST")));
+  const body = calls.find((call) => call.method === "POST")!.body;
+  assert.deepEqual(body, {
+    name: "docs-site", project_id: "p1", port: 8080, env: {}, secret_refs: ["docs-db", "docs-api"],
+    resources: { cpu: "250m", memory: "256Mi" }, replicas: { min: 0, max: 3 }, scaling: { metric: "requests", target: 100 },
+    health_path: "/", visibility: "sso", source: { git: "https://github.com/acme/docs.git", ref: "main", dockerfile: "Dockerfile" },
+  });
+  assert.equal("image" in body, false);
+  await waitFor(() => assert.deepEqual(navigations.at(-1), ["applications", "docs-site"]));
+});
+
+test("application create sends the numeric user only when one is entered", async () => {
+  setup({
+    "/api/v1/applications": { configured: true, base_domain: "apps.example.com", items: [] },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Payments" }] },
+    "POST /api/v1/applications": { name: "legacy", status: "pending" },
+  }, "http://localhost/console/applications");
+  const view = app("applications", { identity: appWriter, onNavigate: () => {} });
+  await waitFor(() => view.getByRole("button", { name: "Deploy application" }));
+  fireEvent.click(view.getByRole("button", { name: "Deploy application" }));
+  const user = view.getByLabelText(/^Run as user ID/) as HTMLInputElement;
+  assert.equal(user.value, "");
+  assert.ok(view.getByText(/Needed when the image runs as root or names its user/));
+  fireEvent.change(view.getByLabelText(/^Name/), { target: { value: "legacy" } });
+  fireEvent.change(view.getByLabelText(/^OCI image/), { target: { value: "ghcr.io/acme/legacy:1" } });
+  fireEvent.change(user, { target: { value: "1000" } });
+  fireEvent.click(view.getAllByRole("button", { name: "Deploy application" }).at(-1)!);
+  await waitFor(() => assert.ok(calls.some((call) => call.method === "POST")));
+  const body = calls.find((call) => call.method === "POST")!.body;
+  assert.equal(body.run_as_user, 1000);
+  assert.equal(body.image, "ghcr.io/acme/legacy:1");
+});
+
+test("application edit loads the configuration and replaces it with the numeric user", async () => {
+  const billing = {
+    name: "billing", project_id: "p1", status: "failed", image: "ghcr.io/acme/billing:1.4", port: 3000, health_path: "/healthz", visibility: "public",
+    message: "The pods cannot start: image ghcr.io/acme/billing:1.4 runs as root, which is not allowed. Set a numeric non-root user (runAsUser, for example 1000) or rebuild the image with a numeric non-root USER.",
+    env: { LOG_LEVEL: "info" }, secret_refs: ["billing-db"], resources: { cpu: "500m", memory: "512Mi" }, replicas: { min: 0, max: 4 }, scaling: { metric: "requests", target: 50 },
+    conditions: [{ type: "Ready", status: "False", reason: "ImageRunsAsRoot", message: "The pods cannot start" }],
+  };
+  setup({
+    "/api/v1/applications": { configured: true, items: [billing] },
+    "/api/v1/project-options": { items: [] },
+    "/api/v1/applications/billing": billing,
+    "/api/v1/applications/billing/logs?tail=200": { items: [] },
+    "/api/v1/applications/billing/events": { items: [] },
+    "PUT /api/v1/applications/billing": { ...billing, status: "pending", run_as_user: 1000 },
+  }, "http://localhost/console/applications?resource=billing");
+  const view = app("applications", { identity: appWriter, resource: "billing" });
+  await waitFor(() => view.getByText(/runs as root, which is not allowed/));
+  assert.ok(view.getByText("ImageRunsAsRoot"));
+  await waitFor(() => assert.equal((view.getByRole("button", { name: "Edit" }) as HTMLButtonElement).disabled, false));
+  fireEvent.click(view.getByRole("button", { name: "Edit" }));
+  assert.equal((view.getByLabelText(/^Name/) as HTMLInputElement).readOnly, true);
+  assert.equal((view.getByLabelText(/^OCI image/) as HTMLInputElement).value, "ghcr.io/acme/billing:1.4");
+  assert.equal((view.getByLabelText(/^Run as user ID/) as HTMLInputElement).value, "");
+  fireEvent.change(view.getByLabelText(/^Run as user ID/), { target: { value: "1000" } });
+  fireEvent.click(view.getByRole("button", { name: "Save and roll out" }));
+  await waitFor(() => assert.ok(calls.some((call) => call.method === "PUT")));
+  assert.deepEqual(calls.find((call) => call.method === "PUT")!.body, {
+    name: "billing", project_id: "p1", port: 3000, env: { LOG_LEVEL: "info" }, secret_refs: ["billing-db"],
+    resources: { cpu: "500m", memory: "512Mi" }, replicas: { min: 0, max: 4 }, scaling: { metric: "requests", target: 50 },
+    health_path: "/healthz", visibility: "public", run_as_user: 1000, image: "ghcr.io/acme/billing:1.4",
+  });
+  await waitFor(() => assert.equal(view.queryByRole("button", { name: "Save and roll out" }), null));
+});
+
+test("application form refuses root and other bad user IDs instead of clearing the user", async () => {
+  for (const bad of ["0", "-5", "1.5", "abc", "2147483648"])
+    assert.throws(() => applicationRequest({ name: "a", run_as_user: bad }), /whole number from 1 to 2147483647/, bad);
+  assert.equal("run_as_user" in applicationRequest({ name: "a", run_as_user: "" }), false);
+  assert.equal("run_as_user" in applicationRequest({ name: "a" }), false);
+  assert.equal(applicationRequest({ name: "a", run_as_user: " 1000 " }).run_as_user, 1000);
+  assert.equal(applicationRequest({ name: "a", run_as_user: 2147483647 }).run_as_user, 2147483647);
+
+  const billing = { name: "billing", project_id: "p1", status: "ready", image: "ghcr.io/acme/billing:1.4", port: 3000, run_as_user: 1000, replicas: { min: 1, max: 1 }, scaling: { metric: "requests", target: 100 } };
+  setup({
+    "/api/v1/applications": { configured: true, items: [billing] },
+    "/api/v1/project-options": { items: [] },
+    "/api/v1/applications/billing": billing,
+    "/api/v1/applications/billing/logs?tail=200": { items: [] },
+    "/api/v1/applications/billing/events": { items: [] },
+  }, "http://localhost/console/applications?resource=billing");
+  const view = app("applications", { identity: appWriter, resource: "billing" });
+  await waitFor(() => assert.equal((view.getByRole("button", { name: "Edit" }) as HTMLButtonElement).disabled, false));
+  fireEvent.click(view.getByRole("button", { name: "Edit" }));
+  assert.equal((view.getByLabelText(/^Run as user ID/) as HTMLInputElement).value, "1000");
+  fireEvent.change(view.getByLabelText(/^Run as user ID/), { target: { value: "0" } });
+  fireEvent.click(view.getByRole("button", { name: "Save and roll out" }));
+  await waitFor(() => view.getByText(/Root \(0\) is never allowed\.$/));
+  assert.equal(calls.some((call) => call.method === "PUT"), false);
+});
+
+test("application form values round-trip a git source and an existing user", () => {
+  const values = applicationFormValues({
+    name: "docs", project_id: "p1", port: 8080, health_path: "/", visibility: "sso", run_as_user: 10001,
+    source: { git: "https://github.com/acme/docs.git", ref: "main", context_dir: "site", dockerfile: "Dockerfile" },
+    resources: { cpu: "250m", memory: "256Mi" }, replicas: { min: 1, max: 3 }, scaling: { metric: "cpu", target: 80 },
+  });
+  assert.equal(values.source_type, "git");
+  assert.equal(values.run_as_user, 10001);
+  assert.deepEqual(applicationRequest({ ...values, env: {} }), {
+    name: "docs", project_id: "p1", port: 8080, env: {}, secret_refs: [],
+    resources: { cpu: "250m", memory: "256Mi" }, replicas: { min: 1, max: 3 }, scaling: { metric: "cpu", target: 80 },
+    health_path: "/", visibility: "sso", run_as_user: 10001,
+    source: { git: "https://github.com/acme/docs.git", ref: "main", context_dir: "site", dockerfile: "Dockerfile" },
+  });
+});
+
+test("application detail shows conditions, logs and events and redeploys", async () => {
+  setup({
+    "/api/v1/applications": { configured: true, items: [{ name: "billing", project_id: "p1", status: "ready" }] },
+    "/api/v1/project-options": { items: [] },
+    "/api/v1/applications/billing": { name: "billing", status: "failed", message: "image pull failed", url: "https://billing.apps.example.com", replicas: { min: 1, max: 3 }, conditions: [{ type: "Ready", status: "False", reason: "Failed", message: "image pull failed" }] },
+    "/api/v1/applications/billing/logs?tail=200": { items: [{ pod: "billing-7d9-abcde", phase: "Running", lines: "listening on :3000\n" }] },
+    "/api/v1/applications/billing/events": { items: [{ type: "Warning", reason: "BackOff", object: "Pod/billing-7d9-abcde", message: "Back-off pulling image", last_seen: "2026-11-19T10:00:00Z" }] },
+    "POST /api/v1/applications/billing/redeploy": { name: "billing", status: "pending" },
+  }, "http://localhost/console/applications?resource=billing");
+  const view = app("applications", { identity: appWriter, resource: "billing" });
+  await waitFor(() => view.getByText(/listening on :3000/));
+  assert.ok(view.getAllByText("image pull failed").length >= 1);
+  assert.ok(view.getByText("BackOff"));
+  fireEvent.click(view.getAllByRole("button", { name: "Redeploy" }).at(-1)!);
+  await waitFor(() => assert.ok(calls.some((call) => call.method === "POST" && call.path === "/api/v1/applications/billing/redeploy")));
+});
+
+test("model deploy asks for a canary weight and shows the deployment reason", async () => {
+  setup({
+    "/api/v1/models": { items: [{ id: "m1", project_id: "p1", name: "Churn", version: "4", stage: "production", gate_status: "passed", deployment_status: "failed", deployment_message: "artifact not found", artifact_uri: "models:/churn/4" }] },
+    "/api/v1/project-options": { items: [] },
+    "POST /api/v1/models/m1/deploy": { id: "m1", deployment_status: "pending" },
+  }, "http://localhost/console/models");
+  const view = app("models", { identity: appWriter });
+  await waitFor(() => view.getByText(/artifact not found/));
+  fireEvent.click(view.getByRole("button", { name: "Deploy" }));
+  fireEvent.change(view.getByLabelText(/^Canary weight/), { target: { value: "20" } });
+  fireEvent.click(view.getAllByRole("button", { name: "Deploy" }).at(-1)!);
+  await waitFor(() => assert.ok(calls.some((call) => call.method === "POST")));
+  assert.deepEqual(calls.find((call) => call.method === "POST")!.body, { canary_weight: 20 });
+});
+
+function fact(dialog: HTMLElement, label: string) {
+  const term = Array.from(dialog.querySelectorAll("dt")).find(
+    (item) => item.textContent === label,
+  );
+  return term?.parentElement?.querySelector("dd")?.textContent;
+}
+const baseRun = { id: "run-1", project_id: "p1", name: "Nightly", status: "succeeded", progress: 100, steps: [] };
+function openRun(run: Record<string, unknown>) {
+  setup(
+    {
+      "/api/v1/pipelines/runs": [run],
+      "/api/v1/pipelines/runs/run-1": run,
+      "/api/v1/pipelines/definitions": { items: [] },
+      "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+      "/api/v1/pipelines/runs/run-1/logs": { items: [] },
+    },
+    "http://localhost/console/pipelines",
+  );
+  return app("pipelines", { resource: "run-1" });
+}
+
+test("run dialog shows the signed-in owner as an email and a manual trigger", async () => {
+  const view = openRun({ ...baseRun, owner_subject: "admin", trigger: "manual" });
+  const dialog = await waitFor(() => view.getByRole("dialog", { name: "Nightly" }));
+  await waitFor(() => assert.equal(fact(dialog, "owner"), "admin@example.com"));
+  assert.equal(fact(dialog, "trigger"), "Manual");
+});
+
+test("run dialog prefers the gateway's owner label over the subject", async () => {
+  const view = openRun({ ...baseRun, owner_subject: "svc-trainer", owner_label: "trainer@example.com", trigger: "schedule" });
+  let dialog = await waitFor(() => view.getByRole("dialog", { name: "Nightly" }));
+  await waitFor(() => assert.equal(fact(dialog, "owner"), "trainer@example.com"));
+  cleanup();
+  // A label equal to the subject (the caller may not see the email) shows as is.
+  const hidden = openRun({ ...baseRun, owner_subject: "svc-trainer", owner_label: "svc-trainer", trigger: "schedule" });
+  dialog = await waitFor(() => hidden.getByRole("dialog", { name: "Nightly" }));
+  await waitFor(() => assert.equal(fact(dialog, "owner"), "svc-trainer"));
+  cleanup();
+  // A blank label falls back to today's behaviour.
+  const blank = openRun({ ...baseRun, owner_subject: "admin", owner_label: " ", trigger: "manual" });
+  dialog = await waitFor(() => blank.getByRole("dialog", { name: "Nightly" }));
+  await waitFor(() => assert.equal(fact(dialog, "owner"), "admin@example.com"));
+});
+
+test("run dialog shows another owner's subject and a schedule or API trigger", async () => {
+  const scheduled = openRun({ ...baseRun, owner_subject: "svc-trainer", trigger: "schedule" });
+  let dialog = await waitFor(() => scheduled.getByRole("dialog", { name: "Nightly" }));
+  await waitFor(() => assert.equal(fact(dialog, "owner"), "svc-trainer"));
+  assert.equal(fact(dialog, "trigger"), "Schedule");
+  cleanup();
+  const api = openRun({ ...baseRun, owner_subject: "svc-trainer", trigger: "api" });
+  dialog = await waitFor(() => api.getByRole("dialog", { name: "Nightly" }));
+  await waitFor(() => assert.equal(fact(dialog, "trigger"), "API"));
+});
+
+test("run dialog counts a run stored under the signed-in email as theirs", async () => {
+  // Older gateways stored the submitter's token email as owner_subject and
+  // send no owner_label.
+  const view = openRun({ ...baseRun, owner_subject: "Admin@Example.com", trigger: "manual" });
+  const dialog = await waitFor(() => view.getByRole("dialog", { name: "Nightly" }));
+  await waitFor(() => assert.equal(fact(dialog, "owner"), "admin@example.com"));
+});
+
+test("ownerLabel matches the owner by subject or email only", () => {
+  const me = { subject: "u-1", email: "me@example.com" };
+  assert.equal(ownerLabel("u-1", me), "me@example.com");
+  assert.equal(ownerLabel("ME@example.com", me), "me@example.com");
+  assert.equal(ownerLabel("other@example.com", me), "other@example.com");
+  assert.equal(ownerLabel("u-2", me), "u-2");
+  // Without an email on the identity nothing matches by email.
+  assert.equal(ownerLabel("u-1", { subject: "u-1", email: "" }), "u-1");
+  assert.equal(ownerLabel("", { subject: "", email: "" }), "Unknown");
+  // The gateway's label wins.
+  assert.equal(ownerLabel("u-1", me, "u-1"), "u-1");
+});
+
+test("run dialog shows Unknown for runs recorded without an owner or trigger", async () => {
+  const view = openRun({ ...baseRun });
+  const dialog = await waitFor(() => view.getByRole("dialog", { name: "Nightly" }));
+  await waitFor(() => assert.equal(fact(dialog, "owner"), "Unknown"));
+  assert.equal(fact(dialog, "trigger"), "Unknown");
+});
+
+test("run history labels the trigger and shows Unknown for old runs", async () => {
+  setup(
+    {
+      "/api/v1/pipelines/runs": [
+        { ...baseRun, id: "a", name: "Scheduled one", trigger: "schedule" },
+        { ...baseRun, id: "b", name: "Old one" },
+      ],
+      "/api/v1/pipelines/definitions": { items: [] },
+      "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+    },
+    "http://localhost/console/pipelines",
+  );
+  const view = app("pipelines");
+  await waitFor(() => assert.ok(view.getByText("Scheduled one")));
+  const row = (name: string) => view.getByText(name).closest("tr")!;
+  assert.ok(row("Scheduled one").textContent!.includes("Schedule"));
+  assert.ok(row("Old one").textContent!.includes("Unknown"));
 });

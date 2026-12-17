@@ -39,8 +39,9 @@ const (
 	// function may load it through secretRefs. It keeps platform Secrets in
 	// the same namespace (agent runtime tokens, provider keys) out of reach.
 	WorkloadSecretLabel = "kionga.dev/workload-secret"
-	// RedeployAnnotation forces a new source build when its value changes.
-	RedeployAnnotation = "kionga.dev/redeploy"
+	// RestartedAtAnnotation on the pod template carries spec.restartedAt, so
+	// a redeploy rolls the pods even when nothing else changed.
+	RestartedAtAnnotation = "kionga.dev/restarted-at"
 	// VisibilityAnnotation is set on Ingresses that the gateway must guard.
 	VisibilityAnnotation = "kionga.dev/visibility"
 	// UpstreamAnnotation tells the gateway where to proxy an sso host.
@@ -52,6 +53,14 @@ const (
 
 	defaultWorkloadPort = int32(8080)
 
+	// MaxRunAsUser is the largest user id spec.runAsUser accepts.
+	MaxRunAsUser = int64(2147483647)
+
+	// ReasonImageRunsAsRoot and ReasonImageUserNotNumeric are Ready condition
+	// reasons for an image the kubelet refuses under runAsNonRoot.
+	ReasonImageRunsAsRoot     = "ImageRunsAsRoot"
+	ReasonImageUserNotNumeric = "ImageUserNotNumeric"
+
 	ConditionReady   = "Ready"
 	ConditionIngress = "IngressReady"
 	ConditionBuild   = "BuildSucceeded"
@@ -62,6 +71,9 @@ const (
 type WorkloadKind struct {
 	// Component is the app.kubernetes.io/component label value.
 	Component string
+	// PodLabel is set to the resource name on every pod, for logs and
+	// events: kionga.dev/application or kionga.dev/function.
+	PodLabel string
 	// DefaultVisibility applies when spec.visibility is empty.
 	DefaultVisibility string
 	// DefaultReplicas applies when spec.replicas is absent.
@@ -78,12 +90,15 @@ type WorkloadKind struct {
 	Status          func(client.Object) *kiongav1.WorkloadStatus
 	ContainerName   string
 	ScaledToZeroMsg string
+	// Schedules returns spec.schedules; nil for kinds that have none. The
+	// reconciler keeps one CronJob per schedule.
+	Schedules func(client.Object) []kiongav1.FunctionSchedule
 }
 
 // ApplicationKind reconciles KiongaApplication: sso by default, served at
 // <name>.<baseDomain>, one replica unless the spec says otherwise.
 var ApplicationKind = WorkloadKind{
-	Component: "application", DefaultVisibility: kiongav1.VisibilitySSO,
+	Component: "application", PodLabel: "kionga.dev/application", DefaultVisibility: kiongav1.VisibilitySSO,
 	DefaultReplicas: kiongav1.WorkloadReplicaSpec{Min: 1, Max: 1},
 	DefaultCPU:      "250m", DefaultMemory: "512Mi", ContainerName: "app",
 	NewObject: func() client.Object { return &kiongav1.KiongaApplication{} },
@@ -103,7 +118,7 @@ var ApplicationKind = WorkloadKind{
 // FunctionKind reconciles KiongaFunction: internal by default, scale to zero
 // on requests, reached by the gateway through status.internalURL.
 var FunctionKind = WorkloadKind{
-	Component: "function", DefaultVisibility: kiongav1.VisibilityInternal,
+	Component: "function", PodLabel: "kionga.dev/function", DefaultVisibility: kiongav1.VisibilityInternal,
 	DefaultReplicas: kiongav1.WorkloadReplicaSpec{Min: 0, Max: 5},
 	DefaultMetric:   kiongav1.ScalingMetricRequests,
 	DefaultCPU:      "100m", DefaultMemory: "256Mi", ContainerName: "function",
@@ -117,8 +132,9 @@ var FunctionKind = WorkloadKind{
 		}
 		return objects
 	},
-	Spec:   func(o client.Object) *kiongav1.WorkloadSpec { return &o.(*kiongav1.KiongaFunction).Spec },
-	Status: func(o client.Object) *kiongav1.WorkloadStatus { return &o.(*kiongav1.KiongaFunction).Status },
+	Spec:      func(o client.Object) *kiongav1.WorkloadSpec { return &o.(*kiongav1.KiongaFunction).Spec.WorkloadSpec },
+	Status:    func(o client.Object) *kiongav1.WorkloadStatus { return &o.(*kiongav1.KiongaFunction).Status },
+	Schedules: func(o client.Object) []kiongav1.FunctionSchedule { return o.(*kiongav1.KiongaFunction).Spec.Schedules },
 }
 
 // WorkloadReconciler turns a KiongaApplication or KiongaFunction into a
@@ -164,6 +180,13 @@ func (r *WorkloadReconciler) Reconcile(ctx context.Context, request ctrl.Request
 	spec, status := r.Kind.Spec(object), r.Kind.Status(object)
 	before := status.DeepCopy()
 	result, err := r.reconcile(ctx, object, spec, status)
+	if r.Kind.Schedules != nil {
+		// Schedules follow the spec even when the workload itself cannot be
+		// deployed yet, so removing a schedule always stops it.
+		if scheduleErr := r.reconcileSchedules(ctx, object, spec, status); scheduleErr != nil && err == nil {
+			return ctrl.Result{}, scheduleErr
+		}
+	}
 	var bad errInvalid
 	if errors.As(err, &bad) {
 		status.Phase = "Failed"
@@ -171,12 +194,14 @@ func (r *WorkloadReconciler) Reconcile(ctx context.Context, request ctrl.Request
 		status.ObservedGeneration = object.GetGeneration()
 		// No hot loop on a spec error. A spec change triggers a reconcile; the
 		// slow requeue picks up a Secret created or labelled later.
+		status.Message = readyMessage(status.Conditions)
 		return ctrl.Result{RequeueAfter: time.Minute}, updateStatusIfChanged(ctx, r.Client, object, before, status)
 	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	status.ObservedGeneration = object.GetGeneration()
+	status.Message = readyMessage(status.Conditions)
 	if err := updateStatusIfChanged(ctx, r.Client, object, before, status); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -206,6 +231,11 @@ func (r *WorkloadReconciler) reconcile(ctx context.Context, object client.Object
 	if replicas.Max < replicas.Min {
 		return ctrl.Result{}, invalid("InvalidSpec", "max replicas must be greater than or equal to min replicas")
 	}
+	// The CRD schema refuses these too; this covers a cluster running an
+	// older CRD and keeps root refused whatever the API server let through.
+	if spec.RunAsUser != nil && (*spec.RunAsUser < 1 || *spec.RunAsUser > MaxRunAsUser) {
+		return ctrl.Result{}, invalid("InvalidSpec", "runAsUser must be a non-root user id between 1 and %d", MaxRunAsUser)
+	}
 	resources, err := resolvedResources(spec.Resources, r.Kind.DefaultCPU, r.Kind.DefaultMemory)
 	if err != nil {
 		return ctrl.Result{}, invalid("InvalidResources", "%v", err)
@@ -228,9 +258,14 @@ func (r *WorkloadReconciler) reconcile(ctx context.Context, object client.Object
 		return ctrl.Result{}, err
 	}
 	if image == "" {
-		// The first source build is still running; nothing to deploy yet.
-		status.Phase = "Building"
-		apimeta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: ConditionReady, Status: metav1.ConditionFalse, Reason: "Building", Message: "waiting for the first source build", ObservedGeneration: object.GetGeneration()})
+		// No build has succeeded yet, so there is nothing to deploy.
+		phase, condition := "Building", metav1.Condition{Type: ConditionReady, Status: metav1.ConditionFalse, Reason: "Building", Message: "waiting for the first source build"}
+		if pending, verdict := unbuiltSource(spec, status, ""); verdict != nil && pending == "Failed" {
+			phase, condition = pending, *verdict
+		}
+		condition.ObservedGeneration = object.GetGeneration()
+		status.Phase = phase
+		apimeta.SetStatusCondition(&status.Conditions, condition)
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 	}
 	plan := PlanScaling(spec.Scaling, replicas, r.Kind.DefaultMetric, r.Capabilities.KEDAHTTP)
@@ -253,8 +288,22 @@ func (r *WorkloadReconciler) reconcile(ctx context.Context, object client.Object
 		deployment.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: &surge, MaxUnavailable: &unavailable}}
 		history, deadline := int32(5), int32(600)
 		deployment.Spec.RevisionHistoryLimit, deployment.Spec.ProgressDeadlineSeconds = &history, &deadline
-		deployment.Spec.Template.Labels = selector
+		// Template labels may add to the immutable selector, never change it.
+		deployment.Spec.Template.Labels = map[string]string{r.Kind.PodLabel: name}
+		for key, value := range selector {
+			deployment.Spec.Template.Labels[key] = value
+		}
+		// A redeploy of a source workload rolls the pods once its build has
+		// succeeded, with the new image. Until then the pod template keeps
+		// the redeploy it already carries, so the running pods stay.
+		restartedAt := spec.RestartedAt
+		if pending, _ := unbuiltSource(spec, status, ""); pending != "" {
+			restartedAt = deployment.Spec.Template.Annotations[RestartedAtAnnotation]
+		}
 		deployment.Spec.Template.Annotations = map[string]string{"kionga.dev/secret-hash": secretHash}
+		if restartedAt != "" {
+			deployment.Spec.Template.Annotations[RestartedAtAnnotation] = restartedAt
+		}
 		deployment.Spec.Template.Spec = r.podSpec(spec, image, port, resources)
 		return controllerutil.SetControllerReference(object, deployment, r.Scheme())
 	}); err != nil {
@@ -265,7 +314,9 @@ func (r *WorkloadReconciler) reconcile(ctx context.Context, object client.Object
 		service.Labels = labels
 		service.Spec.Type = corev1.ServiceTypeClusterIP
 		service.Spec.Selector = selector
-		service.Spec.Ports = []corev1.ServicePort{{Name: "http", Port: 80, TargetPort: intstr.FromString("http")}}
+		// The Service listens on the container port, which is where the
+		// gateway calls a CPU-scaled function.
+		service.Spec.Ports = []corev1.ServicePort{{Name: "http", Port: port, TargetPort: intstr.FromString("http")}}
 		return controllerutil.SetControllerReference(object, service, r.Scheme())
 	}); err != nil {
 		return ctrl.Result{}, err
@@ -284,11 +335,11 @@ func (r *WorkloadReconciler) reconcile(ctx context.Context, object client.Object
 			host = name + "." + r.Config.BaseDomain
 		}
 	}
-	internalURL, err := applyScaling(ctx, r.Client, object, plan, scalingTarget{Deployment: name, Service: name, ServicePort: 80, Labels: labels}, r.Config, host)
+	internalURL, routeHost, err := applyScaling(ctx, r.Client, object, plan, scalingTarget{Deployment: name, Service: name, ServicePort: port, Labels: labels}, r.Config, host)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	backend := ingressBackend{Service: name, Port: 80}
+	backend := ingressBackend{Service: name, Port: port}
 	if plan.Metric == kiongav1.ScalingMetricRequests {
 		backend = ingressBackend{Service: RouteServiceName(name), Port: r.Config.InterceptorPort}
 	}
@@ -320,6 +371,7 @@ func (r *WorkloadReconciler) reconcile(ctx context.Context, object client.Object
 
 	status.Image = image
 	status.InternalURL = internalURL
+	status.Host = routeHost
 	status.ScalingMetric = plan.Metric
 	status.ReadyReplicas = deployment.Status.ReadyReplicas
 	ingressCondition.ObservedGeneration = object.GetGeneration()
@@ -328,6 +380,32 @@ func (r *WorkloadReconciler) reconcile(ctx context.Context, object client.Object
 	apimeta.SetStatusCondition(&status.Conditions, plan.Condition)
 	phase, ready := DeploymentHealth(deployment, plan.Min)
 	ready.ObservedGeneration = object.GetGeneration()
+	previous := "The previous version stays deployed but is not ready."
+	if phase == "Ready" {
+		previous = "The previous version is still serving."
+	}
+	if pending, verdict := unbuiltSource(spec, status, previous); verdict != nil {
+		// The Deployment still runs the image of an earlier build. However
+		// healthy it is, it is not what this spec asks for.
+		verdict.ObservedGeneration = object.GetGeneration()
+		phase, ready = pending, *verdict
+		if build := apimeta.FindStatusCondition(status.Conditions, ConditionBuild); build != nil {
+			// The build condition is what the gateway shows while building.
+			r.setBuildCondition(object, status, build.Status, build.Reason, verdict.Message)
+		}
+	} else if phase != "Ready" {
+		// A pod the kubelet refuses to start never becomes available, and the
+		// Deployment only says so after its progress deadline, without the
+		// cause. Report the cause now.
+		refused, err := r.refusedPodStart(ctx, namespace, selector, &deployment.Spec.Template)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if refused != nil {
+			refused.ObservedGeneration = object.GetGeneration()
+			phase, ready = "Failed", *refused
+		}
+	}
 	status.Phase = phase
 	apimeta.SetStatusCondition(&status.Conditions, ready)
 	if status.LastBuild != nil && status.LastBuild.Phase == "Running" {
@@ -397,11 +475,13 @@ func (r *WorkloadReconciler) podSpec(spec *kiongav1.WorkloadSpec, image string, 
 	if spec.HealthPath != "" {
 		handler = corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: spec.HealthPath, Port: intstr.FromString("http")}}
 	}
+	// runAsNonRoot stays on whatever spec.runAsUser says; the user is only
+	// set when the spec gives one.
 	allow, nonRoot, automount := false, true, false
 	return corev1.PodSpec{
 		AutomountServiceAccountToken: &automount,
 		ImagePullSecrets:             r.Config.ImagePullSecrets,
-		SecurityContext:              &corev1.PodSecurityContext{RunAsNonRoot: &nonRoot, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+		SecurityContext:              &corev1.PodSecurityContext{RunAsNonRoot: &nonRoot, RunAsUser: spec.RunAsUser, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 		Volumes:                      []corev1.Volume{{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
 		Containers: []corev1.Container{{
 			Name: r.Kind.ContainerName, Image: image,
@@ -485,12 +565,15 @@ func resolvedResources(value corev1.ResourceRequirements, cpu, memory string) (c
 }
 
 func (r *WorkloadReconciler) SetupWithManager(manager ctrl.Manager) error {
-	controller := ctrl.NewControllerManagedBy(manager).Named(r.Kind.Component).For(r.Kind.NewObject(), builder.WithPredicates(specOrAnnotationChanged)).
+	controller := ctrl.NewControllerManagedBy(manager).Named(r.Kind.Component).For(r.Kind.NewObject(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&appsv1.Deployment{}).Owns(&corev1.Service{}).Owns(&networkingv1.Ingress{}).
 		Owns(&policyv1.PodDisruptionBudget{}).Owns(&autoscalingv2.HorizontalPodAutoscaler{}).Owns(&batchv1.Job{}).
 		// A rotated workload Secret must roll the pods that load it.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workloadsUsingSecret),
 			builder.WithPredicates(workloadSecretChanged))
+	if r.Kind.Schedules != nil {
+		controller = controller.Owns(&batchv1.CronJob{})
+	}
 	if r.Capabilities.KEDAHTTP {
 		scaled := &unstructured.Unstructured{}
 		scaled.SetGroupVersionKind(HTTPScaledObjectGVK)
@@ -498,11 +581,6 @@ func (r *WorkloadReconciler) SetupWithManager(manager ctrl.Manager) error {
 	}
 	return controller.Complete(r)
 }
-
-// specOrAnnotationChanged lets spec changes (generation) and annotation
-// changes (the redeploy annotation) through, and drops the update events the
-// reconciler's own status writes cause. Child objects are watched separately.
-var specOrAnnotationChanged = predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{})
 
 // updateStatusIfChanged writes status only when the reconcile changed it, so
 // a healthy resource costs no API writes.

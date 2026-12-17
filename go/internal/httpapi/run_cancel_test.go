@@ -129,7 +129,7 @@ func TestRunQuotaHeldUntilCancelledWorkloadsStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, existing := range repository.Runs() {
-		if _, err := repository.CancelRun(existing.ID, "test"); err != nil && existing.Status != "succeeded" {
+		if _, err := repository.CancelRun(existing.ID, "test", "test"); err != nil && existing.Status != "succeeded" {
 			t.Fatal(err)
 		}
 	}
@@ -143,7 +143,7 @@ func TestRunQuotaHeldUntilCancelledWorkloadsStop(t *testing.T) {
 	if err := server.enforceRunQuota(user); err == nil {
 		t.Fatal("a running run must use the quota")
 	}
-	if _, err := repository.CancelRun(run.ID, "user-1"); err != nil {
+	if _, err := repository.CancelRun(run.ID, "user-1", "user-1"); err != nil {
 		t.Fatal(err)
 	}
 	if !server.stopRunExecution(run.ID) {
@@ -168,7 +168,7 @@ func TestExecutionStopsWhenAnotherReplicaCancels(t *testing.T) {
 	server := &Server{store: repository, executions: runExecutions{poll: 5 * time.Millisecond}}
 	ctx, done := server.startRunExecution(run.ID)
 	defer done()
-	if _, err := repository.CancelRun(run.ID, "other-replica"); err != nil {
+	if _, err := repository.CancelRun(run.ID, "other-replica", "other-replica"); err != nil {
 		t.Fatal(err)
 	}
 	select {

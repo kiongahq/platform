@@ -17,12 +17,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/kiongahq/platform/internal/functrigger"
 	"github.com/kiongahq/platform/internal/integrations"
 	platformoperator "github.com/kiongahq/platform/internal/operator"
 	kiongav1 "github.com/kiongahq/platform/pkg/kube/v1alpha1"
 )
 
 func main() {
+	// A function's schedule CronJob runs this image with the invoke
+	// subcommand; it needs none of the operator's configuration.
+	if len(os.Args) > 1 && os.Args[1] == functrigger.Command {
+		os.Exit(functrigger.Main(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if err := runtimeconfig.Load(); err != nil {
 		log.Fatal(err)
 	}

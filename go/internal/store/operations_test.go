@@ -12,11 +12,11 @@ func TestOperationalLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cancelled, err := repository.CancelRun(run.ID, "engineer")
+	cancelled, err := repository.CancelRun(run.ID, "engineer", "engineer")
 	if err != nil || cancelled.Status != "cancelled" {
 		t.Fatalf("cancel: %#v %v", cancelled, err)
 	}
-	retry, err := repository.RetryRun(run.ID, "engineer")
+	retry, err := repository.RetryRun(run.ID, "engineer", "engineer")
 	if err != nil || retry.ParentRunID != run.ID {
 		t.Fatalf("retry: %#v %v", retry, err)
 	}

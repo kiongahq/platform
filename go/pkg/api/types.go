@@ -303,6 +303,9 @@ type SubmitPipelineRequest struct {
 	ScheduledFor *time.Time `json:"-"`
 	// PolicyDecision is set by the server's preflight, never from JSON.
 	PolicyDecision string `json:"-"`
+	// OwnerSubject is the submitter's subject, set by the server, never from
+	// JSON. When empty the store records the audit actor as the owner.
+	OwnerSubject string `json:"-"`
 }
 
 type JobResources struct {
@@ -408,19 +411,27 @@ type UpsertPipelineDefinitionRequest struct {
 }
 
 type Function struct {
-	Name         string            `json:"name"`
-	ProjectID    string            `json:"project_id"`
-	Image        string            `json:"image"`
-	Status       string            `json:"status"`
-	Replicas     int               `json:"replicas"`
-	EnvVars      map[string]string `json:"env_vars,omitempty"`
-	Labels       map[string]string `json:"labels,omitempty"`
-	Annotations  map[string]string `json:"annotations,omitempty"`
-	CPU          string            `json:"cpu,omitempty"`
-	Memory       string            `json:"memory,omitempty"`
-	OwnerSubject string            `json:"owner_subject,omitempty"`
-	CreatedAt    time.Time         `json:"created_at"`
-	UpdatedAt    time.Time         `json:"updated_at"`
+	Name        string            `json:"name"`
+	ProjectID   string            `json:"project_id"`
+	Image       string            `json:"image"`
+	Status      string            `json:"status"`
+	Replicas    int               `json:"replicas"`
+	EnvVars     map[string]string `json:"env_vars,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	CPU         string            `json:"cpu,omitempty"`
+	Memory      string            `json:"memory,omitempty"`
+	// ReplicaRange and Scaling apply on Kubernetes (KiongaFunction); faasd
+	// ignores them.
+	ReplicaRange *ReplicaRange    `json:"replica_range,omitempty"`
+	Scaling      *WorkloadScaling `json:"scaling,omitempty"`
+	Visibility   string           `json:"visibility,omitempty"`
+	// RunAsUser applies on Kubernetes; faasd ignores it.
+	RunAsUser    *int64    `json:"run_as_user,omitempty"`
+	Message      string    `json:"message,omitempty"`
+	OwnerSubject string    `json:"owner_subject,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type DeployFunctionRequest struct {
@@ -432,6 +443,16 @@ type DeployFunctionRequest struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 	CPU         string            `json:"cpu,omitempty"`
 	Memory      string            `json:"memory,omitempty"`
+	// Kubernetes only: replica bounds (min 0 = scale to zero, the default)
+	// and the scaling trigger (requests by default).
+	Replicas *ReplicaRange    `json:"replicas,omitempty"`
+	Scaling  *WorkloadScaling `json:"scaling,omitempty"`
+	// Visibility is internal (the default: no host), sso or public.
+	Visibility string `json:"visibility,omitempty"`
+	// RunAsUser (Kubernetes only) is the numeric non-root user the function
+	// runs as, from 1 to 2147483647. It is needed when the image runs as root
+	// or names its user instead of numbering it.
+	RunAsUser *int64 `json:"run_as_user,omitempty"`
 }
 
 type Component struct {
@@ -457,7 +478,9 @@ type Model struct {
 	DeploymentStatus string             `json:"deployment_status"`
 	CanaryWeight     int                `json:"canary_weight"`
 	EndpointURL      string             `json:"endpoint_url,omitempty"`
-	PreviousStage    string             `json:"previous_stage,omitempty"`
+	// DeploymentMessage explains a failed or pending deployment.
+	DeploymentMessage string `json:"deployment_message,omitempty"`
+	PreviousStage     string `json:"previous_stage,omitempty"`
 }
 
 type RegisterModelRequest struct {
@@ -503,6 +526,7 @@ type Agent struct {
 	EndpointURL  string           `json:"endpoint_url,omitempty"`
 	Replicas     int              `json:"replicas"`
 	Autoscaling  AgentAutoscaling `json:"autoscaling"`
+	Scaling      WorkloadScaling  `json:"scaling"`
 	Resources    AgentResources   `json:"resources"`
 	CanaryWeight int              `json:"canary_weight"`
 	Tools        []string         `json:"tools"`
@@ -522,8 +546,10 @@ type DeployAgentRequest struct {
 	LLMBackend   string           `json:"llm_backend"`
 	Replicas     int              `json:"replicas,omitempty"`
 	Autoscaling  AgentAutoscaling `json:"autoscaling,omitempty"`
-	Resources    AgentResources   `json:"resources,omitempty"`
-	Tools        []string         `json:"tools"`
+	// Scaling picks the autoscaling trigger; requests is the default.
+	Scaling   WorkloadScaling `json:"scaling,omitempty"`
+	Resources AgentResources  `json:"resources,omitempty"`
+	Tools     []string        `json:"tools"`
 }
 
 type AgentAutoscaling struct {

@@ -149,7 +149,8 @@ func (p *Postgres) SetPipelineTriggerState(definitionID string, index int, state
 	}, "pipeline_definition.trigger_state", "scheduler", nil)
 }
 
-// applyRunProvenance pins what a new run will execute: trigger, owner and
+// applyRunProvenance pins what a new run will execute: trigger, owner (the
+// request's owner subject, else the actor) and
 // the exact definition revision and hash. Overrides and image digests are
 // added by the API and runner as they are resolved.
 func applyRunProvenance(run *api.PipelineRun, definition *api.PipelineDefinition, req api.SubmitPipelineRequest, actor string) {
@@ -157,7 +158,10 @@ func applyRunProvenance(run *api.PipelineRun, definition *api.PipelineDefinition
 	if run.Trigger == "" {
 		run.Trigger = "manual"
 	}
-	run.OwnerSubject = actor
+	run.OwnerSubject = req.OwnerSubject
+	if run.OwnerSubject == "" {
+		run.OwnerSubject = actor
+	}
 	run.ScheduledFor = req.ScheduledFor
 	provenance := &api.RunProvenance{Overrides: req.Overrides, PolicyDecision: req.PolicyDecision}
 	if definition != nil {

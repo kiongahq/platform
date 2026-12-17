@@ -42,6 +42,11 @@ type WorkloadConfig struct {
 	// (KIONGA_IMAGE_PULL_SECRETS).
 	ImagePullSecrets []corev1.LocalObjectReference
 	Build            BuildConfig
+	// TriggerImage runs a function's schedule CronJobs
+	// (KIONGA_FUNCTION_TRIGGER_IMAGE): the operator image, whose
+	// invoke-function subcommand calls the function. Empty leaves function
+	// schedules unscheduled, with a False Scheduled condition.
+	TriggerImage string
 }
 
 // BuildConfig configures source builds.
@@ -70,6 +75,7 @@ func LoadWorkloadConfig(getenv func(string) string) (WorkloadConfig, error) {
 		TLSSecret:        strings.TrimSpace(getenv("KIONGA_APPLICATIONS_TLS_SECRET")),
 		IngressClass:     strings.TrimSpace(getenv("KIONGA_INGRESS_CLASS")),
 		ImagePullSecrets: ParseImagePullSecrets(getenv("KIONGA_IMAGE_PULL_SECRETS")),
+		TriggerImage:     strings.TrimSpace(getenv("KIONGA_FUNCTION_TRIGGER_IMAGE")),
 		Build: BuildConfig{
 			Registry:   strings.TrimRight(strings.TrimSpace(getenv("KIONGA_BUILD_REGISTRY")), "/"),
 			PushSecret: strings.TrimSpace(getenv("KIONGA_BUILD_PUSH_SECRET")),
