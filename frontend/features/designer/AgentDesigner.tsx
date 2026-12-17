@@ -1015,33 +1015,33 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                       </div>
                     ),
                   }))}
-                />
-                {writable && !draft.nodes.length && (
-                  <div className="design-start">
-                    <div className="design-start-art" aria-hidden="true">
-                      <svg viewBox="0 0 240 88" fill="none" stroke="currentColor">
-                        <path d="M23 44H217" opacity=".5" />
-                        <path className="route-pulse" pathLength="100" strokeDasharray="9 91" d="M23 44H217" />
-                        <rect x="3" y="34" width="20" height="20" rx="6" />
-                        <path d="M9 44h8m-3-3 3 3-3 3M217 44l10-10 10 10-10 10Z" strokeWidth="1.8" />
-                        <circle cx="120" cy="44" r="41" strokeDasharray="2 6" />
-                      </svg>
-                      <Portrait shape="orbit" active />
+                >
+                  {writable && !draft.nodes.length && (
+                    <div className="design-start">
+                      <div className="design-start-art" aria-hidden="true">
+                        <svg viewBox="0 0 240 88" fill="none" stroke="currentColor">
+                          <path d="M23 44H217" opacity=".5" />
+                          <path className="route-pulse" pathLength="100" strokeDasharray="9 91" d="M23 44H217" />
+                          <rect x="3" y="34" width="20" height="20" rx="6" />
+                          <path d="M9 44h8m-3-3 3 3-3 3M217 44l10-10 10 10-10 10Z" strokeWidth="1.8" />
+                          <circle cx="120" cy="44" r="41" strokeDasharray="2 6" />
+                        </svg>
+                        <Portrait shape="orbit" active />
+                      </div>
+                      <strong>Start your graph</strong>
+                      <p>Drag a component here or start with a connected pair.</p>
+                      <button type="button" onClick={() => {
+                        const { nodes, edges } = starterGraph(draft.project_id);
+                        update({ ...draft, nodes, edges });
+                        setSelected([]);
+                        setConnecting(null);
+                        // New nodes stay hidden until React Flow measures them.
+                        scroller.current?.focus({ preventScroll: true });
+                        requestAnimationFrame(() => flow.current?.fit());
+                      }}>Add input and output</button>
                     </div>
-                    <strong>Start your graph</strong>
-                    <p>Drag a component here or start with a connected pair.</p>
-                    <button type="button" onClick={() => {
-                      const { nodes, edges } = starterGraph(draft.project_id);
-                      update({ ...draft, nodes, edges });
-                      setSelected([]);
-                      setConnecting(null);
-                      requestAnimationFrame(() => {
-                        flow.current?.fit();
-                        scroller.current?.querySelector<HTMLElement>('[data-design-select="input"]')?.focus({preventScroll:true});
-                      });
-                    }}>Add input and output</button>
-                  </div>
-                )}
+                  )}
+                </GraphCanvas>
               </div>
             </div>
             <aside className="graph-inspector">

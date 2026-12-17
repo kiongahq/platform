@@ -74,6 +74,7 @@ const nodeTypes = { card: CanvasCard };
 export const GraphCanvas = forwardRef<
   GraphCanvasHandle,
   {
+    children?: ReactNode;
     nodes: CanvasNode[];
     edges: CanvasEdge[];
     editable?: boolean;
@@ -91,6 +92,7 @@ export const GraphCanvas = forwardRef<
   }
 >(function GraphCanvas(
   {
+    children,
     nodes,
     edges,
     editable = false,
@@ -302,6 +304,7 @@ export const GraphCanvas = forwardRef<
           maskColor="var(--color-overlay)"
         />
       </ReactFlow>
+      {children}
     </div>
   );
 });

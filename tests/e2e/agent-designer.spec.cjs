@@ -5,12 +5,13 @@ test('native agent canvas saves and reloads a connected graph', async ({page}, t
   await expect(page.locator('#agent-designer')).toBeVisible();
   await expect(page.locator('.design-node')).toHaveCount(0);
   const start = page.getByRole('button', {name: 'Add input and output'});
-  await start.click();
+  await start.press('Enter');
+  await expect(page.getByLabel('Agent graph canvas')).toBeFocused();
   await expect(page.locator('.design-node')).toHaveCount(2);
   await expect(page.locator('.design-edge')).toHaveCount(1);
   await page.getByRole('button', {name:'Undo', exact:true}).click();
   await expect(start).toBeVisible();
-  await start.press('Enter');
+  await start.click();
   await expect(page.locator('.design-node')).toHaveCount(2);
   if (!(await page.locator('[data-design-add="prompt"]').isVisible())) await page.getByText('Components', {exact:true}).click();
   await page.locator('[data-design-add="prompt"]').click();
@@ -41,4 +42,18 @@ test('native agent canvas saves and reloads a connected graph', async ({page}, t
   await expect(page.locator('[data-design-select^="prompt-"] strong')).toHaveText('Prompt');
   await page.locator('#design-save').click();
   await expect(page.locator('#design-revision')).toContainText('Revision 3');
+});
+
+test('the starter action remains part of the canvas drop target', async ({page}) => {
+  await signIn(page, ADMIN, '/console/agent-designer');
+  const start = page.getByRole('button', {name: 'Add input and output'});
+  await expect(start).toBeVisible();
+  const dataTransfer = await page.evaluateHandle(() => {
+    const drag = new DataTransfer();
+    drag.setData('application/kionga-component', 'prompt');
+    return drag;
+  });
+  await start.dispatchEvent('drop', {dataTransfer});
+  await expect(page.locator('.design-node')).toHaveCount(1);
+  await expect(page.locator('[data-design-select^="prompt-"]')).toBeVisible();
 });
