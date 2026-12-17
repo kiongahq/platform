@@ -213,6 +213,10 @@ func TestTeamSwarmResumeAfterAccessLoss(t *testing.T) {
 	if h.worker(first.ID).Status != agentteam.WorkerCompleted {
 		t.Fatal(h.describeWorkers(id))
 	}
+	// The interrupted specialist was backing off during a provider outage.
+	since, next := h.clock.now().Add(-time.Minute), h.clock.now().Add(time.Minute)
+	second.Status, second.FailingSince, second.NextAttemptAt, second.RetryAttempts = agentteam.WorkerWaitingRetry, &since, &next, 4
+	h.saveWorker(second)
 	h.profile(h.starter.Subject, func(req *api.UpsertUserAccessRequest) { req.Disabled = true })
 	run := h.drive(id)
 	if run.Status != agentteam.RunFailed || run.Error != agentteam.ErrOwnerAccessLost || h.worker(second.ID).Status != agentteam.WorkerCancelled {
@@ -225,6 +229,9 @@ func TestTeamSwarmResumeAfterAccessLoss(t *testing.T) {
 	}
 	h.profile(h.starter.Subject, nil)
 	h.api("POST", "/api/v1/team-runs/"+id+"/resume", "", 202)
+	if resumed := h.worker(second.ID); resumed.FailingSince != nil || resumed.NextAttemptAt != nil || resumed.RetryAttempts != 0 {
+		t.Fatal("cancelled specialist kept provider retry state after resume")
+	}
 	final := h.drive(id)
 	calls := h.runner.requests()
 	if len(calls) != 3 || calls[0].WorkerID != first.ID || calls[1].WorkerID != second.ID || !isCoordinator(calls[2]) || final.Status != agentteam.RunSucceeded {

@@ -579,6 +579,7 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 			// recover interrupted calls and their spent budgets remain in force.
 			if (current.Role == agentteam.RoleCoordinator || swarm) && current.Status == agentteam.WorkerCancelled {
 				current.Status = agentteam.WorkerQueued
+				current.FailingSince, current.NextAttemptAt, current.RetryAttempts = nil, nil, 0
 				changed = true
 			}
 			if current.Role == agentteam.RoleCoordinator && changed {

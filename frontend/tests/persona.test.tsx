@@ -95,3 +95,17 @@ test("a pending request can be stopped or discarded without cancelling other aud
   assert.equal(engine.spoken.length, 0);
   assert.equal(engine.cancelled(), 0);
 });
+
+test("a voice list that stays empty times out and ignores late arrivals", (context) => {
+  const engine = delayedDevice();
+  const view = render(<Speak voice="steady" text="Hello" />);
+  const schedule = context.mock.method(window, "setTimeout");
+  fireEvent.click(view.getByRole("button"));
+  const timeout = schedule.mock.calls.find(call => call.arguments[1] === 3000);
+  assert.ok(timeout, "expected a bounded wait for voices");
+  act(() => timeout.arguments[0]());
+  view.getByText(/No on-device voice/);
+  engine.load();
+  assert.equal(engine.spoken.length, 0);
+  assert.equal(engine.cancelled(), 0);
+});

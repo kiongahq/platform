@@ -100,6 +100,7 @@ export type TeamRun = {
   created_at?: string;
   updated_at?: string;
   finished_at?: string;
+  settled_at?: string;
 };
 export type ToolCall = {
   id: string;

@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { Icon } from "../components/ui/Icon";
 import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
 import { RunView } from "../features/teams/RunView";
+import type { TeamRun, TeamWorker } from "../features/teams/types";
 import { activeTime, canResume, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
 import { TeamsView } from "../features/teams/TeamsView";
 import { TeamRunsView } from "../features/teams/TeamRunsView";
@@ -867,6 +868,16 @@ test("resume follows the gateway's rule: budgets stay spent and only resumable w
   assert.equal(canResume(run, [failed]), false, "a worker stopped by its own budget is not resumable");
   assert.equal(canResume(run, [{ ...failed, last_error_resumable: true }]), true);
   assert.equal(canResume({ ...run, status: "cancelling" }, [{ ...failed, last_error_resumable: true }]), false);
+});
+test("failed swarms must settle, and a partial resume can be retried", () => {
+  const swarm: TeamRun = { id: "a", team_id: "t", status: "running", snapshot: { team: { orchestration: "swarm" } } };
+  const interrupted: TeamWorker = { id: "w", agent: "a", status: "cancelled", role: "worker" };
+  const failed: TeamRun = { ...swarm, status: "failed" };
+  assert.equal(canResume(failed, [interrupted]), false);
+  assert.equal(canResume({ ...failed, settled_at: "2026-12-17T12:00:00Z" }, [interrupted]), true);
+  assert.equal(canResume(swarm, [interrupted]), true);
+  assert.equal(canResume({ ...swarm, snapshot: undefined }, [interrupted]), false);
+  assert.equal(canResume({ ...swarm, status: "cancelled" }, [interrupted]), false);
 });
 test("cancelled and succeeded runs offer neither cancel nor resume, and viewers get no actions at all", async () => {
   for (const status of ["cancelled", "succeeded"]) {
