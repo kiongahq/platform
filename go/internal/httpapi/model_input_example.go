@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kiongahq/platform/internal/policy"
+
 	"gopkg.in/yaml.v3"
 
 	"github.com/kiongahq/platform/internal/integrations"
@@ -84,8 +86,7 @@ type inputExampleResponse struct {
 }
 
 func (s *Server) modelInputExample(w http.ResponseWriter, r *http.Request) {
-	if !modelAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "model not found")
+	if !s.requireModel(w, r, policy.ModelRead) {
 		return
 	}
 	model, _ := findModel(s.store.Models(), r.PathValue("id"))

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -202,29 +203,20 @@ func filterAgents(items []api.Agent, allowed map[string]bool) []api.Agent {
 type scopedCatalog struct {
 	repository store.Repository
 	allowed    map[string]bool
+	authz      *authorizer
 }
 
-func (s scopedCatalog) Models() []api.Model             { return filterModels(s.repository.Models(), s.allowed) }
-func (s scopedCatalog) Agents() []api.Agent             { return filterAgents(s.repository.Agents(), s.allowed) }
-func (s scopedCatalog) Tools() []api.Tool               { return s.repository.Tools() }
-func (s scopedCatalog) FeatureViews() []api.FeatureView { return s.repository.FeatureViews() }
-
-func modelAllowed(repository store.Repository, value auth.Principal, modelID string) bool {
-	for _, model := range repository.Models() {
-		if model.ID == modelID {
-			return projectAllowed(repository, value, model.ProjectID)
-		}
-	}
-	return false
+func (s scopedCatalog) Models() []api.Model {
+	return s.authz.visibleModels(filterModels(s.repository.Models(), s.allowed))
 }
-
-func agentAllowed(repository store.Repository, value auth.Principal, agentID string) bool {
-	for _, agent := range repository.Agents() {
-		if agent.ID == agentID {
-			return projectAllowed(repository, value, agent.ProjectID)
-		}
-	}
-	return false
+func (s scopedCatalog) Agents() []api.Agent {
+	return s.authz.visibleAgents(filterAgents(s.repository.Agents(), s.allowed))
+}
+func (s scopedCatalog) Tools() []api.Tool { return s.repository.Tools() }
+func (s scopedCatalog) FeatureViews() []api.FeatureView {
+	return slices.DeleteFunc(s.repository.FeatureViews(), func(view api.FeatureView) bool {
+		return !s.authz.permitsDelegatedUse(policy.FeatureRead, policy.FeatureResource(view.Name))
+	})
 }
 
 func enforceProjectQuota(repository store.Repository, value auth.Principal) error {

@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -234,8 +235,7 @@ func (s *Server) refreshModelDeployments(ctx context.Context, models []api.Model
 }
 
 func (s *Server) modelDeployment(w http.ResponseWriter, r *http.Request) {
-	if !modelAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "model not found")
+	if !s.requireModel(w, r, policy.ModelRead) {
 		return
 	}
 	model, _ := findModel(s.store.Models(), r.PathValue("id"))

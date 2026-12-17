@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -404,8 +405,8 @@ func ApplicationHostRouter(next http.Handler, repository store.Repository) http.
 
 // workloadAccess reports whether a subject may use a workload now: an
 // enabled profile with the workload's service (applications or functions)
-// and the workload's project. Administrators and operators pass.
-func (s *Server) workloadAccess(principal auth.Principal, workload edgeWorkload) bool {
+// and the workload's project. Function hosts also honor invocation denies.
+func (s *Server) workloadAccess(r *http.Request, principal auth.Principal, workload edgeWorkload) bool {
 	service := "/api/v1/applications"
 	if workload.Kind == workloadFunction {
 		service = "/api/v1/functions"
@@ -413,7 +414,14 @@ func (s *Server) workloadAccess(principal auth.Principal, workload edgeWorkload)
 	if principal.Disabled || !auth.Allowed(principal, http.MethodGet, service) {
 		return false
 	}
-	return projectAllowed(s.store, principal, workload.ProjectID)
+	if !projectAllowed(s.store, principal, workload.ProjectID) {
+		return false
+	}
+	if workload.Kind == workloadFunction {
+		a := newAuthorizer(s.store, principal, requestContext(r))
+		return a.permitsDelegatedUse(policy.FunctionInvoke, policy.FunctionResource(workload.ProjectID, workload.Name))
+	}
+	return true
 }
 
 // noAccess is the refusal for a subject without access to the workload.
@@ -459,7 +467,7 @@ func (s *Server) workloadSignIn(w http.ResponseWriter, r *http.Request, kind str
 	}
 	// Non-API routes skip the role middleware, so resolve the profile here.
 	value = s.subjectPrincipal(value.Subject, value.Roles)
-	if !s.workloadAccess(value, app) {
+	if !s.workloadAccess(r, value, app) {
 		noAccess(w, app)
 		return
 	}
@@ -503,7 +511,7 @@ func (s *Server) applicationEdge(w http.ResponseWriter, r *http.Request, name st
 			http.Error(w, appTicketRefused, http.StatusUnauthorized)
 			return
 		}
-		if !s.workloadAccess(s.subjectPrincipal(ticket.Subject, ticket.Roles), app) {
+		if !s.workloadAccess(r, s.subjectPrincipal(ticket.Subject, ticket.Roles), app) {
 			noAccess(w, app)
 			return
 		}
@@ -531,7 +539,7 @@ func (s *Server) applicationEdge(w http.ResponseWriter, r *http.Request, name st
 		http.Redirect(w, r, target, http.StatusFound) // #nosec G710 -- console origin is operator configuration
 		return
 	}
-	if !s.workloadAccess(s.subjectPrincipal(session.Subject, session.Roles), app) {
+	if !s.workloadAccess(r, s.subjectPrincipal(session.Subject, session.Roles), app) {
 		noAccess(w, app)
 		return
 	}

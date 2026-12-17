@@ -353,6 +353,9 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := s.preflight(principal(r), req)
+	if deny := s.authorizerFor(r).deniedFunction(req.ProjectID, result.Nodes); deny != nil {
+		result.add("function access", "fail", deny.Reason)
+	}
 	result.Definition = nil
 	writeJSON(w, http.StatusOK, result)
 }

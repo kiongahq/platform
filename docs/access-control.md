@@ -53,3 +53,38 @@ attachments do not create nested inheritance. The last administrator cannot be
 removed through access management. Simulating another user's identity uses its
 provisioned profile; identity-provider-only roles may be absent from that preview,
 so compare the actual user's effective-policy view when investigating a decision.
+
+## Resource actions
+
+Use `GET /api/v1/iam/catalog` for the action list and examples. A direct
+request must pass its existing role, service, assignment and ownership
+checks and the policy decision. Managed baselines preserve those grants.
+Review existing wildcard denies before upgrading. They now cover additional
+actions. Filter lists before calculating totals or probing runtimes.
+
+| Resource | Actions |
+| --- | --- |
+| `kionga:project/<project>/model/<id>` | `model:Read`, `model:Promote`, `model:Deploy` (including rollback), `model:Predict` |
+| `kionga:project/<project>/model/*` | `model:Register` (including imports) |
+| `kionga:project/<project>/agent/<id>` | `agent:Read`, `agent:Traffic`, `agent:Invoke` |
+| `kionga:project/<project>/agent/*` | `agent:Deploy` |
+| `kionga:project/<project>/function/<name>` | `function:Read`, `function:Deploy`, `function:Invoke`, `function:Delete` |
+| `kionga:storage/bucket/<bucket>` | `storage:List`, `storage:Read` |
+| `kionga:catalog/<kind>/<name>` | `catalog:Read` |
+
+Creation checks use a literal wildcard when the ID is generated. Function
+names are known before deployment. Unmanaged OpenFaaS functions use the
+project segment `unmanaged` and require privileged access. Bucket names
+apply across connections. List and content access are independent.
+
+A denial of a read action hides that item from lists and related discovery
+summaries. A catalog-only user retains discovery without direct registry
+access. An explicit function invocation denial also blocks signed-in
+function hosts and function pipeline admission, including scheduled runs
+and retries. Kubernetes predictions check the requested version and the
+version selected by traffic routing. To freeze an entire model family,
+cover every version. Compose uses a shared name for its endpoint.
+
+These policies cover gateway calls. Separate controls govern design drafts,
+agent teams, direct object-store clients and public workload endpoints.
+A machine registering a training output acts as the runner service.
