@@ -1265,7 +1265,9 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	} else {
 		items = refreshed
 	}
-	writeJSON(w, http.StatusOK, api.Page[api.Model]{Items: items, Total: len(items)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "total": len(items), "canary_split": kubernetesMode(),
+	})
 }
 
 func (s *Server) registerModel(w http.ResponseWriter, r *http.Request) {
@@ -1338,7 +1340,13 @@ func (s *Server) deployModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "serving_failed", "the serving manager returned no endpoint")
 		return
 	}
-	item, err = s.store.SetModelEndpoint(item.ID, endpoint, "serving", "")
+	// Keep existing API clients' recorded weights, but make the replacement
+	// explicit on both the deployment response and subsequent status reads.
+	message := ""
+	if item.CanaryWeight > 0 && item.CanaryWeight < 100 {
+		message = "Canary weight recorded only. Bundled serving replaces the server for this model name and does not split traffic."
+	}
+	item, err = s.store.SetModelEndpoint(item.ID, endpoint, "serving", message)
 	writeMutation(w, item, err, http.StatusAccepted)
 }
 

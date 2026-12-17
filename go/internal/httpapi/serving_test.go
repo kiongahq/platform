@@ -60,6 +60,37 @@ func TestDeployModelStartsRealServing(t *testing.T) {
 	}
 }
 
+func TestComposeRecordsCanaryWeightWithoutSplitting(t *testing.T) {
+	t.Setenv("KIONGA_RUNTIME", "compose")
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		if _, ok := request["canary_weight"]; ok || request["name"] != "churn-classifier" {
+			t.Errorf("unexpected serving request: %v", request)
+		}
+		_, _ = w.Write([]byte(`{"endpoint":"http://kionga-serve-churn-classifier:5001"}`))
+	}))
+	defer manager.Close()
+	t.Setenv("SERVING_MANAGER_URL", manager.URL)
+
+	server := testServer()
+	modelID := registerDeployableModel(t, server)
+	deployed := httptest.NewRecorder()
+	server.ServeHTTP(deployed, newTestRequest(http.MethodPost, "/api/v1/models/"+modelID+"/deploy", strings.NewReader(`{"canary_weight":20}`)))
+	model := jsonBody(t, deployed)
+	if deployed.Code != http.StatusAccepted || model["canary_weight"] != float64(20) || model["deployment_status"] != "serving" ||
+		!strings.Contains(deployed.Body.String(), "does not split traffic") {
+		t.Fatalf("expected a full deployment with a recorded weight and warning: %s", deployed.Body.String())
+	}
+	listed := httptest.NewRecorder()
+	server.ServeHTTP(listed, newTestRequest(http.MethodGet, "/api/v1/models", nil))
+	if page := jsonBody(t, listed); page["canary_split"] != false || page["items"] == nil || page["total"] == nil {
+		t.Fatalf("expected a model page without split support: %s", listed.Body.String())
+	}
+}
+
 func TestDeployModelFailsClosedWhenServingRejects(t *testing.T) {
 	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
