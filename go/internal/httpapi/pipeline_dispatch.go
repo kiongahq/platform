@@ -196,13 +196,6 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 			report(api.UpdateRunStepRequest{Step: job.Name, Status: "skipped", Message: "Reused the output of run " + run.Provenance.Overrides.RerunFromRunID})
 			return output, nil
 		}
-		// Recheck ownership at dispatch: pinned retries, reruns and scheduled
-		// runs reuse a saved flow, and the name may have changed hands since.
-		if missing := s.unownedFunctions(run.ProjectID, []api.PipelineJob{job}); len(missing) > 0 {
-			err := fmt.Errorf("function %s is not deployed in this project", job.Function)
-			report(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: 1, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
-			return nil, err
-		}
 		payload, _ := json.Marshal(map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "step": job.Name, "parameters": run.Parameters, "dependencies": dependencies})
 		timeout := defaultFunctionTimeout
 		if job.TimeoutSeconds > 0 {
@@ -218,6 +211,14 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 		for attempt := 1; attempt <= attempts; attempt++ {
 			if ctx.Err() != nil {
 				return cancelled(attempt)
+			}
+			// Recheck ownership before every attempt: pinned retries, reruns
+			// and scheduled runs reuse a saved flow, and a name can change
+			// hands between attempts while a retry waits out its backoff.
+			if missing := s.unownedFunctions(run.ProjectID, []api.PipelineJob{job}); len(missing) > 0 {
+				err := fmt.Errorf("function %s is not deployed in this project", job.Function)
+				report(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
+				return nil, err
 			}
 			report(api.UpdateRunStepRequest{Step: job.Name, Status: "running", Message: fmt.Sprintf("invoking function %s attempt %d/%d", job.Function, attempt, attempts), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
 			invocation, cancel := context.WithTimeout(ctx, timeout)

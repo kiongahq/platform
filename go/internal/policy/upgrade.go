@@ -30,9 +30,13 @@ var resourceActionTemplates = []struct {
 	{StorageList, "kionga:storage/bucket/*"},
 	{StorageRead, "kionga:storage/bucket/*"},
 	{CatalogRead, "kionga:catalog/*/*"},
+	// Not new, but a feature read denial now also hides the feature from
+	// catalog discovery, so existing feature denies change what users see.
+	{FeatureRead, "kionga:feature/*"},
 }
 
-// ResourceActions lists the actions covered by NewlyDenied.
+// ResourceActions lists the actions covered by NewlyDenied: the 16 resource
+// actions plus feature:Read, whose denials now also filter the catalog.
 func ResourceActions() []string {
 	out := make([]string, 0, len(resourceActionTemplates))
 	for _, item := range resourceActionTemplates {
@@ -60,7 +64,7 @@ func NewlyDenied(policies []Policy) []UpgradeFinding {
 	var findings []UpgradeFinding
 	for _, p := range policies {
 		for _, statement := range p.Statements {
-			if statement.Effect != Deny {
+			if normalizeEffect(statement.Effect) != Deny {
 				continue
 			}
 			var actions []string

@@ -62,7 +62,7 @@ func TestIAMUpgradeCheckReportsAttachedWildcardDenies(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Findings) != 1 || result.Findings[0].PolicyID != "change-freeze" || len(result.Findings[0].Actions) != 16 ||
+	if len(result.Findings) != 1 || result.Findings[0].PolicyID != "change-freeze" || len(result.Findings[0].Actions) != 17 ||
 		len(result.Findings[0].AttachedTo) != 1 || result.Findings[0].AttachedTo[0] != "user:ops-bot" {
 		t.Fatalf("unexpected findings: %s", out.String())
 	}

@@ -145,3 +145,53 @@ func TestFunctionPipelineStillRunsOwnFunctions(t *testing.T) {
 		t.Fatal("the project's own function was not invoked")
 	}
 }
+
+// A retry waits out its backoff. If the name changes hands meanwhile, the
+// next attempt must not send this run's payload to the new owner.
+func TestFunctionPipelineRetryRechecksOwnership(t *testing.T) {
+	f := newIAMFixture(t)
+	t.Setenv("KIONGA_RUNTIME", "compose")
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		calls++
+		// During the first attempt the owner deletes the function and
+		// another project registers the same name.
+		_ = f.repo.DeleteFunction("shared", "root")
+		_, _ = f.repo.UpsertFunction(api.DeployFunctionRequest{Name: "shared", ProjectID: f.p2, Image: "other-tenant:1"}, "other", "root")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer upstream.Close()
+	t.Setenv("OPENFAAS_URL", upstream.URL)
+	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{Name: "shared", ProjectID: f.p1, Image: "a:1"}, "admin", "root"); err != nil {
+		t.Fatal(err)
+	}
+	def, err := f.repo.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: f.p1, Name: "scoring", Version: "1", ExecutionMode: "functions", Jobs: []api.PipelineJob{{Kind: "function", Name: "score", Function: "shared", Retries: 2}}}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: def.ID}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, err := f.repo.PipelineDefinition(def.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.server.executeFunctionPipeline(context.Background(), run, definition)
+	if calls != 1 {
+		t.Fatalf("expected one attempt before the name changed hands, got %d", calls)
+	}
+	stored, err := f.repo.Run(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range stored.Steps {
+		if step.Name == "score" && (step.Status != "failed" || !strings.Contains(step.Message, "not deployed in this project")) {
+			t.Fatalf("the retry should fail on ownership: %+v", step)
+		}
+	}
+}

@@ -14,6 +14,8 @@ func TestNewlyDeniedFindsWildcardDeniesThatNowMatchResourceActions(t *testing.T)
 		{ID: "allow", Name: "Allow all", Statements: []Statement{{Effect: Allow, Actions: []string{"*"}, Resources: []string{"*"}}}},
 		{ID: "storage", Name: "Bucket", Statements: []Statement{{Effect: Deny, Actions: []string{"storage:*"}, Resources: []string{"kionga:storage/bucket/raw"}}}},
 		{ID: "nightly", Name: "Nightly", Statements: []Statement{{Effect: Deny, Actions: []string{"*"}, Resources: []string{"kionga:*"}, Conditions: &Conditions{UTCHours: &HourWindow{Start: 0, End: 6}}}}},
+		{ID: "capitalized", Name: "Hand edited", Statements: []Statement{{Effect: "Deny", Actions: []string{"function:*"}, Resources: []string{"*"}}}},
+		{ID: "features", Name: "Features", Statements: []Statement{{Effect: Deny, Actions: []string{"feature:Read"}, Resources: []string{"kionga:feature/pii"}}}},
 		{ID: "models", Name: "Models", Statements: []Statement{{Effect: Deny, Actions: []string{"model:*"}, Resources: []string{"kionga:project/prj-x/model/*"}}}},
 	}
 	got := map[string]UpgradeFinding{}
@@ -37,6 +39,12 @@ func TestNewlyDeniedFindsWildcardDeniesThatNowMatchResourceActions(t *testing.T)
 	if !got["nightly"].Conditional || len(got["nightly"].Actions) != len(ResourceActions()) {
 		t.Errorf("conditional deny: %+v", got["nightly"])
 	}
+	if actions := got["capitalized"].Actions; len(actions) != 4 {
+		t.Errorf("a hand-edited \"Deny\" still denies: %v", actions)
+	}
+	if actions := got["features"].Actions; !slices.Equal(actions, []string{FeatureRead}) {
+		t.Errorf("a feature read deny now also filters the catalog: %v", actions)
+	}
 	if actions := got["models"].Actions; len(actions) != 5 || !slices.Contains(actions, ModelPredict) {
 		t.Errorf("models deny: %v", actions)
 	}
@@ -53,7 +61,7 @@ func TestResourceActionsCoverTheCatalogNamespaces(t *testing.T) {
 			}
 		}
 	}
-	if len(covered) != 16 {
-		t.Errorf("expected 16 resource actions, got %d", len(covered))
+	if len(covered) != 17 || !slices.Contains(covered, FeatureRead) {
+		t.Errorf("expected 16 resource actions and feature:Read, got %v", covered)
 	}
 }

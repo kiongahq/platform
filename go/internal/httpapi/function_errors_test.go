@@ -20,6 +20,9 @@ func TestFunctionProviderErrorsStayGeneric(t *testing.T) {
 		switch {
 		case r.URL.Path == "/system/functions" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`[]`))
+		case r.URL.Path == "/function/gone":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("Can't reach service for: gone.openfaas-fn"))
 		case strings.HasPrefix(r.URL.Path, "/function/"):
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte("model weights missing"))
@@ -47,6 +50,13 @@ func TestFunctionProviderErrorsStayGeneric(t *testing.T) {
 	expectStatus(t, invoke, http.StatusBadGateway, "invoke failure")
 	if !strings.Contains(invoke.Body.String(), "model weights missing") {
 		t.Fatalf("invoke should show the caller's own function output: %s", invoke.Body.String())
+	}
+	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{Name: "gone", ProjectID: f.p1, Image: "a:1"}, "root", "root"); err != nil {
+		t.Fatal(err)
+	}
+	gateway := f.admin("POST", "/api/v1/functions/gone/invoke", `{}`)
+	if gateway.Code != http.StatusBadGateway || strings.Contains(gateway.Body.String(), "openfaas-fn") || !strings.Contains(gateway.Body.String(), "HTTP 502") {
+		t.Fatalf("a gateway answer must not reach the caller: %d %s", gateway.Code, gateway.Body.String())
 	}
 	expectStatus(t, f.admin("DELETE", "/api/v1/functions/mine", ""), http.StatusBadGateway, "delete failure")
 

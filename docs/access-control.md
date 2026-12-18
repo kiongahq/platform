@@ -73,8 +73,17 @@ that will match a model, agent, function, storage or catalog action, with
 the actions, resources, conditions flag and attached principals. Exit code
 3 means at least one statement needs a decision. To check a saved
 `GET /api/v1/admin/iam/policies` response offline, pass its file path.
-The check reads statements only. Confirm the outcome for real accounts
-with the effective-policy view after the upgrade.
+It also reports `feature:Read` denials, because they now hide the feature
+from catalog discovery too. The check reads statements only. Confirm the
+outcome for real accounts with the effective-policy view after the upgrade.
+
+Two other changes can stop work that ran before. Function pipelines now
+run only functions their own project owns. Flows saved before save-time
+validation existed, or that call unmanaged OpenFaaS functions, fail
+preflight until each function is deployed in the flow's project. Storage
+Explorer accepts only valid S3 bucket names. A legacy bucket with
+uppercase letters or underscores, or a name shorter than three characters,
+still appears in the bucket list but cannot be browsed.
 
 | Resource | Actions |
 | --- | --- |
@@ -105,7 +114,9 @@ functions that their own project owns. Preflight and submission refuse
 other names, and each step checks ownership again before it runs. That
 covers pinned retries, reruns and scheduled runs after a name changes hands.
 Provider failures return the HTTP status without provider addresses or
-system responses. Invocations still show the function's own error output.
+system responses. Invocations still show the function's own error output,
+except for 404, 502, 503 and 504, which the runtime gateway answers itself.
+Each pipeline attempt, including a retry, rechecks function ownership.
 Bucket names apply across connections and must be plain S3 bucket names.
 A value with a slash, uppercase letters or `..` is rejected before any
 policy check, so it cannot address another bucket. List and content access

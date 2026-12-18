@@ -29,7 +29,7 @@ func functionProviderMessage(operation string, err error, withBody bool) string 
 	switch {
 	case errors.As(err, &caller):
 		return caller.Error()
-	case errors.As(err, &status) && withBody && status.Body != "":
+	case errors.As(err, &status) && withBody && status.Body != "" && !gatewayStatus(status.Code):
 		body := status.Body
 		if len(body) > functionErrorBodyLimit {
 			body = body[:functionErrorBodyLimit] + "..."
@@ -42,4 +42,15 @@ func functionProviderMessage(operation string, err error, withBody bool) string 
 	default:
 		return "the function runtime could not be reached for " + operation + "; check the gateway log"
 	}
+}
+
+// gatewayStatus reports codes that the OpenFaaS gateway or the KEDA
+// interceptor answers itself, with bodies that name internal services,
+// rather than relaying the function's own response.
+func gatewayStatus(code int) bool {
+	switch code {
+	case 404, 502, 503, 504:
+		return true
+	}
+	return false
 }
