@@ -247,7 +247,7 @@ func (k kubeFunctions) Invoke(ctx context.Context, name string, payload []byte) 
 	if host != "" {
 		request.Host = host
 	}
-	response, err := functionHTTPClient.Do(request) // #nosec G704 -- see above
+	response, err := integrations.DeadlineClient(ctx, functionHTTPClient).Do(request) // #nosec G704 -- see above
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +260,8 @@ func (k kubeFunctions) Invoke(ctx context.Context, name string, payload []byte) 
 }
 
 // functionHTTPClient allows for a cold start: the interceptor holds the
-// request while KEDA scales from zero.
+// request while KEDA scales from zero. A pipeline step's own deadline
+// replaces this limit.
 var functionHTTPClient = &http.Client{Timeout: 2 * time.Minute}
 
 func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request, req api.DeployFunctionRequest, isNew bool) {

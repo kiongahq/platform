@@ -257,7 +257,10 @@ func (e *teamEngine) invokeRegisteredTool(ctx context.Context, starter auth.Prin
 	outcome := e.s.internalCall(ctx, starter, e.s.invokeFunction, http.MethodPost, "/api/v1/functions/"+url.PathEscape(tool.Ref)+"/invoke", map[string]string{"name": tool.Ref}, nil, body)
 	switch {
 	case outcome.code == "not_found", outcome.code == "invoke_failed" && strings.Contains(outcome.content, "404"):
-		return toolFailure(agentteam.ErrToolNoFunction, "The registered tool "+tool.Ref+" has no deployed function behind it. Deploy a function with this name.")
+		// The same 404 covers a missing function, one owned by a project the
+		// starter cannot see and an unmanaged one, so the text must not
+		// assume a deploy under this name is possible.
+		return toolFailure(agentteam.ErrToolNoFunction, "The registered tool "+tool.Ref+" has no function this run can use. Deploy one in a project the team can access, or choose another tool.")
 	case outcome.code == "not_configured":
 		return toolFailure(agentteam.ErrToolNoFunction, "Registered tools run as functions, and no function runtime is configured on this platform.")
 	}

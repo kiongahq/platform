@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/pipelinespec"
+	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -289,7 +292,12 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		result.add("image pinning", "pass", "Every container image is pinned by digest.")
 	}
 	if definition.ExecutionMode == "functions" {
-		if missing := s.unownedFunctions(definition.ProjectID, effective); len(missing) > 0 {
+		missing, err := s.unownedFunctions(definition.ProjectID, effective)
+		switch {
+		case err != nil:
+			log.Printf("preflight: checking function owners for %s failed: %v", definition.ID, err)
+			result.add("functions", "fail", "Could not check which project owns each function. Try again.")
+		case len(missing) > 0:
 			result.add("functions", "fail", "Not deployed in this project: "+strings.Join(missing, ", ")+". Deploy them here or update the flow.")
 		}
 	}
@@ -370,15 +378,22 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 // later belong to another project or to no project at all. Pipelines only
 // ever run functions their own project owns; the message never says who owns
 // the name instead.
-func (s *Server) unownedFunctions(project string, jobs []api.PipelineJob) []string {
+func (s *Server) unownedFunctions(project string, jobs []api.PipelineJob) ([]string, error) {
 	var missing []string
 	for _, job := range jobs {
 		if job.Kind != "function" {
 			continue
 		}
-		if item, err := s.store.Function(job.Function); err != nil || item.ProjectID != project {
+		item, err := s.store.Function(job.Function)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			missing = append(missing, job.Function)
+		case err != nil:
+			// Unknown is not the same as unowned: let the caller retry.
+			return nil, err
+		case item.ProjectID != project:
 			missing = append(missing, job.Function)
 		}
 	}
-	return missing
+	return missing, nil
 }

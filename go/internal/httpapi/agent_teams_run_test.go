@@ -2469,30 +2469,52 @@ func TestTeamRegisteredToolSideEffectsOffNeverReachesFunction(t *testing.T) {
 
 func TestTeamRegisteredToolWithoutAFunctionSaysSo(t *testing.T) {
 	cases := []struct {
-		name    string
-		backend bool
-		starter auth.Principal
-		want    string
+		name      string
+		backend   bool
+		elsewhere bool // "lookup" is deployed and owned by another project
+		starter   auth.Principal
+		want      string
 	}{
-		{"not deployed, administrator", true, localAdmin, "no deployed function"},
-		{"not deployed, project member", true, teamStarter, "no deployed function"},
-		{"no runtime", false, localAdmin, "no function runtime"},
+		{"not deployed, administrator", true, false, localAdmin, "no function this run can use"},
+		{"not deployed, project member", true, false, teamStarter, "no function this run can use"},
+		{"owned by another project, project member", true, true, teamStarter, "no function this run can use"},
+		{"no runtime", false, false, localAdmin, "no function runtime"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.backend {
+			switch {
+			case tc.elsewhere:
+				functionBackend(t, "lookup")
+			case tc.backend:
 				functionBackend(t, "something-else")
-			} else {
+			default:
 				t.Setenv("OPENFAAS_URL", "")
 			}
 			h := newTeamHarness(t, store.New())
 			h.starter = tc.starter
+			hidden := ""
+			if tc.elsewhere {
+				other, err := h.repository.CreateProject(api.CreateProjectRequest{Name: "Hidden owner"}, "admin")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.repository.UpsertFunction(api.DeployFunctionRequest{Name: "lookup", ProjectID: other.ID, Image: "a:1"}, "admin", "admin"); err != nil {
+					t.Fatal(err)
+				}
+				hidden = other.ID
+				// An unprovisioned starter sees every project, so scope the
+				// member to the team's project as a real install would.
+				h.profile(tc.starter.Subject, func(r *api.UpsertUserAccessRequest) { r.Services = append(r.Services, "functions") })
+			}
 			runID := h.registeredToolRun("lookup", map[string]any{"input": "x"}, true)
 			h.approveAll(runID)
 			h.drive(runID)
 			report := h.workerNamed(runID, "one").Report
 			if !strings.Contains(report, agentteam.ErrToolNoFunction) || !strings.Contains(report, tc.want) {
 				t.Fatalf("report: %s", report)
+			}
+			if hidden != "" && (strings.Contains(report, hidden) || strings.Contains(report, "Hidden owner")) {
+				t.Fatalf("the report reveals the owning project: %s", report)
 			}
 		})
 	}
