@@ -80,7 +80,10 @@ outcome for real accounts with the effective-policy view after the upgrade.
 Two other changes can stop work that ran before. Function pipelines now
 run only functions their own project owns. Flows saved before save-time
 validation existed, or that call unmanaged OpenFaaS functions, fail
-preflight until each function is deployed in the flow's project. Storage
+preflight until every function they call belongs to the flow's project.
+Deploy a missing function in that project. If another project already owns
+the name, names are global and a deploy returns 409, so update the flow to
+call a function of its own. Storage
 Explorer accepts only valid S3 bucket names. A legacy bucket with
 uppercase letters or underscores, or a name shorter than three characters,
 still appears in the bucket list but cannot be browsed.
@@ -115,8 +118,16 @@ other names, and each step checks ownership again before it runs. That
 covers pinned retries, reruns and scheduled runs after a name changes hands.
 Provider failures return the HTTP status without provider addresses or
 system responses. Invocations still show the function's own error output,
-except for 404, 502, 503 and 504, which the runtime gateway answers itself.
-Each pipeline attempt, including a retry, rechecks function ownership.
+except for 404, 502, 503 and 504, and gateway messages such as "can't
+reach service", which the runtime gateway answers itself. If the registry
+cannot be read, the attempt fails as unknown and the step retries instead
+of reporting the function as missing. A timeout is reported only when the
+step's own deadline passes. Engine submission failures appear in the run as
+a generic message; the engine's own error stays in the gateway log.
+On Compose, ownership is checked immediately before each OpenFaaS call, not
+held during it. A function deleted and redeployed by another project in that
+instant would receive the call; Kubernetes also checks the workload's
+project label at invoke time and refuses it.
 Bucket names apply across connections and must be plain S3 bucket names.
 A value with a slash, uppercase letters or `..` is rejected before any
 policy check, so it cannot address another bucket. List and content access

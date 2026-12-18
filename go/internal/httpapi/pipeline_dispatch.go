@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -167,7 +168,9 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 	}
 	engineID, err := s.prefectClient().CreateFlowRun(ctx, flowName, "kionga", run.Name, parameters)
 	if err != nil {
-		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "submit-to-engine", Status: "failed", Message: err.Error()}, "system")
+		// The engine's error can carry its internal URL; keep it in the log.
+		log.Printf("pipelines: run %s: submitting to the engine failed: %v", run.ID, err)
+		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "submit-to-engine", Status: "failed", Message: "Could not submit the run to the pipeline engine. Check the gateway log."}, "system")
 		return failed
 	}
 	if linked, err := s.store.SetRunEngine(run.ID, engineID); err == nil {
@@ -208,6 +211,8 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 			report(api.UpdateRunStepRequest{Step: job.Name, Status: "skipped", Message: execution.CancelledMessage, Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
 			return nil, ctx.Err()
 		}
+		// timedOut and unchecked describe the last attempt only.
+		var timedOut, unchecked bool
 		for attempt := 1; attempt <= attempts; attempt++ {
 			if ctx.Err() != nil {
 				return cancelled(attempt)
@@ -215,25 +220,37 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 			// Recheck ownership before every attempt: pinned retries, reruns
 			// and scheduled runs reuse a saved flow, and a name can change
 			// hands between attempts while a retry waits out its backoff.
-			if missing := s.unownedFunctions(run.ProjectID, []api.PipelineJob{job}); len(missing) > 0 {
+			missing, checkErr := s.unownedFunctions(run.ProjectID, []api.PipelineJob{job})
+			timedOut, unchecked = false, checkErr != nil
+			switch {
+			case checkErr != nil:
+				// A store outage is not proof of lost ownership: count it as
+				// a failed attempt so the step can retry.
+				log.Printf("pipelines: run %s step %s: checking the owner of function %s failed: %v", run.ID, job.Name, job.Function, checkErr)
+				err = checkErr
+			case len(missing) > 0:
 				err := fmt.Errorf("function %s is not deployed in this project", job.Function)
 				report(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
 				return nil, err
-			}
-			report(api.UpdateRunStepRequest{Step: job.Name, Status: "running", Message: fmt.Sprintf("invoking function %s attempt %d/%d", job.Function, attempt, attempts), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
-			invocation, cancel := context.WithTimeout(ctx, timeout)
-			raw, err = client.Invoke(invocation, job.Function, payload)
-			cancel()
-			if err != nil && ctx.Err() != nil {
-				return cancelled(attempt)
-			}
-			if err == nil {
-				var output any
-				if json.Unmarshal(raw, &output) != nil {
-					output = string(raw)
+			default:
+				report(api.UpdateRunStepRequest{Step: job.Name, Status: "running", Message: fmt.Sprintf("invoking function %s attempt %d/%d", job.Function, attempt, attempts), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
+				invocation, cancel := context.WithTimeout(ctx, timeout)
+				raw, err = client.Invoke(invocation, job.Function, payload)
+				// Judge a timeout by the attempt's own deadline, never by
+				// text a function could put in its error body.
+				timedOut = errors.Is(invocation.Err(), context.DeadlineExceeded)
+				cancel()
+				if err != nil && ctx.Err() != nil {
+					return cancelled(attempt)
 				}
-				report(api.UpdateRunStepRequest{Step: job.Name, Status: "succeeded", Message: fmt.Sprintf("function %s completed (%d bytes)", job.Function, len(raw)), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
-				return output, nil
+				if err == nil {
+					var output any
+					if json.Unmarshal(raw, &output) != nil {
+						output = string(raw)
+					}
+					report(api.UpdateRunStepRequest{Step: job.Name, Status: "succeeded", Message: fmt.Sprintf("function %s completed (%d bytes)", job.Function, len(raw)), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
+					return output, nil
+				}
 			}
 			if attempt < attempts && job.RetryBackoffSeconds > 0 {
 				select {
@@ -243,9 +260,14 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 				}
 			}
 		}
-		message := functionProviderMessage("invoke", err, true)
-		if strings.Contains(err.Error(), "deadline exceeded") {
+		var message string
+		switch {
+		case unchecked:
+			message = fmt.Sprintf("could not check that function %s is deployed in this project; run the flow again", job.Function)
+		case timedOut:
 			message = fmt.Sprintf("function %s timed out after %s", job.Function, timeout)
+		default:
+			message = functionProviderMessage("invoke", err, true)
 		}
 		err = errors.New(message)
 		report(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: message, Attempt: attempts, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
