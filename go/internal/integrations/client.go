@@ -282,7 +282,24 @@ func (o OpenFaaS) request(ctx context.Context, method, path string, body io.Read
 	if o.user != "" {
 		request.SetBasicAuth(o.user, o.password)
 	}
-	return o.client.HTTP.Do(request)
+	return deadlineClient(ctx, o.client.HTTP).Do(request)
+}
+
+// deadlineClient lets a caller's deadline replace the client's own timeout.
+// Pipeline steps set their own timeout, often longer than the client's
+// default; a request without a deadline keeps the default as its limit.
+func deadlineClient(ctx context.Context, client *http.Client) *http.Client {
+	if _, ok := ctx.Deadline(); !ok || client.Timeout == 0 {
+		return client
+	}
+	unbounded := *client
+	unbounded.Timeout = 0
+	return &unbounded
+}
+
+// DeadlineClient is deadlineClient for other function runtimes.
+func DeadlineClient(ctx context.Context, client *http.Client) *http.Client {
+	return deadlineClient(ctx, client)
 }
 
 // ProviderStatusError is a non-2xx answer from OpenFaaS. Body is the

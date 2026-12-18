@@ -274,6 +274,17 @@ class CountingBackend:
             def log_message(self, *_: Any) -> None:
                 return
 
+            def do_GET(self) -> None:
+                # OpenFaaS lists live workloads before the gateway registers a new
+                # name, so it can refuse to adopt an unmanaged function. This
+                # backend runs none.
+                status, reply = (200, b"[]") if self.path == "/system/functions" else (404, b"{}")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
             def do_PUT(self) -> None:
                 # OpenFaaS deploy: PUT /system/functions. Counted like any other call.
                 self.do_POST()
