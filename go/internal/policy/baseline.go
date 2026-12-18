@@ -38,7 +38,7 @@ var baselineDescriptions = map[string]string{
 // BuiltIns returns the role baselines as managed policies, unscoped and with
 // every service, for display. Evaluation uses Baseline, which scopes them.
 func BuiltIns() []Policy {
-	all := []string{"projects", "pipelines", "features", "workbench", "ide"}
+	all := []string{"models", "agents", "functions", "storage", "langflow", "catalog", "projects", "pipelines", "features", "workbench", "ide"}
 	out := []Policy{}
 	for _, role := range []string{RoleAdmin, RoleOperator, RoleEngineer, RoleViewer, RoleUser, RoleService} {
 		p, _ := Baseline(role, BaselineSubject{Services: all})
@@ -106,6 +106,27 @@ func Baseline(role string, subject BaselineSubject) (Policy, bool) {
 		}
 	default:
 		return Policy{}, false
+	}
+	// Preserve the existing service gates. Aggregate views keep their own
+	// baseline and also honor explicit denials on the underlying resources.
+	if role == RoleEngineer || role == RoleViewer || role == RoleUser {
+		add := func(service, sid string, resources []string, read string, writes ...string) {
+			if role == RoleUser && !slices.Contains(subject.Services, service) {
+				return
+			}
+			actions := []string{read}
+			if role != RoleViewer {
+				actions = append(actions, writes...)
+			}
+			p.Statements = append(p.Statements, Statement{Sid: sid, Effect: Allow, Actions: actions, Resources: resources})
+		}
+		add("models", "Models", scope, ModelRead, ModelRegister, ModelPromote, ModelDeploy, ModelPredict)
+		add("agents", "Agents", scope, AgentRead, AgentDeploy, AgentTraffic, AgentInvoke)
+		add("functions", "Functions", scope, FunctionRead, FunctionDeploy, FunctionDelete, FunctionInvoke)
+		add("catalog", "Catalog", []string{CatalogResource("*", "*")}, CatalogRead)
+		if role != RoleUser || slices.Contains(subject.Services, "storage") || slices.Contains(subject.Services, "langflow") {
+			p.Statements = append(p.Statements, Statement{Sid: "Storage", Effect: Allow, Actions: []string{StorageRead, StorageList}, Resources: []string{BucketResource("*")}})
+		}
 	}
 	return p, true
 }

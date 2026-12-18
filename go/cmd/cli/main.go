@@ -22,6 +22,9 @@ func main() {
 	if len(os.Args) >= 4 && os.Args[1] == "pipeline" && (os.Args[2] == "export" || os.Args[2] == "validate" || os.Args[2] == "apply") {
 		os.Exit(pipelineFile(client, base, os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) >= 3 && len(os.Args) <= 4 && os.Args[1] == "iam" && os.Args[2] == "upgrade-check" {
+		os.Exit(iamUpgradeCheck(client, base, os.Args[3:], os.Stdout, os.Stderr))
+	}
 	var method, path string
 	var body any
 	switch strings.Join(os.Args[1:], " ") {
@@ -103,6 +106,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       kionga-cli pipeline export <definition-id>            (canonical YAML to stdout)")
 	fmt.Fprintln(os.Stderr, "       kionga-cli pipeline validate <file.kionga.yaml>")
 	fmt.Fprintln(os.Stderr, "       kionga-cli pipeline apply <file.kionga.yaml> [definition-id] [message]")
+	fmt.Fprintln(os.Stderr, "       kionga-cli iam upgrade-check [policies.json]          (deny statements that will match resource actions; exit 3 if any)")
 }
 func fatal(err error) {
 	if err != nil {

@@ -328,7 +328,7 @@ func (s *Server) saveApplication(w http.ResponseWriter, r *http.Request, access 
 		return
 	}
 	if err := s.functionNameTaken(r.Context(), access, req.Name); err != nil {
-		writeNameTaken(w, err, req.Name, "function")
+		writeNameTaken(w, err, req.Name)
 		return
 	}
 	draft := api.Application{Name: req.Name, ProjectID: req.ProjectID, Image: req.Image, Source: req.Source, Port: req.Port, Env: req.Env, SecretRefs: req.SecretRefs,
@@ -360,7 +360,7 @@ func (s *Server) saveApplication(w http.ResponseWriter, r *http.Request, access 
 			if cleanupErr := store.DeleteApplication(s.store, req.Name, actor(r)); cleanupErr != nil {
 				log.Printf("remove application record %q after a name race: %v", req.Name, cleanupErr)
 			}
-			writeNameTaken(w, err, req.Name, "function")
+			writeNameTaken(w, err, req.Name)
 			return
 		}
 	}
@@ -719,11 +719,10 @@ func kubeNameTaken(ctx context.Context, access *kubeAccess, resource schema.Grou
 	return err
 }
 
-// writeNameTaken answers a failed cross-kind name check: 409 when the other
-// kind holds the name, 503 when the check could not be made.
-func writeNameTaken(w http.ResponseWriter, err error, name, other string) {
+// Availability is shared across projects and kinds. Do not disclose the owner or kind.
+func writeNameTaken(w http.ResponseWriter, err error, name string) {
 	if errors.Is(err, errNameTaken) {
-		writeError(w, http.StatusConflict, "conflict", "a"+map[bool]string{true: "n", false: ""}[other == "application"]+" "+other+" named "+name+" exists; functions and applications cannot share a name")
+		writeError(w, http.StatusConflict, "conflict", "workload name unavailable")
 		return
 	}
 	log.Printf("checking whether %q is taken failed: %q", name, err.Error())

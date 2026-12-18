@@ -65,9 +65,13 @@ func (s *Server) submitScheduledRun(ctx context.Context, definition api.Pipeline
 	if !auth.Allowed(owner, "POST", "/api/v1/pipelines/submit") {
 		return "", errors.New("schedule owner may not submit pipeline runs")
 	}
-	decision := newAuthorizer(s.store, owner, policy.Context{Time: slot.UTC()}).check(policy.PipelineRun, definitionResource(definition))
+	a := newAuthorizer(s.store, owner, policy.Context{Time: slot.UTC()})
+	decision := a.check(policy.PipelineRun, definitionResource(definition))
 	if !decision.Allowed {
 		return "", errors.New("schedule owner may not run this pipeline: " + decision.Reason)
+	}
+	if deny := a.deniedFunction(definition.ProjectID, definition.Jobs); deny != nil {
+		return "", errors.New(deny.Reason)
 	}
 	if err := s.enforceRunQuota(owner); err != nil {
 		return "", err

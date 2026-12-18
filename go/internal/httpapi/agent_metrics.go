@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kiongahq/platform/internal/policy"
+
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -39,8 +41,7 @@ func init() {
 }
 
 func (s *Server) agentMetrics(w http.ResponseWriter, r *http.Request) {
-	if !agentAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "agent not found")
+	if !s.requireAgent(w, r, policy.AgentRead) {
 		return
 	}
 	client, namespace, err := agentMetricsClient()

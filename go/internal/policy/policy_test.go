@@ -256,3 +256,62 @@ func TestSlugAndIDs(t *testing.T) {
 		t.Fatal("slug/id rules")
 	}
 }
+
+func TestNewResourceBaselines(t *testing.T) {
+	for _, tc := range []struct {
+		service, action, resource string
+		read                      bool
+	}{
+		{"models", ModelRead, ModelResource("a", "model-a"), true},
+		{"models", ModelPredict, ModelResource("a", "model-a"), false},
+		{"models", ModelDeploy, ModelResource("a", "model-a"), false},
+		{"models", ModelRegister, ModelResource("a", "*"), false},
+		{"models", ModelPromote, ModelResource("a", "model-a"), false},
+		{"agents", AgentRead, AgentResource("a", "agent-a"), true},
+		{"agents", AgentDeploy, AgentResource("a", "*"), false},
+		{"agents", AgentTraffic, AgentResource("a", "agent-a"), false},
+		{"agents", AgentInvoke, AgentResource("a", "agent-a"), false},
+		{"functions", FunctionRead, FunctionResource("a", "score"), true},
+		{"functions", FunctionInvoke, FunctionResource("a", "score"), false},
+		{"functions", FunctionDeploy, FunctionResource("a", "score"), false},
+		{"functions", FunctionDelete, FunctionResource("a", "score"), false},
+		{"storage", StorageRead, BucketResource("reports"), true},
+		{"langflow", StorageList, BucketResource("reports"), true},
+		{"catalog", CatalogRead, CatalogResource("model", "org/model"), true},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			if !KnownAction(tc.action) || ValidResource(tc.resource) != nil {
+				t.Fatalf("invalid action or resource: %+v", tc)
+			}
+			for _, role := range []string{RoleViewer, RoleEngineer, RoleUser, RoleAdmin, RoleOperator, RoleService} {
+				p, _ := Baseline(role, BaselineSubject{Services: []string{tc.service}, ProjectScope: []string{"a"}})
+				req := Request{Action: tc.action, Resource: tc.resource}
+				if got := Evaluate([]Binding{{Policy: p}}, req).Allowed; got != (tc.read || role != RoleViewer) {
+					t.Errorf("%s unexpected allow=%v", role, got)
+				}
+				if role == RoleAdmin {
+					broad := bind("group:restricted", deny("All", []string{"*"}, []string{"*"}))
+					explicit := bind("user:owner", allow("One", []string{tc.action}, []string{tc.resource}))
+					for _, bindings := range [][]Binding{{{Policy: p}, broad, explicit}, {explicit, broad, {Policy: p}}} {
+						d := Evaluate(bindings, req)
+						if d.Allowed || !strings.HasPrefix(d.DecidedBy, "group-restricted@") {
+							t.Fatalf("wildcard denial must override baseline and exact grant: %+v", d)
+						}
+					}
+				}
+				if role == RoleUser {
+					empty, _ := Baseline(role, BaselineSubject{})
+					if Evaluate([]Binding{{Policy: empty}}, req).Allowed {
+						t.Error("no service granted")
+					}
+					if strings.HasPrefix(req.Resource, "kionga:project/a/") {
+						req.Resource = strings.Replace(req.Resource, "/a/", "/b/", 1)
+						if Evaluate([]Binding{{Policy: p}}, req).Allowed {
+							t.Fatal("project scope lost")
+						}
+					}
+				}
+			}
+		})
+	}
+}

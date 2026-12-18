@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -185,6 +186,9 @@ func (s *Server) importHuggingFaceModel(w http.ResponseWriter, r *http.Request) 
 	}
 	if _, err := s.store.Project(req.ProjectID); err != nil {
 		writeError(w, 404, "not_found", "Project not found")
+		return
+	}
+	if !s.requireResource(w, r, policy.ModelRegister, policy.ModelResource(req.ProjectID, "*")) {
 		return
 	}
 	if req.Revision == "" {

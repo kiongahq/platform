@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -286,6 +287,9 @@ func (s *Server) activateLangflowDeployment(w http.ResponseWriter, r *http.Reque
 		writeError(w, 404, "not_found", "snapshot deployment not found")
 		return
 	}
+	if !s.requireResource(w, r, policy.AgentTraffic, policy.AgentResource(selected.ProjectID, selected.ID)) {
+		return
+	}
 	if err := agentRuntimeReady(r.Context(), agentRuntimeEndpoint(r.Context(), selected.ID), selected, 3*time.Second); err != nil {
 		writeError(w, 503, "agent_not_ready", "Wait for this deployment to pass its runtime health check")
 		return
@@ -482,6 +486,9 @@ func (s *Server) publishLangflowSnapshot(w http.ResponseWriter, r *http.Request)
 	}
 	if err := enforceAgentResources(s.store, principal(r), request); err != nil {
 		writeError(w, 403, "resource_not_provisioned", err.Error())
+		return
+	}
+	if !s.requireResource(w, r, policy.AgentDeploy, policy.AgentResource(request.ProjectID, "*")) {
 		return
 	}
 	agent, err := s.store.DeployAgent(request, actor(r))
