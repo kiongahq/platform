@@ -53,3 +53,83 @@ attachments do not create nested inheritance. The last administrator cannot be
 removed through access management. Simulating another user's identity uses its
 provisioned profile; identity-provider-only roles may be absent from that preview,
 so compare the actual user's effective-policy view when investigating a decision.
+
+## Resource actions
+
+Use `GET /api/v1/iam/catalog` for the action list and examples. A direct
+request must pass its existing role, service, assignment and ownership
+checks and the policy decision. Managed baselines preserve those grants.
+Before upgrading, simulate representative requests for each affected user
+and group. An existing deny on `*` or a matching action pattern such as
+`function:*` applies to the new actions too. It overrides an exact allow
+and the administrator baseline. Check the resource pattern before narrowing
+a deny. Lists are filtered before totals or runtime probes.
+
+To find those statements, run `kionga-cli iam upgrade-check` against the
+installation before upgrading, with `KIONGA_URL` and an administrator
+`KIONGA_TOKEN`. It reads policies and attachments through the existing
+admin API, which earlier gateways also serve. It prints each deny statement
+that will match a model, agent, function, storage or catalog action, with
+the actions, resources, conditions flag and attached principals. Exit code
+3 means at least one statement needs a decision. To check a saved
+`GET /api/v1/admin/iam/policies` response offline, pass its file path.
+It also reports `feature:Read` denials, because they now hide the feature
+from catalog discovery too. The check reads statements only. Confirm the
+outcome for real accounts with the effective-policy view after the upgrade.
+
+Two other changes can stop work that ran before. Function pipelines now
+run only functions their own project owns. Flows saved before save-time
+validation existed, or that call unmanaged OpenFaaS functions, fail
+preflight until each function is deployed in the flow's project. Storage
+Explorer accepts only valid S3 bucket names. A legacy bucket with
+uppercase letters or underscores, or a name shorter than three characters,
+still appears in the bucket list but cannot be browsed.
+
+| Resource | Actions |
+| --- | --- |
+| `kionga:project/<project>/model/<id>` | `model:Read`, `model:Promote`, `model:Deploy` (including rollback), `model:Predict` |
+| `kionga:project/<project>/model/*` | `model:Register` (including imports) |
+| `kionga:project/<project>/agent/<id>` | `agent:Read`, `agent:Traffic`, `agent:Invoke` |
+| `kionga:project/<project>/agent/*` | `agent:Deploy` |
+| `kionga:project/<project>/function/<name>` | `function:Read`, `function:Deploy`, `function:Invoke`, `function:Delete` |
+| `kionga:storage/bucket/<bucket>` | `storage:List`, `storage:Read` |
+| `kionga:catalog/<kind>/<name>` | `catalog:Read` |
+
+Creation checks use a literal wildcard when the ID is generated. Function
+names are known before deployment. Unmanaged OpenFaaS functions use the
+project segment `unmanaged` and require privileged access. Adopting one
+requires deployment access to both the unmanaged function and the target
+project. New names require a successful OpenFaaS inventory check. Use one
+gateway writer in Compose and avoid out-of-band changes during deployment.
+The inventory check and provider update are separate operations.
+On Kubernetes, invocation and deletion require registration and a matching
+project label on the live function. Reconcile orphaned resources with a
+cluster operator. A missing runtime does not prevent registry cleanup.
+
+Function names are shared across projects. A deployment can reveal that
+a name is unavailable (409) without identifying the owner or workload kind.
+For ordinary users, invoking or deleting an unassigned or unmanaged function
+returns the same 404 as a missing function. Function pipelines run only
+functions that their own project owns. Preflight and submission refuse
+other names, and each step checks ownership again before it runs. That
+covers pinned retries, reruns and scheduled runs after a name changes hands.
+Provider failures return the HTTP status without provider addresses or
+system responses. Invocations still show the function's own error output,
+except for 404, 502, 503 and 504, which the runtime gateway answers itself.
+Each pipeline attempt, including a retry, rechecks function ownership.
+Bucket names apply across connections and must be plain S3 bucket names.
+A value with a slash, uppercase letters or `..` is rejected before any
+policy check, so it cannot address another bucket. List and content access
+are independent.
+
+A denial of a read action hides that item from lists and related discovery
+summaries. A catalog-only user retains discovery without direct registry
+access. An explicit function invocation denial also blocks signed-in
+function hosts and function pipeline admission, including scheduled runs
+and retries. Kubernetes predictions check the requested version and the
+version selected by traffic routing. To freeze an entire model family,
+cover every version. Compose uses a shared name for its endpoint.
+
+These policies cover gateway calls. Separate controls govern design drafts,
+agent teams, direct object-store clients and public workload endpoints.
+A machine registering a training output acts as the runner service.

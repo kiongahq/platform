@@ -285,6 +285,18 @@ func (o OpenFaaS) request(ctx context.Context, method, path string, body io.Read
 	return o.client.HTTP.Do(request)
 }
 
+// ProviderStatusError is a non-2xx answer from OpenFaaS. Body is the
+// provider's text, bounded to 4 MiB. It can name internal services, so API
+// handlers decide what reaches a caller.
+type ProviderStatusError struct {
+	Code int
+	Body string
+}
+
+func (e *ProviderStatusError) Error() string {
+	return fmt.Sprintf("openfaas returned %d: %s", e.Code, e.Body)
+}
+
 func (o OpenFaaS) checked(response *http.Response, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
@@ -292,7 +304,7 @@ func (o OpenFaaS) checked(response *http.Response, err error) ([]byte, error) {
 	defer func() { _ = response.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 4<<20))
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("openfaas returned %d: %s", response.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, &ProviderStatusError{Code: response.StatusCode, Body: strings.TrimSpace(string(raw))}
 	}
 	return raw, nil
 }
@@ -351,8 +363,14 @@ func (o OpenFaaS) ListFunctions(ctx context.Context) ([]Function, error) {
 	if err := json.Unmarshal(raw, &listed); err != nil {
 		return nil, err
 	}
+	if listed == nil {
+		return nil, errors.New("expected an OpenFaaS function list")
+	}
 	functions := make([]Function, 0, len(listed))
 	for _, item := range listed {
+		if item.Name == "" {
+			return nil, errors.New("OpenFaaS returned a function without a name")
+		}
 		functions = append(functions, Function{Name: item.Name, Image: item.Image, Replicas: item.Replicas, Labels: item.Labels})
 	}
 	return functions, nil

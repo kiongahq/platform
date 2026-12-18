@@ -50,6 +50,22 @@ make build && bin/kionga-cli project list
 To run the gateway alone during development, with a file-backed store and no other
 services, use `make run`.
 
+### Model deployment and canaries
+
+Check `canary_split` in `GET /api/v1/models` before requesting a partial rollout.
+If it is absent, verify the runtime before proceeding.
+
+- **Compose** returns `false`. The bundled manager stops the previous server for
+  that name before starting its replacement. Use unique names across projects on
+  the same host. A failed replacement can leave the model unavailable. The console
+  offers only full deployment. The API still records `canary_weight` for existing
+  clients, but it never splits traffic. Weights from 1 to 99 produce a warning in
+  `deployment_message` on success.
+- **Kubernetes** returns `true`. With a stable version already serving, set
+  `canary_weight` from 1 to 99 to send that share of gateway predictions to a
+  ready canary. Both 0 and 100 request full deployment. A target weight alone
+  does not confirm readiness. Check `GET /api/v1/models/{id}/deployment`.
+
 ### Agent builders
 
 For the full Langflow canvas, open **Agents → Langflow canvas** (or

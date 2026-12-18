@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/storage"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
@@ -44,8 +45,12 @@ func (s *Server) storageConnectionAllowed(r *http.Request, item api.StorageConne
 func (s *Server) registeredStorage(w http.ResponseWriter, r *http.Request) {
 	items := []registeredStorageSummary{}
 	// nil means the caller is not limited to a project list.
+	a := s.authorizerFor(r)
 	reachable := allowedProjectIDs(s.store, principal(r))
 	for _, item := range store.ListDocs[api.StorageConnection](s.store, store.StorageConnectionKind) {
+		if !a.allowed(policy.StorageList, policy.BucketResource(item.Bucket)) {
+			continue
+		}
 		projectIDs := []string{}
 		for _, projectID := range item.AllowedProjects {
 			if reachable == nil || reachable[projectID] {
@@ -59,10 +64,13 @@ func (s *Server) registeredStorage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 }
 
-func (s *Server) authorizedStorageBrowser(w http.ResponseWriter, r *http.Request) (*storage.Browser, string, bool) {
+func (s *Server) authorizedStorageBrowser(w http.ResponseWriter, r *http.Request, action string) (*storage.Browser, string, bool) {
 	item, err := store.GetDoc[api.StorageConnection](s.store, store.StorageConnectionKind, r.PathValue("id"))
 	if err != nil || !s.storageConnectionAllowed(r, item) {
 		writeError(w, 404, "not_found", "Storage connection not found")
+		return nil, "", false
+	}
+	if !s.requireResource(w, r, action, policy.BucketResource(item.Bucket)) {
 		return nil, "", false
 	}
 	secret := storageSecrets.Value(item.SecretRef)
@@ -98,7 +106,7 @@ func (s *Server) registeredStorageObjects(w http.ResponseWriter, r *http.Request
 		writeError(w, 422, "invalid_request", "Use a relative object prefix")
 		return
 	}
-	browser, bucket, ok := s.authorizedStorageBrowser(w, r)
+	browser, bucket, ok := s.authorizedStorageBrowser(w, r, policy.StorageList)
 	if !ok {
 		return
 	}
@@ -116,7 +124,7 @@ func (s *Server) registeredStorageObject(w http.ResponseWriter, r *http.Request)
 		writeError(w, 422, "invalid_request", "Use a valid object key")
 		return
 	}
-	browser, bucket, ok := s.authorizedStorageBrowser(w, r)
+	browser, bucket, ok := s.authorizedStorageBrowser(w, r, policy.StorageRead)
 	if !ok {
 		return
 	}

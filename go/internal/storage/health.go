@@ -27,6 +27,13 @@ type BucketTarget struct {
 var bucketPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 var regionPattern = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+// ValidBucket reports whether name is a plain S3 bucket name. Callers that
+// authorize by bucket must check this first: a name containing "/" would be
+// authorized as one bucket and then address another bucket's keys.
+func ValidBucket(name string) bool {
+	return bucketPattern.MatchString(name) && !strings.Contains(name, "..")
+}
+
 // ValidateBucketTarget checks the non-secret parts of a target and returns
 // one message per problem.
 func ValidateBucketTarget(target BucketTarget) []string {
@@ -42,7 +49,7 @@ func ValidateBucketTarget(target BucketTarget) []string {
 	case endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/"):
 		issues = append(issues, "endpoint must not include a path, query or fragment")
 	}
-	if !bucketPattern.MatchString(target.Bucket) || strings.Contains(target.Bucket, "..") {
+	if !ValidBucket(target.Bucket) {
 		issues = append(issues, "bucket must be a valid S3 bucket name (3-63 lowercase letters, digits, dots, hyphens)")
 	}
 	if target.Region != "" && !regionPattern.MatchString(target.Region) {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -51,8 +52,7 @@ func percentiles(durations []int64) (p50, p95, p99 *int64) {
 
 func (s *Server) agentOperations(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !agentAllowed(s.store, principal(r), id) {
-		writeError(w, http.StatusNotFound, "not_found", "agent not found")
+	if !s.requireAgent(w, r, policy.AgentRead) {
 		return
 	}
 	hours := 24
@@ -65,7 +65,7 @@ func (s *Server) agentOperations(w http.ResponseWriter, r *http.Request) {
 		hours = parsed
 	}
 	var agent api.Agent
-	agents := s.store.Agents()
+	agents := s.authorizerFor(r).visibleAgents(filterAgents(s.store.Agents(), allowedProjectIDs(s.store, principal(r))))
 	for _, item := range agents {
 		if item.ID == id {
 			agent = item

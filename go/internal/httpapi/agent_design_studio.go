@@ -14,6 +14,7 @@ import (
 
 	"github.com/kiongahq/platform/internal/agentgraph"
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -198,7 +199,7 @@ func (s *Server) designVersions(w http.ResponseWriter, r *http.Request) {
 	}
 	items := versionsOf(s.store, design.ID)
 	deployments := map[string][]api.Agent{}
-	for _, agent := range s.store.Agents() {
+	for _, agent := range s.authorizerFor(r).visibleAgents(filterAgents(s.store.Agents(), allowedProjectIDs(s.store, principal(r)))) {
 		if agent.GraphModule == nativeGraphModule && agent.SnapshotID != "" {
 			agent.FlowJSON = ""
 			deployments[agent.SnapshotID] = append(deployments[agent.SnapshotID], agent)
@@ -448,6 +449,9 @@ func (s *Server) deployVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "resource_not_provisioned", err.Error())
 		return
 	}
+	if !s.requireResource(w, r, policy.AgentDeploy, policy.AgentResource(request.ProjectID, "*")) {
+		return
+	}
 	agent, err := s.store.DeployAgent(request, actor(r))
 	if err != nil {
 		writeMutation(w, agent, err, 202)
@@ -593,7 +597,7 @@ func (s *Server) designerOverview(w http.ResponseWriter, r *http.Request) {
 			versions++
 		}
 	}
-	for _, agent := range s.store.Agents() {
+	for _, agent := range s.authorizerFor(r).visibleAgents(filterAgents(s.store.Agents(), allowedProjectIDs(s.store, principal(r)))) {
 		if agent.GraphModule == nativeGraphModule && include(agent.ProjectID) {
 			deployments++
 		}

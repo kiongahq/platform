@@ -23,6 +23,7 @@ import (
 	"github.com/kiongahq/platform/internal/pipelinespec"
 	"github.com/kiongahq/platform/internal/platform"
 	"github.com/kiongahq/platform/internal/policy"
+	"github.com/kiongahq/platform/internal/storage"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,8 +34,9 @@ type Server struct {
 	store  store.Repository
 	static fs.FS
 
-	realtimeMu sync.RWMutex
-	realtime   map[string]map[string]any
+	realtimeMu     sync.RWMutex
+	functionWrites sync.Map // name -> struct{} while deploying or deleting
+	realtime       map[string]map[string]any
 
 	executions runExecutions
 
@@ -435,9 +437,13 @@ func readinessFor(repository store.Repository) api.Readiness {
 			healthy[connection.Type] = true
 		}
 	}
+	engine := api.ReadinessItem{Key: "prefect", Label: "Connect Prefect", Status: choose(healthy["prefect"], "ready", "pending"), Description: "The built-in training flow needs Prefect and a pipeline runner. A healthy connection alone does not verify training.", Action: "platform"}
+	if kubernetesMode() {
+		engine = api.ReadinessItem{Key: "kubernetes", Label: "Connect Kubernetes", Status: choose(healthy["kubernetes"], "ready", "pending"), Description: "Use Kubernetes for workload scheduling and model serving. The built-in training flow still requires Prefect.", Action: "platform"}
+	}
 	items := []api.ReadinessItem{
 		{Key: "workspace", Label: "Create a workspace", Status: choose(len(repository.Projects()) > 0, "ready", "pending"), Description: "A project namespace and defaults are available.", Action: "projects"},
-		{Key: "kubernetes", Label: "Connect Kubernetes", Status: choose(healthy["kubernetes"], "ready", "pending"), Description: "Required to schedule pipelines and serving workloads.", Action: "platform"},
+		engine,
 		{Key: "tracking", Label: "Connect MLflow", Status: choose(healthy["mlflow"], "ready", "pending"), Description: "Tracks experiments, artifacts and model versions.", Action: "platform"},
 		{Key: "storage", Label: "Connect object storage", Status: choose(healthy["s3"] || healthy["rustfs"], "ready", "pending"), Description: "Stores datasets, models and pipeline artifacts.", Action: "platform"},
 		{Key: "events", Label: "Connect Kafka", Status: choose(healthy["kafka"], "ready", "pending"), Description: "Carries durable lifecycle and audit events.", Action: "platform"},
@@ -634,8 +640,20 @@ func (s *Server) updateRunStep(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusOK)
 }
 func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.runFor(w, r, policy.PipelineRun); !ok {
+	previous, ok := s.runFor(w, r, policy.PipelineRun)
+	if !ok {
 		return
+	}
+	if previous.ExecutionMode == "functions" {
+		def, err := s.executionDefinition(previous)
+		if err != nil {
+			writeError(w, 409, "definition_unavailable", "Cannot check the functions in this revision.")
+			return
+		}
+		if deny := s.authorizerFor(r).deniedFunction(previous.ProjectID, def.Jobs); deny != nil {
+			writeDenied(w, *deny)
+			return
+		}
 	}
 	if err := s.enforceRunQuota(principal(r)); err != nil {
 		writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
@@ -672,6 +690,10 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 		decidedBy = append(decidedBy, action+"="+decision.DecidedBy)
 	}
 	check := s.preflight(principal(r), req)
+	if deny := a.deniedFunction(req.ProjectID, check.Nodes); deny != nil {
+		writeDenied(w, *deny)
+		return
+	}
 	if !check.Allowed {
 		status := http.StatusUnprocessableEntity
 		for _, item := range check.Checks {
@@ -717,7 +739,11 @@ func (s *Server) components(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
-	items, kind := platform.Catalog(scopedCatalog{s.store, allowedProjectIDs(s.store, principal(r))}), r.URL.Query().Get("kind")
+	a := s.authorizerFor(r)
+	items, kind := platform.Catalog(scopedCatalog{s.store, allowedProjectIDs(s.store, principal(r)), a}), r.URL.Query().Get("kind")
+	items = slices.DeleteFunc(items, func(item api.CatalogItem) bool {
+		return !a.allowed(policy.CatalogRead, policy.CatalogResource(item.Kind, item.Name))
+	})
 	if kind == "" {
 		writeJSON(w, http.StatusOK, items)
 		return
@@ -770,6 +796,8 @@ func (s *Server) reportMaterialization(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, item, err, http.StatusOK)
 }
 
+const storageUnreachable = "Storage Explorer cannot reach the storage proxy. Check that storage-proxy is running and STORAGE_PROXY_URL is reachable from the gateway (default http://localhost:8084)."
+
 // storageProxy forwards Storage Explorer reads to the storage proxy, which is
 // the sole holder of object-store credentials.
 func (s *Server) storageProxy(path string) http.HandlerFunc {
@@ -777,6 +805,22 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 		if !storageAllowed(s.store, principal(r), r.URL.Query().Get("bucket")) {
 			writeError(w, http.StatusForbidden, "access_denied", "storage bucket is not assigned to this user")
 			return
+		}
+		a := s.authorizerFor(r)
+		if path != "/buckets" {
+			action := policy.StorageList
+			if path == "/object" {
+				action = policy.StorageRead
+			}
+			buckets := r.URL.Query()["bucket"]
+			if len(buckets) != 1 || !storage.ValidBucket(buckets[0]) {
+				writeError(w, http.StatusBadRequest, "invalid_request", "provide one valid bucket name")
+				return
+			}
+			if decision := a.gate(r, action, policy.BucketResource(buckets[0])); !decision.Allowed {
+				writeDenied(w, decision)
+				return
+			}
 		}
 		base := os.Getenv("STORAGE_PROXY_URL")
 		if base == "" {
@@ -788,32 +832,45 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 		}
 		request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL, LANGFUSE_URL, SERVING_MANAGER_URL); paths are fixed or escaped
 		if err != nil {
-			writeError(w, http.StatusBadGateway, "storage_unreachable", err.Error())
+			writeError(w, http.StatusBadGateway, "storage_unreachable", storageUnreachable)
 			return
 		}
 		if token := os.Getenv("KIONGA_INTERNAL_TOKEN"); token != "" {
 			request.Header.Set("Authorization", "Bearer "+token)
 		}
-		client := &http.Client{Timeout: 20 * time.Second}
+		client := &http.Client{
+			Timeout:       20 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 		response, err := client.Do(request) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL, LANGFUSE_URL, SERVING_MANAGER_URL); paths are fixed or escaped
 		if err != nil {
-			writeError(w, http.StatusBadGateway, "storage_unreachable", err.Error())
+			writeError(w, http.StatusBadGateway, "storage_unreachable", storageUnreachable)
 			return
 		}
 		defer func() { _ = response.Body.Close() }()
-		if path == "/buckets" && slices.Contains(principal(r).Roles, auth.RoleUser) {
+		const readFailure = "Storage Explorer could not read from the storage proxy. Check proxy logs and object-store access."
+		if response.StatusCode != http.StatusOK {
+			writeError(w, http.StatusBadGateway, "storage_unreachable", readFailure)
+			return
+		}
+		if path == "/buckets" {
 			var payload struct {
 				Buckets []map[string]any `json:"buckets"`
 			}
 			if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-				writeError(w, http.StatusBadGateway, "storage_unreachable", err.Error())
+				writeError(w, http.StatusBadGateway, "storage_unreachable", readFailure)
 				return
 			}
-			access, _ := s.store.AccessFor(principal(r).Subject)
+			restricted := slices.Contains(principal(r).Roles, auth.RoleUser)
+			var assigned []string
+			if restricted {
+				access, _ := s.store.AccessFor(principal(r).Subject)
+				assigned = access.Storage.Buckets
+			}
 			filtered := make([]map[string]any, 0)
 			for _, bucket := range payload.Buckets {
 				name, _ := bucket["name"].(string)
-				if slices.Contains(access.Storage.Buckets, name) {
+				if (!restricted || slices.Contains(assigned, name)) && a.allowed(policy.StorageList, policy.BucketResource(name)) {
 					filtered = append(filtered, bucket)
 				}
 			}
@@ -923,7 +980,7 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 			active++
 		}
 	}
-	agents := filterAgents(s.store.Agents(), allowed)
+	agents := a.visibleAgents(filterAgents(s.store.Agents(), allowed))
 	visibleAgents := map[string]bool{}
 	for _, agent := range agents {
 		visibleAgents[agent.ID] = true
@@ -962,7 +1019,7 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 		"latest_run":      latestRun,
 		"sessions":        len(sessions),
 		"latest_session":  latestSession,
-		"models":          len(filterModels(s.store.Models(), allowed)),
+		"models":          len(a.visibleModels(filterModels(s.store.Models(), allowed))),
 		"agents":          len(agents),
 		"connections":     connections,
 		"features":        features,
@@ -1018,7 +1075,15 @@ func (s *Server) openfaas() *integrations.OpenFaaS {
 }
 
 func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
-	persisted := filterFunctions(s.store.Functions(), allowedProjectIDs(s.store, principal(r)))
+	a := s.authorizerFor(r)
+	all := s.store.Functions()
+	managed := map[string]bool{}
+	for _, fn := range all {
+		managed[fn.Name] = true
+	}
+	persisted := slices.DeleteFunc(filterFunctions(all, allowedProjectIDs(s.store, principal(r))), func(item api.Function) bool {
+		return !a.allowed(policy.FunctionRead, policy.FunctionResource(item.ProjectID, item.Name))
+	})
 	if kubernetesMode() {
 		s.listKubernetesFunctions(w, r, persisted)
 		return
@@ -1030,7 +1095,7 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 	}
 	live, err := client.ListFunctions(r.Context())
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "openfaas_unreachable", err.Error())
+		writeError(w, http.StatusBadGateway, "openfaas_unreachable", functionProviderMessage("listing functions", err, false))
 		return
 	}
 	byName := make(map[string]integrations.Function, len(live))
@@ -1047,6 +1112,9 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 	}
 	if privileged(principal(r)) {
 		for _, item := range byName {
+			if managed[item.Name] || !a.allowed(policy.FunctionRead, policy.FunctionResource("unmanaged", item.Name)) {
+				continue
+			}
 			persisted = append(persisted, api.Function{Name: item.Name, Image: item.Image, Replicas: item.Replicas, Status: "unmanaged"})
 		}
 	}
@@ -1054,11 +1122,6 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
-	client := s.openfaas()
-	if client == nil && !kubernetesMode() {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
-		return
-	}
 	var req api.DeployFunctionRequest
 	if err := decode(r, &req); err != nil {
 		writeDecodeError(w, err)
@@ -1071,23 +1134,91 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "project is not assigned to this user")
 		return
 	}
+	// Check the project before any workload exists: a failed registry write
+	// after the provider call would leave an unregistered workload behind.
+	if _, err := s.store.Project(req.ProjectID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "project not found")
+		} else {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "could not check the project")
+		}
+		return
+	}
 	if err := store.ValidateFunctionRequest(req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if !s.requireResource(w, r, policy.FunctionDeploy, policy.FunctionResource(req.ProjectID, req.Name)) {
+		return
+	}
+	client := s.openfaas()
+	if client == nil && !kubernetesMode() {
+		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 		return
 	}
 	if err := enforceFunctionResources(s.store, principal(r), req); err != nil {
 		writeError(w, http.StatusForbidden, "resource_not_provisioned", err.Error())
 		return
 	}
-	if existing := functionAllowed(s.store, principal(r), req.Name); !existing {
+	// Refuse another project's name before taking the write lock, so a
+	// caller cannot hold the lock to disrupt the owner. Quota comes first,
+	// as below, so a caller at quota cannot tell whether a name is taken.
+	if owner, err := s.store.Function(req.Name); err == nil && owner.ProjectID != req.ProjectID {
+		if err := enforceFunctionQuota(s.store, principal(r)); err != nil {
+			writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
+			return
+		}
+		writeNameTaken(w, errNameTaken, req.Name)
+		return
+	}
+	// Serialize same-name mutations within the single-operator gateway.
+	// Ownership is checked again under the lock.
+	if _, busy := s.functionWrites.LoadOrStore(req.Name, struct{}{}); busy {
+		writeNameTaken(w, errNameTaken, req.Name)
+		return
+	}
+	defer s.functionWrites.Delete(req.Name)
+	existing, err := s.store.Function(req.Name)
+	isNew := errors.Is(err, store.ErrNotFound)
+	if err != nil && !isNew {
+		writeNameTaken(w, err, req.Name)
+		return
+	}
+	if isNew || existing.ProjectID != req.ProjectID {
 		if err := enforceFunctionQuota(s.store, principal(r)); err != nil {
 			writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
 			return
 		}
 	}
-	if kubernetesMode() {
-		s.deployKubernetesFunction(w, r, req)
+	if !isNew && existing.ProjectID != req.ProjectID {
+		writeNameTaken(w, errNameTaken, req.Name)
 		return
+	}
+	if kubernetesMode() {
+		s.deployKubernetesFunction(w, r, req, isNew)
+		return
+	}
+	// OpenFaaS PUT can also replace a function outside the registry. Only
+	// operators with a grant on both resources may adopt such a function.
+	if isNew {
+		live, err := client.ListFunctions(r.Context())
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "could not check workload names")
+			return
+		}
+		for _, fn := range live {
+			if fn.Name != req.Name {
+				continue
+			}
+			if !privileged(principal(r)) {
+				writeNameTaken(w, errNameTaken, req.Name)
+				return
+			}
+			if !s.requireResource(w, r, policy.FunctionDeploy, policy.FunctionResource("unmanaged", req.Name)) {
+				return
+			}
+			break
+		}
 	}
 	limits, requests := map[string]string{}, map[string]string{}
 	if req.CPU != "" {
@@ -1098,7 +1229,7 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	deployment := integrations.Function{Name: req.Name, Image: req.Image, EnvVars: req.EnvVars, Labels: req.Labels, Annotations: req.Annotations, Limits: limits, Requests: requests}
 	if err := client.DeployFunction(r.Context(), deployment); err != nil {
-		writeError(w, http.StatusBadGateway, "deploy_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "deploy_failed", functionProviderMessage("deploy", err, false))
 		return
 	}
 	item, err := s.store.UpsertFunction(req, principal(r).Subject, actor(r))
@@ -1107,12 +1238,22 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !functionAllowed(s.store, principal(r), name) {
-		writeError(w, http.StatusNotFound, "not_found", "function not found")
+	// Authorize before taking the write lock, so only callers who may delete
+	// this function can contend for it, then recheck under the lock.
+	if _, ok := s.requireFunction(w, r, policy.FunctionDelete); !ok {
+		return
+	}
+	if _, busy := s.functionWrites.LoadOrStore(name, struct{}{}); busy {
+		writeNameTaken(w, errNameTaken, name)
+		return
+	}
+	defer s.functionWrites.Delete(name)
+	project, ok := s.requireFunction(w, r, policy.FunctionDelete)
+	if !ok {
 		return
 	}
 	if kubernetesMode() {
-		if !s.deleteKubernetesFunction(w, r, name) {
+		if !s.deleteKubernetesFunction(w, r, name, project) {
 			return
 		}
 	} else {
@@ -1122,7 +1263,7 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := client.DeleteFunction(r.Context(), name); err != nil {
-			writeError(w, http.StatusBadGateway, "delete_failed", err.Error())
+			writeError(w, http.StatusBadGateway, "delete_failed", functionProviderMessage("delete", err, false))
 			return
 		}
 	}
@@ -1134,15 +1275,16 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
-	client := s.functionRuntime()
+	project, ok := s.requireFunction(w, r, policy.FunctionInvoke)
+	if !ok {
+		return
+	}
+	client := s.functionRuntime(project)
 	if client == nil {
 		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 		return
 	}
-	if !functionAllowed(s.store, principal(r), r.PathValue("name")) {
-		writeError(w, http.StatusNotFound, "not_found", "function not found")
-		return
-	}
+
 	payload, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -1150,7 +1292,7 @@ func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := client.Invoke(r.Context(), r.PathValue("name"), payload)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "invoke_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "invoke_failed", functionProviderMessage("invoke", err, true))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1159,15 +1301,16 @@ func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
-	runtime := s.functionRuntime()
+	project, ok := s.requireFunction(w, r, policy.FunctionInvoke)
+	if !ok {
+		return
+	}
+	runtime := s.functionRuntime(project)
 	if runtime == nil {
 		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 		return
 	}
-	if !functionAllowed(s.store, principal(r), r.PathValue("name")) {
-		writeError(w, http.StatusNotFound, "not_found", "function not found")
-		return
-	}
+
 	payload, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -1180,7 +1323,7 @@ func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
 	}
 	callID, err := client.InvokeAsync(r.Context(), r.PathValue("name"), payload)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "invoke_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "invoke_failed", functionProviderMessage("invoke", err, true))
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "call_id": callID})
@@ -1188,6 +1331,10 @@ func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	items := filterModels(s.store.Models(), allowedProjectIDs(s.store, principal(r)))
+	a := s.authorizerFor(r)
+	items = slices.DeleteFunc(items, func(item api.Model) bool {
+		return !a.allowed(policy.ModelRead, policy.ModelResource(item.ProjectID, item.ID))
+	})
 	if refreshed, err := s.refreshModelDeployments(r.Context(), items); err != nil {
 		// The registry stays readable; the deployment column keeps the last
 		// recorded status.
@@ -1195,7 +1342,9 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	} else {
 		items = refreshed
 	}
-	writeJSON(w, http.StatusOK, api.Page[api.Model]{Items: items, Total: len(items)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "total": len(items), "canary_split": kubernetesMode(),
+	})
 }
 
 func (s *Server) registerModel(w http.ResponseWriter, r *http.Request) {
@@ -1208,13 +1357,15 @@ func (s *Server) registerModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "project is not assigned to this user")
 		return
 	}
+	if !s.requireResource(w, r, policy.ModelRegister, policy.ModelResource(strings.TrimSpace(req.ProjectID), "*")) {
+		return
+	}
 	item, err := s.store.RegisterModel(req, actor(r))
 	writeMutation(w, item, err, http.StatusCreated)
 }
 
 func (s *Server) promoteModel(w http.ResponseWriter, r *http.Request) {
-	if !modelAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "model not found")
+	if !s.requireModel(w, r, policy.ModelPromote) {
 		return
 	}
 	var req api.PromoteModelRequest
@@ -1226,8 +1377,7 @@ func (s *Server) promoteModel(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, item, err, http.StatusOK)
 }
 func (s *Server) deployModel(w http.ResponseWriter, r *http.Request) {
-	if !modelAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "model not found")
+	if !s.requireModel(w, r, policy.ModelDeploy) {
 		return
 	}
 	var req api.DeployModelRequest
@@ -1267,7 +1417,13 @@ func (s *Server) deployModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "serving_failed", "the serving manager returned no endpoint")
 		return
 	}
-	item, err = s.store.SetModelEndpoint(item.ID, endpoint, "serving", "")
+	// Keep existing API clients' recorded weights, but make the replacement
+	// explicit on both the deployment response and subsequent status reads.
+	message := ""
+	if item.CanaryWeight > 0 && item.CanaryWeight < 100 {
+		message = "Canary weight recorded only. Bundled serving replaces the server for this model name and does not split traffic."
+	}
+	item, err = s.store.SetModelEndpoint(item.ID, endpoint, "serving", message)
 	writeMutation(w, item, err, http.StatusAccepted)
 }
 
@@ -1326,8 +1482,7 @@ func (s *Server) requestServing(r *http.Request, managerURL string, model api.Mo
 }
 
 func (s *Server) rollbackModel(w http.ResponseWriter, r *http.Request) {
-	if !modelAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "model not found")
+	if !s.requireModel(w, r, policy.ModelDeploy) {
 		return
 	}
 	if kubernetesMode() {
@@ -1370,8 +1525,7 @@ func (s *Server) rollbackModel(w http.ResponseWriter, r *http.Request) {
 // predictModel proxies a console test request to the model's live serving
 // endpoint (mlflow serve /invocations contract).
 func (s *Server) predictModel(w http.ResponseWriter, r *http.Request) {
-	if !modelAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "model not found")
+	if !s.requireModel(w, r, policy.ModelPredict) {
 		return
 	}
 	var model *api.Model
@@ -1395,6 +1549,23 @@ func (s *Server) predictModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "not_serving", "model has no live serving endpoint")
 		return
 	}
+	if version != model.Version {
+		// The router can select the other version of a Kubernetes deployment.
+		var selected string
+		for _, item := range s.store.Models() {
+			if item.ProjectID == model.ProjectID && item.Name == model.Name && item.Version == version {
+				selected = item.ID
+				break
+			}
+		}
+		if selected == "" {
+			writeError(w, 409, "unknown_version", "The routed model version is absent from the registry.")
+			return
+		}
+		if !s.requireResource(w, r, policy.ModelPredict, policy.ModelResource(model.ProjectID, selected)) {
+			return
+		}
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -1405,6 +1576,10 @@ func (s *Server) predictModel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 	items := filterAgents(s.store.Agents(), allowedProjectIDs(s.store, principal(r)))
+	a := s.authorizerFor(r)
+	items = slices.DeleteFunc(items, func(item api.Agent) bool {
+		return !a.allowed(policy.AgentRead, policy.AgentResource(item.ProjectID, item.ID))
+	})
 	enrichAgentRuntimeReadiness(r.Context(), items)
 	writeJSON(w, http.StatusOK, api.Page[api.Agent]{Items: items, Total: len(items)})
 }
@@ -1417,6 +1592,9 @@ func (s *Server) deployAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if !projectAllowed(s.store, principal(r), req.ProjectID) {
 		writeError(w, http.StatusForbidden, "access_denied", "project is not assigned to this user")
+		return
+	}
+	if !s.requireResource(w, r, policy.AgentDeploy, policy.AgentResource(strings.TrimSpace(req.ProjectID), "*")) {
 		return
 	}
 	if err := store.NormalizeAgentRequest(&req); err != nil {
@@ -1443,8 +1621,7 @@ func (s *Server) deployAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) agentTraffic(w http.ResponseWriter, r *http.Request) {
-	if !agentAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "agent not found")
+	if !s.requireAgent(w, r, policy.AgentTraffic) {
 		return
 	}
 	var req api.TrafficRequest
@@ -1583,8 +1760,7 @@ func enrichAgentRuntimeReadiness(parent context.Context, agents []api.Agent) {
 // invokeAgent proxies a test-console or SDK turn to the selected runtime,
 // after a bounded health probe prevents traffic from reaching unavailable pods.
 func (s *Server) invokeAgent(w http.ResponseWriter, r *http.Request) {
-	if !agentAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "agent not found")
+	if !s.requireAgent(w, r, policy.AgentInvoke) {
 		return
 	}
 	agentID := r.PathValue("id")
@@ -1644,24 +1820,21 @@ func (s *Server) invokeAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) agentSessions(w http.ResponseWriter, r *http.Request) {
-	if !agentAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "agent not found")
+	if !s.requireAgent(w, r, policy.AgentRead) {
 		return
 	}
 	items := s.store.AgentSessions(r.PathValue("id"))
 	writeJSON(w, http.StatusOK, api.Page[api.AgentSession]{Items: items, Total: len(items)})
 }
 func (s *Server) agentTraces(w http.ResponseWriter, r *http.Request) {
-	if !agentAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "agent not found")
+	if !s.requireAgent(w, r, policy.AgentRead) {
 		return
 	}
 	items := s.store.AgentTraces(r.PathValue("id"))
 	writeJSON(w, http.StatusOK, api.Page[api.AgentTrace]{Items: items, Total: len(items)})
 }
 func (s *Server) agentUsage(w http.ResponseWriter, r *http.Request) {
-	if !agentAllowed(s.store, principal(r), r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "agent not found")
+	if !s.requireAgent(w, r, policy.AgentRead) {
 		return
 	}
 	sessions := s.store.AgentSessions(r.PathValue("id"))

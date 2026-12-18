@@ -288,8 +288,13 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 	} else {
 		result.add("image pinning", "pass", "Every container image is pinned by digest.")
 	}
+	if definition.ExecutionMode == "functions" {
+		if missing := s.unownedFunctions(definition.ProjectID, effective); len(missing) > 0 {
+			result.add("functions", "fail", "Not deployed in this project: "+strings.Join(missing, ", ")+". Deploy them here or update the flow.")
+		}
+	}
 	switch {
-	case definition.ExecutionMode == "functions" && s.functionRuntime() == nil:
+	case definition.ExecutionMode == "functions" && s.functionRuntime(definition.ProjectID) == nil:
 		result.add("engine", "fail", "OpenFaaS is not configured (set OPENFAAS_URL or activate an OpenFaaS connection on the Platform page).")
 	case definition.ExecutionMode != "functions" && !engineReady:
 		result.add("engine", "fail", "No pipeline engine is configured (set PREFECT_API_URL or activate a Prefect connection on the Platform page).")
@@ -353,6 +358,27 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := s.preflight(principal(r), req)
+	if deny := s.authorizerFor(r).deniedFunction(req.ProjectID, result.Nodes); deny != nil {
+		result.add("function access", "fail", deny.Reason)
+	}
 	result.Definition = nil
 	writeJSON(w, http.StatusOK, result)
+}
+
+// unownedFunctions lists the function jobs whose name the registry does not
+// assign to project. Function names are global, so a name saved in a flow can
+// later belong to another project or to no project at all. Pipelines only
+// ever run functions their own project owns; the message never says who owns
+// the name instead.
+func (s *Server) unownedFunctions(project string, jobs []api.PipelineJob) []string {
+	var missing []string
+	for _, job := range jobs {
+		if job.Kind != "function" {
+			continue
+		}
+		if item, err := s.store.Function(job.Function); err != nil || item.ProjectID != project {
+			missing = append(missing, job.Function)
+		}
+	}
+	return missing
 }

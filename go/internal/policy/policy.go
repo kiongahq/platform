@@ -343,13 +343,45 @@ func BlogResource(id string) string { return ResourcePrefix + "blog/" + segment(
 // ConnectionResource names an infrastructure connection: kionga:connection/<id>.
 func ConnectionResource(id string) string { return ResourcePrefix + "connection/" + segment(id) }
 
+func ModelResource(project, id string) string {
+	return ProjectResource(project) + "/model/" + segment(id)
+}
+func AgentResource(project, id string) string {
+	return ProjectResource(project) + "/agent/" + segment(id)
+}
+func FunctionResource(project, name string) string {
+	return ProjectResource(project) + "/function/" + segment(name)
+}
+func BucketResource(bucket string) string {
+	return ResourcePrefix + "storage/bucket/" + segment(bucket)
+}
+func CatalogResource(kind, name string) string {
+	return ResourcePrefix + "catalog/" + segment(kind) + "/" + segment(name)
+}
+
 // resourceTypes are the first segment of every valid resource name.
-var resourceTypes = []string{"project", "workspace", "feature", "user", "group", "policy", "blog", "connection", "*"}
+var resourceTypes = []string{"project", "workspace", "feature", "user", "group", "policy", "blog", "connection", "storage", "catalog", "*"}
 
 // ---- action catalog -----------------------------------------------------------
 
 // Action names. The catalog below documents each one.
 const (
+	ModelRead                  = "model:Read"
+	ModelRegister              = "model:Register"
+	ModelPromote               = "model:Promote"
+	ModelDeploy                = "model:Deploy"
+	ModelPredict               = "model:Predict"
+	AgentRead                  = "agent:Read"
+	AgentDeploy                = "agent:Deploy"
+	AgentTraffic               = "agent:Traffic"
+	AgentInvoke                = "agent:Invoke"
+	FunctionRead               = "function:Read"
+	FunctionDeploy             = "function:Deploy"
+	FunctionDelete             = "function:Delete"
+	FunctionInvoke             = "function:Invoke"
+	StorageList                = "storage:List"
+	StorageRead                = "storage:Read"
+	CatalogRead                = "catalog:Read"
 	ProjectRead                = "project:Read"
 	ProjectCreate              = "project:Create"
 	PipelineRead               = "pipeline:Read"
@@ -381,6 +413,22 @@ type ActionInfo struct {
 }
 
 var catalog = []ActionInfo{
+	{ModelRead, "Read model versions, deployment status and input examples.", "kionga:project/<project>/model/<id>", "GET /api/v1/models"},
+	{ModelRegister, "Register or import a version.", "kionga:project/<project>/model/*", "POST /api/v1/models and /models/huggingface/import"},
+	{ModelPromote, "Change lifecycle stage.", "kionga:project/<project>/model/<id>", "POST /api/v1/models/{id}/promote"},
+	{ModelDeploy, "Deploy or roll back a version.", "kionga:project/<project>/model/<id>", "POST /api/v1/models/{id}/deploy and /rollback"},
+	{ModelPredict, "Request inference.", "kionga:project/<project>/model/<id>", "POST /api/v1/models/{id}/predict"},
+	{AgentRead, "Read deployed agents and their operations.", "kionga:project/<project>/agent/<id>", "GET /api/v1/agents and /agents/{id}/*"},
+	{AgentDeploy, "Create a deployed agent.", "kionga:project/<project>/agent/*", "POST /api/v1/agents and published graph deployments"},
+	{AgentTraffic, "Change agent traffic.", "kionga:project/<project>/agent/<id>", "PUT /api/v1/agents/{id}/traffic"},
+	{AgentInvoke, "Invoke a deployed agent.", "kionga:project/<project>/agent/<id>", "POST /api/v1/agents/{id}/invoke"},
+	{FunctionRead, "List functions.", "kionga:project/<project>/function/<name>", "GET /api/v1/functions"},
+	{FunctionDeploy, "Create or replace a function.", "kionga:project/<project>/function/<name>", "POST /api/v1/functions"},
+	{FunctionDelete, "Remove a function.", "kionga:project/<project>/function/<name>", "DELETE /api/v1/functions/{name}"},
+	{FunctionInvoke, "Invoke a function synchronously or asynchronously.", "kionga:project/<project>/function/<name>", "POST /api/v1/functions/{name}/invoke and /invoke-async"},
+	{StorageList, "Discover buckets and list keys.", "kionga:storage/bucket/<bucket>", "GET /api/v1/storage/buckets and /objects, registered-storage lists"},
+	{StorageRead, "Fetch object content.", "kionga:storage/bucket/<bucket>", "GET /api/v1/storage/object and /registered-storage/{id}/object"},
+	{CatalogRead, "Discover an item by kind and name.", "kionga:catalog/<kind>/<name>", "GET /api/v1/catalog"},
 	{ProjectRead, "See a project and its metadata.", "kionga:project/<project>", "GET /api/v1/projects, GET /api/v1/projects/{id}"},
 	{ProjectCreate, "Create a new project (quotas still apply).", "kionga:project/*", "POST /api/v1/projects"},
 	{PipelineRead, "See pipeline definitions, revisions and runs.", "kionga:project/<project>/pipeline/<pipeline>", "pipeline definition and run reads, /api/v1/events digest"},

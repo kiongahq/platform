@@ -73,7 +73,7 @@ func TestKubernetesFunctionNeverOverwritesAnotherProjectsFunction(t *testing.T) 
 	if deployed := harness.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"`+owner+`","name":"shared-fn","image":"registry/owner:1"}`); deployed.Code != http.StatusAccepted {
 		t.Fatalf("deploy: %d %s", deployed.Code, deployed.Body.String())
 	}
-	if taken := harness.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"`+other+`","name":"shared-fn","image":"registry/attacker:1"}`); taken.Code != http.StatusConflict {
+	if taken := harness.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"`+other+`","name":"shared-fn","image":"registry/attacker:1"}`); taken.Code != http.StatusConflict || jsonBody(t, taken)["message"] != "workload name unavailable" {
 		t.Fatalf("want 409: %d %s", taken.Code, taken.Body.String())
 	}
 	if image := harness.object(t, functionsGVR, "shared-fn").Object["spec"].(map[string]any)["image"]; image != "registry/owner:1" {
@@ -84,8 +84,45 @@ func TestKubernetesFunctionNeverOverwritesAnotherProjectsFunction(t *testing.T) 
 	if _, err := harness.dynamic.Resource(functionsGVR).Namespace(testNamespace).Create(t.Context(), orphan, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if taken := harness.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"`+other+`","name":"orphan-fn","image":"registry/attacker:1"}`); taken.Code != http.StatusConflict {
+	if taken := harness.do(t, http.MethodPost, "/api/v1/functions", `{"project_id":"`+other+`","name":"orphan-fn","image":"registry/attacker:1"}`); taken.Code != http.StatusConflict || jsonBody(t, taken)["message"] != "workload name unavailable" {
 		t.Fatalf("orphan takeover: %d %s", taken.Code, taken.Body.String())
+	}
+	if image := harness.object(t, functionsGVR, "orphan-fn").Object["spec"].(map[string]any)["image"]; image != "registry/owner:2" {
+		t.Fatalf("orphan overwritten: %v", image)
+	}
+}
+
+func TestKubernetesFunctionRequiresMatchingRegistration(t *testing.T) {
+	h := newKubeHarness(t)
+	project := createTestProject(t, h.server)
+	const base = "/api/v1/functions"
+	live := h.dynamic.Resource(functionsGVR).Namespace(testNamespace)
+	orphan := newWorkloadObject("KiongaFunction", "orphan", testNamespace, map[string]any{"kionga.dev/project": project}, nil)
+	if _, err := live.Create(t.Context(), orphan, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []struct{ verb, path string }{{"DELETE", "/orphan"}, {"POST", "/orphan/invoke"}, {"POST", "/orphan/invoke-async"}} {
+		expectStatus(t, h.do(t, route.verb, base+route.path, ""), 404, "unregistered Kubernetes function")
+	}
+	h.object(t, functionsGVR, "orphan")
+	expectStatus(t, h.do(t, "POST", base, `{"project_id":"`+project+`","name":"drift","image":"registry/owner:1"}`), 202, "deploy")
+	object := h.object(t, functionsGVR, "drift")
+	object.SetLabels(map[string]string{"kionga.dev/project": "prj-other"})
+	if _, err := live.Update(t.Context(), object, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	h.setStatus(t, functionsGVR, "drift", map[string]any{"conditions": []any{readyCondition("Ready", "False", "Failed", "other project message")}})
+	if list := h.do(t, "GET", base, ""); list.Code != 200 || !strings.Contains(list.Body.String(), `"status":"missing"`) || strings.Contains(list.Body.String(), "other project message") {
+		t.Fatal(list.Body)
+	}
+	result := h.do(t, "POST", base+"/drift/invoke", "{}")
+	if result.Code != 502 || strings.Contains(result.Body.String(), "other project message") {
+		t.Fatal(result.Body)
+	}
+	expectStatus(t, h.do(t, "DELETE", base+"/drift", ""), 409, "refuse mismatched ownership")
+	h.object(t, functionsGVR, "drift")
+	if list := h.do(t, "GET", base, ""); list.Code != 200 || !strings.Contains(list.Body.String(), `"name":"drift"`) {
+		t.Fatal("delete removed registry entry", list.Body)
 	}
 }
 
@@ -276,6 +313,10 @@ func TestKubernetesModelDeployFailsClosedWhenKubernetesRefuses(t *testing.T) {
 
 func TestKubernetesCanarySplitsInvocationsByWeight(t *testing.T) {
 	harness := newKubeHarness(t)
+	listed := harness.do(t, http.MethodGet, "/api/v1/models", "")
+	if jsonBody(t, listed)["canary_split"] != true {
+		t.Fatalf("expected Kubernetes to advertise canary splitting: %s", listed.Body.String())
+	}
 	projectID := createTestProject(t, harness.server)
 	stableID := registerModelVersion(t, harness.server, projectID, "3")
 	canaryID := registerModelVersion(t, harness.server, projectID, "4")
