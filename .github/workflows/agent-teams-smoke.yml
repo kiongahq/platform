@@ -10,7 +10,18 @@ on:
     branches: [main, test/agent-teams-smoke]
     paths: &paths
       - go/internal/agentteam/**
+      # Team tools run through the gateway's own handlers (internalCall), so
+      # any non-test gateway file can change a scenario. Later entries win:
+      # other packages' tests are skipped, agent team tests still run it.
+      - go/internal/httpapi/*.go
+      - '!go/internal/httpapi/*_test.go'
       - go/internal/httpapi/agent_teams*
+      - go/internal/auth/**
+      - go/internal/store/**
+      - go/internal/integrations/**
+      - go/internal/policy/**
+      - go/go.mod
+      - go/go.sum
       - go/internal/sandbox/**
       - go/cmd/sandbox-manager/**
       - go/cmd/gateway/**
