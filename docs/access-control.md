@@ -65,6 +65,17 @@ and group. An existing deny on `*` or a matching action pattern such as
 and the administrator baseline. Check the resource pattern before narrowing
 a deny. Lists are filtered before totals or runtime probes.
 
+To find those statements, run `kionga-cli iam upgrade-check` against the
+installation before upgrading, with `KIONGA_URL` and an administrator
+`KIONGA_TOKEN`. It reads policies and attachments through the existing
+admin API, which earlier gateways also serve. It prints each deny statement
+that will match a model, agent, function, storage or catalog action, with
+the actions, resources, conditions flag and attached principals. Exit code
+3 means at least one statement needs a decision. To check a saved
+`GET /api/v1/admin/iam/policies` response offline, pass its file path.
+The check reads statements only. Confirm the outcome for real accounts
+with the effective-policy view after the upgrade.
+
 | Resource | Actions |
 | --- | --- |
 | `kionga:project/<project>/model/<id>` | `model:Read`, `model:Promote`, `model:Deploy` (including rollback), `model:Predict` |
