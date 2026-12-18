@@ -30,9 +30,10 @@ func (l *lockWatchStore) Function(name string) (api.Function, error) {
 		if _, held := l.server.functionWrites.Load(name); held {
 			l.underLock.Add(1)
 		}
-		if l.failures.Load() > 0 {
-			l.failures.Add(-1)
-			return api.Function{}, errors.New("connection reset by peer")
+		for left := l.failures.Load(); left > 0; left = l.failures.Load() {
+			if l.failures.CompareAndSwap(left, left-1) {
+				return api.Function{}, errors.New("connection reset by peer")
+			}
 		}
 	}
 	return l.Repository.Function(name)
@@ -227,4 +228,25 @@ func TestEngineSubmitFailureKeepsEngineDetailsOutOfTheRun(t *testing.T) {
 	if !strings.Contains(body, "Could not submit the run to the pipeline engine") {
 		t.Fatalf("the run should say the engine refused it: %d %s", submitted.Code, body)
 	}
+}
+
+// Kubernetes client errors can name cluster hosts and service account files.
+func TestKubernetesExecutorFailureKeepsClientDetailsOutOfTheRun(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	f := newIAMFixture(t)
+	run, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, Name: "train"}, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := f.server.dispatchKubernetes(run)
+	for _, step := range failed.Steps {
+		if step.Name != "submit-to-engine" {
+			continue
+		}
+		if step.Status != "failed" || strings.Contains(step.Message, "KUBERNETES_SERVICE") || !strings.Contains(step.Message, "Check the gateway log") {
+			t.Fatalf("executor failure: %+v", step)
+		}
+		return
+	}
+	t.Fatalf("no submit-to-engine step in %+v", failed.Steps)
 }

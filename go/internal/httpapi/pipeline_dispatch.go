@@ -118,8 +118,8 @@ func selectedClosure(jobs []api.PipelineJob, selected []string) map[string]bool 
 
 // dispatchPipeline hands a recorded run to its execution engine. Container
 // DAGs go to the pipeline runner (Prefect locally); function DAGs execute
-// here against OpenFaaS. Engine rejections mark the run failed with the
-// engine's reason rather than leaving it queued.
+// here against OpenFaaS. Engine rejections mark the run failed rather than
+// leaving it queued; the engine's own error goes to the gateway log.
 func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.PipelineRun {
 	if run.ExecutionMode == "functions" {
 		definition, err := s.executionDefinition(run)
@@ -224,6 +224,9 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 			timedOut, unchecked = false, checkErr != nil
 			switch {
 			case checkErr != nil:
+				if ctx.Err() != nil {
+					return cancelled(attempt)
+				}
 				// A store outage is not proof of lost ownership: count it as
 				// a failed attempt so the step can retry.
 				log.Printf("pipelines: run %s step %s: checking the owner of function %s failed: %v", run.ID, job.Name, job.Function, checkErr)
@@ -238,7 +241,7 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 				raw, err = client.Invoke(invocation, job.Function, payload)
 				// Judge a timeout by the attempt's own deadline, never by
 				// text a function could put in its error body.
-				timedOut = errors.Is(invocation.Err(), context.DeadlineExceeded)
+				timedOut = invocation.Err() != nil && errors.Is(err, context.DeadlineExceeded)
 				cancel()
 				if err != nil && ctx.Err() != nil {
 					return cancelled(attempt)

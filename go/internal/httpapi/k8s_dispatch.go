@@ -80,7 +80,9 @@ func (r stepReporter) Event(entry api.LogEntry) { r.s.appendLogs([]api.LogEntry{
 func (s *Server) dispatchKubernetes(run api.PipelineRun) api.PipelineRun {
 	executor, err := s.kubernetesExecutor()
 	if err != nil {
-		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "submit-to-engine", Status: "failed", Message: "Kubernetes executor unavailable: " + err.Error()}, "system")
+		// Client configuration errors can name cluster hosts and files.
+		log.Printf("pipelines: run %s: Kubernetes executor unavailable: %v", run.ID, err)
+		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "submit-to-engine", Status: "failed", Message: "The Kubernetes executor is unavailable. Check the gateway log."}, "system")
 		return failed
 	}
 	definition, err := s.executionDefinition(run)
