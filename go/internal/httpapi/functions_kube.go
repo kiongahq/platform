@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/kiongahq/platform/internal/integrations"
 	"github.com/kiongahq/platform/internal/pipelinespec"
 	"github.com/kiongahq/platform/pkg/api"
 	kiongav1 "github.com/kiongahq/platform/pkg/kube/v1alpha1"
@@ -224,17 +225,17 @@ func (k kubeFunctions) target(object *unstructured.Unstructured) (endpoint, host
 func (k kubeFunctions) Invoke(ctx context.Context, name string, payload []byte) ([]byte, error) {
 	object, err := k.access.dynamic.Resource(functionsGVR).Namespace(k.access.namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("function %s is not deployed", name)
+		return nil, functionCallerError(fmt.Sprintf("function %s is not deployed", name))
 	}
 	if err != nil {
-		return nil, errors.New("could not read the deployed function")
+		return nil, functionCallerError("could not read the deployed function")
 	}
 	if k.project == "" || object.GetLabels()["kionga.dev/project"] != k.project {
-		return nil, fmt.Errorf("function %s is not deployed", name)
+		return nil, functionCallerError(fmt.Sprintf("function %s is not deployed", name))
 	}
 	if status := readWorkloadStatus(object); !status.previousBuildDeployed() {
 		if reason := status.failureReason("Ready"); reason != "" {
-			return nil, fmt.Errorf("function %s failed: %s", name, reason)
+			return nil, functionCallerError(fmt.Sprintf("function %s failed: %s", name, reason))
 		}
 	}
 	endpoint, host := k.target(object)
@@ -253,7 +254,7 @@ func (k kubeFunctions) Invoke(ctx context.Context, name string, payload []byte) 
 	defer func() { _ = response.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 4<<20))
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("function %s returned %d: %s", name, response.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, &integrations.ProviderStatusError{Code: response.StatusCode, Body: strings.TrimSpace(string(raw))}
 	}
 	return raw, nil
 }

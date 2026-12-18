@@ -89,8 +89,16 @@ cluster operator. A missing runtime does not prevent registry cleanup.
 Function names are shared across projects. A deployment can reveal that
 a name is unavailable (409) without identifying the owner or workload kind.
 For ordinary users, invoking or deleting an unassigned or unmanaged function
-returns the same 404 as a missing function. Bucket names
-apply across connections. List and content access are independent.
+returns the same 404 as a missing function. Function pipelines run only
+functions that their own project owns. Preflight and submission refuse
+other names, and each step checks ownership again before it runs. That
+covers pinned retries, reruns and scheduled runs after a name changes hands.
+Provider failures return the HTTP status without provider addresses or
+system responses. Invocations still show the function's own error output.
+Bucket names apply across connections and must be plain S3 bucket names.
+A value with a slash, uppercase letters or `..` is rejected before any
+policy check, so it cannot address another bucket. List and content access
+are independent.
 
 A denial of a read action hides that item from lists and related discovery
 summaries. A catalog-only user retains discovery without direct registry

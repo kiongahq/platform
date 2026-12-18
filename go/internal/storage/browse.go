@@ -159,7 +159,7 @@ type listObjectsXML struct {
 }
 
 func (b *Browser) ListObjects(bucket, prefix string) (Listing, error) {
-	if bucket == "" || strings.Contains(bucket, "/") {
+	if !ValidBucket(bucket) {
 		return Listing{}, errors.New("valid bucket is required")
 	}
 	query := url.Values{}
@@ -193,7 +193,7 @@ func (b *Browser) ListObjects(bucket, prefix string) (Listing, error) {
 }
 
 func (b *Browser) PreviewObject(bucket, key string) (Preview, error) {
-	if bucket == "" || key == "" || strings.Contains(key, "..") {
+	if !ValidBucket(bucket) || key == "" || strings.Contains(key, "..") {
 		return Preview{}, errors.New("valid bucket and key are required")
 	}
 	limit := b.PreviewLimit

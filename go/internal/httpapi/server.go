@@ -23,6 +23,7 @@ import (
 	"github.com/kiongahq/platform/internal/pipelinespec"
 	"github.com/kiongahq/platform/internal/platform"
 	"github.com/kiongahq/platform/internal/policy"
+	"github.com/kiongahq/platform/internal/storage"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -812,8 +813,8 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 				action = policy.StorageRead
 			}
 			buckets := r.URL.Query()["bucket"]
-			if len(buckets) != 1 || strings.TrimSpace(buckets[0]) == "" {
-				writeError(w, http.StatusBadRequest, "invalid_request", "provide one bucket")
+			if len(buckets) != 1 || !storage.ValidBucket(buckets[0]) {
+				writeError(w, http.StatusBadRequest, "invalid_request", "provide one valid bucket name")
 				return
 			}
 			if decision := a.gate(r, action, policy.BucketResource(buckets[0])); !decision.Allowed {
@@ -1094,7 +1095,7 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 	}
 	live, err := client.ListFunctions(r.Context())
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "openfaas_unreachable", err.Error())
+		writeError(w, http.StatusBadGateway, "openfaas_unreachable", functionProviderMessage("listing functions", err, false))
 		return
 	}
 	byName := make(map[string]integrations.Function, len(live))
@@ -1133,6 +1134,16 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "project is not assigned to this user")
 		return
 	}
+	// Check the project before any workload exists: a failed registry write
+	// after the provider call would leave an unregistered workload behind.
+	if _, err := s.store.Project(req.ProjectID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "project not found")
+		} else {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "could not check the project")
+		}
+		return
+	}
 	if err := store.ValidateFunctionRequest(req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -1149,7 +1160,19 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "resource_not_provisioned", err.Error())
 		return
 	}
+	// Refuse another project's name before taking the write lock, so a
+	// caller cannot hold the lock to disrupt the owner. Quota comes first,
+	// as below, so a caller at quota cannot tell whether a name is taken.
+	if owner, err := s.store.Function(req.Name); err == nil && owner.ProjectID != req.ProjectID {
+		if err := enforceFunctionQuota(s.store, principal(r)); err != nil {
+			writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
+			return
+		}
+		writeNameTaken(w, errNameTaken, req.Name)
+		return
+	}
 	// Serialize same-name mutations within the single-operator gateway.
+	// Ownership is checked again under the lock.
 	if _, busy := s.functionWrites.LoadOrStore(req.Name, struct{}{}); busy {
 		writeNameTaken(w, errNameTaken, req.Name)
 		return
@@ -1206,7 +1229,7 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	deployment := integrations.Function{Name: req.Name, Image: req.Image, EnvVars: req.EnvVars, Labels: req.Labels, Annotations: req.Annotations, Limits: limits, Requests: requests}
 	if err := client.DeployFunction(r.Context(), deployment); err != nil {
-		writeError(w, http.StatusBadGateway, "deploy_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "deploy_failed", functionProviderMessage("deploy", err, false))
 		return
 	}
 	item, err := s.store.UpsertFunction(req, principal(r).Subject, actor(r))
@@ -1215,10 +1238,13 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	// Authorize before taking the write lock, so only callers who may delete
+	// this function can contend for it, then recheck under the lock.
+	if _, ok := s.requireFunction(w, r, policy.FunctionDelete); !ok {
+		return
+	}
 	if _, busy := s.functionWrites.LoadOrStore(name, struct{}{}); busy {
-		if _, ok := s.requireFunction(w, r, policy.FunctionDelete); ok {
-			writeNameTaken(w, errNameTaken, name)
-		}
+		writeNameTaken(w, errNameTaken, name)
 		return
 	}
 	defer s.functionWrites.Delete(name)
@@ -1237,7 +1263,7 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := client.DeleteFunction(r.Context(), name); err != nil {
-			writeError(w, http.StatusBadGateway, "delete_failed", err.Error())
+			writeError(w, http.StatusBadGateway, "delete_failed", functionProviderMessage("delete", err, false))
 			return
 		}
 	}
@@ -1266,7 +1292,7 @@ func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := client.Invoke(r.Context(), r.PathValue("name"), payload)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "invoke_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "invoke_failed", functionProviderMessage("invoke", err, true))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1297,7 +1323,7 @@ func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
 	}
 	callID, err := client.InvokeAsync(r.Context(), r.PathValue("name"), payload)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "invoke_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "invoke_failed", functionProviderMessage("invoke", err, true))
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "call_id": callID})

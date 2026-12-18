@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -195,6 +196,13 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 			report(api.UpdateRunStepRequest{Step: job.Name, Status: "skipped", Message: "Reused the output of run " + run.Provenance.Overrides.RerunFromRunID})
 			return output, nil
 		}
+		// Recheck ownership at dispatch: pinned retries, reruns and scheduled
+		// runs reuse a saved flow, and the name may have changed hands since.
+		if missing := s.unownedFunctions(run.ProjectID, []api.PipelineJob{job}); len(missing) > 0 {
+			err := fmt.Errorf("function %s is not deployed in this project", job.Function)
+			report(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: 1, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
+			return nil, err
+		}
 		payload, _ := json.Marshal(map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "step": job.Name, "parameters": run.Parameters, "dependencies": dependencies})
 		timeout := defaultFunctionTimeout
 		if job.TimeoutSeconds > 0 {
@@ -234,10 +242,12 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 				}
 			}
 		}
+		message := functionProviderMessage("invoke", err, true)
 		if strings.Contains(err.Error(), "deadline exceeded") {
-			err = fmt.Errorf("function %s timed out after %s: %w", job.Function, timeout, err)
+			message = fmt.Sprintf("function %s timed out after %s", job.Function, timeout)
 		}
-		report(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: attempts, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
+		err = errors.New(message)
+		report(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: message, Attempt: attempts, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
 		return nil, err
 	}
 	_, failures := execution.Run(ctx, definition.Jobs, run.Parameters, start, func(step, status, message string) {
