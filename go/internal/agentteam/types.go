@@ -92,8 +92,18 @@ type TeamLimits struct {
 	MaxSeconds           int `json:"max_seconds"`
 }
 
+// Persona customizes self-presentation only. The agent name remains its
+// address, and neither the label nor its style is a tool grant.
+type Persona struct {
+	DisplayName string `json:"display_name,omitempty"`
+	Style       string `json:"style,omitempty"`
+	Avatar      string `json:"avatar,omitempty"`
+	Voice       string `json:"voice,omitempty"`
+}
+
 // DefinitionContent is the versioned part of an agent definition.
 type DefinitionContent struct {
+	Persona      *Persona         `json:"persona,omitempty"`
 	Name         string           `json:"name"`
 	Description  string           `json:"description"`
 	Instructions string           `json:"instructions"`
@@ -105,18 +115,25 @@ type DefinitionContent struct {
 
 // Coordinator is a team's coordinator role.
 type Coordinator struct {
-	Instructions string `json:"instructions"`
-	Model        string `json:"model"`
+	Persona      *Persona `json:"persona,omitempty"`
+	Instructions string   `json:"instructions"`
+	Model        string   `json:"model"`
 }
+
+const (
+	OrchestrationAdaptive = "adaptive"
+	OrchestrationSwarm    = "swarm"
+)
 
 // TeamContent is the versioned part of a team.
 type TeamContent struct {
-	Name        string      `json:"name"`
-	Description string      `json:"description"`
-	Coordinator Coordinator `json:"coordinator"`
-	Members     []string    `json:"members"`
-	Brief       string      `json:"brief"`
-	Limits      TeamLimits  `json:"limits"`
+	Orchestration string      `json:"orchestration,omitempty"`
+	Name          string      `json:"name"`
+	Description   string      `json:"description"`
+	Coordinator   Coordinator `json:"coordinator"`
+	Members       []string    `json:"members"`
+	Brief         string      `json:"brief"`
+	Limits        TeamLimits  `json:"limits"`
 }
 
 // MemberSnapshot is a definition as a run saw it.

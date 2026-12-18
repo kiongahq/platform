@@ -14,13 +14,16 @@ const MAX_EVENTS = 2000;
 export const isTerminalRun = (run?: Pick<TeamRun, "status"> | null) =>
   !!run && TERMINAL_RUN.has(run.status);
 export const canCancel = (run?: TeamRun | null) => run?.status === "running";
-/** Mirrors the gateway: budgets stay spent, and only a worker marked resumable comes back. */
-export const canResume = (run: TeamRun | null | undefined, workers: TeamWorker[]) =>
-  !!run &&
-  run.error !== "budget_exceeded" &&
-  (run.status === "failed" ||
-    (run.status === "running" &&
-      workers.some((worker) => worker.status === "failed" && worker.last_error_resumable)));
+/** A failed swarm first stops its workers. A partial resume can leave cancelled members to requeue. */
+export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[]) {
+  if (!run || run.error === "budget_exceeded") return false;
+  const swarm = run.snapshot?.team?.orchestration === "swarm";
+  if (run.status === "failed") return !swarm || !!run.settled_at;
+  return run.status === "running" && workers.some((worker) =>
+    (worker.status === "failed" && worker.last_error_resumable) ||
+    (swarm && worker.status === "cancelled"),
+  );
+}
 export const canMessage = (run?: TeamRun | null) => run?.status === "running";
 /** Mirrors the gateway: a completed worker can be messaged (it resumes); failed, cancelled and a completed coordinator cannot. */
 export const messageTargets = (workers: TeamWorker[]) =>

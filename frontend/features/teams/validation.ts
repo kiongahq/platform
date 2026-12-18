@@ -61,6 +61,23 @@ export function repositoryError(value: string) {
     ? ""
     : "Use an https:// repository URL with no credentials, query or fragment.";
 }
+// Empty optional fields are omitted so pre-personality payloads stay identical.
+function personaFields(value: AgentDefinition["persona"]) {
+  if (!value) return {};
+  const display_name = value.display_name?.trim();
+  const style = value.style?.trim();
+  if (!display_name && !style && !value.avatar && !value.voice) return {};
+  return { persona: {
+    ...(display_name && { display_name }),
+    ...(style && { style }),
+    ...(value.avatar && { avatar: value.avatar }),
+    ...(value.voice && { voice: value.voice }),
+  }};
+}
+function checkPersona(errors: FieldErrors, key: string, value: AgentDefinition["persona"]) {
+  checkText(errors, key + ".display_name", value?.display_name || "", "display name", 64, false);
+  checkText(errors, key + ".style", value?.style || "", "communication style", 1200, false);
+}
 export function validateDefinition(draft: AgentDefinition): FieldErrors {
   const errors: FieldErrors = {};
   if (!draft.project_id) errors.project_id = "Select a project.";
@@ -68,6 +85,7 @@ export function validateDefinition(draft: AgentDefinition): FieldErrors {
     errors.name =
       "Use a lowercase letter first, then lowercase letters, digits or hyphens, up to 63 characters.";
   checkText(errors, "description", draft.description, "when to use this agent", TEXT_LIMITS.description);
+  checkPersona(errors, "persona", draft.persona);
   checkText(errors, "instructions", draft.instructions, "instructions", TEXT_LIMITS.instructions);
   if (!draft.model.trim() || length(draft.model) > 256)
     errors.model = "Enter a model name of at most 256 characters.";
@@ -91,6 +109,7 @@ export function validateTeam(draft: Team): FieldErrors {
     errors.name =
       "Use a lowercase letter first, then lowercase letters, digits or hyphens, up to 63 characters.";
   checkText(errors, "description", draft.description, "a description", TEXT_LIMITS.description, false);
+  checkPersona(errors, "coordinator.persona", draft.coordinator.persona);
   checkText(errors, "coordinator.instructions", draft.coordinator.instructions, "coordinator instructions", TEXT_LIMITS.instructions);
   if (!draft.coordinator.model.trim() || length(draft.coordinator.model) > 256)
     errors["coordinator.model"] = "Enter a model name of at most 256 characters.";
@@ -98,6 +117,8 @@ export function validateTeam(draft: Team): FieldErrors {
     errors.members = `Select from 1 to ${MAX_MEMBERS} members.`;
   checkText(errors, "brief", draft.brief, "the shared brief", TEXT_LIMITS.brief, false);
   checkLimits(errors, draft.limits, TEAM_LIMITS);
+  if (draft.orchestration === "swarm" && draft.members.length > draft.limits.max_workers_total)
+    errors["limits.max_workers_total"] = "A swarm needs at least one worker per selected member.";
   if (!errors["limits.max_concurrent_workers"] && draft.limits.max_concurrent_workers > draft.limits.max_workers_total)
     errors["limits.max_concurrent_workers"] = "Concurrent workers cannot be more than total workers.";
   return errors;
@@ -120,6 +141,7 @@ export function definitionPayload(draft: AgentDefinition, revision?: number): Ag
     name: draft.name.trim(),
     description: draft.description.trim(),
     instructions: draft.instructions,
+    ...personaFields(draft.persona),
     model: draft.model.trim(),
     tools: draft.tools
       .map((tool) =>
@@ -146,7 +168,9 @@ export function teamPayload(draft: Team, revision?: number): Team {
     ...(revision ? { revision } : { project_id: draft.project_id }),
     name: draft.name.trim(),
     description: draft.description.trim(),
+    ...(draft.orchestration && { orchestration: draft.orchestration }),
     coordinator: {
+      ...personaFields(draft.coordinator.persona),
       instructions: draft.coordinator.instructions,
       model: draft.coordinator.model.trim(),
     },

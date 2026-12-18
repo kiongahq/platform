@@ -7,7 +7,9 @@ import React from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { Icon } from "../components/ui/Icon";
 import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
+import { SwarmProgress } from "../features/teams/Orchestration";
 import { RunView } from "../features/teams/RunView";
+import type { TeamRun, TeamWorker } from "../features/teams/types";
 import { activeTime, canResume, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
 import { TeamsView } from "../features/teams/TeamsView";
 import { TeamRunsView } from "../features/teams/TeamRunsView";
@@ -349,17 +351,17 @@ test("a template reuses existing agents, creates only the missing ones and opens
   assert.equal((view.getByRole("checkbox", { name: /reviewer/ }) as HTMLInputElement).checked, true);
   view.getByText(/Not saved yet, unsaved changes/);
 });
-test("both documented templates exist with their members", async () => {
+test("all documented templates exist with their members", async () => {
   const { TEAM_TEMPLATES } = await import("../features/teams/templates");
   assert.deepEqual(
     TEAM_TEMPLATES.map((item) => [item.id, item.team.members]),
-    [["code-change", ["bug-fixer", "reviewer"]], ["research", ["researcher", "writer"]]],
+    [["code-change", ["bug-fixer", "reviewer"]], ["research", ["researcher", "writer"]], ["decision-panel", ["panel-mentor", "panel-skeptic", "panel-builder"]]],
   );
   for (const template of TEAM_TEMPLATES)
     for (const agent of template.agents)
       assert.deepEqual(validateDefinition({ ...blankDefinition("p1"), ...agent } as any), {}, agent.name);
   // The pinned contract must be present and its embedded copies must stay identical.
-  for (const id of ["code-change", "research"]) {
+  for (const id of ["code-change", "research", "decision-panel"]) {
     const upstream = join(import.meta.dirname, `../../contracts/agent-team/templates/${id}.json`);
     assert.equal(readFileSync(join(import.meta.dirname, `../features/teams/templates/${id}.json`), "utf8"), readFileSync(upstream, "utf8"), id);
   }
@@ -868,6 +870,16 @@ test("resume follows the gateway's rule: budgets stay spent and only resumable w
   assert.equal(canResume(run, [{ ...failed, last_error_resumable: true }]), true);
   assert.equal(canResume({ ...run, status: "cancelling" }, [{ ...failed, last_error_resumable: true }]), false);
 });
+test("failed swarms must settle, and a partial resume can be retried", () => {
+  const swarm: TeamRun = { id: "a", team_id: "t", status: "running", snapshot: { team: { orchestration: "swarm" } } };
+  const interrupted: TeamWorker = { id: "w", agent: "a", status: "cancelled", role: "worker" };
+  const failed: TeamRun = { ...swarm, status: "failed" };
+  assert.equal(canResume(failed, [interrupted]), false);
+  assert.equal(canResume({ ...failed, settled_at: "2026-12-17T12:00:00Z" }, [interrupted]), true);
+  assert.equal(canResume(swarm, [interrupted]), true);
+  assert.equal(canResume({ ...swarm, snapshot: undefined }, [interrupted]), false);
+  assert.equal(canResume({ ...swarm, status: "cancelled" }, [interrupted]), false);
+});
 test("cancelled and succeeded runs offer neither cancel nor resume, and viewers get no actions at all", async () => {
   for (const status of ["cancelled", "succeeded"]) {
     liveRun({ run: { status }, workers: [{ ...fixer, status: "failed" }] });
@@ -980,4 +992,112 @@ test("each new console page has a route and its own icon", () => {
   assert.match(layout, /<ConsolePage/);
   const shell = readFileSync(join(import.meta.dirname, "../components/pages/ConsolePage.tsx"), "utf8");
   for (const view of views) assert.match(shell, new RegExp(`\\["${view}", "`));
+});
+
+test("a personality is optional, editable, revisioned and removable without changing grants", async () => {
+  const original = { ...validDefinition(), id: "adf-1", revision: 1, tools: [{kind:"dataset",ref:"ds-1"}] };
+  const path = "/api/v1/agent-definitions/adf-1";
+  gateway(...resources, on("GET", path, original), on("GET", path + "/revisions", {items:[]}),
+    on("PUT", path, (call: Call) => json({...original, ...call.body, revision:call.body.revision + 1})));
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="adf-1" onNavigate={() => {}} />);
+  fireEvent.click(await view.findByRole("button", {name: /Mira/}));
+  fill(view, "Display name", "Amani");
+  fill(view, "Communication style", "Use one example.");
+  fill(view, "Avatar", "wave");
+  fireEvent.click(view.getByRole("button", {name: "Save revision"}));
+  await view.findByText(/Saved bug-fixer, revision 2/);
+  const first = sent("PUT", path)[0].body;
+  assert.deepEqual(first.persona, {display_name:"Amani", style:"Use one example.", avatar:"wave", voice:"calm"});
+  assert.deepEqual(first.tools, original.tools);
+  assert.equal(first.instructions, original.instructions);
+  fireEvent.click(view.getByRole("button", {name:"Remove personality"}));
+  fireEvent.click(view.getByRole("button", {name:"Save revision"}));
+  await view.findByText(/Saved bug-fixer, revision 3/);
+  assert.equal("persona" in sent("PUT", path)[1].body, false);
+});
+
+test("persona fields use Unicode limits, swarm budgets count every specialist", () => {
+  const agent = validDefinition();
+  assert.deepEqual(validateDefinition({...agent, persona:{display_name:"🌱".repeat(64),style:"a".repeat(1200)}}), {});
+  ok(validateDefinition({...agent, persona:{display_name:"🌱".repeat(65)}})["persona.display_name"]);
+  ok(validateDefinition({...agent, persona:{style:"a".repeat(1201)}})["persona.style"]);
+  const team = { ...blankTeam("p1"), name:"panel", coordinator:{instructions:"Compare",model:"llm"}, members:["a","b"] };
+  team.limits.max_workers_total = team.limits.max_concurrent_workers = 1;
+  assert.deepEqual(validateTeam(team), {});
+  ok(validateTeam({...team, orchestration:"swarm"})["limits.max_workers_total"]);
+  team.limits.max_workers_total = 2;
+  assert.deepEqual(validateTeam({...team, orchestration:"swarm"}), {});
+});
+
+test("swarm progress opens the correct snapshot worker even with duplicate display names", async () => {
+  const persona = { display_name: "Mira", style: "Give examples", avatar:"orbit", voice:"calm" };
+  liveRun({run:{snapshot:{team:{orchestration:"swarm"}, members:[{name:"bug-fixer",persona},{name:"reviewer",persona}]}},
+    details:{"atw-f":{transcript:[{role:"assistant",content:"Evidence"}],report:"Check the diff"}}});
+  const view = openRun();
+  const group = await view.findByRole("region",{name:"Swarm progress"});
+  ok((within(group).getByRole("button",{name:/reviewer/}) as HTMLButtonElement).disabled);
+  fireEvent.click(within(group).getByRole("button",{name:/bug-fixer/}));
+  await view.findByText("Evidence");
+  view.getByRole("button",{name:"Listen to report"});
+  view.getByRole("button",{name:"Listen"});
+  assert.equal(new URLSearchParams(location.search).get("worker"),"atw-f");
+});
+
+test("the decision panel creates three independent specialists and keeps the coordinator editable", async () => {
+  gateway(...resources, on("GET", "/api/v1/agent-teams", {items:[]}),
+    on("GET", "/api/v1/agent-definitions", () => json({items:sent("POST","/api/v1/agent-definitions").map(c=>({...c.body,id:"adf-"+c.body.name}))})),
+    on("POST","/api/v1/agent-definitions",(call: Call) => json({...call.body,id:"adf-"+call.body.name})),
+    on("POST","/api/v1/agent-teams",(call: Call) => json({...call.body,id:"atm-1",revision:1})));
+  const view = render(<Routed Component={TeamsView}/>);
+  fireEvent.click(await view.findByRole("button", {name:"Use template"}));
+  await view.findByRole("option",{name:"Fraud"});
+  fill(view, "Template", "decision-panel");
+  fireEvent.click(view.getByRole("button", { name: "Create agents and open team" }));
+  await view.findByText(/Review this team/);
+  const agents = sent("POST","/api/v1/agent-definitions").map(c=>c.body);
+  assert.deepEqual(agents.map(a=>a.persona.display_name),["Mira","Pax","Nori"]);
+  assert.ok(agents.every(a=>a.tools.length===0 && a.workspace==="none"));
+  fireEvent.click(view.getByRole("button",{name:/Pax/}));
+  fill(view, "Display name", "Chair");
+  fireEvent.click(view.getByRole("button",{name:"Create team"}));
+  await view.findByText(/Saved decision-panel/);
+  const body = sent("POST","/api/v1/agent-teams")[0].body;
+  assert.equal(body.orchestration, "swarm");
+  assert.equal(body.coordinator.persona.display_name, "Chair");
+  assert.deepEqual(body.members, agents.map(a=>"adf-"+a.name));
+  assert.equal(sent("POST","/api/v1/team-runs").length, 0);
+});
+
+
+test("the swarm map distinguishes queued, waiting, active and terminal workers and opens the coordinator", () => {
+  const run: TeamRun = {
+    id: "run", team_id: "team", status: "running", coordinator_id: "leader",
+    snapshot: { team: {orchestration: "swarm"}, members: ["one","two","three"].map(name => ({name})) },
+  };
+  const workers: TeamWorker[] = [
+    {id: "leader", agent: "coordinator", status: "queued"},
+    {id: "1", agent: "one", status: "running"},
+    {id: "2", agent: "two", status: "waiting_approval"},
+    {id: "3", agent: "three", status: "completed"},
+  ];
+  let selected = "";
+  const map = () => <SwarmProgress run={run} workers={workers} onSelect={id => { selected = id; }} />;
+  const view = render(map());
+  const pulses = () => view.container.querySelectorAll(".route-pulse").length;
+  assert.equal(pulses(), 1);
+  view.getByText("1 of 3 completed");
+  view.getByText("waiting approval");
+  fireEvent.click(view.getByRole("button", {name: /Coordinator/}));
+  assert.equal(selected, "leader");
+  run.status = "cancelled";
+  view.rerender(map());
+  assert.equal(pulses(), 0, "a stale running worker cannot animate a terminal run");
+  run.status = "running";
+  workers[1].status = "failed";
+  workers[2].status = "completed";
+  workers[0].status = "running";
+  view.rerender(map());
+  assert.equal(pulses(), 0);
+  view.getByText("2 of 3 completed");
+  view.getByRole("button", {name: /Coordinator running/});
 });

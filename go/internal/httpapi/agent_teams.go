@@ -187,6 +187,13 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		Status: agentteam.RunRunning, Snapshot: snapshot, ContentSHA256: digest, CoordinatorID: coordinatorID,
 		WorkerIDs: []string{coordinatorID}, CreatedAt: now, UpdatedAt: now,
 	}
+	// Reserve every swarm slot in the same write as the immutable snapshot.
+	// Replays use that saved roster even if someone has since edited the team.
+	if snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
+		for _, member := range snapshot.Members {
+			run.WorkerIDs = append(run.WorkerIDs, hashedID("atw-", runID, member.ID))
+		}
+	}
 	coordinator := agentteam.Worker{ID: coordinatorID, RunID: runID, ProjectID: team.ProjectID, Role: agentteam.RoleCoordinator,
 		Agent: agentteam.ReservedName, Task: redact.String(req.Input), Status: agentteam.WorkerQueued, Transcript: []agentteam.Message{}, CreatedAt: now, UpdatedAt: now}
 	if err := agentteam.AddInbox(&coordinator, agentteam.InboxMessage{ID: runID + ":input", Source: "person", Kind: "task", Body: redact.String(req.Input)}); err != nil {
@@ -223,6 +230,13 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "save_failed", "could not save the run")
 		return
 	}
+	if saved.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm && saved.Status == agentteam.RunRunning {
+		if err := s.prepareSwarm(saved); err != nil {
+			writeError(w, 500, "save_failed", "could not queue swarm workers")
+			return
+		}
+	}
+	appendTeamStart(s.store, saved)
 	if err := teamIndexSet(s.store, runID, !saved.Terminal() || saved.SettledAt == nil); err != nil {
 		writeError(w, 500, "save_failed", "could not schedule the run")
 		return
@@ -230,12 +244,30 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	status := 202
 	if replay {
 		status = 200
-	} else {
-		appendTeamEvent(s.store, teamEvent{Type: "run.started", RunID: runID, Status: agentteam.RunRunning, InputPreview: preview(req.Input)})
-		appendTeamEvent(s.store, teamEvent{Type: "worker.spawned", RunID: runID, WorkerID: coordinatorID, Agent: agentteam.ReservedName, Role: agentteam.RoleCoordinator, Status: agentteam.WorkerQueued})
 	}
 	kickTeamScheduler()
 	writeJSON(w, status, s.teamRunDetail(r, saved))
+}
+
+// prepareSwarm materializes the reserved workers before indexing the run.
+// A retry after a partial write can only fill missing documents, never reset
+// an active worker or rerun a completed task.
+func (s *Server) prepareSwarm(run agentteam.Run) error {
+	for i, member := range run.Snapshot.Members {
+		id := run.WorkerIDs[i+1] // slot zero belongs to the coordinator
+		_, err := store.UpdateDoc(s.store, teamWorkerKind, id, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
+			if exists {
+				return current, store.ErrSkipWrite
+			}
+			worker := agentteam.Worker{ID: id, RunID: run.ID, ProjectID: run.ProjectID, Role: agentteam.RoleWorker, Agent: member.Name, Task: run.Input, Status: agentteam.WorkerQueued, Transcript: []agentteam.Message{}, CreatedAt: run.CreatedAt, UpdatedAt: run.CreatedAt}
+			err := agentteam.AddInbox(&worker, agentteam.InboxMessage{ID: id + ":input", Source: "person", Kind: "task", Body: run.Input})
+			return worker, err
+		}, "", "")
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
@@ -491,6 +523,9 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 	case run.Status != agentteam.RunRunning && run.Status != agentteam.RunFailed:
 		writeError(w, 409, "not_resumable", "Only a running or failed run can resume.")
 		return
+	case run.Status == agentteam.RunFailed && run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm && run.SettledAt == nil:
+		writeError(w, 409, "not_resumable", "Wait for the failed swarm to stop its workers before resuming.")
+		return
 	case run.Error == agentteam.ErrBudgetExceeded:
 		writeError(w, 409, "not_resumable", "This run stopped on a budget limit.")
 		return
@@ -499,9 +534,10 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	workers := teamWorkers(s.store, run)
+	swarm := run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm
 	requeue := 0
 	for _, worker := range workers {
-		if worker.Status == agentteam.WorkerFailed && worker.LastErrorResumable {
+		if (worker.Status == agentteam.WorkerFailed && worker.LastErrorResumable) || (swarm && worker.Status == agentteam.WorkerCancelled) {
 			requeue++
 		}
 	}
@@ -538,10 +574,12 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 	for _, worker := range workers {
 		_, err := store.UpdateDoc(s.store, teamWorkerKind, worker.ID, func(current agentteam.Worker, _ bool) (agentteam.Worker, error) {
 			changed := agentteam.Requeue(&current)
-			// The settle sweep cancels a coordinator when its run fails. Nothing
-			// else can drive the run, so the person's resume restarts it.
-			if current.Role == agentteam.RoleCoordinator && current.Status == agentteam.WorkerCancelled {
+			// A failed run's settle sweep also cancels unfinished specialists.
+			// Swarm rosters are fixed. Requeue the same workers so their leases
+			// recover interrupted calls and their spent budgets remain in force.
+			if (current.Role == agentteam.RoleCoordinator || swarm) && current.Status == agentteam.WorkerCancelled {
 				current.Status = agentteam.WorkerQueued
+				current.FailingSince, current.NextAttemptAt, current.RetryAttempts = nil, nil, 0
 				changed = true
 			}
 			if current.Role == agentteam.RoleCoordinator && changed {

@@ -74,6 +74,7 @@ const nodeTypes = { card: CanvasCard };
 export const GraphCanvas = forwardRef<
   GraphCanvasHandle,
   {
+    children?: ReactNode;
     nodes: CanvasNode[];
     edges: CanvasEdge[];
     editable?: boolean;
@@ -91,6 +92,7 @@ export const GraphCanvas = forwardRef<
   }
 >(function GraphCanvas(
   {
+    children,
     nodes,
     edges,
     editable = false,
@@ -135,7 +137,7 @@ export const GraphCanvas = forwardRef<
     () =>
       edges.map((edge) => ({
         id: edge.id,
-        className: "design-edge",
+        className: edge.status === "running" ? "design-edge edge-active" : "design-edge",
         source: edge.from,
         target: edge.to,
         sourceHandle: edge.port,
@@ -302,6 +304,7 @@ export const GraphCanvas = forwardRef<
           maskColor="var(--color-overlay)"
         />
       </ReactFlow>
+      {children}
     </div>
   );
 });

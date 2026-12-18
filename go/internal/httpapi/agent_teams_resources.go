@@ -112,6 +112,38 @@ type resourceSpec[C any] struct {
 	inUse                      func(s *Server, doc versioned[C]) bool
 }
 
+// The JSON decoder treats explicit null and empty strings like omitted Go
+// fields. Only omission selects the defaults for these optional settings.
+func checkTeamOptions(fields map[string]json.RawMessage) error {
+	if mode, ok := fields["orchestration"]; ok && (string(mode) == "null" || string(mode) == `""`) {
+		return errors.New("orchestration must be adaptive or swarm")
+	}
+	if coordinator, ok := fields["coordinator"]; ok {
+		var nested map[string]json.RawMessage
+		if err := json.Unmarshal(coordinator, &nested); err != nil {
+			return err
+		}
+		fields = nested
+	}
+	if persona, ok := fields["persona"]; ok {
+		var options map[string]string
+		if err := json.Unmarshal(persona, &options); err != nil || options == nil {
+			return errors.New("persona must be an object of strings")
+		}
+		for key, value := range options {
+			switch key {
+			case "display_name", "style", "avatar", "voice":
+				if value == "" {
+					return fmt.Errorf("persona.%s cannot be empty", key)
+				}
+			default:
+				return errors.New("unknown persona field")
+			}
+		}
+	}
+	return nil
+}
+
 // decodeResource reads a closed body: content fields plus project_id and revision.
 func decodeResource[C any](w http.ResponseWriter, r *http.Request) (content C, projectID string, revision int, ok bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
@@ -140,6 +172,10 @@ func decodeResource[C any](w http.ResponseWriter, r *http.Request) (content C, p
 			writeError(w, 400, "invalid_request", "revision must be an integer")
 			return content, "", 0, false
 		}
+	}
+	if err := checkTeamOptions(fields); err != nil {
+		writeError(w, 400, "invalid_request", err.Error())
+		return content, "", 0, false
 	}
 	delete(fields, "project_id")
 	delete(fields, "revision")

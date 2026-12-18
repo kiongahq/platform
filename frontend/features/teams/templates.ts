@@ -2,35 +2,21 @@
 // Applying one creates any missing agents and opens an unsaved team, so nothing runs until a
 // person reviews and saves it.
 import codeChange from "./templates/code-change.json";
+import decisionPanel from "./templates/decision-panel.json";
 import research from "./templates/research.json";
 import { definitionsApi } from "./api";
 import { blankDefinition, blankTeam } from "./validation";
-import type { AgentDefinition, Team, TeamLimits, ToolGrant, DefinitionLimits, Workspace } from "./types";
+import type { AgentDefinition, Team } from "./types";
 
 export type TeamTemplate = {
   id: string;
   name: string;
   description: string;
-  team: {
-    name: string;
-    description: string;
-    coordinator: { instructions: string; model: string };
-    members: string[];
-    brief: string;
-    limits: TeamLimits;
-  };
-  agents: Array<{
-    name: string;
-    description: string;
-    instructions: string;
-    model: string;
-    tools: ToolGrant[];
-    workspace: Workspace;
-    limits: DefinitionLimits;
-  }>;
+  team: Omit<Team, "id" | "revision" | "project_id">;
+  agents: Array<Omit<AgentDefinition, "id" | "revision" | "project_id">>;
   setup_notes: string[];
 };
-export const TEAM_TEMPLATES = [codeChange, research] as TeamTemplate[];
+export const TEAM_TEMPLATES = [codeChange, research, decisionPanel] as TeamTemplate[];
 /** Reuses agents that already have the template's name, so a retry after a failure is safe. */
 export async function applyTemplate(
   template: TeamTemplate,

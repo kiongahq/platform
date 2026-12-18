@@ -13,6 +13,8 @@ import { useUnsaved } from "@/hooks/useUnsaved";
 import { items, hasService, type Entity } from "@/lib/types";
 import { DataState, Feedback, type ViewProps } from "@/features/shared/View";
 import {
+  activeEdge,
+  type NodeActivity,
   blankGraph as starterGraph,
   connectionIssue,
   fromGraph,
@@ -23,6 +25,8 @@ import {
   type GraphEdge,
 } from "./graph";
 import { DesignStudio } from "./DesignStudio";
+import { Portrait } from "@/features/persona/Persona";
+import { ModelPersonality } from "./ModelPersonality";
 function blankGraph(project = ""): GraphDraft {
   return { ...starterGraph(project), nodes: [], edges: [] };
 }
@@ -128,7 +132,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (window.matchMedia)
       setPaletteOpen(!window.matchMedia("(max-width: 640px)").matches);
   }, []);
-  const [nodeStatus, setNodeStatus] = useState<Record<string, string>>({});
+  const [nodeStatus, setNodeStatus] = useState<NodeActivity>({});
   const generation = useRef(0);
   const current = useRef(state.draft);
   current.current = state.draft;
@@ -936,6 +940,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     from: edge.from,
                     to: edge.to,
                     port: edge.from_port || "out",
+                    status: activeEdge(edge, nodeStatus) ? "running" : undefined,
                     label:
                       edge.from_port && edge.from_port !== "out"
                         ? edge.from_port
@@ -951,7 +956,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     dragHandle: ".graph-node-body",
                     content: (
                       <div
-                        className={`design-node design-node-card${selected.includes(node.id) ? " selected" : ""}${nodeStatus[node.id] ? ` run-${nodeStatus[node.id]}` : ""}`}
+                        className={`design-node design-node-card${selected.includes(node.id) ? " selected" : ""}${nodeStatus[node.id]?.status ? ` run-${nodeStatus[node.id].status}` : ""}`}
                         data-design-node={node.id}
                       >
                         {node.kind !== "input" && (
@@ -971,6 +976,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           role="button"
                           tabIndex={0}
                           aria-label={`${node.kind} ${node.name} ${node.id}`}
+                          aria-description={nodeStatus[node.id]?.status}
                           aria-pressed={selected.includes(node.id)}
                           onClick={() => setSelected([node.id])}
                           onKeyDown={(event) => {
@@ -980,7 +986,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                             }
                           }}
                         >
-                          <span>{node.kind}</span>
+                          <span>{node.kind}{nodeStatus[node.id]?.status &&
+                            <b className="node-activity">{nodeStatus[node.id].status}</b>}</span>
                           <strong>{node.name}</strong>
                           <code>{node.id}</code>
                         </div>
@@ -1008,7 +1015,33 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                       </div>
                     ),
                   }))}
-                />
+                >
+                  {writable && !draft.nodes.length && (
+                    <div className="design-start">
+                      <div className="design-start-art" aria-hidden="true">
+                        <svg viewBox="0 0 240 88" fill="none" stroke="currentColor">
+                          <path d="M23 44H217" opacity=".5" />
+                          <path className="route-pulse" pathLength="100" strokeDasharray="9 91" d="M23 44H217" />
+                          <rect x="3" y="34" width="20" height="20" rx="6" />
+                          <path d="M9 44h8m-3-3 3 3-3 3M217 44l10-10 10 10-10 10Z" strokeWidth="1.8" />
+                          <circle cx="120" cy="44" r="41" strokeDasharray="2 6" />
+                        </svg>
+                        <Portrait shape="orbit" active />
+                      </div>
+                      <strong>Start your graph</strong>
+                      <p>Drag a component here or start with a connected pair.</p>
+                      <button type="button" onClick={() => {
+                        const { nodes, edges } = starterGraph(draft.project_id);
+                        update({ ...draft, nodes, edges });
+                        setSelected([]);
+                        setConnecting(null);
+                        // New nodes stay hidden until React Flow measures them.
+                        scroller.current?.focus({ preventScroll: true });
+                        requestAnimationFrame(() => flow.current?.fit());
+                      }}>Add input and output</button>
+                    </div>
+                  )}
+                </GraphCanvas>
               </div>
             </div>
             <aside className="graph-inspector">
@@ -1049,7 +1082,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                                 ...own,
                               ]
                             : own;
-                      return (
+                      const control = (
                         <label className="field" key={field.key}>
                           {field.label}
                           {field.type === "enum" ? (
@@ -1141,6 +1174,21 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           )}
                           <small>{field.help}</small>
                         </label>
+                      );
+                      if (!writable || selectedNode.kind !== "model" || field.key !== "system") return control;
+                      return (
+                        <div className="field" key={selectedNode.id + "-personality"}>
+                          {(selectedNode.config?.model || "llm") === "llm" ? (
+                            <ModelPersonality
+                              system={String(value)}
+                              limit={field.max_length || 8000}
+                              onApply={system => updateNode({ config: { ...selectedNode.config, system } })}
+                            />
+                          ) : (
+                            <small>Choose the platform chat model to use personality and system instructions.</small>
+                          )}
+                          {control}
+                        </div>
                       );
                     },
                   )}
@@ -1235,9 +1283,15 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           onValidate={validate}
           onIssueNode={(id) => setSelected([id])}
           onSettingsChange={(settings) => update({ ...draft, settings })}
-          onNodeStatus={(id, status) =>
-            setNodeStatus((old) => (id ? { ...old, [id]: status } : {}))
-          }
+          onNodeStatus={(id, status, port) => {
+            if (id) setNodeStatus(old => ({ ...old, [id]: { status, port } }));
+            else if (status === "end") {
+              // Keep the outcomes. An interrupted node can have no final event.
+              setNodeStatus(old => Object.fromEntries(Object.entries(old).filter(
+                ([, node]) => !["running", "retrying", "waiting"].includes(node.status),
+              )));
+            } else setNodeStatus({});
+          }}
         />
       </DataState>
     </section>

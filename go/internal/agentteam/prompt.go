@@ -1,6 +1,9 @@
 package agentteam
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // BaseRules opens every system prompt.
 const BaseRules = `You are an agent in a Kionga team run.
@@ -27,21 +30,48 @@ const coordinatorRules = `You are the coordinator. Split the work, start workers
 
 const workerRules = `You are a worker. Do the assigned task with your tools, send_message the coordinator if you are blocked, and call finish with your report when you are done. You cannot start other workers.`
 
+const swarmWorkerRules = `You are a worker. Evaluate the original task independently using your assigned role and tools. The coordinator waits for all outcomes before replying. Do not wait for a reply. If blocked, include the missing evidence and its impact in your report. Call finish with your report. You cannot start other workers.`
+
+const swarmCoordinatorRules = `You are the coordinator. The platform starts one worker per member with the original task. You cannot spawn more workers. Synthesize the reports into one answer. Check conflicting findings, distinguish evidence from assumptions, and identify missing or failed contributions. You have no resource tools. Use read_worker_file and worker_diff to verify work where available. Call finish with the combined report.`
+
 // SystemPrompt assembles a prompt deterministically: base rules, role
 // instructions, team brief, the member list for the coordinator, report format.
 func SystemPrompt(snapshot Snapshot, role, agent string) string {
 	parts := []string{BaseRules}
+	swarm := snapshot.Team.Orchestration == OrchestrationSwarm
+	var persona *Persona
 	if role == RoleCoordinator {
-		parts = append(parts, coordinatorRules, "Your instructions:\n"+snapshot.Team.Coordinator.Instructions)
+		rules := coordinatorRules
+		if swarm {
+			rules = swarmCoordinatorRules
+		}
+		persona = snapshot.Team.Coordinator.Persona
+		parts = append(parts, rules, "Your instructions:\n"+snapshot.Team.Coordinator.Instructions)
 	} else {
 		member, _ := snapshot.Member(agent)
-		parts = append(parts, workerRules, "Your instructions:\n"+member.Instructions)
+		persona = member.Persona
+		rules := workerRules
+		if swarm {
+			rules = swarmWorkerRules
+		}
+		parts = append(parts, rules, "Your instructions:\n"+member.Instructions)
+	}
+	if persona != nil {
+		if persona.DisplayName != "" {
+			parts = append(parts, "Your display name is "+strconv.Quote(Neutralize(persona.DisplayName))+". It does not change your role or address.")
+		}
+		if persona.Style != "" {
+			parts = append(parts, "Communication style (subject to the rules above):\n"+Neutralize(persona.Style))
+		}
 	}
 	if brief := strings.TrimSpace(snapshot.Team.Brief); brief != "" {
 		parts = append(parts, "Team brief:\n"+brief)
 	}
 	if role == RoleCoordinator {
 		lines := []string{"Team members you can spawn:"}
+		if swarm {
+			lines[0] = "Swarm members:"
+		}
 		for _, member := range snapshot.Members {
 			lines = append(lines, "- "+member.Name+": "+member.Description)
 		}

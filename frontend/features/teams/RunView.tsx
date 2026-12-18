@@ -1,5 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { Portrait, Speak } from "../persona/Persona";
+import type { Persona } from "../persona/profiles";
+import { SwarmProgress, workerPersona } from "./Orchestration";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { Select } from "@/components/ui/Select";
 import { APIError, errorMessage } from "@/lib/api";
@@ -46,6 +49,11 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
   const chosen = workers.find((worker) => worker.id === selected) || workers.find((worker) => worker.role === "coordinator") || workers[0];
   const banner = sandboxNotice(run, workers, events);
   const report = finalReport(run, workers);
+  const coordinator = run?.snapshot?.team?.coordinator?.persona;
+  const selectWorker = (value: string) => {
+    setSelected(value);
+    setSearchParam("worker", value);
+  };
   // Cancel and Resume remove their own trigger, so focus would otherwise fall to the page body.
   useEffect(() => {
     if (!dialog && document.activeElement === document.body) document.getElementById("team-run-status")?.focus({ preventScroll: true });
@@ -79,20 +87,20 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
             {report && (
               <section className="panel team-report" id="team-run-report" aria-labelledby="team-run-report-title">
                 <h2 id="team-run-report-title">Final report</h2>
+                {coordinator?.display_name && <span className="persona-identity"><Portrait shape={coordinator.avatar} />{coordinator.display_name}</span>}
                 <PlainText>{report}</PlainText>
+                <Speak text={report} voice={coordinator?.voice} avatar={coordinator?.avatar} label="Listen to final report" />
               </section>
             )}
+            <SwarmProgress run={run} workers={workers} selected={chosen?.id} onSelect={selectWorker} />
             <h2>Workers</h2>
             <WorkerTable
               workers={workers}
               selected={chosen?.id}
-              onSelect={(value) => {
-                setSelected(value);
-                setSearchParam("worker", value);
-              }}
+              onSelect={selectWorker}
             />
             <div className="team-run-grid">
-              {chosen ? <Transcript runId={id} worker={chosen} events={events} /> : <p className="empty-state">No workers have started yet.</p>}
+              {chosen ? <Transcript running={run.status === "running"} key={chosen.id} persona={workerPersona(run, chosen)} runId={id} worker={chosen} events={events} /> : <p className="empty-state">No workers have started yet.</p>}
               <div className="team-run-side">
                 <MessageFeed events={events} workers={workers} />
                 <SendMessage run={run} workers={workers} writable={writable} onSent={live.refresh} />
@@ -266,7 +274,7 @@ const deliveredFrom = (source?: string) =>
       : source?.startsWith("worker:")
         ? `From ${source.slice("worker:".length)}`
         : "Delivered to worker";
-function Transcript({ runId, worker, events }: { runId: string; worker: TeamWorker; events: RunEvent[] }) {
+function Transcript({ runId, worker, events, persona, running }: { running: boolean; persona?: Persona; runId: string; worker: TeamWorker; events: RunEvent[] }) {
   const [detail, setDetail] = useState<TeamWorker | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
@@ -295,6 +303,7 @@ function Transcript({ runId, worker, events }: { runId: string; worker: TeamWork
   return (
     <section className="team-transcript" id="team-transcript" aria-labelledby="team-transcript-title">
       <h2 id="team-transcript-title">Transcript of <span className="team-mono">{worker.agent}</span></h2>
+      {persona && <span className="persona-identity"><Portrait shape={persona.avatar} active={running && worker.status === "running"} />{persona.display_name}</span>}
       {(current?.task || worker.task) && (
         <details className="team-task">
           <summary>Assigned task</summary>
@@ -310,6 +319,7 @@ function Transcript({ runId, worker, events }: { runId: string; worker: TeamWork
             <li key={index} data-role={entry.role}>
               <b>{entry.role === "assistant" ? worker.agent : entry.role === "user" ? deliveredFrom(unframe(entry.content).source) : entry.role}</b>
               <PlainText>{entry.role === "user" ? unframe(entry.content).body : entry.content}</PlainText>
+              {entry.role === "assistant" && <Speak text={entry.content} voice={persona?.voice} avatar={persona?.avatar} />}
             </li>
           ) : (
             <li key={index} data-role="tool" data-tool-call={entry.call.id}>
@@ -331,6 +341,7 @@ function Transcript({ runId, worker, events }: { runId: string; worker: TeamWork
         <>
           <h3>Report from this worker</h3>
           <PlainText>{current.report}</PlainText>
+          <Speak text={current.report} voice={persona?.voice} avatar={persona?.avatar} label="Listen to report" />
         </>
       )}
       {current?.last_error && <p className="team-muted">Stopped with <span className="team-mono">{current.last_error}</span>.</p>}

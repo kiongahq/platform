@@ -16,6 +16,14 @@ export type GraphEdge = {
   to_port?: string;
   [key: string]: any;
 };
+export type NodeActivity = Record<string, { status: string; port?: string }>;
+
+// An active destination alone does not tell us which branch was taken.
+export function activeEdge(edge: GraphEdge, activity: NodeActivity) {
+  return activity[edge.to]?.status === "running" &&
+    activity[edge.from]?.port === (edge.from_port || "out");
+}
+
 export type GraphDraft = {
   id?: string;
   project_id: string;

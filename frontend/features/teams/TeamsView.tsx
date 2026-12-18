@@ -7,6 +7,9 @@ import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
 import { DataState, Feedback, Modal, ResourceTable, type ViewProps } from "@/features/shared/View";
 import { definitionsApi, DEFINITIONS_PATH, runsApi, teamsApi, TEAMS_PATH } from "./api";
+import { PersonaEditor } from "./PersonaEditor";
+import { Orchestration } from "./Orchestration";
+import { Portrait } from "../persona/Persona";
 import { RevisionHistory } from "./RevisionHistory";
 import {
   ConfirmDialog,
@@ -88,6 +91,7 @@ export function TeamsView({ identity, project, resource, onNavigate }: ViewProps
             columns={[
               { key: "name", label: "Name" },
               { key: "description", label: "Description" },
+              { key: "orchestration", label: "Mode", render: row => row.orchestration === "swarm" ? "Parallel swarm" : "Adaptive" },
               { key: "members", label: "Members", render: (row) => (row.members || []).length },
               { key: "revision", label: "Revision" },
             ]}
@@ -224,7 +228,8 @@ export function StartRunDialog({
     [sideEffects, setSideEffects] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  // One key per dialog: a retry after a lost response cannot start a second run.
+  const selectedTeam = team || teams?.find(item => item.id === teamId);
+  // A retry after a lost response must keep the same key.
   const key = useRef(`ui-${crypto.randomUUID()}`);
   return (
     <Modal title={team ? `Start a run of ${team.name}` : "Start a run"} onClose={onClose}>
@@ -258,6 +263,9 @@ export function StartRunDialog({
             </Select>
           </div>
         )}
+        {selectedTeam?.orchestration === "swarm" && <p className="team-muted">
+          Parallel swarm · All {selectedTeam.members.length} members receive this entire task. The coordinator combines their reports.
+        </p>}
         <div className="field">
           <label htmlFor="team-run-input">Task</label>
           <textarea id="team-run-input" rows={6} required value={input} disabled={busy} onChange={(event) => setInput(event.target.value)} />
@@ -395,11 +403,14 @@ export function TeamForm({
         <ProjectField id="team-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value, members: [] })} />
         <TextField id="team-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} onChange={(value) => change({ name: value })} />
         <TextField id="team-description" label="Description" multiline rows={2} value={draft.description} error={errors.description} disabled={disabled} onChange={(value) => change({ description: value })} />
-        <TextField id="team-coordinator-instructions" label="Coordinator instructions" required multiline rows={8} value={draft.coordinator.instructions} error={errors["coordinator.instructions"]} disabled={disabled} help="How the coordinator splits work, starts members and checks their reports." onChange={(value) => change({ coordinator: { ...draft.coordinator, instructions: value } })} />
+        <Orchestration team={draft} members={candidates} disabled={disabled} change={orchestration => change({ orchestration })} />
+        <PersonaEditor coordinator disabled={disabled} errors={errors} value={draft.coordinator.persona}
+          onChange={persona => change({ coordinator: { ...draft.coordinator, persona } })} />
+        <TextField id="team-coordinator-instructions" label="Coordinator instructions" required multiline rows={8} value={draft.coordinator.instructions} error={errors["coordinator.instructions"]} disabled={disabled} help={draft.orchestration === "swarm" ? "How to compare independent reports, resolve disagreement and present a final answer." : "How the coordinator splits work, starts members and checks their reports."} onChange={(value) => change({ coordinator: { ...draft.coordinator, instructions: value } })} />
         <SelectField id="team-coordinator-model" label="Coordinator model" value={draft.coordinator.model} error={errors["coordinator.model"]} disabled={disabled} options={MODEL_OPTIONS} onChange={(value) => change({ coordinator: { ...draft.coordinator, model: value } })} />
         <fieldset className="field-wide team-members" id="team-members" tabIndex={-1} aria-describedby={errors.members ? "team-members-error" : undefined}>
           <legend>Members</legend>
-          <small>The coordinator can start only these agents. Select from 1 to 16.</small>
+          <small>{draft.orchestration === "swarm" ? "Each selected member works on the task once." : "The coordinator can start only these agents."} Select from 1 to 16.</small>
           {errors.members && <small className="team-field-error" id="team-members-error">{errors.members}</small>}
           <DataState loading={definitions.loading && !definitions.data} error={definitions.error} onRetry={definitions.reload}>
             {!draft.project_id ? (
@@ -422,8 +433,9 @@ export function TeamForm({
                         })
                       }
                     />
+                    <Portrait shape={item.persona?.avatar} />
                     <span>
-                      <span className="team-mono">{item.name}</span>
+                      <span className="team-mono">{item.name}{item.persona?.display_name && " · " + item.persona.display_name}</span>
                       <small>{item.description}</small>
                     </span>
                   </label>

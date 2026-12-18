@@ -125,7 +125,14 @@ func grantTool(prefix, kind, ref, description string, class Class, schema map[st
 // its snapshot definition. Nothing a model says can change this list.
 func ToolsFor(snapshot Snapshot, role, agent string) []Tool {
 	if role == RoleCoordinator {
-		return append([]Tool(nil), coordinatorTools...)
+		tools := make([]Tool, 0, len(coordinatorTools))
+		for _, tool := range coordinatorTools {
+			if tool.Name == ToolSpawnWorker && snapshot.Team.Orchestration == OrchestrationSwarm {
+				continue
+			}
+			tools = append(tools, tool)
+		}
+		return tools
 	}
 	tools := []Tool{sendMessageTool("Send a message to the coordinator. Use to: \"coordinator\"."), finishTool}
 	member, ok := snapshot.Member(agent)
