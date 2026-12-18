@@ -39,7 +39,7 @@ func iamUpgradeCheck(client *http.Client, base string, args []string, stdout, st
 	var policiesRaw []byte
 	var err error
 	if len(args) == 1 {
-		policiesRaw, err = os.ReadFile(args[0])
+		policiesRaw, err = os.ReadFile(args[0]) // #nosec G703 -- the CLI reads a file its user named
 	} else {
 		policiesRaw, err = get("/api/v1/admin/iam/policies")
 	}
