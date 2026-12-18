@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/kiongahq/platform/internal/integrations"
 )
@@ -29,7 +30,7 @@ func functionProviderMessage(operation string, err error, withBody bool) string 
 	switch {
 	case errors.As(err, &caller):
 		return caller.Error()
-	case errors.As(err, &status) && withBody && status.Body != "" && !gatewayStatus(status.Code):
+	case errors.As(err, &status) && withBody && status.Body != "" && !gatewayAnswer(status):
 		body := status.Body
 		if len(body) > functionErrorBodyLimit {
 			body = body[:functionErrorBodyLimit] + "..."
@@ -44,13 +45,15 @@ func functionProviderMessage(operation string, err error, withBody bool) string 
 	}
 }
 
-// gatewayStatus reports codes that the OpenFaaS gateway or the KEDA
-// interceptor answers itself, with bodies that name internal services,
-// rather than relaying the function's own response.
-func gatewayStatus(code int) bool {
-	switch code {
+// gatewayAnswer reports a failure that the OpenFaaS gateway or the KEDA
+// interceptor answered itself, with a body that names internal services,
+// rather than relaying the function's own response. Older OpenFaaS gateways
+// answer an unreachable function with 500, so the body is checked as well.
+func gatewayAnswer(status *integrations.ProviderStatusError) bool {
+	switch status.Code {
 	case 404, 502, 503, 504:
 		return true
 	}
-	return false
+	body := strings.ToLower(status.Body)
+	return strings.HasPrefix(body, "can't reach service") || strings.HasPrefix(body, "cannot reach service") || strings.HasPrefix(body, "error finding function")
 }

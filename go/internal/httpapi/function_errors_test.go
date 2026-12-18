@@ -20,6 +20,9 @@ func TestFunctionProviderErrorsStayGeneric(t *testing.T) {
 		switch {
 		case r.URL.Path == "/system/functions" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`[]`))
+		case r.URL.Path == "/function/old-gateway":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("Can't reach service for: old-gateway.openfaas-fn."))
 		case r.URL.Path == "/function/gone":
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = w.Write([]byte("Can't reach service for: gone.openfaas-fn"))
@@ -53,6 +56,12 @@ func TestFunctionProviderErrorsStayGeneric(t *testing.T) {
 	}
 	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{Name: "gone", ProjectID: f.p1, Image: "a:1"}, "root", "root"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{Name: "old-gateway", ProjectID: f.p1, Image: "a:1"}, "root", "root"); err != nil {
+		t.Fatal(err)
+	}
+	if old := f.admin("POST", "/api/v1/functions/old-gateway/invoke", `{}`); strings.Contains(old.Body.String(), "openfaas-fn") {
+		t.Fatalf("an older gateway's 500 answer reached the caller: %s", old.Body.String())
 	}
 	gateway := f.admin("POST", "/api/v1/functions/gone/invoke", `{}`)
 	if gateway.Code != http.StatusBadGateway || strings.Contains(gateway.Body.String(), "openfaas-fn") || !strings.Contains(gateway.Body.String(), "HTTP 502") {
