@@ -11,6 +11,12 @@ on:
     paths: &paths
       - go/internal/agentteam/**
       - go/internal/httpapi/agent_teams*
+      # Team tools call these handlers and clients through internalCall.
+      - go/internal/httpapi/server.go
+      - go/internal/httpapi/resource_policy*.go
+      - go/internal/httpapi/function*.go
+      - go/internal/integrations/**
+      - go/internal/policy/**
       - go/internal/sandbox/**
       - go/cmd/sandbox-manager/**
       - go/cmd/gateway/**
