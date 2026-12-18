@@ -121,9 +121,13 @@ system responses. Invocations still show the function's own error output,
 except for 404, 502, 503 and 504, and gateway messages such as "can't
 reach service", which the runtime gateway answers itself. If the registry
 cannot be read, the attempt fails as unknown and the step retries instead
-of reporting the function as missing. A timeout is reported only when the
-step's own deadline passes. Engine submission failures appear in the run as
-a generic message; the engine's own error stays in the gateway log.
+of reporting the function as missing. Each step runs until its own
+`timeoutSeconds` (default five minutes), even past the runtime client's
+default limit of 15 seconds on Compose or two minutes on Kubernetes, which
+still applies to direct invocations. A timeout is reported only when the
+step's own deadline passes. Engine submission failures, from Prefect or the
+Kubernetes executor, appear in the run as a generic message; the engine's
+own error stays in the gateway log.
 On Compose, ownership is checked immediately before each OpenFaaS call, not
 held during it. A function deleted and redeployed by another project in that
 instant would receive the call; Kubernetes also checks the workload's
