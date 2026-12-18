@@ -6,7 +6,7 @@ import { render, cleanup, waitFor, fireEvent } from '@testing-library/react';
 import { LoginPage } from '../components/pages/LoginPage';
 import { WorkspacePage } from '../components/pages/WorkspacePage';
 import { ApiDocsPage } from '../components/pages/ApiDocsPage';
-import { RootRedirect } from '../components/pages/RootRedirect';
+import RootPage from '../app/page';
 import { safeWebsiteURL, websiteHref } from '../lib/site';
 import { publicationHref } from '../lib/publication';
 Object.assign(globalThis, { self: window });
@@ -55,10 +55,14 @@ test('API reference uses a dedicated Swagger documentation surface', () => {
   assert.equal(view.getByRole('link',{name:'OpenAPI JSON'}).getAttribute('href'), '/api/openapi.json');
   assert.equal(view.container.querySelector('.site-header'), null);
 });
-test('the install has no landing page: the root sends people to the console', () => {
-  const view=render(<RootRedirect/>);
-  assert.equal(view.getByRole('link',{name:'Continue'}).getAttribute('href'),'/console');
-  assert.equal(view.container.querySelector('a[href="/blog"]'), null);
+test('the root sends people to the console without loading the marketing site', () => {
+  const requests: string[] = [];
+  setup('/', path => { requests.push(path); return {items: []}; });
+  const view = render(<RootPage/>);
+  assert.equal(view.getByRole('link', {name: 'Continue'}).getAttribute('href'), '/console');
+  assert.deepEqual(requests, []);
+  assert.equal(view.container.querySelector('.ascii-flow, .ascii-wordmark, #landing-blog-grid'), null);
+  assert.equal(view.container.querySelector('a[href="/blog"], a[href="/studio"]'), null);
 });
 test('login shows the website link only when the install configures one', async () => {
   setup('/login', path => path === '/api/v1/site' ? {website_url:'https://kionga.dev/'} : {local:true,providers:[]});
