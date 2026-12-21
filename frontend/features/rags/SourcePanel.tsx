@@ -1,0 +1,89 @@
+import { useState } from "react";
+import { Feedback } from "@/features/shared/View";
+import { request } from "@/lib/api";
+import type { Rag, Base, Source } from "./types";
+
+export function SourcePanel({saved, local, locked, writable, run, setUploading, url}: {
+  saved: Rag; local: Base[]; locked: boolean; writable: boolean;
+  run: (label: string, op: () => Promise<void>) => Promise<void>;
+  setUploading: (dirty: boolean) => void; url: string;
+}) {
+  const [target, edit] = useState<Source>();
+  const [base, select] = useState("");
+  const [name, rename] = useState("");
+  const [text, update] = useState("");
+  const [problem, warn] = useState("");
+  const [reading, read] = useState(false);
+  const selected = target?.knowledge_base_id || (local.some(b => b.id === base) ? base : local[0]?.id);
+  const sources = saved.sources || [];
+  function start(source?: Source) {
+    edit(source); rename(source?.name || ""); update(""); warn(""); setUploading(!!source);
+  }
+  async function load(file?: File) {
+    if (!file) return;
+    warn(""); read(true); update(""); setUploading(true);
+    try {
+      if (file.size > 256 * 1024 || !/\.(md|txt|markdown)$/i.test(file.name)) throw Error();
+      const content = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
+      if (content.includes("\0")) throw Error();
+      update(content); rename(file.name); setUploading(true);
+    } catch {
+      setUploading(!!target || !!name);
+      warn("Choose a UTF-8 text or Markdown file up to 256 KiB.");
+    } finally { read(false); }
+  }
+  const path = (s: Source) => url + "/sources/" + encodeURIComponent(s.id);
+  return <section className="panel action-form">
+    <div className="toolbar">
+      <h3>Sources</h3>
+      {writable && !!sources.length && <button disabled={locked || !!target || !!text || reading} onClick={() =>
+        void run("Reindexing local sources…", async () => { await request(url + "/reindex", {method: "POST", body: {}}); })}>Reindex</button>}
+    </div>
+    {saved.message && <p role="status">{saved.message}</p>}
+    {sources.map(s => <div key={s.id} className="rag-source">
+      <strong>{s.name}</strong>
+      {writable && <label><input type="checkbox" aria-label={"Include " + s.name} checked={s.enabled !== false}
+        disabled={locked || !!target || !!text || !!name || reading} onChange={e => {
+          const enabled = e.target.checked;
+          void run("Updating index…", async () => {
+            await request(path(s) + "/selection", {method: "PUT", body: {enabled, revision: s.revision}});
+          });
+        }}/> Include in retrieval</label>}
+      <p className="team-muted">{local.find(b => b.id === s.knowledge_base_id)?.name || s.knowledge_base_id} · revision {s.revision} · {s.status} · {s.chunks} chunks</p>
+      {s.message && <p>{s.message}</p>}
+      {writable && <div className="button-row">
+        <button disabled={locked || !!target || !!text || !!name || reading} onClick={() => start(s)}>Replace</button>
+        <button disabled={locked || !!target || !!text || reading} onClick={() => {
+          if (window.confirm("Remove “" + s.name + "” and its indexed passages?")) void run("Removing source…", async () => {await request(path(s), {method: "DELETE"});});
+        }}>Remove</button>
+      </div>}
+    </div>)}
+    {local.length < saved.knowledge_base_ids.length && <p className="team-muted">Update external sources and their embeddings in the original vector store.</p>}
+    {writable && !!local.length && <fieldset className="action-form" disabled={locked || reading}>
+      <legend>{target ? "Replace " + target.name : "Add local source"}</legend>
+      <p className="team-muted">Paste text or select a UTF-8 file. Up to eight sources, 256 KiB each and 512 KiB combined. Source contents are stored with this RAG.</p>
+      <label className="field">Local knowledge base<select disabled={!!target} value={selected} onChange={e => select(e.target.value)}>
+        {local.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+      </select></label>
+      <label className="field">Text or Markdown file<input type="file" accept=".txt,.md,.markdown" onChange={e => {
+        void load(e.target.files?.[0]); e.target.value = "";
+      }}/></label>
+      <Feedback error={problem}/>
+      <label className="field">Source name<input maxLength={120} value={name} onChange={e => {
+        rename(e.target.value); setUploading(!!target || !!e.target.value || !!text);
+      }}/></label>
+      <label className="field">Source text<textarea rows={5} value={text} onChange={e => {
+        update(e.target.value); setUploading(!!target || !!name || !!e.target.value);
+      }}/></label>
+      <div className="button-row">
+        <button className="primary" disabled={!name.trim() || !text.trim() || !selected || (!target && sources.length >= 8)} onClick={() =>
+          void run("Parsing and indexing…", async () => {
+            if (target) await request(path(target), {method: "PUT", body: {name, text, revision: target.revision}});
+            else await request(url + "/sources", {method: "POST", body: {knowledge_base_id: selected, name, text}});
+            start();
+          })}>{target ? "Replace & index" : "Add & index"}</button>
+        {(target || text || name) && <button onClick={() => start()}>Cancel source</button>}
+      </div>
+    </fieldset>}
+  </section>;
+}

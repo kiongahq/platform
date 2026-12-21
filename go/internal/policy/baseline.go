@@ -121,6 +121,8 @@ func Baseline(role string, subject BaselineSubject) (Policy, bool) {
 			p.Statements = append(p.Statements, Statement{Sid: sid, Effect: Allow, Actions: actions, Resources: resources})
 		}
 		add("models", "Models", scope, ModelRead, ModelRegister, ModelPromote, ModelDeploy, ModelPredict)
+		add("langflow", "RAGs", scope, RAGRead, RAGWrite, RAGQuery, RAGGenerate)
+		add("langflow", "RAGKnowledge", scope, RAGUseKnowledge)
 		add("agents", "Agents", scope, AgentRead, AgentDeploy, AgentTraffic, AgentInvoke)
 		add("functions", "Functions", scope, FunctionRead, FunctionDeploy, FunctionDelete, FunctionInvoke)
 		add("catalog", "Catalog", []string{CatalogResource("*", "*")}, CatalogRead)

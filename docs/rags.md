@@ -1,0 +1,247 @@
+# Build a retrieval-augmented assistant
+
+Open **Console → RAGs** at `/console/rags`. Use an existing project and
+an account with Langflow access. An engineer, operator or administrator
+can also build RAGs. Viewers have read-only access. Project scope and
+attached policies still apply.
+
+1. Choose **New RAG**, a project and a name such as **Harbor guide**.
+2. Create and select a local base such as **Timetables**, then choose
+   **Create RAG**. A local base groups uploads by project. Each RAG has
+   its own documents and index. Reusing the base name or ID does not
+   import another RAG's documents.
+3. Add a UTF-8 text or Markdown file, or paste `The Aurora ferry departs at 07:45.`
+   under `timetable.md`. Choose **Add & index**. Wait for the source to
+   show its revision, chunk count and status. Uncheck **Include in retrieval**
+   to keep the source but remove its index.
+4. Ask `When does the Aurora ferry depart?`. Preview the two message roles,
+   edit a template and preview again. Save before asking the RAG. The
+   offline result is `The Aurora ferry departs at 07:45. [1]`. Compare
+   the passage and citation to the source before relying on an answer.
+5. Replace the source with a new time, then ask again. A failed index
+   blocks the whole query until repaired, excluded or removed. Reindex
+   rebuilds all included local sources. Test an unrelated question such
+   as `volcano` to see the no-evidence state.
+
+## What runs locally
+
+The gateway uses the existing document store (memory, file or PostgreSQL).
+No model, vector server, API key or package download is needed for local
+extraction in a built installation. Volatile stores lose their data at restart.
+The parser strips a UTF-8 BOM and splits on whitespace, retaining original
+passage text. Markdown is treated as text. There is no URL fetch, PDF,
+HTML renderer, OCR, executable attachment or filesystem path import.
+
+The gateway builds sparse, L2-normalized term-frequency vectors over
+case-folded Unicode words, omitting common English stop words. It scans
+the selected chunks by cosine similarity and quotes matching passages
+with one-based references. A zero score never counts. This is lexical
+retrieval. Synonyms may miss, and shared words can produce irrelevant hits.
+Extractive mode does not run a language model or interpret prompt edits.
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| `chunk_size` | 120 words | 16–512 |
+| `overlap` | 20 words | 0 to one less than chunk size |
+| `top_k` | 4 | 1–10 |
+| `min_score` | 0.08 | 0–1 |
+| `mode` | `extractive` | `extractive` or `model` |
+| `temperature` | 0.2 | 0–1, model only |
+| `max_tokens` | 512 | 32–2048, model output only |
+| `blocked_terms` | empty | up to 32 literal strings of 1–80 characters |
+
+Use 1–80 characters for RAG and base names, 1–120 for source labels and
+1–4000 for questions and each template. Choose 1–8 distinct bases.
+Each RAG can hold eight local sources of up to 256 KiB each, 512 KiB
+combined. Each source is limited to 512 chunks, 16 KiB per passage and
+1 MiB of overlapping text. Indexing is synchronous and bounded. The UI
+shows an indeterminate progress indicator while waiting. There is no
+background job, percentage estimate or external index rebuild.
+
+## Prompt roles and safeguards
+
+The editable system default is
+
+```text
+Give a concise answer in the language of the question. Distinguish direct evidence from uncertainty.
+```
+
+The editable user default is
+
+```text
+Question (JSON string)
+{{question}}
+
+Evidence (JSON array)
+{{context}}
+```
+
+Include each variable exactly once in the user template. No other braces
+are accepted. The system template cannot contain variables. Rendering is
+one pass. The question is a JSON string and the context is an array of
+numbered source labels and passages. Neither is interpolated into the
+system role. The gateway appends mandatory grounding instructions and,
+in model mode, a response contract. Preview shows the final messages
+using the saved index. Save chunking changes to rebuild it.
+
+Blocked terms apply before embedding a question, to the selected source
+labels and passages before rendering or generation, and to the returned
+answer. Matching ignores case and collapses whitespace. Draft previews
+also enforce the saved block list. A match rejects the request instead of
+returning partial evidence. Terms do not sanitize stored documents or
+templates. Editors can change them. These controls cannot detect intent,
+obfuscation, every injection or a misleading quote. Treat content as
+untrusted even when cited.
+
+IAM can restrict who can change the controls. Use `GET /api/v1/iam/catalog`
+and the existing policy simulator. All RAG requests require the existing
+service and project checks. Service principals cannot use these routes.
+
+| Action | Resource and enforcement |
+| --- | --- |
+| `rag:Read` | `kionga:project/<project>/rag/<id>` for configuration and operations |
+| `rag:Write` | Same, for edits, indexing and deletion. Use the literal `*` ID for creation and local base administration |
+| `rag:Query` | Same, for preview and answers |
+| `rag:Generate` | Same, additionally required for a model answer |
+| `rag:UseKnowledge` | `kionga:project/<project>/knowledge/<id>` for each base. Use `*` for creation |
+
+For example, an administrator can attach this statement using the existing
+policy editor to prevent model calls from a particular project.
+
+```json
+{"effect":"deny","actions":["rag:Generate"],"resources":["kionga:project/prj-example/rag/*"]}
+```
+
+Denies override grants. Existing broad denies apply to these actions.
+This policy governs RAG calls only. Direct clients of external databases
+and the original knowledge APIs have their own access rules. All selected
+bases must still be available to the caller. If a grant is revoked the RAG
+is hidden from that caller. An authorized operator can edit it.
+
+## Optional providers
+
+**External retrieval.** Select existing project knowledge bases registered
+through `POST /api/v1/admin/knowledge-bases` with backend `pgvector` or
+`qdrant`. The operator configures `KIONGA_AGENT_DESIGNER_RUNNER_URL` and
+`KIONGA_AGENT_DESIGNER_RUNNER_TOKEN` on the gateway. Questions go to the
+trusted designer runner's `/embeddings` endpoint. Its SDK HashingEmbedder
+must match the model and dimensions used to populate each base. The
+gateway cannot detect different embedding algorithms of the same size.
+Use the existing `POST /api/v1/knowledge-bases/{id}/chunks` endpoint with
+`text`, `vector` and optional `metadata` for prepared external chunks.
+External selection includes all matching points within that project/base.
+The citation identifies the base and point ID. Revision and chunk number
+are zero for external points. Qdrant must return the project and base
+payload fields. Similarity scores from mixed indexes may require tuning.
+
+External queries read the live index each time. Appending a new point
+does not replace the old one. The external index owner must replace or
+remove obsolete points, or populate a fresh base and switch selection.
+The gateway cannot detect stale upstream data. An unavailable selected
+index fails the query rather than silently using a subset.
+
+**Model-assisted quotation.** Only enable this when your operator permits
+the endpoint to process prompts, questions and selected evidence.
+Configure the gateway with `KIONGA_RAG_MODEL_ENABLED=true`,
+`KIONGA_LLM_BACKEND=openai`, `KIONGA_LLM_MODEL` and a trusted
+`KIONGA_LLM_BASE_URL` such as an HTTPS origin ending in `/v1`. HTTP is
+accepted only for a literal loopback address. Supply an existing
+`OPENAI_API_KEY` through the gateway environment if required.
+The adapter calls `/chat/completions` without redirects, streaming or
+tools. A compatible model must return one completed assistant choice
+containing JSON such as `{"passage":1,"quote":"07:45"}` or abstain with
+`{"passage":0,"quote":""}`. The gateway verifies the quote against the
+numbered passage and supplies the citation. Free-form synthesis is
+deliberately unsupported. A provider failure or invented quote fails
+closed. Configuration flags are presence checks, not health probes.
+
+## HTTP lifecycle
+
+Send authenticated JSON under `/api/v1/rags`. Use the existing session
+and CSRF protections or a properly scoped API token. Keep secrets out
+of request bodies. A minimal local flow follows.
+
+```http
+POST /api/v1/rags/bases
+{"project_id":"prj-example","name":"Timetables"}
+
+POST /api/v1/rags
+{"project_id":"prj-example","name":"Harbor guide","knowledge_base_ids":["<base-id>"]}
+
+POST /api/v1/rags/<rag-id>/sources
+{"knowledge_base_id":"<base-id>","name":"timetable.md","text":"The Aurora ferry departs at 07:45."}
+
+POST /api/v1/rags/<rag-id>/preview
+{"question":"When does the Aurora ferry depart?"}
+
+POST /api/v1/rags/<rag-id>/query
+{"question":"When does the Aurora ferry depart?"}
+```
+
+Use the returned IDs rather than labels.
+
+- `GET /api/v1/rags` lists visible configurations, bases, defaults and
+  provider configuration flags. `GET /{id}` returns a summary. Neither
+  includes raw documents or vectors.
+- `PUT /{id}` replaces the creation fields plus the current `revision`.
+  Include the full `settings` object to keep custom values. A stale
+  revision returns 409. Project identity is immutable.
+- `PUT /{id}/sources/{source}` replaces `name` and `text` using the source
+  `revision`. Append `/selection` to PUT `enabled` and `revision`.
+  `POST /{id}/reindex` with `{}` rebuilds the current local index.
+  Check the returned summary even on 2xx. A saved but unindexable source
+  has `status: failed` with a reason and no old vectors. Rejected input
+  (4xx) leaves the previous revision unchanged.
+- `POST /{id}/preview` optionally accepts full draft `settings`.
+  `POST /{id}/query` accepts only `question`. Inspect `status`, `answer`,
+  `revision` and ordered `citations`. Empty or irrelevant evidence returns
+  `no_evidence` and an empty answer. Invalid input returns 400/422,
+  unavailable dependencies 503, blocked requests 403 and hidden objects 404.
+- `DELETE /{id}/sources/{source}` removes its text and vectors. Remove
+  local sources before deselecting their base. `DELETE /{id}` removes
+  the RAG, its local sources and indexes. `DELETE /bases/{id}` removes
+  an unused local base. Shared external data is untouched.
+
+The gateway stores source text, settings and vectors in the project
+document store. Apply normal database, volume, access and backup
+protections. Deletion does not purge backups or third-party logs. The
+gateway records mutation IDs and actions, not request bodies. Configure
+provider and reverse proxy logging separately. Do not put credentials
+in prompts, source text or names.
+
+## Reproduce the local verification
+
+Run from the platform repository with its pinned contracts checkout,
+the Go module cache, Node and already installed frontend dependencies.
+The test server uses a disposable store and an injected authenticated user.
+No login, persistent keys, containers or paid services are needed.
+Run each command after the previous one exits.
+
+```sh
+export GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-p=1 GOMAXPROCS=1
+go test -C go -race -buildvcs=false -count=1 ./internal/rag ./internal/policy ./internal/auth
+(cd frontend && node_modules/.bin/tsc --noEmit --incremental false)
+(cd frontend && node --import tsx --test --test-concurrency=1 tests/rags.test.tsx)
+go test -C go -tags ragconsole -race -buildvcs=false -count=1 -parallel 1 -v ./internal/httpapi -run '^Test(RAG|FrontendRoutes|QdrantKnowledgeIs|KnowledgeConfiguration|KnowledgeBackend)'
+```
+
+On the local implementation based on platform c29886a, the three Go
+package suites and TypeScript passed. Both mocked UI tests passed.
+The focused gateway run passed 11 top-level tests with no skips. For
+that run the race-enabled test binary was built separately with
+`go test -c -tags ragconsole -race -buildvcs=false -ldflags='-s -w'`
+and executed from `go/internal/httpapi` using the pattern above.
+
+The React test in JSDOM sent HTTP requests to a real loopback Go gateway
+and verified the default preview, edited templates, a cited departure
+at 07:45, a blocked question, a replacement at 09:30, reindexing and
+deletion. API tests also covered excluded sources, stale write conflicts,
+failed replacements, empty evidence, access revocation, an unselected
+base, separate in-memory stores and cross-project requests. The
+authentication suite checks tenant claim mismatches separately.
+
+The external embedding runner, Qdrant and model endpoints were simulated
+with loopback HTTP fixtures. No real model inference, pgvector or Qdrant
+service, production frontend build, live browser or deployment was tested.
+The local path evaluates behavior on synthetic examples only. It does not
+measure retrieval quality on your corpus.

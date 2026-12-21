@@ -13,6 +13,13 @@ const materialIcons = {
 // Distinct silhouettes at sidebar scale, sharing the circular nodes and routes
 // of the full-size team map.
 const agentMarks = {
+  rags: (
+    <>
+      <path d="M12 2 2 7l10 5 10-5Z M2 12l10 5 M2 17l10 5" />
+      <circle cx="17" cy="16" r="4" />
+      <path d="m20 19 3 3" />
+    </>
+  ),
   "agent-designer": (
     <>
       <path d="M8 12h3V5h5m-5 7v7h5" />

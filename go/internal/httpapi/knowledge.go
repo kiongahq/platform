@@ -343,9 +343,19 @@ func (s *Server) searchKnowledge(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 422, "invalid_request", "Use a matching embedding and a limit of 1-20")
 		return
 	}
+	items, err := base.matches(r.Context(), query, false)
+	if err != nil {
+		writeError(w, 503, "backend_unavailable", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// RAG citations require the index to confirm both scope keys on each point.
+func (base knowledgeBase) matches(ctx context.Context, query knowledgeQuery, strict bool) ([]knowledgeMatch, error) {
 	items := []knowledgeMatch{}
 	if base.Backend == "qdrant" {
-		raw, err := base.qdrant(r.Context(), http.MethodPost, "/collections/"+base.ID+"/points/query", map[string]any{
+		raw, err := base.qdrant(ctx, http.MethodPost, "/collections/"+base.ID+"/points/query", map[string]any{
 			"query": query.Vector, "limit": query.Limit, "with_payload": true,
 			"filter": map[string]any{"must": []any{
 				map[string]any{"key": "project_id", "match": map[string]any{"value": base.ProjectID}},
@@ -353,8 +363,7 @@ func (s *Server) searchKnowledge(w http.ResponseWriter, r *http.Request) {
 			}},
 		})
 		if err != nil {
-			writeError(w, 503, "backend_unavailable", "Knowledge backend search failed")
-			return
+			return nil, errors.New("Knowledge backend search failed")
 		}
 		var response struct {
 			Result struct {
@@ -362,48 +371,51 @@ func (s *Server) searchKnowledge(w http.ResponseWriter, r *http.Request) {
 					ID      any     `json:"id"`
 					Score   float64 `json:"score"`
 					Payload struct {
-						Text     string         `json:"text"`
-						Metadata map[string]any `json:"metadata"`
+						ProjectID string         `json:"project_id"`
+						BaseID    string         `json:"knowledge_base_id"`
+						Text      string         `json:"text"`
+						Metadata  map[string]any `json:"metadata"`
 					} `json:"payload"`
 				} `json:"points"`
 			} `json:"result"`
 		}
 		if err := json.Unmarshal(raw, &response); err != nil {
-			writeError(w, 503, "backend_unavailable", "Knowledge backend returned invalid results")
-			return
+			return nil, errors.New("Knowledge backend returned invalid results")
+		}
+		if strict && response.Result.Points == nil {
+			return nil, errors.New("Knowledge backend returned no result set")
 		}
 		for _, point := range response.Result.Points {
+			if strict && (point.Payload.ProjectID != base.ProjectID || point.Payload.BaseID != base.ID || point.ID == nil) {
+				return nil, errors.New("Knowledge backend returned an unscoped point")
+			}
 			items = append(items, knowledgeMatch{ID: fmt.Sprint(point.ID), Text: point.Payload.Text, Metadata: point.Payload.Metadata, Score: point.Score})
 		}
 	} else {
-		conn, err := base.pgConnect(r.Context())
+		conn, err := base.pgConnect(ctx)
 		if err != nil {
-			writeError(w, 503, "backend_unavailable", "Knowledge backend is unavailable")
-			return
+			return nil, errors.New("Knowledge backend is unavailable")
 		}
-		defer conn.Close(r.Context())
-		rows, err := conn.Query(r.Context(), `SELECT id, body, metadata, 1-(embedding <=> $1::vector) AS score
+		defer conn.Close(ctx)
+		rows, err := conn.Query(ctx, `SELECT id, body, metadata, 1-(embedding <=> $1::vector) AS score
    FROM kionga_knowledge_chunks WHERE project_id=$2 AND knowledge_base_id=$3
    ORDER BY embedding <=> $1::vector LIMIT $4`, knowledgeVectorLiteral(query.Vector), base.ProjectID, base.ID, query.Limit)
 		if err != nil {
-			writeError(w, 503, "backend_unavailable", "Knowledge backend search failed")
-			return
+			return nil, errors.New("Knowledge backend search failed")
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var item knowledgeMatch
 			var metadata []byte
 			if err := rows.Scan(&item.ID, &item.Text, &metadata, &item.Score); err != nil {
-				writeError(w, 503, "backend_unavailable", "Knowledge backend returned invalid results")
-				return
+				return nil, errors.New("Knowledge backend returned invalid results")
 			}
 			_ = json.Unmarshal(metadata, &item.Metadata)
 			items = append(items, item)
 		}
 		if rows.Err() != nil {
-			writeError(w, 503, "backend_unavailable", "Knowledge backend search failed")
-			return
+			return nil, errors.New("Knowledge backend search failed")
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	return items, nil
 }

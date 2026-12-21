@@ -13,7 +13,7 @@ func frontendHandler(files fs.FS) http.Handler {
 	// The install ships no marketing pages: "/" goes to the console, and
 	// sign-in middleware sends anyone not signed in to the sign-in page.
 	pages := map[string]string{"/login": "login.html", "/workspace": "workspace.html", "/api-docs": "api-docs.html", "/console": "console.html", "/studio": "studio.html"}
-	for _, view := range []string{"projects", "pipelines", "pipeline-editor", "logs", "models", "functions", "applications", "agents", "agent-definitions", "agent-teams", "team-runs", "agent-designer", "langflow", "features", "storage", "realtime", "catalog", "platform", "access", "profile", "settings", "blogs"} {
+	for _, view := range []string{"projects", "pipelines", "pipeline-editor", "logs", "models", "functions", "applications", "agents", "agent-definitions", "rags", "agent-teams", "team-runs", "agent-designer", "langflow", "features", "storage", "realtime", "catalog", "platform", "access", "profile", "settings", "blogs"} {
 		pages["/console/"+view] = "console/" + view + ".html"
 	}
 	for _, view := range []string{"posts", "drafts", "reviews", "media", "authors", "settings", "new", "edit"} {

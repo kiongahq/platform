@@ -1,0 +1,141 @@
+import "./setup-dom";
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { render, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { RagsView } from "../features/rags/RagsView";
+import type { Library, Rag } from "../features/rags/types";
+
+const originalFetch = globalThis.fetch;
+const originalConfirm = window.confirm;
+afterEach(() => {cleanup(); globalThis.fetch = originalFetch; window.confirm = originalConfirm;});
+const defaults = {
+  mode: "extractive" as const, chunk_size: 120, overlap: 20, min_score: .08, top_k: 4,
+  temperature: .2, max_tokens: 512, system_prompt: "Use evidence.", user_prompt: "{{question}}\n{{context}}", blocked_terms: [],
+};
+const base = {id:"kb", name:"Guide", project_id:"p", backend:"local" as const};
+const item: Rag = {
+  project_id:"p", id:"a", knowledge_base_ids:["kb"], revision:1, name:"Help", chunks:0,
+  settings: defaults, sources: [], status:"empty",
+};
+function setup({viewer = false, saved = false} = {}) {
+  const data: Library = {
+    defaults, embedding_available:false, model_available:false,
+    items: saved ? [{...item}] : [], bases: [
+      {...base, id:"hidden", name:"Other project", project_id:"other"},
+      {...base, id:"remote", name:"Manual", backend:"qdrant"},
+      ...(saved ? [base] : []),
+    ],
+  };
+  const calls: {method: string; url: string; body: any}[] = [];
+  window.confirm = () => true;
+  const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {status});
+  globalThis.fetch = async (input, options) => {
+    const url = String(input);
+    const method = options?.method || "GET";
+    const body = options?.body ? JSON.parse(String(options.body)) : undefined;
+    calls.push({method, url, body});
+    if (url === "/api/v1/project-options") return json({items:[{id:"p",name:"Project"}]});
+    if (url === "/api/v1/rags" && method === "GET") return json(data);
+    if (url === "/api/v1/rags/bases") { data.bases.push(base); return json(base,201); }
+    if (url === "/api/v1/rags") {data.items = [{...item,...body}]; return json(data.items[0],201);}
+    const r = data.items[0];
+    if (url === "/api/v1/rags/a/sources/doc/selection" && r.sources) {
+      const source = r.sources[0];
+      source.enabled = body.enabled;
+      source.revision++;
+      source.status = body.enabled ? "ready" : "excluded";
+      source.chunks = body.enabled ? 1 : 0;
+      r.status = body.enabled ? "ready" : "empty";
+      return json(r);
+    }
+    if (url === "/api/v1/rags/a/sources" || url === "/api/v1/rags/a/sources/doc") {
+      if (method === "DELETE") {r.sources = []; r.status = "empty"; return new Response(null,{status:204});}
+      if (body.text === "invalid") return json({message:"No readable text"},422);
+      r.sources = [{id:"doc",knowledge_base_id:"kb",name:body.name,revision:(body.revision || 0)+1,status:"ready",chunks:1}];
+      r.status = "ready"; r.chunks = 1;
+      return json(r);
+    }
+    if (url === "/api/v1/rags/a" && method === "PUT") {
+      data.items = [{...r, ...body, revision:2}]; return json(data.items[0]);
+    }
+    if (url === "/api/v1/rags/a/preview") return json({status:"preview",system:body.settings.system_prompt,user:"Rendered question"});
+    if (url === "/api/v1/rags/a/query") {
+      if (body.question === "forbidden") return json({message:"Guardrail denied request"},403);
+      if (body.question === "unknown") return json({status:"no_evidence"});
+      return json({status:"answered",answer:"Monday [1]",citations:[{source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.9}]});
+    }
+    if (url === "/api/v1/rags/a" && method === "DELETE") {data.items = [];return new Response(null,{status:204});}
+    if (url.endsWith("/reindex")) return json(r);
+    return json({message:"Unknown route"},404);
+  };
+  const view = render(<RagsView project="p" resource="" view="rags" identity={{subject:"user",roles:[viewer?"viewer":"user"],services:["langflow"],mode:"local",permissions:{}}} onNavigate={()=>{}}/>);
+  const fill = (label:string,value:string) => fireEvent.change(view.getByLabelText(label),{target:{value}});
+  const click = async(name:string) => {
+    const button = await view.findByRole("button",{name}, {timeout:4000});
+    await waitFor(() => assert.equal(button.matches(":disabled"),false),{timeout:4000});
+    fireEvent.click(button);
+  };
+  const find = (text:string|RegExp) => view.findByText(text,{}, {timeout:8000});
+  return {view,calls,fill,click,find};
+}
+
+test("RAG editor scopes knowledge, previews draft roles and queries only the saved configuration", async () => {
+  const {view, calls, fill, click, find} = setup();
+  await click("New RAG");
+  assert.equal(view.queryByText(/Other project/),null);
+  assert.equal(view.getByRole("checkbox",{name:/Manual/}).matches(":disabled"),true);
+  assert.equal((view.getByLabelText("User prompt") as HTMLTextAreaElement).value,defaults.user_prompt);
+  fill("New local base","Guide");
+  fill("RAG name","Help");
+  await click("Create & select");
+  await click("Create RAG");
+  await find("Sources");
+  assert.deepEqual(calls.find(c => c.method === "POST" && c.url === "/api/v1/rags")?.body.knowledge_base_ids,["kb"]);
+  fill("Source name","Hours"); fill("Source text","invalid");
+  await click("Add & index");
+  await find("No readable text");
+  fill("Source text","Open on Monday");
+  await click("Add & index");
+  await find("Hours");
+  fill("System prompt","Cite sources");
+  fill("Blocked terms","secret\nforbidden");
+  fill("Question","When?");
+  await click("Preview prompts");
+  await find("Rendered question");
+  assert.equal(view.getByRole("button",{name:"Ask RAG"}).matches(":disabled"),true);
+  await click("Save & reindex");
+  await click("Ask RAG");
+  assert.deepEqual(calls.find(c => c.method === "PUT")?.body.settings.blocked_terms,["secret","forbidden"]);
+  assert.deepEqual(calls.find(c => c.url.endsWith("/query"))?.body,{question:"When?"});
+  await find("Monday [1]");
+  assert.ok(view.getByText("Open on Monday"),"citation");
+  fill("Question","unknown"); await click("Ask RAG");
+  await find(/No matching evidence/);
+  fill("Question","forbidden"); await click("Ask RAG");
+  await find("Guardrail denied request");
+  assert.equal(view.queryByText("Monday [1]"),null);
+  await click("Replace"); fill("Source text","Open on Friday");
+  await click("Replace & index");
+  await find(/Guide · revision 2/);
+  assert.deepEqual(calls.find(c => c.url.endsWith("/sources/doc"))?.body,{revision:1,name:"Hours",text:"Open on Friday"});
+  const include = view.getByLabelText("Include Hours");
+  await waitFor(() => assert.equal(include.matches(":disabled"), false),{timeout:4000});
+  fireEvent.click(include);
+  await find(/revision 3 · excluded/);
+  assert.deepEqual(calls.find(c => c.url.endsWith("/selection"))?.body,{revision:2,enabled:false});
+  assert.equal(view.getByRole("button",{name:"Ask RAG"}).matches(":disabled"),true);
+  await click("Reindex"); await click("Remove"); await click("Delete RAG");
+  await find("New RAG");
+  assert.equal(calls.filter(c => c.method === "DELETE").length,2);
+});
+
+test("read-only users cannot create, modify, test or remove a RAG", async () => {
+  const {view,click,calls} = setup({viewer:true,saved:true});
+  assert.equal(view.queryByText("New RAG"),null);
+  await click("Open Help");
+  assert.equal(view.getByLabelText("System prompt").matches(":disabled"),true);
+  assert.equal(view.queryByText("Ask RAG"),null);
+  assert.equal(view.queryByText("Delete RAG"),null);
+  assert.equal(calls.some(c => c.method !== "GET"), false);
+});
