@@ -160,13 +160,17 @@ write. The audit log stays intact. A crash before acknowledgement can
 redeliver confirmed records. Retry delay doubles up to one minute.
 Check the relay warning, endpoint, token, topic permissions, available
 disk and queue occupancy if progress stops. Do not edit the state file.
-The PostgreSQL publisher uses the same per-record acknowledgement for audit events. Other PostgreSQL topics keep their existing publication rules.
+The PostgreSQL publisher uses the same per-record acknowledgement for audit events. Other PostgreSQL topics keep their existing acknowledgement rules.
 Migration 008 adds a nullable retry_after timestamp. Failed PostgreSQL
-audit rows wait 2, 4, 8, 16, 32 and then 60 seconds between attempts.
+rows on every topic wait 2, 4, 8, 16, 32 and then 60 seconds between attempts.
 Later eligible rows can pass them. Consumers must tolerate reordering
 and duplicate IDs. Older gateways ignore this delay until upgraded.
 Monitor attempts, oldest pending age and the warning on powers of two.
-Check the HTTP status class, broker topic permissions and disk capacity.
+Check the warning class, broker topic permissions and disk capacity.
+The audit publisher records its failure class in outbox_events.last_error.
+Limit access to this table. Other publishers can save integration errors.
+The retry delay applies after a recorded failure. A database error,
+a hung publisher or a broker outage can still stall the queue.
 Never mark an uncertain record as delivered manually.
 
 ## Shutdown and recovery
@@ -206,3 +210,10 @@ A lost provider response can still cost money. Only the returned usage
 is known. Reconcile externally using provider records. Never infer
 exactly-once execution from a successful restart. This test does not
 simulate power loss, live side effects, real Kafka or Kubernetes.
+
+TestGatewayCommandCrash also kills the gateway during an ordinary sandbox
+exec against a loopback manager fixture. It verifies that durable started
+intent becomes outcome_unknown on takeover, with one dispatch in total.
+This covers the existing worker command path. The planned step verification
+dispatcher remains disabled. The two process cases add about two minutes
+to the race suite. Use -short to skip real lease waits during quick checks.

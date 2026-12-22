@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/internal/store/storetest"
@@ -427,5 +428,76 @@ func TestPostgresAuditRetry(t *testing.T) {
 	next, err = db.PendingOutbox(ctx, 1)
 	if err != nil || len(next) != 1 || next[0].ID != batch[0].ID || next[0].Attempts != 1 {
 		t.Fatal("retry not retained", err)
+	}
+}
+
+// Use database timestamps on both sides of MarkFailed. This checks the
+// exponential schedule and cap without sleeping through every delay.
+func TestPostgresCommandBackoff(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx := context.Background()
+	tenant := fmt.Sprintf("command-retry-%d", time.Now().UnixNano())
+	db, err := store.OpenPostgres(ctx, url, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	observer, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close(ctx)
+	if _, err := observer.Exec(ctx, `SELECT set_config('app.tenant_id',$1,false)`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	project, err := db.CreateProject(api.CreateProjectRequest{Name: "Retry fixture"}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: project.ID, Name: "example"}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateProject(api.CreateProjectRequest{Name: "Later audit"}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := db.PendingOutbox(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command int64
+	for _, event := range batch {
+		if event.Topic == "kionga.pipeline.commands" {
+			command = event.Sequence
+			break
+		}
+		if err := db.MarkPublished(ctx, event.Sequence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if command == 0 {
+		t.Fatal("no command")
+	}
+	for _, delay := range []int{2, 4, 8, 16, 32, 60, 60} {
+		var before, after, due time.Time
+		if err := observer.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.MarkFailed(ctx, command, fmt.Errorf("fixture failure")); err != nil {
+			t.Fatal(err)
+		}
+		if err := observer.QueryRow(ctx, `SELECT clock_timestamp(),retry_after FROM outbox_events WHERE tenant_id=$1 AND sequence=$2`, tenant, command).Scan(&after, &due); err != nil {
+			t.Fatal(err)
+		}
+		d := time.Duration(delay) * time.Second
+		if due.Before(before.Add(d)) || due.After(after.Add(d)) {
+			t.Fatalf("expected %d second retry", delay)
+		}
+	}
+	next, err := db.PendingOutbox(ctx, 1)
+	if err != nil || len(next) != 1 || next[0].Sequence <= command || next[0].Topic != "kionga.audit.operations" {
+		t.Fatal("audit blocked by failed command", err)
 	}
 }

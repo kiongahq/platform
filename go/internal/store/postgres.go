@@ -804,8 +804,7 @@ func (p *Postgres) MarkPublished(ctx context.Context, sequence int64) error {
 
 func (p *Postgres) MarkFailed(ctx context.Context, sequence int64, publishErr error) error {
 	_, err := p.pool.Exec(ctx, `UPDATE outbox_events SET attempts=attempts+1,last_error=$3,
-        retry_after=CASE WHEN topic='kionga.audit.operations'
-          THEN now() + least(60, 2 << least(5, attempts)) * interval '1 second' END
+        retry_after=now() + least(60, 2 << least(5, attempts)) * interval '1 second'
         WHERE tenant_id=$1 AND sequence=$2 AND published_at IS NULL`, p.tenant, sequence, publishErr.Error())
 	return err
 }

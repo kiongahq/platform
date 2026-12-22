@@ -54,7 +54,9 @@ func (w *OutboxWorker) Flush(ctx context.Context) error {
 	for _, event := range events {
 		var payload any
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			_ = w.repository.MarkFailed(ctx, event.Sequence, err)
+			if failure := w.repository.MarkFailed(ctx, event.Sequence, err); failure != nil {
+				return failure
+			}
 			continue
 		}
 		var publishErr error
@@ -67,8 +69,12 @@ func (w *OutboxWorker) Flush(ctx context.Context) error {
 			// Report the first failure and powers of two without exposing
 			// broker responses or the audit payload.
 			attempt := event.Attempts + 1
-			if event.Topic == "kionga.audit.operations" && ctx.Err() == nil && attempt&(attempt-1) == 0 {
-				log.Printf("audit outbox unconfirmed sequence=%d attempt=%d", event.Sequence, attempt)
+			if ctx.Err() == nil && attempt&(attempt-1) == 0 {
+				class := "publish_failed"
+				if safe, ok := publishErr.(interface{ RelayClass() string }); ok {
+					class = safe.RelayClass()
+				}
+				log.Printf("outbox unconfirmed sequence=%d attempt=%d class=%q", event.Sequence, attempt, class)
 			}
 			if err := w.repository.MarkFailed(ctx, event.Sequence, publishErr); err != nil {
 				return err

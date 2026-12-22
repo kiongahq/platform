@@ -45,7 +45,7 @@ func TestGatewayRestartChild(t *testing.T) {
 	})
 }
 
-func seedRestart(t *testing.T, path string) {
+func seedRestart(t *testing.T, path string, sandbox bool) {
 	db, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,11 @@ func seedRestart(t *testing.T, path string) {
 		}
 		return row.ID
 	}
-	member := post("agent-definitions", `{"project_id":"prj-demo","name":"tester","instructions":"Check","description":"Fixture"}`, 201)
+	definition := `{"project_id":"prj-demo","name":"tester","instructions":"Check","description":"Fixture"`
+	if sandbox {
+		definition += `,"workspace":"sandbox","tools":[{"kind":"sandbox"}]`
+	}
+	member := post("agent-definitions", definition+"}", 201)
 	team := post("agent-teams", fmt.Sprintf(`{"project_id":"prj-demo","name":"restart","coordinator":{"instructions":"Lead"},"members":[%q]}`, member), 201)
 	post("team-runs", fmt.Sprintf(`{"team_id":%q,"input":"Report"}`, team), 202)
 }
@@ -85,7 +89,7 @@ func startRestartGateway(t *testing.T, path, url string) func(syscall.Signal) {
 	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGatewayRestartChild$")
 	cmd.Dir = dir
-	cmd.Env = []string{"KIONGA_RESTART_CHILD=1", "HOME=" + dir, "KIONGA_DATA_PATH=" + path, "KIONGA_AGENT_DESIGNER_RUNNER_URL=" + url, "KIONGA_TEAM_AUDIT_RELAY=kafka", "KAFKA_REST_URL=" + url}
+	cmd.Env = []string{"KIONGA_RESTART_CHILD=1", "HOME=" + dir, "KIONGA_DATA_PATH=" + path, "KIONGA_AGENT_DESIGNER_RUNNER_URL=" + url, "KIONGA_TEAM_AUDIT_RELAY=kafka", "KAFKA_REST_URL=" + url, "KIONGA_SANDBOX_URL=" + url, "KIONGA_SANDBOX_TOKEN=fixture"}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -135,7 +139,7 @@ func TestGatewayRestart(t *testing.T) {
 		t.Skip("waits for real lease expiry")
 	}
 	path := filepath.Join(t.TempDir(), "state")
-	seedRestart(t, path)
+	seedRestart(t, path, false)
 	var turns, deliveries atomic.Int32
 	first := make(chan string, 1)
 	replay := make(chan string, 1)
@@ -219,5 +223,93 @@ func TestGatewayRestart(t *testing.T) {
 	stop(syscall.SIGTERM)
 	if turns.Load() != 2 {
 		t.Fatal("settled run replayed")
+	}
+}
+
+// The sandbox manager is a loopback fixture. Nothing executes on the host.
+// Unlike the lost model request, an unresolved command must never be replayed.
+func TestGatewayCommandCrash(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for real lease expiry")
+	}
+	path := filepath.Join(t.TempDir(), "state")
+	seedRestart(t, path, true)
+	var executions atomic.Int32
+	var observed atomic.Bool
+	const id = "sbx-aaaaaaaaaaaaaaaaaaaaaaaa"
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/agent-turns":
+			var request struct {
+				System   string
+				Turn     int
+				Messages []struct{ Content string }
+			}
+			if json.NewDecoder(r.Body).Decode(&request) != nil {
+				t.Error("bad runner request")
+				w.WriteHeader(400)
+				return
+			}
+			switch {
+			case strings.Contains(request.System, "You are the coordinator."):
+				if request.Turn == 1 {
+					_, _ = io.WriteString(w, `{"tool_calls":[{"name":"spawn_worker","arguments":{"agent":"tester","task":"Check fixture"}}]}`)
+				} else {
+					_, _ = io.WriteString(w, `{"content":"Await inspection"}`)
+				}
+			case request.Turn == 1:
+				_, _ = io.WriteString(w, `{"tool_calls":[{"name":"exec","arguments":{"command":"fixture"}}]}`)
+			default:
+				for _, message := range request.Messages {
+					if strings.Contains(message.Content, agentteam.ErrOutcomeUnknown) {
+						observed.Store(true)
+					}
+				}
+				_, _ = io.WriteString(w, `{"tool_calls":[{"name":"finish","arguments":{"report":"Requires inspection"}}]}`)
+			}
+		case "/sandboxes":
+			_, _ = io.WriteString(w, `{"id":"`+id+`"}`)
+		case "/sandboxes/" + id + "/exec":
+			_, _ = io.Copy(io.Discard, r.Body)
+			executions.Add(1)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(12 * time.Second):
+			}
+		case "/sandboxes/" + id:
+			if r.Method != http.MethodDelete {
+				t.Error("unexpected sandbox request")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "/topics/kionga.audit.operations":
+			_, _ = io.WriteString(w, `{"offsets":[{"partition":0,"offset":1}]}`)
+		default:
+			t.Error("unexpected route", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(fixture.Close)
+	stop := startRestartGateway(t, path, fixture.URL)
+	restartWait(t, 18*time.Second, "sandbox dispatch", func() bool { return executions.Load() == 1 })
+	stop(syscall.SIGKILL)
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := false
+	for _, worker := range store.ListDocs[agentteam.Worker](db, "team_worker") {
+		call, ok := agentteam.PendingCall(worker)
+		if ok && call.Name == agentteam.ToolExec && call.StartedAt != nil && worker.SandboxID == id {
+			pending = true
+		}
+	}
+	if !pending {
+		t.Fatal("missing durable command intent")
+	}
+	stop = startRestartGateway(t, path, fixture.URL)
+	restartWait(t, 85*time.Second, "unknown outcome", func() bool { return observed.Load() || executions.Load() > 1 })
+	stop(syscall.SIGTERM)
+	if !observed.Load() || executions.Load() != 1 {
+		t.Fatal("interrupted command replayed or outcome missing")
 	}
 }
