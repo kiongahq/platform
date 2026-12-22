@@ -1,6 +1,9 @@
 package agentteam
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"testing"
@@ -16,12 +19,14 @@ func triggerFixture() (TriggerScope, http.Header, time.Time) {
 }
 
 func TestTriggerAuthentication(t *testing.T) {
-	for _, mode := range []string{"valid", "edge", "stale", "future", "unsigned", "changed", "repeated", "empty", "encoded", "large", "mixed", "tenant", "project", "deployment", "revoked", "secret", "zero", "newline", "prefix"} {
+	for _, mode := range []string{"valid", "edge", "stale", "future", "unsigned", "changed", "repeated", "empty", "encoded", "large", "mixed", "tenant", "project", "deployment", "revoked", "secret", "zero", "newline", "prefix", "boundary", "blank", "badref", "nil", "epoch", "different", "shifted"} {
 		t.Run(mode, func(t *testing.T) {
 			scope, h, now := triggerFixture()
 			expected := scope
 			body := []byte("{}")
+			calls := 0
 			resolve := func(s TriggerScope) ([]byte, bool) {
+				calls++
 				if s != expected || mode == "revoked" {
 					return nil, false
 				}
@@ -31,6 +36,20 @@ func TestTriggerAuthentication(t *testing.T) {
 				return []byte("public-example"), true
 			}
 			switch mode {
+			case "boundary":
+				body = make([]byte, 65536)
+			case "blank":
+				scope.Project = ""
+			case "badref":
+				scope.SecretRef = "invalid"
+			case "nil":
+				resolve = nil
+			case "epoch":
+				now = time.Time{}
+			case "different":
+				h.Set("X-Kionga-Delivery", "example-43")
+			case "shifted":
+				h.Set("X-Kionga-Timestamp", "1700000001")
 			case "edge":
 				now = now.Add(300 * time.Second)
 			case "stale":
@@ -65,8 +84,25 @@ func TestTriggerAuthentication(t *testing.T) {
 			case "prefix":
 				h.Set("X-Kionga-Signature", "v2="+h.Get("X-Kionga-Signature")[3:])
 			}
+			switch mode {
+			case "empty", "large", "boundary", "zero", "newline":
+				key := []byte("public-example")
+				if mode == "empty" {
+					key = nil
+				}
+				mac := hmac.New(sha256.New, key)
+				mac.Write([]byte("v1\n" + scope.Deployment + "\n" + h.Get("X-Kionga-Timestamp") + "\n" + h.Get("X-Kionga-Delivery") + "\n"))
+				mac.Write(body)
+				h.Set("X-Kionga-Signature", "v1="+hex.EncodeToString(mac.Sum(nil)))
+			}
 			key, err := VerifyDelivery(scope, h, body, now, resolve)
-			if mode == "valid" || mode == "edge" {
+			switch mode {
+			case "blank", "badref", "epoch", "stale", "future", "unsigned", "repeated", "encoded", "large", "mixed", "zero", "newline", "prefix":
+				if calls != 0 {
+					t.Fatal("premature secret lookup")
+				}
+			}
+			if mode == "boundary" || mode == "valid" || mode == "edge" {
 				if err != nil || key != "example-42" {
 					t.Fatal(err)
 				}
@@ -84,6 +120,9 @@ func TestTriggerAPI(t *testing.T) {
 		if CheckInvocation(s, "invoker", key, allow) == nil {
 			t.Fatal("bad key")
 		}
+	}
+	if CheckInvocation(s, " ", "req-1", func(TriggerScope, string) bool { return true }) == nil {
+		t.Fatal("blank caller")
 	}
 	if CheckInvocation(s, "invoker", "req-1", allow) != nil || CheckInvocation(s, "owner", "req-1", allow) == nil || CheckInvocation(s, "invoker", "req-1", nil) == nil {
 		t.Fatal("invocation authority")
