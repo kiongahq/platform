@@ -68,3 +68,21 @@ func TestTeamProcessDrain(t *testing.T) {
 		t.Fatal("takeover")
 	}
 }
+
+func TestTeamStreamDrain(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	run := h.start(h.team([]string{h.definition("one", nil)}, nil), false)
+	drain := make(chan struct{})
+	h.server.teamDrain = drain
+	close(drain)
+	done := make(chan int, 1)
+	go func() { done <- h.callAs(h.starter, "GET", "/api/v1/team-runs/"+run+"/events/stream", "").Code }()
+	select {
+	case status := <-done:
+		if status != 200 {
+			t.Fatal(status)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("event stream blocked shutdown")
+	}
+}

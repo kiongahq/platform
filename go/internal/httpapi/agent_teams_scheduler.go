@@ -541,7 +541,7 @@ func (e *teamEngine) runWorker(parent context.Context, runID, workerID string, d
 		monitor, stop = context.WithCancel(grace)
 		lease.turnCtx = monitor
 		stopWorker := cancel
-		cancel = func() { stop(); stopWorker() }
+		cancel = func() { stopWorker(); stop() }
 	}
 	var alive sync.WaitGroup
 	alive.Add(1)

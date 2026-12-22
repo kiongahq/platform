@@ -161,6 +161,12 @@ redeliver confirmed records. Retry delay doubles up to one minute.
 Check the relay warning, endpoint, token, topic permissions, available
 disk and queue occupancy if progress stops. Do not edit the state file.
 The PostgreSQL publisher uses the same per-record acknowledgement for audit events. Other PostgreSQL topics keep their existing publication rules.
+PostgreSQL retries on its regular poll interval. If 100 outstanding records
+keep failing, later records across topics can stall. Monitor pending age,
+attempts and the audit outbox warning (first failure and powers of two).
+Check Kafka REST record acknowledgements and topic permissions before
+enabling the publisher. Restore delivery and allow the queue to drain.
+Never mark an uncertain record as delivered manually.
 
 ## Shutdown and recovery
 
@@ -168,8 +174,8 @@ On interrupt or SIGTERM the gateway shares ten seconds between HTTP
 shutdown, scheduler drain and relay exit. In-flight model requests have
 up to four seconds within this window to return usage. New steps stop
 immediately. Lease loss or run cancellation still interrupts a model
-request. The signal also closes HTTP request contexts including event
-streams. A provider that finishes after grace can still bill an unrecorded
+request. Team event streams exit on the signal. Ordinary requests keep their
+HTTP shutdown grace. A provider that finishes after grace can still bill an unrecorded
 turn. Reconcile usage before retrying. PostgreSQL close gets up to
 two additional seconds. Allow at least this much termination grace plus
 scheduling margin. The engine waits for worker cleanup before signalling

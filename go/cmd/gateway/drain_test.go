@@ -26,7 +26,14 @@ func TestGatewaySignalDrain(t *testing.T) {
 		ready := make(chan struct{})
 		srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			close(ready)
-			<-r.Context().Done()
+			<-ctx.Done()
+			select {
+			case <-r.Context().Done():
+				t.Error("ordinary write was interrupted")
+				return
+			case <-time.After(40 * time.Millisecond):
+			}
+			w.WriteHeader(http.StatusCreated)
 		})}
 		done := make(chan struct{})
 		go func() {
@@ -38,14 +45,22 @@ func TestGatewaySignalDrain(t *testing.T) {
 			time.Sleep(80 * time.Millisecond)
 			close(done)
 		}()
+		status := make(chan int, 1)
 		go func() {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+listener.Addr().String(), nil)
+			clientCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(clientCtx, http.MethodPost, "http://"+listener.Addr().String(), nil)
 			if err != nil {
+				status <- 0
 				return
 			}
-			if res, err := http.DefaultClient.Do(req); err == nil {
-				_ = res.Body.Close()
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				status <- 0
+				return
 			}
+			_ = res.Body.Close()
+			status <- res.StatusCode
 		}()
 		if err := serveAndDrain(ctx, srv, func() error { return srv.Serve(listener) }, done); err != nil {
 			t.Fatal(err)
@@ -54,6 +69,9 @@ func TestGatewaySignalDrain(t *testing.T) {
 		case <-done:
 		default:
 			t.Fatal("returned while worker was draining")
+		}
+		if got := <-status; got != http.StatusCreated {
+			t.Fatal("write response", got)
 		}
 		return
 	}

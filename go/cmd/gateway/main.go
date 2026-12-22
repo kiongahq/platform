@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io/fs"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -122,7 +121,7 @@ func main() {
 		}
 		log.Printf("using local file repository at %s", dataPath)
 	}
-	handler := httpapi.New(repository, static)
+	handler := httpapi.NewWithTeamDrain(repository, static, ctx.Done())
 	// A separate cluster-internal listener accepts only verified workspace
 	// identities and agent designer run credentials; it is never exposed
 	// through the public gateway/Ingress.
@@ -288,7 +287,6 @@ func startFileRelay(ctx context.Context, repo *store.Store, mode, endpoint strin
 }
 
 func serveAndDrain(ctx context.Context, server *http.Server, serve func() error, workers ...<-chan struct{}) error {
-	server.BaseContext = func(net.Listener) context.Context { return ctx }
 	drained := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(drained)

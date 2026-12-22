@@ -64,6 +64,12 @@ func (w *OutboxWorker) Flush(ctx context.Context) error {
 			publishErr = w.publisher.Publish(ctx, event.Topic, payload)
 		}
 		if publishErr != nil {
+			// Report the first failure and powers of two without exposing
+			// broker responses or the audit payload.
+			attempt := event.Attempts + 1
+			if event.Topic == "kionga.audit.operations" && ctx.Err() == nil && attempt&(attempt-1) == 0 {
+				log.Printf("audit outbox unconfirmed sequence=%d attempt=%d", event.Sequence, attempt)
+			}
 			if err := w.repository.MarkFailed(ctx, event.Sequence, publishErr); err != nil {
 				return err
 			}

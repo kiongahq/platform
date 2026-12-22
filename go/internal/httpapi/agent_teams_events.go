@@ -285,6 +285,8 @@ func (s *Server) teamRunEventStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		select {
+		case <-s.teamDrain:
+			return
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
