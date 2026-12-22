@@ -38,3 +38,12 @@ Discarding a pending edit leaves the previously approved text active.
 Make that distinction explicit before asking a reviewer to decide. Reject
 Unicode format characters and controls except tabs and line breaks in new
 advice. Visible text can still mislead a reviewer.
+
+Use NewLessonKey with the pinned agent name, stable step ID (or title),
+check kind or tool name, and an observed code. Leave the code empty for
+pre-failure lookup. Scope stays separate from the full JSON-array digests.
+SelectLessons returns at most five accessible active keys for that lookup,
+preferring an exact known failure, then sorting by signature. No similarity
+model is used. Reload and authorize before delivery. After three recorded
+occurrences SuggestCheck can prompt a person to consider a check. It
+installs nothing. No persistence or automatic activation is enabled.
