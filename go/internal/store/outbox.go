@@ -52,30 +52,13 @@ func (w *OutboxWorker) Flush(ctx context.Context) error {
 		return err
 	}
 	for _, event := range events {
-		var payload any
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			if failure := w.repository.MarkFailed(ctx, event.Sequence, err); failure != nil {
-				return failure
+		if db, ok := w.repository.(*Postgres); ok && event.Topic != "kionga.audit.operations" {
+			if err := db.publishCommand(ctx, event, func() error { return w.publish(ctx, event) }); err != nil {
+				return err
 			}
 			continue
 		}
-		var publishErr error
-		if event.Topic == "kionga.audit.operations" {
-			publishErr = w.publisher.PublishConfirmed(ctx, event.Topic, event.Payload)
-		} else {
-			publishErr = w.publisher.Publish(ctx, event.Topic, payload)
-		}
-		if publishErr != nil {
-			// Report the first failure and powers of two without exposing
-			// broker responses or the audit payload.
-			attempt := event.Attempts + 1
-			if ctx.Err() == nil && attempt&(attempt-1) == 0 {
-				class := "publish_failed"
-				if safe, ok := publishErr.(interface{ RelayClass() string }); ok {
-					class = safe.RelayClass()
-				}
-				log.Printf("outbox unconfirmed sequence=%d attempt=%d class=%q", event.Sequence, attempt, class)
-			}
+		if publishErr := w.publish(ctx, event); publishErr != nil {
 			if err := w.repository.MarkFailed(ctx, event.Sequence, publishErr); err != nil {
 				return err
 			}
@@ -86,4 +69,30 @@ func (w *OutboxWorker) Flush(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (w *OutboxWorker) publish(ctx context.Context, event OutboxEvent) error {
+	var payload any
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		return err
+	}
+	var publishErr error
+	if event.Topic == "kionga.audit.operations" {
+		publishErr = w.publisher.PublishConfirmed(ctx, event.Topic, event.Payload)
+	} else {
+		publishErr = w.publisher.Publish(ctx, event.Topic, payload)
+	}
+	if publishErr != nil {
+		// Report the first failure and powers of two without exposing
+		// broker responses or the audit payload.
+		attempt := event.Attempts + 1
+		if ctx.Err() == nil && attempt&(attempt-1) == 0 {
+			class := "publish_failed"
+			if safe, ok := publishErr.(interface{ RelayClass() string }); ok {
+				class = safe.RelayClass()
+			}
+			log.Printf("outbox unconfirmed sequence=%d attempt=%d class=%q", event.Sequence, attempt, class)
+		}
+	}
+	return publishErr
 }

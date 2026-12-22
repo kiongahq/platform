@@ -163,8 +163,19 @@ disk and queue occupancy if progress stops. Do not edit the state file.
 The PostgreSQL publisher uses the same per-record acknowledgement for audit events. Other PostgreSQL topics keep their existing acknowledgement rules.
 Migration 008 adds a nullable retry_after timestamp. Failed PostgreSQL
 rows on every topic wait 2, 4, 8, 16, 32 and then 60 seconds between attempts.
-Later eligible rows can pass them. Consumers must tolerate reordering
-and duplicate IDs. Older gateways ignore this delay until upgraded.
+Audit rows and unrelated commands can pass a failed row. For commands,
+only the earliest unpublished sequence per tenant, topic and resource
+key is eligible. An unresolved grant holds back a later revoke of that
+grant. Investigate failed access deliveries promptly. An existing
+workspace may remain active until the pending commands reach the consumer.
+A publisher locks the individual command row across the broker call
+and checks its attempt count before sending. Budget a database connection
+per active publisher. Migration 008 builds a partial index. Schedule the
+upgrade for a quiet period as index creation can block writes.
+Drain old publishers before upgrading. Older gateways ignore both
+the delay and ordering rule. This is publication order, not an end-to-end
+guarantee. Broker partitions, ambiguous acknowledgements and consumer
+retries can still cause duplicates and reordering.
 Monitor attempts, oldest pending age and the warning on powers of two.
 Check the warning class, broker topic permissions and disk capacity.
 The audit publisher records its failure class in outbox_events.last_error.

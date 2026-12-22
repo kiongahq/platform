@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -499,5 +500,80 @@ func TestPostgresCommandBackoff(t *testing.T) {
 	next, err := db.PendingOutbox(ctx, 1)
 	if err != nil || len(next) != 1 || next[0].Sequence <= command || next[0].Topic != "kionga.audit.operations" {
 		t.Fatal("audit blocked by failed command", err)
+	}
+}
+
+type orderingSink struct {
+	actions []string
+	during  func()
+}
+
+func (*orderingSink) PublishConfirmed(context.Context, string, json.RawMessage) error { return nil }
+func (p *orderingSink) Publish(_ context.Context, topic string, value any) error {
+	row := value.(map[string]any)
+	p.actions = append(p.actions, fmt.Sprint(row["id"], "/", row["action"]))
+	if p.during != nil {
+		check := p.during
+		p.during = nil
+		check()
+		return fmt.Errorf("broker unavailable")
+	}
+	return nil
+}
+
+func TestPostgresAccessOrder(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tenant := fmt.Sprintf("ordered-%d", time.Now().UnixNano())
+	db, err := store.OpenPostgres(ctx, url, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	grant := api.UpsertUserAccessRequest{Email: "a@example.com", Role: "user", Services: []string{"projects"}}
+	if _, err := db.UpsertUserAccess("a", grant, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteUserAccess("a", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	sink := &orderingSink{}
+	worker := store.NewOutboxWorker(db, sink, time.Second)
+	flush := func() {
+		t.Helper()
+		if err := worker.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate another publisher inspecting the queue during delivery.
+	sink.during = func() {
+		events, err := db.PendingOutbox(ctx, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range events {
+			if event.Topic == "kionga.workspace.commands" {
+				t.Fatal("locked command or successor visible")
+			}
+		}
+	}
+	flush()
+	grant.Email = "b@example.com"
+	if _, err := db.UpsertUserAccess("b", grant, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	flush()
+	if strings.Join(sink.actions, ",") != "a/access.upserted,b/access.upserted" {
+		t.Fatal(sink.actions)
+	}
+	time.Sleep(2200 * time.Millisecond)
+	flush()
+	flush()
+	if strings.Join(sink.actions, ",") != "a/access.upserted,b/access.upserted,a/access.upserted,a/access.deleted" {
+		t.Fatal(sink.actions)
 	}
 }
