@@ -54,6 +54,12 @@ removed through access management. Simulating another user's identity uses its
 provisioned profile; identity-provider-only roles may be absent from that preview,
 so compare the actual user's effective-policy view when investigating a decision.
 
+## Retrieval-augmented assistants
+
+[Manage RAG permissions](rags.md#prompt-roles-and-safeguards) for
+configuration, queries, model generation and specific knowledge bases.
+The console uses the same Langflow service assignment as knowledge bases.
+
 ## Resource actions
 
 Use `GET /api/v1/iam/catalog` for the action list and examples. A direct

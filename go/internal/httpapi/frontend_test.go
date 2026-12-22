@@ -8,7 +8,7 @@ import (
 )
 
 func TestFrontendRoutes(t *testing.T) {
-	files := fstest.MapFS{"index.html": {Data: []byte("home")}, "studio.html": {Data: []byte("studio")}, "console/langflow.html": {Data: []byte("Langflow")}, "console/langflow.txt": {Data: []byte("component payload")}, "studio/edit.html": {Data: []byte("editor")}, "_next/static/app.js": {Data: []byte("code")}}
+	files := fstest.MapFS{"console/rags.html": {Data: []byte("RAGs")}, "index.html": {Data: []byte("home")}, "studio.html": {Data: []byte("studio")}, "console/langflow.html": {Data: []byte("Langflow")}, "console/langflow.txt": {Data: []byte("component payload")}, "studio/edit.html": {Data: []byte("editor")}, "_next/static/app.js": {Data: []byte("code")}}
 	handler := frontendHandler(files)
 	for _, tc := range []struct {
 		path     string
@@ -16,7 +16,7 @@ func TestFrontendRoutes(t *testing.T) {
 		location string
 	}{
 		{"/", 302, "/console"}, {"/blog", 404, ""}, {"/blog/read?slug=first", 404, ""}, {"/studio", 200, ""},
-		{"/console/langflow", 200, ""}, {"/console/langflow.txt", 200, ""}, {"/studio/edit?post=first", 200, ""},
+		{"/console/rags", 200, ""}, {"/console/langflow", 200, ""}, {"/console/langflow.txt", 200, ""}, {"/studio/edit?post=first", 200, ""},
 		{"/blogs.html?tag=Go", 404, ""}, {"/blog.html?slug=first", 404, ""},
 		{"/editorial.html", 404, ""}, {"/blog/", 404, ""}, {"/studio/", 308, "/studio"},
 		{"/console/langflow/?return_to=https%3A%2F%2Fevil.test", 308, "/console/langflow?return_to=https%3A%2F%2Fevil.test"},

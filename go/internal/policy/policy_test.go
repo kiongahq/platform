@@ -262,6 +262,11 @@ func TestNewResourceBaselines(t *testing.T) {
 		service, action, resource string
 		read                      bool
 	}{
+		{"langflow", RAGRead, RAGResource("a", "guide"), true},
+		{"langflow", RAGWrite, RAGResource("a", "guide"), false},
+		{"langflow", RAGQuery, RAGResource("a", "guide"), false},
+		{"langflow", RAGGenerate, RAGResource("a", "guide"), false},
+		{"langflow", RAGUseKnowledge, KnowledgeResource("a", "manual"), true},
 		{"models", ModelRead, ModelResource("a", "model-a"), true},
 		{"models", ModelPredict, ModelResource("a", "model-a"), false},
 		{"models", ModelDeploy, ModelResource("a", "model-a"), false},

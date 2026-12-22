@@ -88,6 +88,13 @@ perspectives on one task. Customize each specialist’s communication style,
 animated avatar and optional on-device voice, then inspect their reports in
 Team runs. Adaptive teams still let the coordinator delegate as needed.
 
+### Retrieval-augmented assistants
+
+Open **Console → RAGs** to index selected text and Markdown, preview the
+system and user prompts, and test answers with source citations. The
+[setup and API guide](docs/rags.md) explains local extraction, optional
+model-assisted quotation, existing vector stores and IAM controls.
+
 ### Native agent designer
 
 Open **Agents → Agent designer** (or `/console/agent-designer`) to build,

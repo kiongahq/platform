@@ -346,6 +346,12 @@ func ConnectionResource(id string) string { return ResourcePrefix + "connection/
 func ModelResource(project, id string) string {
 	return ProjectResource(project) + "/model/" + segment(id)
 }
+func RAGResource(project, id string) string {
+	return ProjectResource(project) + "/rag/" + segment(id)
+}
+func KnowledgeResource(project, id string) string {
+	return ProjectResource(project) + "/knowledge/" + segment(id)
+}
 func AgentResource(project, id string) string {
 	return ProjectResource(project) + "/agent/" + segment(id)
 }
@@ -366,6 +372,11 @@ var resourceTypes = []string{"project", "workspace", "feature", "user", "group",
 
 // Action names. The catalog below documents each one.
 const (
+	RAGGenerate                = "rag:Generate"
+	RAGRead                    = "rag:Read"
+	RAGWrite                   = "rag:Write"
+	RAGQuery                   = "rag:Query"
+	RAGUseKnowledge            = "rag:UseKnowledge"
 	ModelRead                  = "model:Read"
 	ModelRegister              = "model:Register"
 	ModelPromote               = "model:Promote"
@@ -418,6 +429,11 @@ var catalog = []ActionInfo{
 	{ModelPromote, "Change lifecycle stage.", "kionga:project/<project>/model/<id>", "POST /api/v1/models/{id}/promote"},
 	{ModelDeploy, "Deploy or roll back a version.", "kionga:project/<project>/model/<id>", "POST /api/v1/models/{id}/deploy and /rollback"},
 	{ModelPredict, "Request inference.", "kionga:project/<project>/model/<id>", "POST /api/v1/models/{id}/predict"},
+	{RAGGenerate, "Send selected evidence and prompts to a configured model.", "kionga:project/<project>/rag/<id>", "POST /api/v1/rags/{id}/query"},
+	{RAGRead, "List and inspect RAG configurations.", "kionga:project/<project>/rag/<id>", "GET /api/v1/rags"},
+	{RAGWrite, "Manage RAGs, local bases and indexed sources.", "kionga:project/<project>/rag/<id>", "POST, PUT, DELETE /api/v1/rags"},
+	{RAGQuery, "Preview evidence or answer a question.", "kionga:project/<project>/rag/<id>", "POST /api/v1/rags/{id}/query and /preview"},
+	{RAGUseKnowledge, "Use a knowledge base in a RAG.", "kionga:project/<project>/knowledge/<id>", "/api/v1/rags"},
 	{AgentRead, "Read deployed agents and their operations.", "kionga:project/<project>/agent/<id>", "GET /api/v1/agents and /agents/{id}/*"},
 	{AgentDeploy, "Create a deployed agent.", "kionga:project/<project>/agent/*", "POST /api/v1/agents and published graph deployments"},
 	{AgentTraffic, "Change agent traffic.", "kionga:project/<project>/agent/<id>", "PUT /api/v1/agents/{id}/traffic"},

@@ -32,6 +32,7 @@ import { LangflowView } from "@/features/langflow/LangflowView";
 import { AgentsView } from "@/features/agents/AgentsView";
 import { AgentDesigner } from "@/features/designer/AgentDesigner";
 import { AgentDefinitionsView } from "@/features/teams/AgentDefinitionsView";
+import { RagsView } from "@/features/rags/RagsView";
 import { TeamsView } from "@/features/teams/TeamsView";
 import { TeamRunsView } from "@/features/teams/TeamRunsView";
 import { PipelineEditor } from "@/features/pipelines/PipelineEditor";
@@ -53,6 +54,7 @@ const groups = [
       ["agents", "Agents"],
       ["agent-designer", "Agent designer"],
       ["agent-definitions", "Agent definitions"],
+      ["rags", "RAGs"],
       ["agent-teams", "Agent teams"],
       ["team-runs", "Team runs"],
       ["langflow", "Langflow"],
@@ -81,6 +83,7 @@ const service = (view: string) =>
   ({
     "agent-designer": "agents",
     "agent-definitions": "agents",
+    rags: "langflow",
     "agent-teams": "agents",
     "team-runs": "agents",
     "pipeline-editor": "pipelines",
@@ -511,6 +514,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                   "agents",
                   "agent-designer",
                   "agent-definitions",
+                  "rags",
                   "agent-teams",
                   "team-runs",
                   "pipeline-editor",
@@ -535,6 +539,8 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 )}
                 <button
                   id="refresh-view"
+                  disabled={view === "rags" && dirty}
+                  title={view === "rags" && dirty ? "Save or discard RAG edits before refreshing the page." : undefined}
                   aria-label="Refresh this page"
                   onClick={() => {
                     me.reload();
@@ -569,6 +575,8 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 <AgentDesigner {...props} />
               ) : view === "agent-definitions" ? (
                 <AgentDefinitionsView {...props} />
+              ) : view === "rags" ? (
+                <RagsView key={JSON.stringify([identity.subject, project])} {...props} />
               ) : view === "agent-teams" ? (
                 <TeamsView {...props} />
               ) : view === "team-runs" ? (

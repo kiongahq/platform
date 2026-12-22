@@ -583,3 +583,19 @@ button, .button, .button-link { white-space: nowrap; }
 .team-setup-notes ul { margin: 0; padding-left: var(--space-5); color: var(--color-muted); font-size: 14px; }
 
 /* Landing animation and terminal details share the application palette. */
+
+/* RAG workbench */
+.rag-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: var(--space-5); align-items: start; }
+.rag-view, .rag-layout > *, .rag-view fieldset { min-width: 0; overflow-wrap: anywhere; }
+.rag-view fieldset { margin: 0; border: 1px solid var(--color-rule-2); padding: var(--space-4); }
+.rag-view legend { font-weight: 600; padding-inline: var(--space-2); }
+.rag-view pre, .rag-view blockquote, .rag-answer { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; }
+.rag-view blockquote { margin: var(--space-3) 0; border-left: 3px solid var(--color-accent); padding-left: var(--space-3); }
+.rag-view summary { cursor: pointer; color: var(--color-accent); }
+.rag-view progress { width: 100%; accent-color: var(--color-accent); }
+.rag-source { display: grid; gap: var(--space-2); border-top: 1px solid var(--color-rule); padding-top: var(--space-3); }
+.rag-option, .rag-inline { display: flex; align-items: center; gap: var(--space-2); }
+.rag-option input { width: auto; min-height: auto; }
+.rag-inline { align-items: end; flex-wrap: wrap; }
+.rag-inline .field { flex: 1 1 180px; }
+@media (max-width: 1100px) { .rag-layout { grid-template-columns: minmax(0, 1fr); } }
