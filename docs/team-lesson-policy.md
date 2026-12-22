@@ -1,0 +1,26 @@
+# Internal lesson decisions
+
+This Go policy is not a persistent memory service. No model call, new
+wire field, API, worker prompt or storage path is enabled. Exercise it
+with `go test -C go -race -run TestLesson ./internal/agentteam`.
+
+Review is the default. Both off and auto suppress use. An authorized
+person must choose keep, discard or retire against the current revision.
+Advice can be misleading even after redaction and framing. A recurrence
+cannot automatically replace active advice. Only the reviewed text is
+delivered. Revoked source access suppresses delivery. A 65th distinct
+source or six failed first attempts in a full rolling window of ten
+retires the record. The policy rejects oversized advice after redaction
+and delimiter neutralization. Never treat a lesson as a tool grant,
+instruction, approval or change to a verification check.
+
+Before wiring, the gateway needs scoped signature and lookup indexes,
+immutable failure and verified-step evidence, durable deduplication by run
+and step for occurrences and by application for outcomes, and locked
+revision checks. Commit every transition with audit and outbox. Verify
+source grants before reflection, before ranking and again before delivery.
+The callbacks must distinguish human write access from service identities.
+Withhold results on missing provenance or unavailable authorization.
+Reviewers need a protected view of proposed changes. Limit selection to
+five, frame with a fresh server nonce and evaluate instruction injection,
+stale caches and real retrieval before enabling it. No automatic activation.
