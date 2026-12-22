@@ -76,6 +76,10 @@ func (d *checkEngine) Exec(_ context.Context, _ string, r sandbox.ExecRequest) (
 		_, _ = io.WriteString(r.Stdout, "fixture-kernel")
 		return 0, nil
 	}
+	if r.SingleAttempt && r.Argv[0] == "/bin/sh" {
+		_, _ = io.WriteString(r.Stdout, "3\n")
+		return 0, nil
+	}
 	d.attempts.Add(1)
 	if !r.SingleAttempt {
 		return 0, errors.New("unsafe retry")

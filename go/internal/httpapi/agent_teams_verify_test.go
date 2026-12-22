@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 type verificationFixture struct {
 	*fakeSandbox
 	command, reply string
+	seconds        int
 }
 
 func (f *verificationFixture) verifyCommand(_ context.Context, _ string, r sandboxExecRequest) (commandEvidence, error) {
+	f.seconds = r.TimeoutSeconds
 	f.command = r.Command
 	var out commandEvidence
 	err := json.Unmarshal([]byte(f.reply), &out)
@@ -89,5 +92,22 @@ func TestTeamSandboxVerificationPartial(t *testing.T) {
 		if got := v.run(context.Background(), partialVerification{f}, func(sandboxVerification) bool { return true }); got != checkUnavailable {
 			t.Fatal(got)
 		}
+	}
+}
+
+func TestTeamSandboxVerificationDeadline(t *testing.T) {
+	v := sandboxVerification{ID: "sbx-" + strings.Repeat("a", 24), Argv: []string{"true"}}
+	f := &verificationFixture{reply: `{"exit_code":0,"timed_out":false}`}
+	var calls int
+	begin := func(sandboxVerification) bool { calls++; return true }
+	short, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if v.run(short, f, begin) != checkDenied || calls != 0 || f.seconds != 0 {
+		t.Fatal("late dispatch")
+	}
+	bounded, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	if v.run(bounded, f, begin) != checkPassed || calls != 1 || f.seconds < 1 || f.seconds > 9 {
+		t.Fatal("wrong timeout", f.seconds)
 	}
 }

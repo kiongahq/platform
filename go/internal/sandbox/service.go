@@ -451,7 +451,7 @@ func (s *Service) runUser(ctx context.Context, name string, argv []string, timeo
 		err = errors.New("the runtime refused the exec")
 	}
 	if execCtx.Err() != nil {
-		s.killAll(name)
+		s.sweepProcesses(name, once)
 		result.ExitCode = -1
 		result.TimedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		if ctx.Err() != nil {
@@ -461,6 +461,9 @@ func (s *Service) runUser(ctx context.Context, name string, argv []string, timeo
 	}
 	if once {
 		s.logger.Printf("sandbox: verification failed (%s)", verificationCause(err))
+		// The engine may have started a process before the stream failed.
+		// Sweep the dedicated workspace without repeating the user command.
+		s.sweepProcesses(name, true)
 		return result, unavailable("verification command outcome unknown")
 	}
 	s.logger.Printf("sandbox: exec could not run in %s: %v", name, err)
@@ -480,18 +483,22 @@ func execDidNotStart(code int, stdout, stderr string) bool {
 	return code >= 125 && code <= 128 && (strings.HasPrefix(stdout, marker) || strings.HasPrefix(stderr, marker))
 }
 
-// killAll stops everything a timed-out command started. Killing the process group
+// sweepProcesses stops processes after timeout or an uncertain result. Killing the process group
 // is not enough, because a hostile command leaves the group with setsid. The cost is
 // that other background processes in this sandbox die too, which a sandbox dedicated
 // to one worker can accept. If a process inside cannot even be started, typically at
-// the pid limit, the whole instance is restarted, which keeps the workspace.
-func (s *Service) killAll(name string) {
+// the pid limit, ordinary execution can restart. Verification never restarts.
+func (s *Service) sweepProcesses(name string, once bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), sweepTimeout)
 	defer cancel()
 	stdout := &headBuffer{limit: 64}
-	code, err := s.execAttested(ctx, name, ExecRequest{Argv: []string{"/bin/sh", "-c", sweepScript}, Stdout: stdout, Stderr: io.Discard})
+	code, err := s.execAttested(ctx, name, ExecRequest{SingleAttempt: once, Argv: []string{"/bin/sh", "-c", sweepScript}, Stdout: stdout, Stderr: io.Discard})
 	survivors, parseErr := strconv.Atoi(strings.TrimSpace(string(stdout.data)))
 	if err == nil && code == 0 && parseErr == nil && survivors <= maxSweepSurvivors {
+		return
+	}
+	if once {
+		s.logger.Print("sandbox: verification cleanup unconfirmed, isolate workspace before inspection")
 		return
 	}
 	s.restartQuietly(name)

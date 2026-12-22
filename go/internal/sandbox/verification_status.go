@@ -56,7 +56,15 @@ func newVerificationExecutor(config *rest.Config, target *url.URL) (remotecomman
 	if proxy == nil {
 		proxy = http.ProxyFromEnvironment
 	}
-	dialer, err := spdy.NewRoundTripperWithProxy(tlsConfig, proxy)
+	// Never bypass an operator's proxy. The pinned CONNECT path has no
+	// bounded handshake or reliable failure cleanup. Decline before dialing.
+	dialer, err := spdy.NewRoundTripperWithProxy(tlsConfig, func(req *http.Request) (*url.URL, error) {
+		endpoint, err := proxy(req)
+		if err != nil || endpoint != nil {
+			return nil, errors.New("verification requires a direct Kubernetes connection")
+		}
+		return nil, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -128,13 +136,27 @@ func (u *checkedUpgrade) RoundTrip(req *http.Request) (*http.Response, error) {
 		u.refused = resp.StatusCode
 		_ = socket.Close()
 		_ = resp.Body.Close()
-		return nil, upgradeStatus(resp.StatusCode)
+		// Let the normal credential wrappers observe 401 without exposing
+		// the response body or leaving its socket open.
+		resp.Body = http.NoBody
+		resp.ContentLength = 0
 	}
 	return resp, nil
 }
 
 func (u *checkedUpgrade) NewConnection(res *http.Response) (httpstream.Connection, error) {
-	if u.socket == nil || len(res.Header.Values(httpstream.HeaderProtocolVersion)) != 1 || !strings.EqualFold(res.Header.Get(httpstream.HeaderConnection), httpstream.HeaderUpgrade) ||
+	if res.StatusCode != http.StatusSwitchingProtocols {
+		return nil, upgradeStatus(res.StatusCode)
+	}
+	upgrade := false
+	for _, line := range res.Header.Values(httpstream.HeaderConnection) {
+		for _, token := range strings.Split(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), httpstream.HeaderUpgrade) {
+				upgrade = true
+			}
+		}
+	}
+	if u.socket == nil || len(res.Header.Values(httpstream.HeaderProtocolVersion)) != 1 || !upgrade ||
 		!strings.EqualFold(res.Header.Get(httpstream.HeaderUpgrade), spdy.HeaderSpdy31) {
 		return nil, errLegacyProtocol
 	}

@@ -117,3 +117,15 @@ the real manager HTTP handler, with an in-memory driver for attestation
 and execution. The manager logs only a bounded failure class for an
 unconfirmed verification. Check upgrade HTTP status, access permissions
 and protocol support before investigating a lost status stream.
+
+Budget at most 30 seconds per command. Supply the original run deadline
+to the verifier. It caps the manager timeout at the whole seconds left
+and refuses dispatch below one second. Split slow checks into smaller
+independent checks. A timeout is uncertain and requires inspection.
+
+Kubernetes verification requires a direct API connection. Proxy routes
+fail closed. Use dedicated per-worker sandboxes. After an interrupted
+command the manager attempts one process sweep with no retry or restart.
+A network failure can also prevent cleanup. Isolate the sandbox and
+confirm no writer is active before inspecting or reusing the workspace.
+A sweep does not prove that an external effect was rolled back.

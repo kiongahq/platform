@@ -20,8 +20,13 @@ func TestVerificationOneAttempt(t *testing.T) {
 	for _, mode := range []string{"engine", "marker", "success"} {
 		server, service, driver, _ := testAPI(t, nil)
 		id := createTest(t, service)
-		var attempts atomic.Int32
+		var attempts, sweeps atomic.Int32
 		driver.onExec = func(_ execCall, req ExecRequest) (int, error) {
+			if containsArg(req.Argv, sweepScript) {
+				sweeps.Add(1)
+				_, _ = io.WriteString(req.Stdout, "3\n")
+				return 0, nil
+			}
 			attempts.Add(1)
 			if !req.SingleAttempt {
 				t.Error("retry allowed")
@@ -46,7 +51,7 @@ func TestVerificationOneAttempt(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = res.Body.Close()
-		if attempts.Load() != 1 || len(driver.restarted) != 0 || (res.StatusCode == 200) != (mode == "success") {
+		if (sweeps.Load() == 1) != (mode != "success") || attempts.Load() != 1 || len(driver.restarted) != 0 || (res.StatusCode == 200) != (mode == "success") {
 			t.Fatal(mode, attempts.Load(), res.StatusCode)
 		}
 	}

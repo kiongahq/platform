@@ -96,10 +96,15 @@ func (v sandboxVerification) run(ctx context.Context, b verificationBackend, beg
 		quoted[i] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 	}
 	v.Argv = slices.Clone(v.Argv)
-	if !begin(v) || ctx.Err() != nil {
+	deadline, _ := ctx.Deadline()
+	if time.Until(deadline) < time.Second || !begin(v) || ctx.Err() != nil {
 		return checkDenied
 	}
-	result, err := backend.verifyCommand(ctx, v.ID, sandboxExecRequest{Command: strings.Join(quoted, " "), TimeoutSeconds: 30})
+	seconds := min(30, int(time.Until(deadline)/time.Second))
+	if seconds < 1 {
+		return checkDenied
+	}
+	result, err := backend.verifyCommand(ctx, v.ID, sandboxExecRequest{Command: strings.Join(quoted, " "), TimeoutSeconds: seconds})
 	if err != nil || ctx.Err() != nil || result.Exit == nil || *result.Exit < 0 || *result.Exit >= 125 || result.Timeout == nil || *result.Timeout {
 		return checkUnknown
 	}

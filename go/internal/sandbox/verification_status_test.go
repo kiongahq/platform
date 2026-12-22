@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -169,5 +171,74 @@ func TestVerificationUpgradeDenial(t *testing.T) {
 	case <-closed:
 	case <-time.After(time.Second):
 		t.Fatal("denial leaked socket")
+	}
+}
+
+func TestVerificationUpgradeBoundaries(t *testing.T) {
+	for _, mode := range []string{"proxy", "malformed", "cancel", "tls"} {
+		t.Run(mode, func(t *testing.T) {
+			count := atomic.Int32{}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+				if r.Header.Get("Authorization") != "Bearer fixture" {
+					t.Error("missing bearer")
+				}
+				switch mode {
+				case "cancel":
+					cancel()
+					<-r.Context().Done()
+				case "malformed":
+					w.Header().Set("Upgrade", "invalid")
+					w.WriteHeader(101)
+				default:
+					w.WriteHeader(401)
+				}
+			}))
+			cfg := &rest.Config{BearerToken: "fixture"}
+			if mode == "tls" {
+				srv.StartTLS()
+				cfg.CAData = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+			} else {
+				srv.Start()
+			}
+			defer srv.Close()
+			target, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Host = srv.URL
+			if mode == "proxy" {
+				cfg.Proxy = http.ProxyURL(target)
+			}
+			executor, err := newVerificationExecutor(cfg, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: io.Discard})
+			if err == nil {
+				t.Fatal("unexpected success")
+			}
+			if mode == "tls" && verificationCause(err) != "upgrade_http_401" {
+				t.Fatal(err)
+			}
+			if mode == "malformed" && verificationCause(err) != "unsupported_protocol" {
+				t.Fatal(err)
+			}
+			if mode == "cancel" && ctx.Err() != context.Canceled {
+				t.Fatal("not cancelled")
+			}
+			if executor.StreamWithContext(ctx, remotecommand.StreamOptions{}) == nil {
+				t.Fatal("reused executor")
+			}
+			want := int32(1)
+			if mode == "proxy" {
+				want = 0
+			}
+			if count.Load() != want {
+				t.Fatal(count.Load())
+			}
+		})
 	}
 }
