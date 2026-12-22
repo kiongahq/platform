@@ -182,3 +182,17 @@ func TestSwarmDoesNotReplan(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSettlementRefusals(t *testing.T) {
+	for _, alter := range []func(*ReportAttempt){
+		func(a *ReportAttempt) { a.Worker.SandboxID = "sandbox" },
+		func(a *ReportAttempt) { a.Worker.Inbox = []InboxMessage{{ID: "late"}} },
+		func(a *ReportAttempt) { a.Attempt++ },
+	} {
+		p, a := recoveryFixture(t)
+		alter(&a)
+		if _, _, _, err := p.SettleReport(a); err == nil {
+			t.Fatal("unsafe settlement")
+		}
+	}
+}

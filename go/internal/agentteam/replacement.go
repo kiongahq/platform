@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 )
 
+var ErrIneligibleReplacement = errors.New("ineligible replacement selection")
 var ErrNoReplacement = errors.New("no eligible replacement")
 
 // Replacement contains locked gateway state. ReserveIDs must be pinned at
@@ -55,7 +56,7 @@ func (p Plan) candidates(a Replacement) (Worker, []Capability, error) {
 	lead := workers[r.CoordinatorID]
 	old := workers[s.workers[len(s.workers)-1]]
 	if lead.Role != RoleCoordinator || lead.Status != WorkerRunning || lead.LeaseToken != a.Lease || lead.LeaseExpiresAt == nil || !a.Now.Before(*lead.LeaseExpiresAt) ||
-		old.Role != RoleWorker || (old.Status != WorkerCompleted && !contextFailure(old)) || old.NotifyPending || old.CompletionGeneration != s.lastGeneration || strings.TrimSpace(old.Task) == "" || old.SandboxID != "" {
+		old.Role != RoleWorker || (old.Status != WorkerFailed || old.LastErrorResumable || (old.LastError != "check_failed" && !contextFailure(old))) || old.NotifyPending || old.CompletionGeneration != s.lastGeneration || strings.TrimSpace(old.Task) == "" || old.SandboxID != "" {
 		return Worker{}, nil, errTransition
 	}
 	if externalHistory(old) {
@@ -164,7 +165,7 @@ func (p Plan) ReplaceWorker(a Replacement, name, id string) (Plan, Run, Worker, 
 		if m, ok := a.Run.Snapshot.Member(name); ok && !a.Allowed(a.Run.ProjectID, a.Run.Subject, m.ID) {
 			return p, Run{}, Worker{}, ErrRecoveryAccess
 		}
-		return p, Run{}, Worker{}, ErrNoReplacement
+		return p, Run{}, Worker{}, ErrIneligibleReplacement
 	}
 	next, err := p.Start(a.Step, id)
 	if err != nil {

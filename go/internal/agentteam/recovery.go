@@ -105,6 +105,14 @@ func (p Plan) SettleReport(a ReportAttempt) (Plan, Worker, Rung, error) {
 		return reject(err)
 	}
 	w.Report = ""
+	if rung == ReassignStep {
+		// Retire the abandoned attempt without incrementing its generation
+		// again. AddInbox refuses failed workers and Requeue needs consent.
+		w.Status = WorkerFailed
+		w.LastError = fault.Code
+		w.LastErrorResumable = false
+		w.NextAttemptAt = nil
+	}
 	if rung == RepairStep {
 		// Use trusted schema fields only, never raw validation errors.
 		fields := []string{}

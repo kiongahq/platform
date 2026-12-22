@@ -142,11 +142,12 @@ func TestContextReplacement(t *testing.T) {
 		a.Worker.Status = WorkerRunning
 		a.Worker.CompletionGeneration = 0
 		a.Allowed = r.Allowed
-		Fail(&a.Worker, code, "context limit", false)
+		Fail(&a.Worker, code, "context limit", true)
 		next, old, rung, err := p.SettleReport(a)
 		if err != nil || rung != ReassignStep || old.NotifyPending {
 			t.Fatal(rung, err)
 		}
+		assertRetiredAttempt(t, old)
 		r.Workers[1] = old
 		_, _, fresh, err := next.ReplaceWorker(r, "writer", "fresh")
 		if err != nil || fresh.Agent != "writer" || len(fresh.Transcript) != 0 {
@@ -169,6 +170,7 @@ func TestQueuedContextReplacement(t *testing.T) {
 	if err != nil || rung != ReassignStep || len(old.Inbox) != 1 {
 		t.Fatal(rung, err)
 	}
+	assertRetiredAttempt(t, old)
 	r.Workers[1] = old
 	r.Workers = append(r.Workers, Worker{ID: "busy", RunID: r.Run.ID, ProjectID: r.Run.ProjectID, Role: RoleWorker, Status: WorkerRunning})
 	r.Run.WorkerIDs = append(r.Run.WorkerIDs, "busy")
@@ -183,4 +185,22 @@ func TestQueuedContextReplacement(t *testing.T) {
 	if _, _, _, err = next.ReplaceWorker(r, "writer", "fresh"); err != ErrRecoveryAccess {
 		t.Fatal(err)
 	}
+}
+
+func assertRetiredAttempt(t *testing.T, w Worker) {
+	t.Helper()
+	if w.Status != WorkerFailed || w.LastErrorResumable || w.NotifyPending || Requeue(&w) || AddInbox(&w, InboxMessage{ID: "wake"}) == nil {
+		t.Fatal("superseded worker can wake")
+	}
+}
+func TestSupersededWorkerCannotResume(t *testing.T) {
+	p, r := replacementFixture(t)
+	assertRetiredAttempt(t, r.Workers[1])
+	if _, _, _, err := p.ReplaceWorker(r, "typo", "fresh"); err != ErrIneligibleReplacement {
+		t.Fatal(err)
+	}
+	if _, _, _, err := p.ReplaceWorker(r, "writer", "fresh"); err != nil {
+		t.Fatal(err)
+	}
+	assertRetiredAttempt(t, r.Workers[1])
 }

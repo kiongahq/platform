@@ -64,3 +64,10 @@ or no eligible selection permits fallback after exhausting alternatives.
 Stale state requires reload, denied access and spent budgets stop recovery.
 Even a prior successful read tool still forces inspection until the gateway
 can prove its class and receipt against the immutable snapshot.
+
+Before SettleReport the caller must verify the immutable snapshot digest
+under the run lock. Never dispatch Revise for swarm mode. Reassignment
+must save the non-resumable failed worker returned by SettleReport in the
+same transaction as the plan decision. Do not apply a second Fail.
+ErrIneligibleReplacement rejects a selection only. Try remaining eligible
+names before fallback. ErrNoReplacement indicates a spent total limit.
