@@ -420,8 +420,7 @@ func (e *teamEngine) executeBuiltin(ctx context.Context, run agentteam.Run, work
 	return toolFailure(agentteam.ErrUnknownTool, "You do not have this tool.")
 }
 
-// spawnWorker reserves the worker on the run under its row lock, so
-// max_workers_total holds across replicas, then writes the worker document.
+// spawnWorker commits the reservation, worker and event together.
 func (e *teamEngine) spawnWorker(run agentteam.Run, agent, task string) toolOutcome {
 	member, ok := run.Snapshot.Member(agent)
 	if !ok {
@@ -434,37 +433,53 @@ func (e *teamEngine) spawnWorker(run agentteam.Run, agent, task string) toolOutc
 	if err != nil {
 		return toolFailure("internal_error", "A worker ID could not be created.")
 	}
-	limit := run.Snapshot.Team.Limits.MaxWorkersTotal
-	refused := false
-	_, err = store.UpdateDoc(e.docs(), teamRunKind, run.ID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
-		if !exists || current.Status != agentteam.RunRunning {
-			refused = true
-			return current, store.ErrSkipWrite
-		}
-		if len(current.WorkerIDs)-1 >= limit {
-			refused = true
-			return current, store.ErrSkipWrite
-		}
-		current.WorkerIDs = append(current.WorkerIDs, id)
-		current.UpdatedAt = e.now()
-		return current, nil
-	}, "", "")
-	if err != nil {
-		return toolFailure("unavailable", "The worker could not be started.")
-	}
-	if refused {
-		return toolFailure(agentteam.ErrMaxWorkers, fmt.Sprintf("This team may start at most %d workers.", limit))
-	}
 	now := e.now()
 	text := redact.String(task)
 	worker := agentteam.Worker{ID: id, RunID: run.ID, ProjectID: run.ProjectID, Role: agentteam.RoleWorker, Agent: member.Name, Task: text, Status: agentteam.WorkerQueued, Transcript: []agentteam.Message{}, CreatedAt: now, UpdatedAt: now}
 	if err := agentteam.AddInbox(&worker, agentteam.InboxMessage{ID: id + ":task", Source: "coordinator", Kind: "task", Body: text}); err != nil {
 		return toolFailure("internal_error", "The task could not be queued.")
 	}
-	if _, err := store.UpdateDoc(e.docs(), teamWorkerKind, id, func(_ agentteam.Worker, _ bool) (agentteam.Worker, error) { return worker, nil }, "", ""); err != nil {
+	limit := run.Snapshot.Team.Limits.MaxWorkersTotal
+	var tail teamEventTail
+	ctx, cancel := context.WithTimeout(context.Background(), e.leaseTTL)
+	defer cancel()
+	err = e.s.store.WithTeamRun(ctx, run.ID, "team_run.worker_spawned", teamSchedulerSystem, func(tx store.DocumentUpdater) error {
+		_, err := store.UpdateDoc(tx, teamRunKind, run.ID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
+			if !exists || current.ID != run.ID || current.ProjectID != run.ProjectID || current.ContentSHA256 != run.ContentSHA256 || current.Status != agentteam.RunRunning {
+				return current, errLeaseLost
+			}
+			if len(current.WorkerIDs)-1 >= limit {
+				return current, store.ErrConflict
+			}
+			current.WorkerIDs = append(current.WorkerIDs, id)
+			current.UpdatedAt = now
+			return current, nil
+		}, "", "")
+		if err != nil {
+			return err
+		}
+		_, err = store.UpdateDoc(tx, teamWorkerKind, id, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
+			if exists {
+				return current, errLeaseLost
+			}
+			return worker, nil
+		}, "", "")
+		if err != nil {
+			return err
+		}
+		tail, err = appendEventTail(tx, teamEvent{Type: "worker.spawned", RunID: run.ID, WorkerID: id, Agent: member.Name, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, InputPreview: preview(text)}, false)
+		return err
+	})
+	if errors.Is(err, store.ErrConflict) {
+		return toolFailure(agentteam.ErrMaxWorkers, fmt.Sprintf("This team may start at most %d workers.", limit))
+	}
+	if errors.Is(err, store.ErrCommitUncertain) {
+		return toolFailure(agentteam.ErrOutcomeUnknown, "Check the worker list before retrying.")
+	}
+	if err != nil {
 		return toolFailure("unavailable", "The worker could not be started.")
 	}
-	appendTeamEvent(e.docs(), teamEvent{Type: "worker.spawned", RunID: run.ID, WorkerID: id, Agent: member.Name, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, InputPreview: preview(text)})
+	e.pageCommittedEvents(run.ID, tail)
 	kickTeamScheduler()
 	return toolJSON(map[string]string{"id": id, "name": member.Name, "status": agentteam.WorkerQueued})
 }

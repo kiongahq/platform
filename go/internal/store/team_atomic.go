@@ -17,6 +17,11 @@ var ErrCommitUncertain = errors.New("commit durability uncertain")
 
 const teamAuditOutbox = "team_audit_outbox"
 
+// Bound the single-process queue without dropping an unacknowledged entry.
+const maxTeamOutbox = 100000
+
+var ErrTeamOutboxFull = errors.New("local team audit outbox full")
+
 // TeamRunTransactions serializes the run first, then its workers, event
 // tail and scheduling index. Callers must use only the supplied updater,
 // with no external calls or re-entry into the repository.
@@ -96,17 +101,21 @@ func (t *teamUpdate) UpdateDocument(kind, id string, fn func(json.RawMessage) (a
 		return nil, t.failed
 	}
 	t.started = true
+	absentSkip := false
 	raw, err := t.write(kind, id, func(current json.RawMessage) (any, error) {
 		if kind == "team_run" {
 			t.existing = current != nil
 		}
 		value, err := fn(current)
+		absentSkip = kind == "team_worker" && current == nil && errors.Is(err, ErrSkipWrite)
 		if err == nil {
 			t.changed = true
 		}
 		return value, err
 	})
-	t.failed = err
+	if !absentSkip || !errors.Is(err, ErrNotFound) {
+		t.failed = err
+	}
 	return raw, err
 }
 
@@ -146,6 +155,9 @@ func (s *Store) WithTeamRun(ctx context.Context, run, action, actor string, fn f
 	}}
 	if err := t.apply(ctx, action, actor, fn); err != nil || !t.changed {
 		return err
+	}
+	if len(stage.data.Documents[teamAuditOutbox]) >= maxTeamOutbox {
+		return ErrTeamOutboxFull
 	}
 	stage.record(t.auditAction(action), "team_run", run, actor, nil)
 	event := stage.data.Audit[0]

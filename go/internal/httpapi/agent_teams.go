@@ -207,7 +207,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 			if !exists {
 				return run, nil
 			}
-			if current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.TeamID != run.TeamID || current.Input != req.Input || current.AllowSideEffects != run.AllowSideEffects {
+			if current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.TeamID != run.TeamID || current.Input != run.Input || current.AllowSideEffects != run.AllowSideEffects {
 				return current, store.ErrConflict
 			}
 			replay = true
@@ -226,6 +226,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return teamIndexSet(tx, runID, !saved.Terminal() || saved.SettledAt == nil)
 	})
+	if errors.Is(err, store.ErrCommitUncertain) {
+		writeError(w, http.StatusServiceUnavailable, "commit_uncertain", "Run "+runID+" may have started. Check that run before retrying with the same idempotency key.")
+		return
+	}
 	if errors.Is(err, store.ErrConflict) {
 		writeError(w, 409, "idempotency_conflict", "This idempotency key was used for a different request.")
 		return

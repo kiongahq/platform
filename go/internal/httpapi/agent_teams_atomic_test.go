@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,4 +201,102 @@ func TestTeamReceiptBeforeDispatch(t *testing.T) {
 			t.Fatal("call did not execute exactly once")
 		}
 	})
+}
+
+func TestTeamSpawnAndLegacyOrphan(t *testing.T) {
+	forEachTeamStore(t, func(t *testing.T, repo store.Repository) {
+		h := newTeamHarness(t, repo)
+		team := h.team([]string{h.definition("one", nil)}, nil)
+		for _, explicit := range []bool{true, false} {
+			run := h.run(h.start(team, false))
+			h.server.store = failCompletionTail{repo}
+			failed := h.engine.spawnWorker(run, "one", "task")
+			h.server.store = repo
+			if !failed.failed || len(h.run(run.ID).WorkerIDs) != 1 || len(h.allEvents(run.ID)) != 2 {
+				t.Fatal("partial spawn")
+			}
+			orphan, err := newOpaqueID("atw-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err = store.UpdateDoc(repo, teamRunKind, run.ID, func(r agentteam.Run, _ bool) (agentteam.Run, error) {
+				r.WorkerIDs = append(r.WorkerIDs, orphan)
+				return r, nil
+			}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, lease, _, _ := h.engine.acquireLease(run, run.CoordinatorID, false)
+			if lease == nil {
+				t.Fatal("no lease")
+			}
+			agentteam.Deliver(&w, randomToken)
+			reply := agentteam.ModelReply{Content: "done"}
+			if explicit {
+				reply.ToolCalls = []agentteam.ModelCall{finishCall("done")}
+			}
+			agentteam.ApplyReply(&w, reply)
+			h.saveWorker(w)
+			if explicit {
+				call, _ := agentteam.PendingCall(w)
+				h.engine.finishTool(run, w, lease, call, map[string]any{"report": "done"})
+			} else {
+				h.engine.endStep(run, w, lease)
+			}
+			if h.run(run.ID).Status != agentteam.RunSucceeded {
+				t.Fatal("legacy reservation blocked finish", explicit)
+			}
+		}
+	})
+}
+
+type uncertainAdmission struct{ store.Repository }
+
+func (s uncertainAdmission) WithTeamRun(ctx context.Context, run, action, actor string, fn func(store.DocumentUpdater) error) error {
+	if err := s.Repository.WithTeamRun(ctx, run, action, actor, fn); err != nil {
+		return err
+	}
+	return store.ErrCommitUncertain
+}
+
+func TestTeamUncertainAdmission(t *testing.T) {
+	repo := store.New()
+	h := newTeamHarness(t, repo)
+	team := h.team([]string{h.definition("one", nil)}, nil)
+	body := mustJSON(t, map[string]string{"team_id": team, "input": "example sk-" + strings.Repeat("t", 24), "idempotency_key": "a"})
+	h.server.store = uncertainAdmission{repo}
+	response := h.api("POST", "/api/v1/team-runs", body, 503)
+	h.server.store = repo
+	run := decodeTeam[teamRunView](t, h.api("POST", "/api/v1/team-runs", body, 200))
+	if !strings.Contains(string(response), "commit_uncertain") || !strings.Contains(string(response), run.ID) || len(repo.ListDocuments(teamRunKind)) != 1 {
+		t.Fatal("missing reconciliation information")
+	}
+}
+
+func TestTeamReceiptDuringCancellation(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	team := h.team([]string{h.definition("one", nil)}, nil)
+	run := h.run(h.spawnOne(team, false))
+	w, lease, _, _ := h.engine.acquireLease(run, h.workerNamed(run.ID, "one").ID, false)
+	if lease == nil {
+		t.Fatal("lease unavailable")
+	}
+	agentteam.ApplyReply(&w, agentteam.ModelReply{ToolCalls: []agentteam.ModelCall{toolCall(agentteam.ToolSendMessage, map[string]string{"to": "coordinator", "text": "message"})}})
+	call, _ := agentteam.PendingCall(w)
+	agentteam.MarkStarted(&w, call.ID, h.clock.now())
+	h.saveWorker(w)
+	_, err := store.UpdateDoc(h.repository, teamRunKind, run.ID, func(r agentteam.Run, _ bool) (agentteam.Run, error) {
+		r.Status = agentteam.RunCancelling
+		return r, nil
+	}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	duration := int64(1)
+	if _, ok := h.engine.commitToolResult(run, w, lease, call, toolOutcome{content: "settled"}, &duration); !ok {
+		t.Fatal("lost tool receipt")
+	}
+	if _, pending := agentteam.PendingCall(h.worker(w.ID)); pending || h.run(run.ID).Status != agentteam.RunCancelling {
+		t.Fatal("receipt missing or run restarted")
+	}
 }

@@ -64,3 +64,18 @@ go test -C go -race -count=1 -run '^Test(Team|RAGStorageInvariants)' ./internal/
 The second command exercises both stores when TEST_DATABASE_URL points
 to a disposable migrated PostgreSQL database. Without it the tests run
 locally against the file store. The CI Go job supplies this database.
+
+Adaptive worker creation uses the same transaction for the reservation,
+worker and spawn event. Finishing ignores missing legacy adaptive worker
+reservations. A missing swarm member still blocks completion. A late
+receipt can settle an already-started call during cancellation under its
+original live lease. The receipt cannot restart a stopped run.
+
+A file admission with uncertain durability returns HTTP 503 with
+`commit_uncertain` and the run ID in the message. Compare retries using
+the stored redacted input. Different inputs that redact identically are
+indistinguishable, so always issue a new key for a different task.
+The local outbox stops accepting new transactions at 100,000 entries.
+No entries are silently discarded. Use PostgreSQL for sustained workloads
+and monitor capacity well before this ceiling. The file backend has no
+online drain and reaching the limit can stall active runs.

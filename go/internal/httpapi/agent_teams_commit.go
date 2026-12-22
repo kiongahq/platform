@@ -56,7 +56,10 @@ func (e *teamEngine) commitWorkerEvent(run agentteam.Run, observed agentteam.Wor
 	defer cancel()
 	err := e.s.store.WithTeamRun(ctx, run.ID, action, teamSchedulerSystem, func(tx store.DocumentUpdater) error {
 		current, err := store.UpdateDoc(tx, teamRunKind, run.ID, func(r agentteam.Run, exists bool) (agentteam.Run, error) {
-			if !exists || r.ID != run.ID || r.ProjectID != run.ProjectID || r.CoordinatorID != run.CoordinatorID || r.Status != agentteam.RunRunning || r.ContentSHA256 != run.ContentSHA256 || !slices.Contains(r.WorkerIDs, observed.ID) {
+			// A completed tool may race with cancellation. Preserve a known
+			// result under the original lease before final settlement.
+			lateReceipt := event.Type == "worker.tool_result" && event.DurationMS != nil && r.Status == agentteam.RunCancelling
+			if !exists || r.ID != run.ID || r.ProjectID != run.ProjectID || r.CoordinatorID != run.CoordinatorID || (r.Status != agentteam.RunRunning && !lateReceipt) || r.ContentSHA256 != run.ContentSHA256 || !slices.Contains(r.WorkerIDs, observed.ID) {
 				return r, errLeaseLost
 			}
 			if !finishRun {
@@ -77,6 +80,10 @@ func (e *teamEngine) commitWorkerEvent(run agentteam.Run, observed agentteam.Wor
 		}
 		for _, id := range ids {
 			item, err := store.UpdateDoc(tx, teamWorkerKind, id, func(w agentteam.Worker, exists bool) (agentteam.Worker, error) {
+				if !exists && id != observed.ID && current.Snapshot.Team.Orchestration != agentteam.OrchestrationSwarm {
+					// Older adaptive runs could reserve a worker without creating it.
+					return w, store.ErrSkipWrite
+				}
 				if !exists || w.ID != id || w.RunID != run.ID || w.ProjectID != run.ProjectID {
 					return w, errLeaseLost
 				}
@@ -103,6 +110,9 @@ func (e *teamEngine) commitWorkerEvent(run agentteam.Run, observed agentteam.Wor
 				w.UpdatedAt = now
 				return w, nil
 			}, "", "")
+			if errors.Is(err, store.ErrNotFound) && id != observed.ID && current.Snapshot.Team.Orchestration != agentteam.OrchestrationSwarm {
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -122,9 +132,12 @@ func (e *teamEngine) commitWorkerEvent(run agentteam.Run, observed agentteam.Wor
 	if err != nil {
 		return observed, err
 	}
-	if err := sealTeamPage(e.docs(), run.ID, tail); err != nil {
-		log.Printf("team run %s: could not page committed events", run.ID)
+	e.pageCommittedEvents(run.ID, tail)
+	return saved, nil
+}
+func (e *teamEngine) pageCommittedEvents(runID string, tail teamEventTail) {
+	if err := sealTeamPage(e.docs(), runID, tail); err != nil {
+		log.Printf("team run %s: could not page committed events", runID)
 	}
 
-	return saved, nil
 }
