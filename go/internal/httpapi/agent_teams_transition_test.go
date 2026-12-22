@@ -361,6 +361,7 @@ func TestTeamLateReceipts(t *testing.T) {
 		t.Fatal(got.code)
 	}
 	h.server.store = repo
+	h.engine.failRun(run.ID, "stopped", "stopped")
 	h.engine.chargeStoppedTurn(run, w, lease, agentteam.Usage{InputTokens: 3})
 	if h.run(run.ID).Status != agentteam.RunFailed || h.worker(w.ID).Usage.Total() != 3 {
 		t.Fatal("unrecorded late turn")
@@ -368,5 +369,38 @@ func TestTeamLateReceipts(t *testing.T) {
 	id, err := h.engine.ensureSandbox(context.Background(), run, w, lease)
 	if err == nil || id != "" || h.worker(w.ID).SandboxID == "" {
 		t.Fatal("missing receipt or allowed dispatch")
+	}
+}
+
+func TestTeamShutdownReplyTakeover(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	run := h.run(h.start(h.team([]string{h.definition("one", nil)}, nil), false))
+	w, lease, _, _ := h.engine.acquireLease(run, run.CoordinatorID, false)
+	if lease == nil {
+		t.Fatal("lease")
+	}
+	parent, shutdown := context.WithCancel(context.Background())
+	defer shutdown()
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	usage := agentteam.Usage{InputTokens: 7}
+	h.runner.set(func(context.Context, turnRequest) (turnResponse, error) {
+		shutdown()
+		return turnResponse{Content: "discarded", Usage: usage}, nil
+	})
+	if _, ok := h.engine.modelStep(ctx, run, w, lease); ok {
+		t.Fatal("accepted late response")
+	}
+	h.engine.chargeStoppedTurn(run, w, lease, usage)
+	h.engine.stopIfRunEnded(run.ID, lease, w)
+	h.engine.release(lease)
+	latest := h.run(run.ID)
+	if latest.Status != agentteam.RunRunning {
+		t.Fatal(latest.Status)
+	}
+	second := h.newEngine("replacement")
+	next, hold, _, _ := second.acquireLease(latest, w.ID, false)
+	if hold == nil || next.Turns != 1 || next.Usage.Total() != 7 || len(next.Transcript) != len(w.Transcript) {
+		t.Fatal("failed takeover", next.Turns, next.Usage)
 	}
 }

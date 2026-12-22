@@ -136,7 +136,9 @@ leaves outstanding cleanup indexed for another attempt.
 Reload the approval and run before acting on an uncertain decision.
 Message delivery can also be uncertain. Inspect events before resending.
 Renewal failures conservatively stop work. A valid late model response
-under the same live lease charges usage once and stops a still-running
-run for inspection. A sandbox created as a run stops is recorded for
+under the same live lease charges usage once. Gateway shutdown leaves a
+healthy run available for takeover. The discarded reply consumes a turn
+but adds no answer or tool intent. Actual reply commit failures still stop
+the run for inspection. A sandbox created as a run stops is recorded for
 cleanup while the lease is valid. Loss of the lease or storage before that
 receipt still requires manager-side expiry or operator reconciliation.

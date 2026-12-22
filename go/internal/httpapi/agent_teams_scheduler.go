@@ -678,7 +678,7 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 // A valid response can race the stop watcher. Keep only its cost, once,
 // under the same live lease. Never commit a late answer or tool intent.
 func (e *teamEngine) chargeStoppedTurn(run agentteam.Run, worker agentteam.Worker, lease *teamLease, usage agentteam.Usage) {
-	e.recordUncommittedTurn(run, worker, lease, usage, "turn_commit_failed")
+	e.recordUncommittedTurn(run, worker, lease, usage, "")
 }
 
 // If a reply commit failed, reconcile by turn number under the lease.
@@ -686,14 +686,16 @@ func (e *teamEngine) chargeStoppedTurn(run agentteam.Run, worker agentteam.Worke
 // stop and charge in one transaction, without accepting any new intent.
 func (e *teamEngine) recordUncommittedTurn(run agentteam.Run, worker agentteam.Worker, lease *teamLease, usage agentteam.Usage, code string) {
 	err := e.transition(run.ID, "team_run.stopped_usage", []string{worker.ID}, func(c *teamChange) error {
-		if (c.run.Status == agentteam.RunRunning && code == "") || c.run.SettledAt != nil {
+		if c.run.SettledAt != nil {
 			return errLeaseLost
 		}
 		w, err := c.leased(lease, e.owner, e.now())
 		if err != nil || w.Turns != worker.Turns {
 			return errLeaseLost
 		}
-		if c.run.Status == agentteam.RunRunning {
+		// Shutdown cancels the context even when the run is healthy.
+		// Charge the discarded reply but leave the next turn to a new lease.
+		if c.run.Status == agentteam.RunRunning && code != "" {
 			now := e.now()
 			c.run.Status, c.run.Error, c.run.ErrorMessage = agentteam.RunFailed, code, "Model reply could not be committed. Check usage before resuming."
 			c.run.UpdatedAt, c.run.FinishedAt = now, &now
