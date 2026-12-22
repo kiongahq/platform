@@ -497,6 +497,9 @@ func (s *Server) teamRunMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if teamWriteUnavailable(w, err, "Reload the run and check its events before retrying.") {
+			return
+		}
 		writeError(w, 500, "save_failed", "could not deliver the message")
 		return
 	}
@@ -528,6 +531,9 @@ func (s *Server) cancelTeamRun(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
+		if teamWriteUnavailable(w, err, "Reload the run and check its events before retrying.") {
+			return
+		}
 		writeError(w, 500, "save_failed", "could not cancel the run")
 		return
 	}
@@ -619,6 +625,9 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if teamWriteUnavailable(w, err, "Reload the run and check its events before retrying.") {
+			return
+		}
 		writeError(w, 503, "save_failed", "Check the run state before retrying resume.")
 		return
 	}

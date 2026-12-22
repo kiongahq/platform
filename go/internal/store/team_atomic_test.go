@@ -223,3 +223,15 @@ func TestTeamResourceOutbox(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamDocumentCommitClassification(t *testing.T) {
+	for _, kind := range []string{"agent_team", "agent_definition"} {
+		err := classifyDocumentCommit(kind, context.DeadlineExceeded)
+		if !errors.Is(err, ErrCommitUncertain) || !errors.Is(err, context.DeadlineExceeded) || classifyDocumentCommit(kind, nil) != nil || classifyDocumentCommit(kind, pgx.ErrTxCommitRollback) != pgx.ErrTxCommitRollback {
+			t.Fatal(kind, err)
+		}
+	}
+	if classifyDocumentCommit("other", context.DeadlineExceeded) != context.DeadlineExceeded {
+		t.Fatal("unrelated document")
+	}
+}

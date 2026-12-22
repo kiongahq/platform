@@ -259,7 +259,7 @@ func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	return payload, tx.Commit(ctx)
+	return payload, classifyDocumentCommit(kind, tx.Commit(ctx))
 }
 
 func (p *Postgres) updateDocumentTx(ctx context.Context, tx pgx.Tx, kind, resourceID string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
@@ -371,7 +371,14 @@ func (p *Postgres) DeleteDocument(kind, resourceID, action, actor string) error 
 	if err = auditTx(ctx, tx, p.tenant, action, kind, resourceID, actor); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return classifyDocumentCommit(kind, tx.Commit(ctx))
+}
+
+func classifyDocumentCommit(kind string, err error) error {
+	if teamResource(kind) {
+		return classifyTeamCommit(err)
+	}
+	return err
 }
 
 func auditTx(ctx context.Context, tx pgx.Tx, tenant, action, kind, resourceID, actor string) error {

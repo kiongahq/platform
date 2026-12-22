@@ -461,15 +461,25 @@ func init() {
 	})
 }
 
-func teamResourceError(w http.ResponseWriter, err error, label string) {
+func teamWriteUnavailable(w http.ResponseWriter, err error, advice string) bool {
 	switch {
-	case errors.Is(err, store.ErrNotFound):
-		writeError(w, 404, "not_found", label+" not found")
 	case errors.Is(err, store.ErrTeamOutboxFull):
 		writeError(w, 503, "team_outbox_full", "Team audit storage is full. Contact the operator.")
 	case errors.Is(err, store.ErrCommitUncertain):
-		writeError(w, 503, "commit_uncertain", "The change may have been saved. Reload the project before retrying.")
+		writeError(w, 503, "commit_uncertain", "The change may have been saved. "+advice)
 	default:
-		writeError(w, 500, "save_failed", "Could not save the change.")
+		return false
 	}
+	return true
+}
+
+func teamResourceError(w http.ResponseWriter, err error, label string) {
+	if teamWriteUnavailable(w, err, "Reload the project before retrying.") {
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, 404, "not_found", label+" not found")
+		return
+	}
+	writeError(w, 500, "save_failed", "Could not save the change.")
 }

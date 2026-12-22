@@ -298,3 +298,25 @@ func TestTeamResourceFailureResponses(t *testing.T) {
 		}
 	}
 }
+
+func (f resourceWriteFailure) WithTeamRun(context.Context, string, string, string, func(store.DocumentUpdater) error) error {
+	return f.failure
+}
+
+func TestTeamRunStorageFailureResponses(t *testing.T) {
+	repo := store.New("")
+	h := newTeamHarness(t, repo)
+	id := h.start(h.team([]string{h.definition("one", nil)}, nil), false)
+	for failure, code := range map[error]string{store.ErrTeamOutboxFull: "team_outbox_full", store.ErrCommitUncertain: "commit_uncertain"} {
+		h.server.store = resourceWriteFailure{repo, failure}
+		for op, request := range map[string]string{"messages": `{"to":"coordinator","text":"x"}`, "cancel": ""} {
+			res := h.callAs(h.starter, "POST", "/api/v1/team-runs/"+id+"/"+op, request)
+			var body struct {
+				Error string `json:"error"`
+			}
+			if res.Code != 503 || json.Unmarshal(res.Body.Bytes(), &body) != nil || body.Error != code {
+				t.Fatal(op, res.Code, body.Error)
+			}
+		}
+	}
+}
