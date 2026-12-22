@@ -207,7 +207,10 @@ func (p *Postgres) WithTeamRun(ctx context.Context, run, action, actor string, f
 			return err
 		}
 	}
-	err = tx.Commit(ctx)
+	return classifyTeamCommit(tx.Commit(ctx))
+}
+
+func classifyTeamCommit(err error) error {
 	if err != nil && !errors.Is(err, pgx.ErrTxCommitRollback) {
 		return errors.Join(ErrCommitUncertain, err)
 	}

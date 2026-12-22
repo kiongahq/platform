@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestDocumentFailedPersist(t *testing.T) {
@@ -139,5 +141,14 @@ func TestTeamTransactionRejectsInvalidOrderAndCancellation(t *testing.T) {
 				t.Fatal("partial commit")
 			}
 		})
+	}
+}
+
+func TestTeamCommitAcknowledgement(t *testing.T) {
+	if classifyTeamCommit(nil) != nil || classifyTeamCommit(pgx.ErrTxCommitRollback) != pgx.ErrTxCommitRollback {
+		t.Fatal("definite outcome classified as uncertain")
+	}
+	if err := classifyTeamCommit(context.DeadlineExceeded); !errors.Is(err, ErrCommitUncertain) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
 	}
 }

@@ -661,6 +661,9 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 		MaxOutputTokens: 8000,
 	})
 	if ctx.Err() != nil {
+		if err == nil && response.Error == nil {
+			e.chargeStoppedTurn(run, worker, lease, response.Usage)
+		}
 		return worker, false
 	}
 	if err != nil {
@@ -688,21 +691,32 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 			// A different worker took the last slot during inference. Stop before
 			// another dispatch. Record cost only, never apply uncommitted intents.
 			e.failRun(run.ID, "team_outbox_full", "Team audit storage filled during inference. Contact the operator.")
-			if _, chargeErr := e.apply(lease, func(w *agentteam.Worker) error {
-				if w.Turns != worker.Turns {
-					return errLeaseLost
-				}
-				w.Usage = w.Usage.Add(usage)
-				w.Turns++
-				return nil
-			}); chargeErr != nil {
-				log.Printf("team run %s: unable to record final usage (%T)", run.ID, chargeErr)
-			}
 		}
-
+		if errors.Is(err, store.ErrTeamOutboxFull) || errors.Is(err, errLeaseLost) {
+			e.chargeStoppedTurn(run, worker, lease, usage)
+		}
 		return worker, false
 	}
 	return saved, true
+}
+
+// A valid response can race the stop watcher. Keep only its cost, once,
+// under the same live lease. Never commit a late answer or tool intent.
+func (e *teamEngine) chargeStoppedTurn(run agentteam.Run, worker agentteam.Worker, lease *teamLease, usage agentteam.Usage) {
+	current, err := store.GetDoc[agentteam.Run](e.docs(), teamRunKind, run.ID)
+	if err != nil || current.Status == agentteam.RunRunning {
+		return
+	}
+	if _, err = e.apply(lease, func(w *agentteam.Worker) error {
+		if w.RunID != run.ID || w.ID != worker.ID || w.Turns != worker.Turns || w.LeaseOwner != e.owner || w.LeaseExpiresAt == nil || !e.now().Before(*w.LeaseExpiresAt) {
+			return errLeaseLost
+		}
+		w.Usage = w.Usage.Add(usage)
+		w.Turns++
+		return nil
+	}); err != nil {
+		log.Printf("team run %s: unable to record final usage (%T)", run.ID, err)
+	}
 }
 
 // compactOrExhaust answers invalid_request. Below the top level it compacts further
