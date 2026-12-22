@@ -196,3 +196,22 @@ func TestSettlementRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedAttemptsCannotWake(t *testing.T) {
+	for _, rung := range []Rung{RevisePlan, AskPerson, InspectOutcome, StopRun} {
+		p, a := recoveryFixture(t)
+		p.limits = RecoveryBudget{}
+		switch rung {
+		case RevisePlan:
+			p.limits.Revisions = 1
+		case InspectOutcome:
+			a.Worker.Transcript = []Message{{ToolCalls: []ToolCall{{Name: "external"}}}}
+		case StopRun:
+			p.limits.FailOnExhaustion = true
+		}
+		_, w, got, err := p.SettleReport(a)
+		if err != nil || got != rung || w.Status != WorkerFailed || w.NotifyPending || Requeue(&w) || AddInbox(&w, InboxMessage{ID: "wake", Body: "wake"}) == nil {
+			t.Fatal(rung, got, err)
+		}
+	}
+}

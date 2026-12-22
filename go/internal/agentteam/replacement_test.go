@@ -44,7 +44,7 @@ func TestReplacementDiscovery(t *testing.T) {
 		t.Fatal("discovery spent worker slot")
 	}
 	plan, run, w, err := p.ReplaceWorker(r, "writer", "fresh")
-	if err != nil || len(run.WorkerIDs) != 3 || len(r.Run.WorkerIDs) != 2 || len(w.Transcript) != 0 || w.Agent != "writer" || plan.Status("first") != "running" || len(w.Inbox) != 2 {
+	if err != nil || len(run.WorkerIDs) != 3 || len(r.Run.WorkerIDs) != 2 || len(w.Transcript) != 0 || w.Agent != "writer" || plan.Status("first") != "running" || len(w.Inbox) != 2 || !strings.Contains(w.Inbox[1].Body, "ok (boolean, required)") {
 		t.Fatal(err)
 	}
 	Deliver(&w, func() string { return "n" })

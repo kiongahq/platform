@@ -105,7 +105,7 @@ func (p Plan) SettleReport(a ReportAttempt) (Plan, Worker, Rung, error) {
 		return reject(err)
 	}
 	w.Report = ""
-	if rung == ReassignStep {
+	if rung != RepairStep {
 		// Retire the abandoned attempt without incrementing its generation
 		// again. AddInbox refuses failed workers and Requeue needs consent.
 		w.Status = WorkerFailed
@@ -114,16 +114,7 @@ func (p Plan) SettleReport(a ReportAttempt) (Plan, Worker, Rung, error) {
 		w.NextAttemptAt = nil
 	}
 	if rung == RepairStep {
-		// Use trusted schema fields only, never raw validation errors.
-		fields := []string{}
-		for _, key := range slices.Sorted(maps.Keys(step.Report.fields)) {
-			label := "optional"
-			if slices.Contains(step.Report.required, key) {
-				label = "required"
-			}
-			fields = append(fields, fmt.Sprintf("%s (%s, %s)", key, step.Report.fields[key], label))
-		}
-		feedback := "Report failed the closed JSON object schema. Check missing, extra, duplicate or mistyped fields. Return only JSON. Fields: " + strings.Join(fields, ", ") + "."
+		feedback := step.Report.feedback()
 		id := fmt.Sprintf("%s:%s:repair:%d", w.RunID, a.Step, a.Attempt)
 		if slices.Contains(w.InboxSeen, id) {
 			return reject(errTransition)
@@ -135,4 +126,17 @@ func (p Plan) SettleReport(a ReportAttempt) (Plan, Worker, Rung, error) {
 		}
 	}
 	return next, w, rung, nil
+}
+
+func (c ReportCheck) feedback() string {
+	// Use trusted schema fields only, never raw validation errors.
+	fields := []string{}
+	for _, key := range slices.Sorted(maps.Keys(c.fields)) {
+		label := "optional"
+		if slices.Contains(c.required, key) {
+			label = "required"
+		}
+		fields = append(fields, fmt.Sprintf("%s (%s, %s)", key, c.fields[key], label))
+	}
+	return "Report failed the closed JSON object schema. Check missing, extra, duplicate or mistyped fields. Return only JSON. Fields: " + strings.Join(fields, ", ") + "."
 }

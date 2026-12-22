@@ -71,3 +71,17 @@ must save the non-resumable failed worker returned by SettleReport in the
 same transaction as the plan decision. Do not apply a second Fail.
 ErrIneligibleReplacement rejects a selection only. Try remaining eligible
 names before fallback. ErrNoReplacement indicates a spent total limit.
+
+All failed attempts except same-worker repair are terminal and cannot
+be woken by a message. Replacement feedback carries the trusted field
+list, never the failed report.
+
+The internal sandbox verification adapter accepts a single relative file
+path or a command argument vector. It uses the manager's confined file
+reader for an immutable workspace. It requires explicit zero exit status
+and a false timeout flag for commands. A missing receipt or timeout
+requires inspection. No stdout or file content is returned. The admission
+callback must verify pinned input, live access, the entire command policy,
+lease and budget and commit intent first. Persist evidence under a new
+fence. Tests use a synthetic backend. There is no live dispatch, judge
+provider or claim of end-to-end sandbox confinement from these tests.

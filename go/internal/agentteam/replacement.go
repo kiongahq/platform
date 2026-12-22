@@ -173,9 +173,13 @@ func (p Plan) ReplaceWorker(a Replacement, name, id string) (Plan, Run, Worker, 
 	}
 	r := a.Run
 	w := Worker{ID: id, RunID: r.ID, ProjectID: r.ProjectID, Agent: name, Role: RoleWorker, Status: WorkerQueued, Task: old.Task, CreatedAt: a.Now, UpdatedAt: a.Now}
-	feedback := "The previous report failed validation. Check the required fields before finishing."
+	check := p.steps[a.Step].Report
+	if check == nil {
+		return p, Run{}, Worker{}, errTransition
+	}
+	feedback := check.feedback()
 	if contextFailure(old) {
-		feedback = "The previous worker exhausted its context. Start with a concise approach."
+		feedback = "The previous worker exhausted its context. Start with a concise approach. " + feedback
 	}
 	for _, msg := range []InboxMessage{
 		{ID: id + ":task", Source: "coordinator", Kind: "task", Body: old.Task},
