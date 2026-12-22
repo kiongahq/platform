@@ -141,7 +141,7 @@ func (e *teamEngine) scan(ctx context.Context) {
 		return
 	}
 	// Keep the cleanup deadline separate from live worker contexts.
-	cleanup, cancel := context.WithTimeout(ctx, teamScanEvery)
+	cleanup, cancel := context.WithTimeout(ctx, e.scanEvery)
 	defer cancel()
 	for id := range index.Runs {
 		if ctx.Err() != nil {

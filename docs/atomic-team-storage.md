@@ -122,14 +122,13 @@ If a reply cannot commit and the turn has not advanced, reconciliation
 stops the run for operator inspection. A manual resume of a failed adaptive
 run requeues the eligible coordinator but does not automatically recreate
 cancelled specialists. Inspect their tool receipts before assigning new
-work. Expired leases stop accruing active time at expiry. A cleanup pass
-shares a five-second deletion deadline per run. Logs identify deferred
+work. Expired leases stop accruing active time at expiry. Logs identify deferred
 cleanup by run ID and error type without printing manager responses.
 
 Team and reusable agent definition edits and deletions also share the
 local outbox and its normal capacity limit. PostgreSQL already writes
 these through the document audit transaction. If capacity is exhausted
 the local store refuses the edit before publishing it. Monitor occupancy
-before enabling sustained writes. Cleanup uses one shared five-second
+before enabling sustained writes. A full queue returns HTTP 503 with team_outbox_full. On commit_uncertain reload before retrying. Cleanup uses one shared five-second
 deadline per scan independent of live worker contexts. An expired scan
 leaves outstanding cleanup indexed for another attempt.

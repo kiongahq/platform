@@ -234,26 +234,67 @@ func (b *stalledCleanup) Delete(ctx context.Context, _ string) error {
 
 func TestTeamCleanupSharedDeadline(t *testing.T) {
 	h := newTeamHarness(t, store.New(""))
-	id := h.start(h.team([]string{h.definition("one", nil)}, nil), false)
-	w := h.worker(h.run(id).CoordinatorID)
-	w.SandboxID = "synthetic"
-	h.saveWorker(w)
 	h.engine.retain = time.Minute
-	h.engine.failRun(id, agentteam.ErrOwnerAccessLost, "access")
-	stopped := h.drive(id)
+	var workers []string
+	for _, name := range []string{"one", "two"} {
+		id := h.start(h.team([]string{h.definition(name, nil)}, nil), false)
+		w := h.worker(h.run(id).CoordinatorID)
+		w.SandboxID = "synthetic-" + name
+		h.saveWorker(w)
+		workers = append(workers, w.ID)
+		h.engine.failRun(id, agentteam.ErrOwnerAccessLost, "access")
+		h.drive(id)
+	}
 	h.clock.advance(2 * time.Minute)
 	block := &stalledCleanup{teamSandbox: h.sandbox}
 	h.server.teamSandboxClient = block
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-	h.engine.cleanupRun(ctx, stopped)
-	h.engine.cleanupRun(ctx, stopped)
-	if block.calls != 1 || h.worker(w.ID).SandboxID == "" {
-		t.Fatal("cleanup did not retain pending intent")
+	h.engine.scanEvery = 150 * time.Millisecond
+	h.engine.scan(context.Background())
+	if block.calls != 1 {
+		t.Fatal("cleanup calls", block.calls)
 	}
 	h.server.teamSandboxClient = h.sandbox
+	h.engine.scanEvery = teamScanEvery
 	h.step(h.engine)
-	if h.worker(w.ID).SandboxID != "" {
-		t.Fatal("no retry")
+	if len(h.sandbox.deleted) != 2 {
+		t.Fatal("lost pending cleanup")
+	}
+	for _, id := range workers {
+		if h.worker(id).SandboxID != "" {
+			t.Fatal("no retry")
+		}
+	}
+}
+
+type resourceWriteFailure struct {
+	store.Repository
+	failure error
+}
+
+func (f resourceWriteFailure) UpdateDocument(string, string, func(json.RawMessage) (any, error), string, string) (json.RawMessage, error) {
+	return nil, f.failure
+}
+func (f resourceWriteFailure) DeleteDocument(string, string, string, string) error { return f.failure }
+
+func TestTeamResourceFailureResponses(t *testing.T) {
+	repo := store.New("")
+	h := newTeamHarness(t, repo)
+	id := h.definition("one", nil)
+	url := "/api/v1/agent-definitions"
+	for failure, code := range map[error]string{store.ErrTeamOutboxFull: "team_outbox_full", store.ErrCommitUncertain: "commit_uncertain"} {
+		h.server.store = resourceWriteFailure{repo, failure}
+		for _, c := range [][3]string{
+			{"POST", url, mustJSON(t, map[string]any{"project_id": h.project, "name": "two", "description": "d", "instructions": "x"})},
+			{"PUT", url + "/" + id, `{"revision":1,"name":"one","description":"d","instructions":"x"}`},
+			{"DELETE", url + "/" + id, ""},
+		} {
+			res := h.callAs(h.starter, c[0], c[1], c[2])
+			var body struct {
+				Error string `json:"error"`
+			}
+			if res.Code != 503 || json.Unmarshal(res.Body.Bytes(), &body) != nil || body.Error != code {
+				t.Fatal(c[0], res.Code, body.Error)
+			}
+		}
 	}
 }

@@ -284,7 +284,7 @@ func (spec resourceSpec[C]) create(s *Server) http.HandlerFunc {
 			return doc, nil
 		}, spec.audit+".created", actor(r))
 		if err != nil {
-			writeError(w, 500, "save_failed", "could not save")
+			teamResourceError(w, err, spec.label)
 			return
 		}
 		writeJSON(w, 201, saved.view())
@@ -343,7 +343,7 @@ func (spec resourceSpec[C]) update(s *Server) http.HandlerFunc {
 		case errors.Is(err, store.ErrNotFound):
 			writeError(w, 404, "not_found", spec.label+" not found")
 		case err != nil:
-			writeError(w, 500, "save_failed", "could not save")
+			teamResourceError(w, err, spec.label)
 		default:
 			writeJSON(w, 200, saved.view())
 		}
@@ -366,7 +366,7 @@ func (spec resourceSpec[C]) remove(s *Server) http.HandlerFunc {
 			return
 		}
 		if err := s.store.DeleteDocument(spec.kind, doc.ID, spec.audit+".deleted", actor(r)); err != nil {
-			writeError(w, 404, "not_found", spec.label+" not found")
+			teamResourceError(w, err, spec.label)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -459,4 +459,17 @@ func init() {
 		definitionSpec.register(s, mux, "/api/v1/agent-definitions")
 		teamSpec.register(s, mux, "/api/v1/agent-teams")
 	})
+}
+
+func teamResourceError(w http.ResponseWriter, err error, label string) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, 404, "not_found", label+" not found")
+	case errors.Is(err, store.ErrTeamOutboxFull):
+		writeError(w, 503, "team_outbox_full", "Team audit storage is full. Contact the operator.")
+	case errors.Is(err, store.ErrCommitUncertain):
+		writeError(w, 503, "commit_uncertain", "The change may have been saved. Reload the project before retrying.")
+	default:
+		writeError(w, 500, "save_failed", "Could not save the change.")
+	}
 }
