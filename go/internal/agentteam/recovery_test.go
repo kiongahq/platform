@@ -94,8 +94,15 @@ func TestReportRecoveryRefusals(t *testing.T) {
 				a.Run.Status = RunCancelled
 			}
 			next, _, _, err := p.SettleReport(a)
-			if err == nil || next.Status("first") != "running" {
-				t.Fatal("accepted unsafe transition")
+			want := errTransition
+			switch reason {
+			case "budget":
+				want = ErrRecoveryBudget
+			case "revoked":
+				want = ErrRecoveryAccess
+			}
+			if err != want || next.Status("first") != "running" {
+				t.Fatal("unexpected transition", err, want)
 			}
 		})
 	}
@@ -191,8 +198,8 @@ func TestSettlementRefusals(t *testing.T) {
 	} {
 		p, a := recoveryFixture(t)
 		alter(&a)
-		if _, _, _, err := p.SettleReport(a); err == nil {
-			t.Fatal("unsafe settlement")
+		if _, _, _, err := p.SettleReport(a); err != errTransition {
+			t.Fatal("unsafe settlement", err)
 		}
 	}
 }

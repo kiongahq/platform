@@ -106,3 +106,14 @@ per request. It cannot prevent a caller from submitting two requests.
 Tests use local HTTP fixtures, a fake driver and no live sandbox runtime.
 
 Require an explicit Kubernetes v4 or v5 completion status. Empty EOF cannot prove success. For a generic step without report binding, use ReplacementUnavailable after confirming no eligible replacement. Never treat a stale lease or access denial as exhaustion.
+
+Progress follows the current plan order. It exposes only step ID, status
+and attempt. Read it under the same lock as the definitions and revision.
+Discovery cards include authorized definition IDs for selection. They do
+not carry tool resource references. Neither view authorizes dispatch.
+
+The local join test exercises the gateway verification client through
+the real manager HTTP handler, with an in-memory driver for attestation
+and execution. The manager logs only a bounded failure class for an
+unconfirmed verification. Check upgrade HTTP status, access permissions
+and protocol support before investigating a lost status stream.

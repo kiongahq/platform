@@ -2,8 +2,10 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +21,13 @@ import (
 )
 
 func TestVerificationRequiresStatus(t *testing.T) {
+	statusBody := func(status string, code int32) string {
+		raw, err := json.Marshal(metav1.Status{Status: status, Message: "fixture", Code: code})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
 	for _, tc := range []struct {
 		name, version, body string
 		code                int
@@ -28,6 +37,8 @@ func TestVerificationRequiresStatus(t *testing.T) {
 		{"false-zero", protocol.StreamProtocolV4Name, `{"status":"Failure","reason":"NonZeroExitCode","details":{"causes":[{"reason":"ExitCode","message":"0"}]}}`, -1},
 		{"duplicate", protocol.StreamProtocolV4Name, `{"status":"Failure","status":"Success"}`, -1},
 		{"alias", protocol.StreamProtocolV4Name, `{"Status":"Failure","status":"Success"}`, -1},
+		{"v5", protocol.StreamProtocolV5Name, statusBody(metav1.StatusSuccess, 200), 0},
+		{"internal", protocol.StreamProtocolV5Name, statusBody(metav1.StatusFailure, 500), -1},
 		{"drop", protocol.StreamProtocolV4Name, "", -1},
 		{"empty", protocol.StreamProtocolV4Name, "", -1},
 		{"partial", protocol.StreamProtocolV4Name, `{"status":"Suc`, -1},
@@ -54,6 +65,11 @@ func TestVerificationRequiresStatus(t *testing.T) {
 				}
 				defer conn.Close()
 				if tc.name == "legacy" {
+					select {
+					case <-conn.CloseChan():
+					case <-time.After(2 * time.Second):
+						t.Error("legacy connection leaked")
+					}
 					return
 				}
 				for i := 0; i < 3; i++ {
@@ -108,5 +124,27 @@ func TestVerificationRequiresStatus(t *testing.T) {
 				t.Fatalf("got %d want %d: %v", got, tc.code, err)
 			}
 		})
+	}
+}
+
+func TestVerificationUpgradeDenial(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "sensitive reply", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := RemoteExecer{Config: &rest.Config{Host: srv.URL}}
+	ex, err := r.executorFor(target, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = ex.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: io.Discard})
+	if verificationCause(err) != "upgrade_http_403" {
+		t.Fatal("missing status class", err)
 	}
 }

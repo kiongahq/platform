@@ -23,14 +23,20 @@ var errMissingStatus = errors.New("unconfirmed Kubernetes command status")
 type checkedUpgrade struct{ transportspdy.Upgrader }
 
 func (u checkedUpgrade) NewConnection(res *http.Response) (httpstream.Connection, error) {
+	// Construct the underlying connection first so a rejected upgrade
+	// cannot strand a hijacked socket. Never log server response bodies.
+	conn, err := u.Upgrader.NewConnection(res)
+	if err != nil {
+		if res.StatusCode != http.StatusSwitchingProtocols {
+			return nil, upgradeStatus(res.StatusCode)
+		}
+		return nil, err
+	}
 	switch res.Header.Get(httpstream.HeaderProtocolVersion) {
 	case protocol.StreamProtocolV4Name, protocol.StreamProtocolV5Name:
 	default:
-		return nil, errMissingStatus
-	}
-	conn, err := u.Upgrader.NewConnection(res)
-	if err != nil {
-		return nil, err
+		_ = conn.Close()
+		return nil, errLegacyProtocol
 	}
 	return checkedConnection{conn}, nil
 }
@@ -76,4 +82,23 @@ func validCommandStatus(raw []byte) bool {
 	cause := status.Details.Causes[0]
 	code, err := strconv.ParseUint(cause.Message, 10, 8)
 	return cause.Type == protocol.ExitCodeCauseType && err == nil && code > 0
+}
+
+var errLegacyProtocol = errors.New("unsupported verification stream protocol")
+
+type upgradeStatus int
+
+func (s upgradeStatus) Error() string { return "upgrade_http_" + strconv.Itoa(int(s)) }
+func verificationCause(err error) string {
+	var status upgradeStatus
+	switch {
+	case errors.As(err, &status):
+		return status.Error()
+	case errors.Is(err, errLegacyProtocol):
+		return "unsupported_protocol"
+	case errors.Is(err, errMissingStatus):
+		return "missing_status"
+	default:
+		return "unconfirmed_execution"
+	}
 }

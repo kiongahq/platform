@@ -14,6 +14,7 @@ import (
 // validate snapshot grants and reserve run budgets before dispatch.
 type Plan struct {
 	steps         map[string]planStep
+	order         []string
 	limits        RecoveryBudget
 	requireChecks bool
 	revision      int
@@ -68,6 +69,7 @@ func NewPlanWithLimits(specs []StepSpec, requireChecks bool, limits RecoveryBudg
 			s.Report = &copyCheck
 		}
 		s.DependsOn = slices.Clone(s.DependsOn)
+		p.order = append(p.order, s.ID)
 		p.steps[s.ID] = planStep{StepSpec: s, state: "pending"}
 	}
 	return p, nil
@@ -322,4 +324,23 @@ func (p Plan) ReplacementUnavailable(id string, revision, attempt int, swarm boo
 		remaining.Revisions = 0
 	}
 	return p.replace(s), remaining.Next(Failure{Code: ErrMaxWorkers}), nil
+}
+
+// StepProgress is a read-only projection. It carries no tool arguments,
+// worker identifiers, grants or output references. Never use it for admission.
+type StepProgress struct {
+	StepID  string
+	Status  string
+	Attempt int
+}
+
+// Progress follows the current definition order, including after a revision.
+// The caller must obtain definitions and progress under the same run lock.
+func (p Plan) Progress() []StepProgress {
+	result := make([]StepProgress, 0, len(p.order))
+	for _, id := range p.order {
+		s := p.steps[id]
+		result = append(result, StepProgress{id, s.state, s.attempt})
+	}
+	return result
 }

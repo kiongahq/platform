@@ -460,6 +460,7 @@ func (s *Service) runUser(ctx context.Context, name string, argv []string, timeo
 		return result, nil
 	}
 	if once {
+		s.logger.Printf("sandbox: verification failed (%s)", verificationCause(err))
 		return result, unavailable("verification command outcome unknown")
 	}
 	s.logger.Printf("sandbox: exec could not run in %s: %v", name, err)

@@ -24,13 +24,16 @@ type Replacement struct {
 	Allowed           func(project, subject, definitionID string) bool
 }
 
-// Capability contains no prompt, resource identifiers or connection details.
+// Capability contains only the authorized agent ID, no prompt, tool resource identifiers or connection details.
 // Frame as data before presenting to a model.
 type Capability struct {
-	Name, Description, Workspace string
-	Tools                        []string
-	Limits                       DefinitionLimits
-	Reserve                      bool
+	AgentID     string           `json:"agent_id"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Workspace   string           `json:"workspace"`
+	Tools       []string         `json:"tools"`
+	Limits      DefinitionLimits `json:"limits"`
+	Reserve     bool             `json:"reserve"`
 }
 
 func (p Plan) candidates(a Replacement) (Worker, []Capability, error) {
@@ -111,7 +114,7 @@ func (p Plan) candidates(a Replacement) (Worker, []Capability, error) {
 			continue
 		}
 		slices.Sort(kinds)
-		cards = append(cards, Capability{Name: m.Name, Description: Neutralize(m.Description), Workspace: m.Workspace, Tools: kinds, Limits: m.Limits, Reserve: slices.Contains(a.ReserveIDs, m.ID)})
+		cards = append(cards, Capability{AgentID: m.ID, Name: m.Name, Description: Neutralize(m.Description), Workspace: m.Workspace, Tools: kinds, Limits: m.Limits, Reserve: slices.Contains(a.ReserveIDs, m.ID)})
 	}
 	return old, cards, nil
 }

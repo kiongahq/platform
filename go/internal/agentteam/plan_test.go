@@ -203,3 +203,30 @@ func TestRecoveryAttemptsAndRevisionFence(t *testing.T) {
 		t.Fatal("exhaustion policy")
 	}
 }
+
+func TestPlanProgressSnapshot(t *testing.T) {
+	specs := []StepSpec{{ID: "draft"}, {ID: "review", DependsOn: []string{"draft"}}}
+	p, err := NewPlan(specs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := p.Start("draft", "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revised, err := active.Revise(1, append([]StepSpec{{ID: "extra"}}, specs...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress := revised.Progress()
+	if len(progress) != 3 || progress[0].StepID != "extra" || progress[1] != (StepProgress{"draft", "running", 1}) || progress[2] != (StepProgress{"review", "pending", 0}) {
+		t.Fatal(progress)
+	}
+	progress[1].Status = "verified"
+	if revised.Progress()[1].Status != "running" || p.Progress()[0].Attempt != 0 || len(active.Progress()) != 2 {
+		t.Fatal("shared progress")
+	}
+	if _, err := revised.Start("review", "other"); err != ErrStepBlocked {
+		t.Fatal(err)
+	}
+}

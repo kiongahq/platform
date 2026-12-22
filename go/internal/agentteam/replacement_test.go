@@ -37,7 +37,7 @@ func replacementFixture(t *testing.T) (Plan, Replacement) {
 func TestReplacementDiscovery(t *testing.T) {
 	p, r := replacementFixture(t)
 	cards, err := p.FindReplacements(r, "review prose")
-	if err != nil || len(cards) != 1 || cards[0].Name != "writer" || !cards[0].Reserve || strings.Contains(cards[0].Description, "<") {
+	if err != nil || len(cards) != 1 || cards[0].AgentID != r.ReserveIDs[0] || cards[0].Name != "writer" || !cards[0].Reserve || strings.Contains(cards[0].Description, "<") {
 		t.Fatal(cards, err)
 	}
 	if len(r.Run.WorkerIDs) != 2 {
@@ -52,8 +52,8 @@ func TestReplacementDiscovery(t *testing.T) {
 		t.Fatal("summary")
 	}
 	r.Allowed = func(_, _, id string) bool { return id == r.Run.Snapshot.Members[0].ID }
-	if _, _, _, err = p.ReplaceWorker(r, "writer", "fresh"); err == nil {
-		t.Fatal("revoked after search")
+	if _, _, _, err = p.ReplaceWorker(r, "writer", "fresh"); err != ErrRecoveryAccess {
+		t.Fatal("revoked after search", err)
 	}
 	if cards, err = p.FindReplacements(r, "review"); err != nil || len(cards) != 0 {
 		t.Fatal("revoked card disclosed")
@@ -87,7 +87,14 @@ func TestReplacementRefusals(t *testing.T) {
 			if mode != "hash" {
 				r.Run.ContentSHA256, _ = ContentSHA256(r.Run.Snapshot)
 			}
-			if _, _, _, err := p.ReplaceWorker(r, "writer", "fresh"); err == nil || (mode == "limit" && err != ErrNoReplacement) {
+			want := errTransition
+			switch mode {
+			case "limit":
+				want = ErrNoReplacement
+			case "grant":
+				want = ErrIneligibleReplacement
+			}
+			if _, _, _, err := p.ReplaceWorker(r, "writer", "fresh"); err != want {
 				t.Fatal("unsafe replacement", err)
 			}
 		})
