@@ -9,7 +9,9 @@ import (
 func lessonFixture() LessonAccess {
 	return LessonAccess{Scope: LessonScope{"tenant", "project", "team"}, Subject: "user", CanRead: func(s LessonScope, subject, run string) bool {
 		return s.Team == "team" && subject == "user" && run != ""
-	}, CanReview: func(s LessonScope, subject string) bool { return subject == "user" }}
+	}, CanReview: func(s LessonScope, subject string) bool {
+		return subject == "user" && s == (LessonScope{"tenant", "project", "team"})
+	}}
 }
 func sourceID(n int) string { return fmt.Sprintf("atr-%024x", n) }
 
@@ -120,5 +122,61 @@ func TestLessonEditAndRetirement(t *testing.T) {
 	}
 	if l.Record(a, 14, false) != nil || l.state != "retired" {
 		t.Fatal("rolling window")
+	}
+}
+
+func TestLessonViewerCannotDecide(t *testing.T) {
+	for _, decision := range []string{"keep", "discard", "retire"} {
+		t.Run(decision, func(t *testing.T) {
+			a := lessonFixture()
+			var l Lesson
+			if err := l.Propose(a, 0, sourceID(1), "check the count"); err != nil {
+				t.Fatal(err)
+			}
+			viewer := a
+			viewer.Subject = "viewer"
+			viewer.CanRead = func(scope LessonScope, subject, run string) bool {
+				return scope == a.Scope && subject == "viewer" && run == sourceID(1)
+			}
+			called := false
+			viewer.CanReview = func(scope LessonScope, subject string) bool {
+				called = true
+				if scope != a.Scope || subject != "viewer" {
+					t.Fatal("wrong subject or scope")
+				}
+				return false
+			}
+			if l.Decide(viewer, 1, decision) == nil || !called || l.revision != 1 || l.state != "proposed" || l.advice != "check the count" {
+				t.Fatal("viewer changed proposal")
+			}
+			if err := l.Decide(a, 1, decision); err != nil {
+				t.Fatal(err)
+			}
+			if decision == "keep" {
+				if _, ok := l.Deliver(a, ""); ok {
+					t.Fatal("empty nonce")
+				}
+				if l.state != "active" {
+					t.Fatal(l.state)
+				}
+			} else if l.state != "retired" {
+				t.Fatal(l.state)
+			}
+		})
+	}
+}
+
+func TestLessonRefusesUnreadableOccurrence(t *testing.T) {
+	a := lessonFixture()
+	var l Lesson
+	if l.Propose(a, 0, "malformed", "advice") == nil {
+		t.Fatal("bad run")
+	}
+	if err := l.Propose(a, 0, sourceID(1), "first"); err != nil {
+		t.Fatal(err)
+	}
+	a.CanRead = func(_ LessonScope, _, run string) bool { return run != sourceID(2) }
+	if l.Propose(a, 1, sourceID(2), "second") == nil || l.revision != 1 || l.advice != "first" || len(l.sources) != 1 {
+		t.Fatal("accepted unreadable source")
 	}
 }

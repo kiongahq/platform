@@ -24,3 +24,11 @@ Withhold results on missing provenance or unavailable authorization.
 Reviewers need a protected view of proposed changes. Limit selection to
 five, frame with a fresh server nonce and evaluate instruction injection,
 stale caches and real retrieval before enabling it. No automatic activation.
+
+Scores follow the scoped signature across reviewed edits. A correction
+inherits the rolling failure window, so it can retire after a single new
+failure. Every decision, including retirement, requires access to every
+source. An inaccessible source prevents that person from retiring the
+record as well as reading or changing it. If nobody can read the full
+lineage, the record stays inaccessible. Before integration, define the
+operator retirement process without revealing the contents.
