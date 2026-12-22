@@ -155,8 +155,8 @@ fields are private to storage and omitted from run list and detail views.
 
 | Observation | Recovery |
 | --- | --- |
-| Claim failed and locked read confirms ready, unavailable or intent_not_dispatched | Return intent_not_recorded. No call occurred. |
-| Lost claim acknowledgement, own nonce still pending | Record intent_not_dispatched. Never close a competing nonce. |
+| Claim failed and locked read confirms unchanged prior state and nonce (ready, unavailable or intent_not_dispatched) | Return intent_not_recorded. No call occurred. |
+| Lost claim acknowledgement, own nonce still pending | Record intent_not_dispatched. A reread of this nonce already closed also confirms non-dispatch. Never close a competing nonce. |
 | Lost receipt acknowledgement | Try the conditional receipt transaction at most three times total. Accept the same durable receipt without another audit. |
 | Store still unavailable or conflicting ownership | Return reconcile_required. Reload under authority before proceeding. |
 | Pending on same lease | Wait only for a known in-flight holder. Otherwise relinquish the lease. |

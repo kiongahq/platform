@@ -245,10 +245,19 @@ func (a verificationAttempt) settle(ctx context.Context, v sandboxVerification, 
 // previously recorded command into a fresh dispatch. A new lease can
 // invalidate the old executor but cannot establish a missing outcome.
 func (a verificationAttempt) reconcile(ctx context.Context, v sandboxVerification) (verificationResult, time.Time) {
+	state, deadline, _ := a.observe(ctx, v)
+	return state, deadline
+}
+
+// Read the nonce and state in one transaction so a previous receipt
+// cannot be mistaken for this invocation after lost acknowledgements.
+func (a verificationAttempt) observe(ctx context.Context, v sandboxVerification) (verificationResult, time.Time, string) {
+	var nonce string
 	var deadline time.Time
 	state := checkReconcile
 	err := a.change(ctx, v, "receipt", func(s *agentteam.VerificationSlot, until time.Time) error {
 		deadline = until
+		nonce = s.Intent
 		state = verificationResult(s.State)
 		if state == checkReady {
 			if s.Intent != "" || s.LeaseDigest != "" {
@@ -281,12 +290,12 @@ func (a verificationAttempt) reconcile(ctx context.Context, v sandboxVerificatio
 		return store.ErrSkipWrite
 	})
 	if errors.Is(err, errVerificationFence) {
-		return checkDenied, time.Time{}
+		return checkDenied, time.Time{}, ""
 	}
 	if err != nil {
-		return checkReconcile, time.Time{}
+		return checkReconcile, time.Time{}, ""
 	}
-	return state, deadline
+	return state, deadline, nonce
 }
 
 // execute is an internal boundary, never a scheduler or user route. begin
@@ -294,7 +303,7 @@ func (a verificationAttempt) reconcile(ctx context.Context, v sandboxVerificatio
 // the transaction outcome separate from the raw verifier's result.
 func (a verificationAttempt) execute(ctx context.Context, v sandboxVerification, b verificationBackend) verificationResult {
 	v.Argv = slices.Clone(v.Argv)
-	state, deadline := a.reconcile(ctx, v)
+	state, deadline, prior := a.observe(ctx, v)
 	if state != checkReady && state != checkUnavailable && state != checkNotDispatched {
 		return state
 	}
@@ -324,8 +333,11 @@ func (a verificationAttempt) execute(ctx context.Context, v sandboxVerification,
 		if result == checkReconcile {
 			// Rollback, concurrent ownership or another receipt. Reread even
 			// when begin failed before invoking its callback.
-			current, _ := a.reconcile(cleanup, v)
-			if current == checkReady || current == checkUnavailable || current == checkNotDispatched {
+			current, _, nonce := a.observe(cleanup, v)
+			if current == checkNotDispatched && nonce == id {
+				return checkNotDispatched
+			}
+			if current == state && nonce == prior {
 				return checkNotRecorded
 			}
 		}

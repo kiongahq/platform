@@ -307,6 +307,29 @@ func verificationScenarios(t *testing.T, open verificationFactory) {
 			}
 		})
 	}
+	t.Run("lost claim and lost close acknowledgements", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		original := a
+		fault := faultVerification(faultVerification(a.tx, "intent", false, 1), "receipt", false, 1)
+		receipts := 0
+		a.tx = func(ctx context.Context, run, action, actor string, apply func(verificationRows) error) error {
+			if action == "team_run.verification_receipt" {
+				receipts++
+				// Initial observation, lost close, two failed retries, then recovered read.
+				if receipts == 3 || receipts == 4 {
+					return lostAck
+				}
+			}
+			return fault(ctx, run, action, actor, apply)
+		}
+		p := new(checkProbe)
+		if got := a.execute(ctx, v, p); got != checkNotDispatched || receipts != 5 || p.calls.Load() != 0 {
+			t.Fatal(got, receipts, p.calls.Load())
+		}
+		if stored, _ := original.reconcile(ctx, v); stored != checkNotDispatched {
+			t.Fatal(stored)
+		}
+	})
 	t.Run("receipt store offline", func(t *testing.T) {
 		a, v, _ := verificationSeed(t, open, false)
 		original := a
