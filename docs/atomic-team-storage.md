@@ -132,3 +132,11 @@ the local store refuses the edit before publishing it. Monitor occupancy
 before enabling sustained writes. A full queue returns HTTP 503 with team_outbox_full. On commit_uncertain reload before retrying. Cleanup uses one shared five-second
 deadline per scan independent of live worker contexts. An expired scan
 leaves outstanding cleanup indexed for another attempt.
+
+Reload the approval and run before acting on an uncertain decision.
+Message delivery can also be uncertain. Inspect events before resending.
+Renewal failures conservatively stop work. A valid late model response
+under the same live lease charges usage once and stops a still-running
+run for inspection. A sandbox created as a run stops is recorded for
+cleanup while the lease is valid. Loss of the lease or storage before that
+receipt still requires manager-side expiry or operator reconciliation.

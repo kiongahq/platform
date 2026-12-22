@@ -678,7 +678,7 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 // A valid response can race the stop watcher. Keep only its cost, once,
 // under the same live lease. Never commit a late answer or tool intent.
 func (e *teamEngine) chargeStoppedTurn(run agentteam.Run, worker agentteam.Worker, lease *teamLease, usage agentteam.Usage) {
-	e.recordUncommittedTurn(run, worker, lease, usage, "")
+	e.recordUncommittedTurn(run, worker, lease, usage, "turn_commit_failed")
 }
 
 // If a reply commit failed, reconcile by turn number under the lease.

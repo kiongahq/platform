@@ -320,3 +320,53 @@ func TestTeamRunStorageFailureResponses(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamUncertainApprovalAndResume(t *testing.T) {
+	repo := store.New("")
+	h := newTeamHarness(t, repo)
+	connection, hits := h.connectionStub(nil)
+	id, a := approvalRun(t, h, connection)
+	check := func(url, request string) {
+		for failure, code := range map[error]string{store.ErrTeamOutboxFull: "team_outbox_full", store.ErrCommitUncertain: "commit_uncertain"} {
+			h.server.store = resourceWriteFailure{repo, failure}
+			res := h.callAs(h.starter, "POST", url, request)
+			var body struct {
+				Error string `json:"error"`
+			}
+			if res.Code != 503 || json.Unmarshal(res.Body.Bytes(), &body) != nil || body.Error != code {
+				t.Fatal(url, res.Code, body.Error)
+			}
+			h.server.store = repo
+		}
+	}
+	check("/api/v1/agent-approvals/"+a.ID+"/decision", `{"decision":"approve"}`)
+	if hits.Load() != 0 {
+		t.Fatal("unexpected call")
+	}
+	h.engine.failRun(id, agentteam.ErrOwnerAccessLost, "access")
+	h.drive(id)
+	check("/api/v1/team-runs/"+id+"/resume", "")
+}
+
+func TestTeamLateReceipts(t *testing.T) {
+	repo := store.New("")
+	h := newTeamHarness(t, repo)
+	run := h.run(h.spawnOne(h.team([]string{h.definition("one", nil)}, nil), false))
+	w, lease, _, _ := h.engine.acquireLease(run, h.workerNamed(run.ID, "one").ID, false)
+	if lease == nil {
+		t.Fatal("lease")
+	}
+	h.server.store = resourceWriteFailure{repo, store.ErrCommitUncertain}
+	if got := h.engine.sendMessage(run, w, lease, agentteam.ToolCall{ID: "one"}, "coordinator", "hello"); got.code != agentteam.ErrOutcomeUnknown {
+		t.Fatal(got.code)
+	}
+	h.server.store = repo
+	h.engine.chargeStoppedTurn(run, w, lease, agentteam.Usage{InputTokens: 3})
+	if h.run(run.ID).Status != agentteam.RunFailed || h.worker(w.ID).Usage.Total() != 3 {
+		t.Fatal("unrecorded late turn")
+	}
+	id, err := h.engine.ensureSandbox(context.Background(), run, w, lease)
+	if err == nil || id != "" || h.worker(w.ID).SandboxID == "" {
+		t.Fatal("missing receipt or allowed dispatch")
+	}
+}

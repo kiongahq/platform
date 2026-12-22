@@ -212,6 +212,13 @@ func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request) {
 			}, "agent_approval."+status, "")
 			return saveErr
 		})
+		if teamWriteUnavailable(w, err, "Reload the approval and run before deciding again.") {
+			return
+		}
+		if err != nil && !errors.Is(err, errApprovalClosed) {
+			writeError(w, 500, "save_failed", "Could not record the decision.")
+			return
+		}
 		if err == nil {
 			kickTeamScheduler()
 		}

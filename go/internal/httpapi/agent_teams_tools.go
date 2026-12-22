@@ -592,6 +592,9 @@ func (e *teamEngine) sendMessage(run agentteam.Run, from agentteam.Worker, lease
 	if errors.Is(err, agentteam.ErrWorkerClosed) {
 		return toolFailure("worker_closed", "This worker cannot receive messages.")
 	}
+	if errors.Is(err, store.ErrCommitUncertain) {
+		return toolFailure(agentteam.ErrOutcomeUnknown, "Delivery is uncertain. Inspect the run before sending another message.")
+	}
 	if err != nil {
 		return toolFailure("unavailable", "The message could not be delivered.")
 	}
@@ -636,10 +639,21 @@ func (e *teamEngine) ensureSandbox(ctx context.Context, run agentteam.Run, worke
 	if err != nil {
 		return "", err
 	}
-	if _, err := e.apply(lease, func(current *agentteam.Worker) error {
+	// A stop can race manager creation. Keep the receipt under the
+	// still-live lease for cleanup, but withhold the ID from dispatch.
+	running := false
+	err = e.transition(run.ID, "team_run.sandbox_recorded", []string{worker.ID}, func(c *teamChange) error {
+		now := e.now()
+		current, err := c.leased(lease, e.owner, now)
+		if err != nil || current.ID != worker.ID || c.run.SettledAt != nil || id == "" || (current.SandboxID != "" && current.SandboxID != id) {
+			return errLeaseLost
+		}
 		current.SandboxID = id
+		c.save(current, now)
+		running = c.run.Status == agentteam.RunRunning
 		return nil
-	}); err != nil {
+	})
+	if err != nil || !running || ctx.Err() != nil {
 		return "", &sandboxError{Code: agentteam.ErrSandboxUnavailable, Message: "The sandbox could not be recorded."}
 	}
 	return id, nil
