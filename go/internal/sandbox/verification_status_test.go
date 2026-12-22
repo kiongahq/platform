@@ -50,7 +50,7 @@ func TestVerificationRequiresStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if _, err := httpstream.Handshake(r, w, []string{tc.version}); err != nil {
 					return
 				}
@@ -59,6 +59,9 @@ func TestVerificationRequiresStatus(t *testing.T) {
 					ready <-chan struct{}
 				}
 				streams := make(chan incoming, 3)
+				if tc.name == "v5" {
+					w.Header().Add("Connection", "keep-alive, Upgrade")
+				}
 				conn := spdy.NewResponseUpgrader().UpgradeResponse(w, r, func(s httpstream.Stream, ready <-chan struct{}) error {
 					streams <- incoming{s, ready}
 					return nil
@@ -102,12 +105,20 @@ func TestVerificationRequiresStatus(t *testing.T) {
 					}
 				}
 			}))
+			config := &rest.Config{}
+			if tc.name == "v5" {
+				srv.StartTLS()
+				config.CAData = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+			} else {
+				srv.Start()
+			}
 			defer srv.Close()
 			target, err := url.Parse(srv.URL)
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := RemoteExecer{Config: &rest.Config{Host: srv.URL}}
+			config.Host = srv.URL
+			r := RemoteExecer{Config: config}
 			executor, err := r.executorFor(target, true)
 			if err != nil {
 				t.Fatal(err)
@@ -174,6 +185,18 @@ func TestVerificationUpgradeDenial(t *testing.T) {
 	}
 }
 
+type observeReply struct {
+	http.RoundTripper
+	code *atomic.Int32
+}
+
+func (o observeReply) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := o.RoundTripper.RoundTrip(req)
+	if res != nil {
+		o.code.Store(int32(res.StatusCode))
+	}
+	return res, err
+}
 func TestVerificationUpgradeBoundaries(t *testing.T) {
 	for _, mode := range []string{"proxy", "malformed", "cancel", "tls"} {
 		t.Run(mode, func(t *testing.T) {
@@ -196,7 +219,8 @@ func TestVerificationUpgradeBoundaries(t *testing.T) {
 					w.WriteHeader(401)
 				}
 			}))
-			cfg := &rest.Config{BearerToken: "fixture"}
+			var observed atomic.Int32
+			cfg := &rest.Config{BearerToken: "fixture", WrapTransport: func(rt http.RoundTripper) http.RoundTripper { return observeReply{rt, &observed} }}
 			if mode == "tls" {
 				srv.StartTLS()
 				cfg.CAData = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
@@ -220,7 +244,7 @@ func TestVerificationUpgradeBoundaries(t *testing.T) {
 			if err == nil {
 				t.Fatal("unexpected success")
 			}
-			if mode == "tls" && verificationCause(err) != "upgrade_http_401" {
+			if mode == "tls" && (observed.Load() != 401 || verificationCause(err) != "upgrade_http_401") {
 				t.Fatal(err)
 			}
 			if mode == "malformed" && verificationCause(err) != "unsupported_protocol" {

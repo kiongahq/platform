@@ -34,11 +34,12 @@ type commandEvidence struct {
 type verificationResult string
 
 const (
-	checkPassed      verificationResult = "passed"
-	checkFailed      verificationResult = "check_failed"
-	checkDenied      verificationResult = "denied"
-	checkUnknown     verificationResult = "outcome_unknown"
-	checkUnavailable verificationResult = "unavailable"
+	checkPassed        verificationResult = "passed"
+	checkFailed        verificationResult = "check_failed"
+	checkNotDispatched verificationResult = "intent_not_dispatched"
+	checkDenied        verificationResult = "denied"
+	checkUnknown       verificationResult = "outcome_unknown"
+	checkUnavailable   verificationResult = "unavailable"
 )
 
 // begin must fence the pinned check, lease, grants, workspace and budgets
@@ -97,12 +98,12 @@ func (v sandboxVerification) run(ctx context.Context, b verificationBackend, beg
 	}
 	v.Argv = slices.Clone(v.Argv)
 	deadline, _ := ctx.Deadline()
-	if time.Until(deadline) < time.Second || !begin(v) || ctx.Err() != nil {
+	if time.Until(deadline) < time.Second || !begin(v) {
 		return checkDenied
 	}
 	seconds := min(30, int(time.Until(deadline)/time.Second))
-	if seconds < 1 {
-		return checkDenied
+	if ctx.Err() != nil || seconds < 1 {
+		return checkNotDispatched
 	}
 	result, err := backend.verifyCommand(ctx, v.ID, sandboxExecRequest{Command: strings.Join(quoted, " "), TimeoutSeconds: seconds})
 	if err != nil || ctx.Err() != nil || result.Exit == nil || *result.Exit < 0 || *result.Exit >= 125 || result.Timeout == nil || *result.Timeout {

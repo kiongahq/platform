@@ -125,3 +125,38 @@ func TestVerificationInterrupted(t *testing.T) {
 		})
 	}
 }
+
+func TestVerificationFailedSweep(t *testing.T) {
+	for _, mode := range []string{"error", "exit", "malformed", "survivors"} {
+		t.Run(mode, func(t *testing.T) {
+			service, driver, logs := newTestService(t, nil)
+			id := createTest(t, service)
+			attempts, sweeps := 0, 0
+			driver.onExec = func(call execCall, r ExecRequest) (int, error) {
+				if !r.SingleAttempt {
+					t.Error("fallback allowed")
+				}
+				if !containsArg(call.Argv, sweepScript) {
+					attempts++
+					return 0, errors.New("lost command status")
+				}
+				sweeps++
+				switch mode {
+				case "error":
+					return 0, errors.New("lost sweep status")
+				case "exit":
+					return 1, nil
+				case "malformed":
+					_, _ = io.WriteString(r.Stdout, "unknown")
+				case "survivors":
+					_, _ = io.WriteString(r.Stdout, "100000")
+				}
+				return 0, nil
+			}
+			_, err := service.exec(context.Background(), id, client.ExecRequest{Command: "fixture"}, true)
+			if err == nil || attempts != 1 || sweeps != 1 || len(driver.restarted) != 0 || !strings.Contains(logs.String(), "verification cleanup unconfirmed") {
+				t.Fatal(err, attempts, sweeps, len(driver.restarted))
+			}
+		})
+	}
+}

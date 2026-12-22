@@ -84,8 +84,10 @@ exec body under the same bearer and runtime gates. It makes one attempt.
 Never redirect, replay through a proxy, or fall back to exec. On Kubernetes
 it uses a single SPDY POST with a v4 or v5 structured status. Missing
 status, lost connections and unsupported transports require inspection.
-Timeout cleanup may restart the sandbox to kill processes. It never reruns
-the command. Upgrade the manager before enabling any verification caller.
+Verification requires a direct Kubernetes API connection. It refuses proxy
+routes. After interruption the manager attempts one cleanup sweep. It
+never restarts the sandbox or reruns the command. Isolate the workspace
+and confirm that no writer is active before inspection or reuse. Upgrade the manager before enabling any verification caller.
 
 **Paths.** A lexical check refuses `..`, control characters and anything outside
 `/workspace`. Then a fixed script resolves the path inside the sandbox with `realpath -m`,

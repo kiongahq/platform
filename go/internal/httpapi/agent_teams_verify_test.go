@@ -100,6 +100,10 @@ func TestTeamSandboxVerificationDeadline(t *testing.T) {
 	f := &verificationFixture{reply: `{"exit_code":0,"timed_out":false}`}
 	var calls int
 	begin := func(sandboxVerification) bool { calls++; return true }
+	cancelled, interrupt := context.WithCancel(context.Background())
+	if v.run(cancelled, f, func(sandboxVerification) bool { interrupt(); return true }) != checkNotDispatched || f.seconds != 0 {
+		t.Fatal("lost recorded intent")
+	}
 	short, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	if v.run(short, f, begin) != checkDenied || calls != 0 || f.seconds != 0 {

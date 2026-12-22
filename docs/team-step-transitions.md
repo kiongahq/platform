@@ -129,3 +129,9 @@ command the manager attempts one process sweep with no retry or restart.
 A network failure can also prevent cleanup. Isolate the sandbox and
 confirm no writer is active before inspecting or reusing the workspace.
 A sweep does not prove that an external effect was rolled back.
+
+An intent_not_dispatched result means the gateway recorded intent and
+then observed cancellation or insufficient time before calling the manager.
+Close the intent under the same lease and attempt fence. Do not charge a
+repair. If the close cannot be committed, the durable open intent still
+requires inspection on recovery.
