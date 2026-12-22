@@ -48,3 +48,19 @@ oversize transcripts can request fresh context even when the worker failed.
 If replacement is impossible, the gateway must call ReplacementUnavailable
 with the locked revision, attempt and swarm mode. A swarm cannot replan.
 Never use this transition for authority loss or a stale lease.
+
+Treat provider waits before Fail, while the existing retry lease path
+can continue. This package does not implement human resume or inspection
+clearance. Reassignment, escalation and revision suppress normal hand-back.
+The eventual gateway transaction must instead wake the coordinator with
+that decision and block success while any required step remains unresolved.
+
+For context failure, retain undelivered messages on the failed attempt
+for inspection. Never forward them implicitly to a different agent.
+A transcript over the byte limit with budget_exceeded counts as context
+exhaustion. Swarms can repair but cannot dynamically assign or revise.
+The concurrency cap queues an eligible replacement. Only total exhaustion
+or no eligible selection permits fallback after exhausting alternatives.
+Stale state requires reload, denied access and spent budgets stop recovery.
+Even a prior successful read tool still forces inspection until the gateway
+can prove its class and receipt against the immutable snapshot.

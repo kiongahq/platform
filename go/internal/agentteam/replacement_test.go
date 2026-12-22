@@ -154,3 +154,33 @@ func TestContextReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestQueuedContextReplacement(t *testing.T) {
+	p, a := recoveryFixture(t)
+	_, r := replacementFixture(t)
+	a.Run = r.Run
+	a.Worker = r.Workers[1]
+	a.Worker.CompletionGeneration = 0
+	a.Worker.Inbox = []InboxMessage{{ID: "late", Body: "not for replacement"}}
+	a.Worker.Transcript = []Message{{Content: strings.Repeat("x", MaxTranscriptBytes+1)}}
+	a.Allowed = r.Allowed
+	Fail(&a.Worker, ErrBudgetExceeded, "transcript limit reached", false)
+	next, old, rung, err := p.SettleReport(a)
+	if err != nil || rung != ReassignStep || len(old.Inbox) != 1 {
+		t.Fatal(rung, err)
+	}
+	r.Workers[1] = old
+	r.Workers = append(r.Workers, Worker{ID: "busy", RunID: r.Run.ID, ProjectID: r.Run.ProjectID, Role: RoleWorker, Status: WorkerRunning})
+	r.Run.WorkerIDs = append(r.Run.WorkerIDs, "busy")
+	r.Run.Snapshot.Team.Limits.MaxConcurrentWorkers = 1
+	r.Run.Snapshot.Team.Limits.MaxWorkersTotal = 3
+	r.Run.ContentSHA256, _ = ContentSHA256(r.Run.Snapshot)
+	_, _, w, err := next.ReplaceWorker(r, "writer", "fresh")
+	if err != nil || w.Status != WorkerQueued || len(w.Inbox) != 2 {
+		t.Fatal(err, w.Status)
+	}
+	r.Allowed = nil
+	if _, _, _, err = next.ReplaceWorker(r, "writer", "fresh"); err != ErrRecoveryAccess {
+		t.Fatal(err)
+	}
+}

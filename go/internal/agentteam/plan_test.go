@@ -46,7 +46,7 @@ func TestPlanGatesEachDependency(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocked(failed)
-	repair, rung, err := failed.Recover("a", 1, Failure{Code: "check_failed"})
+	repair, rung, err := failed.Recover("a", 1, Failure{Code: "check_failed"}, false)
 	if rung != RepairStep {
 		t.Fatal(rung)
 	}
@@ -160,7 +160,7 @@ func TestRecoveryAttemptsAndRevisionFence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		next, rung, err := failed.Recover("a", i+1, fault)
+		next, rung, err := failed.Recover("a", i+1, fault, false)
 		if err != nil || rung != want {
 			t.Fatal(i, rung, err)
 		}
@@ -189,7 +189,7 @@ func TestRecoveryAttemptsAndRevisionFence(t *testing.T) {
 	if _, err = next.Revise(3, spec); err == nil {
 		t.Fatal("revision budget bypass")
 	}
-	if _, rung, err := next.Recover("a", 4, fault); err != nil || rung != AskPerson {
+	if _, rung, err := next.Recover("a", 4, fault, false); err != nil || rung != AskPerson {
 		t.Fatal(rung, err)
 	}
 	skipped, err := next.Skip("new")

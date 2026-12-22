@@ -209,12 +209,16 @@ func (p Plan) Fail(id string, attempt int) (Plan, error) {
 
 // Recover applies the gateway's classification. It never dispatches a tool
 // or grants a worker. Replan and escalation leave the failed step blocked.
-func (p Plan) Recover(id string, attempt int, f Failure) (Plan, Rung, error) {
+func (p Plan) Recover(id string, attempt int, f Failure, swarm bool) (Plan, Rung, error) {
 	s := p.steps[id]
 	if s.state != "failed" || s.attempt != attempt {
 		return p, "", errTransition
 	}
 	left := p.limits
+	if swarm {
+		left.Revisions = 0
+		left.Reassignments = 0
+	}
 	left.Repairs -= s.repairs
 	left.Reassignments -= s.replacements
 	rung := left.Next(f)

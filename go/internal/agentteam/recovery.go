@@ -15,7 +15,7 @@ var (
 )
 
 func contextFailure(w Worker) bool {
-	return w.Status == WorkerFailed && (w.LastError == ErrContextExhausted || w.LastError == ErrTranscriptTooLarge)
+	return w.Status == WorkerFailed && (w.LastError == ErrContextExhausted || w.LastError == ErrTranscriptTooLarge || (w.LastError == ErrBudgetExceeded && TranscriptBytes(w) > MaxTranscriptBytes))
 }
 
 func externalHistory(w Worker) bool {
@@ -52,7 +52,7 @@ func (p Plan) SettleReport(a ReportAttempt) (Plan, Worker, Rung, error) {
 		r.ProjectID == "" || r.ProjectID != w.ProjectID || !slices.Contains(r.WorkerIDs, w.ID) ||
 		w.Role != RoleWorker || (w.Status != WorkerCompleted && !contextFailure(w)) || w.CompletionGeneration <= step.lastGeneration ||
 		a.Lease == "" || a.Lease != w.LeaseToken || w.LeaseExpiresAt == nil || !a.Now.Before(*w.LeaseExpiresAt) || a.Now.Before(r.CreatedAt) ||
-		len(w.Inbox) > 0 || w.SandboxID != "" {
+		(len(w.Inbox) > 0 && !contextFailure(w)) || w.SandboxID != "" {
 		return reject(errTransition)
 	}
 	if _, pending := PendingCall(w); pending {
@@ -73,6 +73,9 @@ func (p Plan) SettleReport(a ReportAttempt) (Plan, Worker, Rung, error) {
 	fault := Failure{Code: "check_failed", Uncertain: externalHistory(w)}
 	if contextFailure(w) {
 		fault.Code = w.LastError
+		if fault.Code == ErrBudgetExceeded {
+			fault.Code = ErrTranscriptTooLarge
+		}
 		checked, _ = checked.Fail(a.Step, a.Attempt)
 	} else {
 		ref := fmt.Sprintf("%s:%d", w.ID, w.CompletionGeneration)
@@ -97,7 +100,7 @@ func (p Plan) SettleReport(a ReportAttempt) (Plan, Worker, Rung, error) {
 		}
 	}
 	w.NotifyPending = false
-	next, rung, err := checked.Recover(a.Step, a.Attempt, fault)
+	next, rung, err := checked.Recover(a.Step, a.Attempt, fault, r.Snapshot.Team.Orchestration == OrchestrationSwarm)
 	if err != nil {
 		return reject(err)
 	}

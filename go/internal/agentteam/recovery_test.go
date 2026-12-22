@@ -161,3 +161,24 @@ func TestRepairNeverReplays(t *testing.T) {
 		t.Fatal(rung, err)
 	}
 }
+
+func TestSwarmDoesNotReplan(t *testing.T) {
+	for _, limited := range []bool{true, false} {
+		p, a := recoveryFixture(t)
+		a.Run.Snapshot.Team.Orchestration = OrchestrationSwarm
+		if limited {
+			a.Worker.Turns = a.Run.Snapshot.Members[0].Limits.MaxTurns
+		} else {
+			p.limits.Repairs = 0
+			p.limits.Reassignments = 0
+		}
+		if _, _, rung, err := p.SettleReport(a); err != nil || rung != AskPerson {
+			t.Fatal(rung, err)
+		}
+	}
+	p, a := recoveryFixture(t)
+	a.Worker.Report = `{"ok":true}`
+	if _, w, _, err := p.SettleReport(a); err != nil || !w.NotifyPending {
+		t.Fatal(err)
+	}
+}

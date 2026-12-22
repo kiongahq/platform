@@ -1,12 +1,15 @@
 package agentteam
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
+
+var ErrNoReplacement = errors.New("no eligible replacement")
 
 // Replacement contains locked gateway state. ReserveIDs must be pinned at
 // admission, never supplied by a coordinator or inferred from the catalog.
@@ -33,10 +36,9 @@ func (p Plan) candidates(a Replacement) (Worker, []Capability, error) {
 	r := a.Run
 	s := p.steps[a.Step]
 	if s.state != "repairing" || s.worker != "" || len(s.workers) == 0 || a.Revision != p.revision || a.Attempt != s.attempt ||
-		r.Status != RunRunning || r.ProjectID == "" || r.Subject == "" || r.ID == "" || r.CoordinatorID == "" || a.Lease == "" || a.Allowed == nil ||
+		r.Status != RunRunning || r.ProjectID == "" || r.Subject == "" || r.ID == "" || r.CoordinatorID == "" || a.Lease == "" ||
 		r.Snapshot.Team.Orchestration == OrchestrationSwarm || a.Now.Before(r.CreatedAt) ||
-		TeamBudget(r.Snapshot, r.Usage, r.CreatedAt, a.Now) != "" || len(a.Workers) != len(r.WorkerIDs) ||
-		len(a.Workers)-1 >= r.Snapshot.Team.Limits.MaxWorkersTotal || LiveWorkers(a.Workers) >= r.Snapshot.Team.Limits.MaxConcurrentWorkers {
+		len(a.Workers) != len(r.WorkerIDs) {
 		return Worker{}, nil, errTransition
 	}
 	digest, err := ContentSHA256(r.Snapshot)
@@ -79,8 +81,14 @@ func (p Plan) candidates(a Replacement) (Worker, []Capability, error) {
 		names[m.Name] = true
 	}
 	prior, ok := snap.Member(old.Agent)
-	if !ok || !a.Allowed(r.ProjectID, r.Subject, prior.ID) {
-		return Worker{}, nil, errTransition
+	if !ok || a.Allowed == nil || !a.Allowed(r.ProjectID, r.Subject, prior.ID) {
+		return Worker{}, nil, ErrRecoveryAccess
+	}
+	if TeamBudget(r.Snapshot, r.Usage, r.CreatedAt, a.Now) != "" {
+		return Worker{}, nil, ErrRecoveryBudget
+	}
+	if len(a.Workers)-1 >= snap.Team.Limits.MaxWorkersTotal {
+		return Worker{}, nil, ErrNoReplacement
 	}
 	var cards []Capability
 	for _, m := range snap.Members {
@@ -146,8 +154,17 @@ func (p Plan) FindReplacements(a Replacement, need string) ([]Capability, error)
 // output is copied. The caller must commit all results or none of them.
 func (p Plan) ReplaceWorker(a Replacement, name, id string) (Plan, Run, Worker, error) {
 	old, cards, err := p.candidates(a)
-	if err != nil || id == "" || slices.Contains(a.Run.WorkerIDs, id) || !slices.ContainsFunc(cards, func(c Capability) bool { return c.Name == name }) {
+	if err != nil {
+		return p, Run{}, Worker{}, err
+	}
+	if id == "" || slices.Contains(a.Run.WorkerIDs, id) {
 		return p, Run{}, Worker{}, errTransition
+	}
+	if !slices.ContainsFunc(cards, func(c Capability) bool { return c.Name == name }) {
+		if m, ok := a.Run.Snapshot.Member(name); ok && !a.Allowed(a.Run.ProjectID, a.Run.Subject, m.ID) {
+			return p, Run{}, Worker{}, ErrRecoveryAccess
+		}
+		return p, Run{}, Worker{}, ErrNoReplacement
 	}
 	next, err := p.Start(a.Step, id)
 	if err != nil {
