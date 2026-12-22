@@ -209,8 +209,19 @@ func TestTeamSpawnAndLegacyOrphan(t *testing.T) {
 		team := h.team([]string{h.definition("one", nil)}, nil)
 		for _, explicit := range []bool{true, false} {
 			run := h.run(h.start(team, false))
+			w, lease, _, _ := h.engine.acquireLease(run, run.CoordinatorID, false)
+			if lease == nil {
+				t.Fatal("no lease")
+			}
+			agentteam.Deliver(&w, randomToken)
+			reply := agentteam.ModelReply{Content: "done"}
+			stale := *lease
+			stale.token = "stale"
+			if !h.engine.spawnWorker(run, &stale, "one", "task").failed {
+				t.Fatal("stale spawn")
+			}
 			h.server.store = failCompletionTail{repo}
-			failed := h.engine.spawnWorker(run, "one", "task")
+			failed := h.engine.spawnWorker(run, lease, "one", "task")
 			h.server.store = repo
 			if !failed.failed || len(h.run(run.ID).WorkerIDs) != 1 || len(h.allEvents(run.ID)) != 2 {
 				t.Fatal("partial spawn")
@@ -226,12 +237,6 @@ func TestTeamSpawnAndLegacyOrphan(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w, lease, _, _ := h.engine.acquireLease(run, run.CoordinatorID, false)
-			if lease == nil {
-				t.Fatal("no lease")
-			}
-			agentteam.Deliver(&w, randomToken)
-			reply := agentteam.ModelReply{Content: "done"}
 			if explicit {
 				reply.ToolCalls = []agentteam.ModelCall{finishCall("done")}
 			}
@@ -274,29 +279,75 @@ func TestTeamUncertainAdmission(t *testing.T) {
 }
 
 func TestTeamReceiptDuringCancellation(t *testing.T) {
-	h := newTeamHarness(t, store.New())
-	team := h.team([]string{h.definition("one", nil)}, nil)
-	run := h.run(h.spawnOne(team, false))
-	w, lease, _, _ := h.engine.acquireLease(run, h.workerNamed(run.ID, "one").ID, false)
-	if lease == nil {
-		t.Fatal("lease unavailable")
+	for _, status := range []string{agentteam.RunCancelling, agentteam.RunFailed} {
+		t.Run(status, func(t *testing.T) {
+			h := newTeamHarness(t, store.New())
+			team := h.team([]string{h.definition("one", nil)}, nil)
+			run := h.run(h.spawnOne(team, false))
+			w, lease, _, _ := h.engine.acquireLease(run, h.workerNamed(run.ID, "one").ID, false)
+			if lease == nil {
+				t.Fatal("lease unavailable")
+			}
+			agentteam.ApplyReply(&w, agentteam.ModelReply{ToolCalls: []agentteam.ModelCall{toolCall(agentteam.ToolSendMessage, map[string]string{"to": "coordinator", "text": "message"})}})
+			call, _ := agentteam.PendingCall(w)
+			agentteam.MarkStarted(&w, call.ID, h.clock.now())
+			h.saveWorker(w)
+			_, err := store.UpdateDoc(h.repository, teamRunKind, run.ID, func(r agentteam.Run, _ bool) (agentteam.Run, error) {
+				r.Status = status
+				return r, nil
+			}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			duration := int64(1)
+			if _, ok := h.engine.commitToolResult(run, w, lease, call, toolOutcome{content: "settled"}, &duration); !ok {
+				t.Fatal("lost tool receipt")
+			}
+			if _, pending := agentteam.PendingCall(h.worker(w.ID)); pending || h.run(run.ID).Status != status {
+				t.Fatal("receipt missing or run restarted")
+			}
+		})
 	}
-	agentteam.ApplyReply(&w, agentteam.ModelReply{ToolCalls: []agentteam.ModelCall{toolCall(agentteam.ToolSendMessage, map[string]string{"to": "coordinator", "text": "message"})}})
-	call, _ := agentteam.PendingCall(w)
-	agentteam.MarkStarted(&w, call.ID, h.clock.now())
-	h.saveWorker(w)
-	_, err := store.UpdateDoc(h.repository, teamRunKind, run.ID, func(r agentteam.Run, _ bool) (agentteam.Run, error) {
-		r.Status = agentteam.RunCancelling
-		return r, nil
-	}, "", "")
-	if err != nil {
-		t.Fatal(err)
+}
+
+type limitedTeamStore struct {
+	store.Repository
+	full bool
+}
+
+func (s *limitedTeamStore) TeamWriteCapacity() error {
+	if s.full {
+		return store.ErrTeamOutboxFull
 	}
-	duration := int64(1)
-	if _, ok := h.engine.commitToolResult(run, w, lease, call, toolOutcome{content: "settled"}, &duration); !ok {
-		t.Fatal("lost tool receipt")
+	return nil
+}
+func (s *limitedTeamStore) WithTeamRun(ctx context.Context, id, action, actor string, fn func(store.DocumentUpdater) error) error {
+	if s.full {
+		return store.ErrTeamOutboxFull
 	}
-	if _, pending := agentteam.PendingCall(h.worker(w.ID)); pending || h.run(run.ID).Status != agentteam.RunCancelling {
-		t.Fatal("receipt missing or run restarted")
+	return s.Repository.WithTeamRun(ctx, id, action, actor, fn)
+}
+func TestTeamCapacityStopsModel(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		repo := &limitedTeamStore{Repository: store.New()}
+		h := newTeamHarness(t, repo)
+		team := h.team([]string{h.definition("one", nil)}, nil)
+		run := h.run(h.start(team, false))
+		repo.full = !during
+		h.runner.set(func(context.Context, turnRequest) (turnResponse, error) {
+			repo.full = true
+			return turnResponse{Content: "private", Usage: agentteam.Usage{InputTokens: 7}}, nil
+		})
+		for range 3 {
+			h.engine.runWorker(context.Background(), run.ID, run.CoordinatorID, false)
+		}
+		want := 0
+		if during {
+			want = 1
+		}
+		w := h.worker(run.CoordinatorID)
+		if h.run(run.ID).Error != "team_outbox_full" || len(h.runner.requests()) != want || w.Usage.Total() != 7*want || w.Turns != want {
+			t.Fatal(h.run(run.ID).Error, len(h.runner.requests()), w.Usage, w.Turns)
+		}
 	}
 }

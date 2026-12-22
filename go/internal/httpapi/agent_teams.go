@@ -216,6 +216,9 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		if saveErr != nil {
 			return saveErr
 		}
+		if replay && saved.SettledAt != nil {
+			return nil
+		}
 		if saved.Status == agentteam.RunRunning {
 			if err := prepareTeamWorkers(tx, saved); err != nil {
 				return err
@@ -226,6 +229,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return teamIndexSet(tx, runID, !saved.Terminal() || saved.SettledAt == nil)
 	})
+	if errors.Is(err, store.ErrTeamOutboxFull) {
+		writeError(w, 503, "team_outbox_full", "Team audit storage is full. Contact the operator.")
+		return
+	}
 	if errors.Is(err, store.ErrCommitUncertain) {
 		writeError(w, http.StatusServiceUnavailable, "commit_uncertain", "Run "+runID+" may have started. Check that run before retrying with the same idempotency key.")
 		return

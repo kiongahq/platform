@@ -58,7 +58,7 @@ func (e *teamEngine) commitWorkerEvent(run agentteam.Run, observed agentteam.Wor
 		current, err := store.UpdateDoc(tx, teamRunKind, run.ID, func(r agentteam.Run, exists bool) (agentteam.Run, error) {
 			// A completed tool may race with cancellation. Preserve a known
 			// result under the original lease before final settlement.
-			lateReceipt := event.Type == "worker.tool_result" && event.DurationMS != nil && r.Status == agentteam.RunCancelling
+			lateReceipt := event.Type == "worker.tool_result" && event.DurationMS != nil && (r.Status == agentteam.RunCancelling || r.Status == agentteam.RunFailed)
 			if !exists || r.ID != run.ID || r.ProjectID != run.ProjectID || r.CoordinatorID != run.CoordinatorID || (r.Status != agentteam.RunRunning && !lateReceipt) || r.ContentSHA256 != run.ContentSHA256 || !slices.Contains(r.WorkerIDs, observed.ID) {
 				return r, errLeaseLost
 			}

@@ -454,6 +454,9 @@ func (e *teamEngine) runWorker(parent context.Context, runID, workerID string, d
 	if err != nil || run.Status != agentteam.RunRunning {
 		return
 	}
+	if !e.canCommitTeamWork(run.ID) {
+		return
+	}
 	slotToken := randomToken()
 	isWorker := workerID != run.CoordinatorID
 	if isWorker {
@@ -607,6 +610,14 @@ func (e *teamEngine) failWorker(run agentteam.Run, lease *teamLease, worker agen
 	return saved
 }
 
+func (e *teamEngine) canCommitTeamWork(id string) bool {
+	if err := e.s.store.TeamWriteCapacity(); err != nil {
+		e.failRun(id, "team_outbox_full", "Team audit storage is full. Contact the operator.")
+		return false
+	}
+	return true
+}
+
 // modelStep checks budgets, then makes one model call.
 func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker agentteam.Worker, lease *teamLease) (agentteam.Worker, bool) {
 	if reason := agentteam.WorkerBudget(worker, run.Snapshot); reason != "" {
@@ -639,6 +650,9 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 	if member, ok := run.Snapshot.Member(worker.Agent); ok {
 		model = member.Model
 	}
+	if !e.canCommitTeamWork(run.ID) {
+		return worker, false
+	}
 	response, err := e.s.teamRunnerFor().Turn(ctx, turnRequest{
 		RunID: run.ID, WorkerID: worker.ID, Turn: worker.Turns + 1, Model: model,
 		System:          agentteam.SystemPrompt(run.Snapshot, worker.Role, worker.Agent),
@@ -669,6 +683,23 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 		return nil
 	})
 	if err != nil {
+		log.Printf("team run %s worker %s: model reply commit failed (%T)", run.ID, worker.ID, err)
+		if errors.Is(err, store.ErrTeamOutboxFull) {
+			// A different worker took the last slot during inference. Stop before
+			// another dispatch. Record cost only, never apply uncommitted intents.
+			e.failRun(run.ID, "team_outbox_full", "Team audit storage filled during inference. Contact the operator.")
+			if _, chargeErr := e.apply(lease, func(w *agentteam.Worker) error {
+				if w.Turns != worker.Turns {
+					return errLeaseLost
+				}
+				w.Usage = w.Usage.Add(usage)
+				w.Turns++
+				return nil
+			}); chargeErr != nil {
+				log.Printf("team run %s: unable to record final usage (%T)", run.ID, chargeErr)
+			}
+		}
+
 		return worker, false
 	}
 	return saved, true

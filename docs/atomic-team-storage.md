@@ -79,3 +79,16 @@ The local outbox stops accepting new transactions at 100,000 entries.
 No entries are silently discarded. Use PostgreSQL for sustained workloads
 and monitor capacity well before this ceiling. The file backend has no
 online drain and reaching the limit can stall active runs.
+
+At capacity the scheduler fails running work with team_outbox_full before
+dispatch. If another writer takes the last slot during inference, the
+gateway fails the run and attempts a separate lease-fenced usage update.
+This exceptional cost update and failure are not atomic. A crash or lease
+loss can still lose the final charge. No rejected answer or tool intent
+is published. Check provider usage before manually resuming. Reaching the
+limit requires operator intervention. PostgreSQL commit acknowledgement
+loss is also reported as commit_uncertain. Check the run before retrying.
+
+A settled replay leaves the retention index untouched. Adaptive spawn
+checks the coordinator lease inside the roster transaction. A known tool
+receipt can also settle during failure while the original lease is valid.

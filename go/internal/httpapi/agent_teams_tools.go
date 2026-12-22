@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -211,7 +212,7 @@ func stringArgument(arguments map[string]any, name string) string {
 func (e *teamEngine) execute(ctx context.Context, run agentteam.Run, worker agentteam.Worker, lease *teamLease, call agentteam.ToolCall, tool agentteam.Tool, arguments map[string]any, starter auth.Principal) toolOutcome {
 	switch tool.Kind {
 	case "builtin":
-		return e.executeBuiltin(ctx, run, worker, call, arguments)
+		return e.executeBuiltin(ctx, run, worker, lease, call, arguments)
 	case "sandbox":
 		return e.executeSandbox(ctx, run, worker, lease, call, arguments)
 	case "git":
@@ -378,10 +379,10 @@ func (s *Server) internalCall(ctx context.Context, starter auth.Principal, handl
 	return toolOutcome{content: response.body.String()}
 }
 
-func (e *teamEngine) executeBuiltin(ctx context.Context, run agentteam.Run, worker agentteam.Worker, call agentteam.ToolCall, arguments map[string]any) toolOutcome {
+func (e *teamEngine) executeBuiltin(ctx context.Context, run agentteam.Run, worker agentteam.Worker, lease *teamLease, call agentteam.ToolCall, arguments map[string]any) toolOutcome {
 	switch call.Name {
 	case agentteam.ToolSpawnWorker:
-		return e.spawnWorker(run, stringArgument(arguments, "agent"), stringArgument(arguments, "task"))
+		return e.spawnWorker(run, lease, stringArgument(arguments, "agent"), stringArgument(arguments, "task"))
 	case agentteam.ToolSendMessage:
 		return e.sendMessage(run, worker, call, stringArgument(arguments, "to"), stringArgument(arguments, "text"))
 	case agentteam.ToolListWorkers:
@@ -421,7 +422,7 @@ func (e *teamEngine) executeBuiltin(ctx context.Context, run agentteam.Run, work
 }
 
 // spawnWorker commits the reservation, worker and event together.
-func (e *teamEngine) spawnWorker(run agentteam.Run, agent, task string) toolOutcome {
+func (e *teamEngine) spawnWorker(run agentteam.Run, lease *teamLease, agent, task string) toolOutcome {
 	member, ok := run.Snapshot.Member(agent)
 	if !ok {
 		return toolFailure(agentteam.ErrUnknownWorker, "This agent is not a member of the team.")
@@ -458,14 +459,24 @@ func (e *teamEngine) spawnWorker(run agentteam.Run, agent, task string) toolOutc
 		if err != nil {
 			return err
 		}
-		_, err = store.UpdateDoc(tx, teamWorkerKind, id, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
-			if exists {
-				return current, errLeaseLost
+		ids := []string{id, run.CoordinatorID}
+		slices.Sort(ids)
+		for _, key := range ids {
+			_, err = store.UpdateDoc(tx, teamWorkerKind, key, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
+				if key == run.CoordinatorID {
+					if !exists || lease == nil || lease.workerID != key || lease.token == "" || current.ID != key || current.ProjectID != run.ProjectID || current.RunID != run.ID || current.Role != agentteam.RoleCoordinator || current.Status != agentteam.WorkerRunning || current.LeaseToken != lease.token || current.LeaseOwner != e.owner || current.LeaseExpiresAt == nil || !e.now().Before(*current.LeaseExpiresAt) {
+						return current, errLeaseLost
+					}
+					return current, store.ErrSkipWrite
+				}
+				if exists {
+					return current, errLeaseLost
+				}
+				return worker, nil
+			}, "", "")
+			if err != nil {
+				return err
 			}
-			return worker, nil
-		}, "", "")
-		if err != nil {
-			return err
 		}
 		tail, err = appendEventTail(tx, teamEvent{Type: "worker.spawned", RunID: run.ID, WorkerID: id, Agent: member.Name, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, InputPreview: preview(text)}, false)
 		return err

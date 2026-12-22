@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrCommitUncertain means the file was renamed but directory sync failed.
+// ErrCommitUncertain includes an ambiguous PostgreSQL commit or directory sync failure.
 // Keep the visible version in memory. Reconcile by ID before retrying.
 var ErrCommitUncertain = errors.New("commit durability uncertain")
 
@@ -26,6 +26,7 @@ var ErrTeamOutboxFull = errors.New("local team audit outbox full")
 // tail and scheduling index. Callers must use only the supplied updater,
 // with no external calls or re-entry into the repository.
 type TeamRunTransactions interface {
+	TeamWriteCapacity() error
 	WithTeamRun(context.Context, string, string, string, func(DocumentUpdater) error) error
 }
 
@@ -146,6 +147,19 @@ func (t *teamUpdate) apply(ctx context.Context, action, actor string, fn func(Do
 	return ctx.Err()
 }
 
+// TeamWriteCapacity is an early refusal, not a reservation. A concurrent
+// writer can consume the last slot before a reply is ready.
+func (s *Store) TeamWriteCapacity() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.data.Documents[teamAuditOutbox]) >= maxTeamOutbox {
+		return ErrTeamOutboxFull
+	}
+	return nil
+}
+
+func (*Postgres) TeamWriteCapacity() error { return nil }
+
 func (s *Store) WithTeamRun(ctx context.Context, run, action, actor string, fn func(DocumentUpdater) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -193,5 +207,9 @@ func (p *Postgres) WithTeamRun(ctx context.Context, run, action, actor string, f
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	if err != nil && !errors.Is(err, pgx.ErrTxCommitRollback) {
+		return errors.Join(ErrCommitUncertain, err)
+	}
+	return err
 }
