@@ -16,3 +16,10 @@ live grants, validate the snapshot and immutable check definitions,
 preserve receipts and require human approvals. An uncertain effect requires
 inspection. No transition issues an external call or authorizes replay.
 These tests cannot prove restart safety or delivery of events.
+
+NewReportCheck accepts a closed object schema up to 16 KiB with 1–32
+scalar properties and at least one declared required field. Pass rejects
+reports over 64 KiB, duplicate keys, unknown properties, invalid types and
+trailing data. Numbers are checked without rounding through floating point.
+The validator has no reference loader and returns no report text. The limits
+are local admission decisions for this prototype. No worker invokes it yet.
