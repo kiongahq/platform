@@ -18,7 +18,7 @@ export function starterFields(goal: string, name: string): Partial<AgentDefiniti
     description: goal,
     name: suffix,
     persona: { display_name: card?.title || "Project assistant", avatar: card?.avatar || "orbit" },
-    instructions: !goal.trim() ? "" : "Use only information supplied in the task. Identify missing information explicitly. Never claim to have taken an external action.\n\nYour goal:\n" + goal.trim(),
+    instructions: !goal.trim() ? "" : "Use only information supplied in the task or obtained through explicitly granted tools. Identify missing information explicitly. Never claim to have taken an external action.\n\nYour goal:\n" + goal.trim(),
     limits: { max_turns: 5, max_tokens: 16000, max_seconds: 300 },
   };
 }

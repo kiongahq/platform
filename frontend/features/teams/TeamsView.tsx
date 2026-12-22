@@ -8,6 +8,7 @@ import { Select } from "@/components/ui/Select";
 import { DataState, Feedback, Modal, ResourceTable, type ViewProps } from "@/features/shared/View";
 import { definitionsApi, DEFINITIONS_PATH, runsApi, teamsApi, TEAMS_PATH } from "./api";
 import { PersonaEditor } from "./PersonaEditor";
+import { MemberDiscovery } from "./AgentCapabilities";
 import { Orchestration } from "./Orchestration";
 import { Portrait } from "../persona/Persona";
 import { RevisionHistory } from "./RevisionHistory";
@@ -418,6 +419,9 @@ export function TeamForm({
             ) : !candidates.length && !missing.length ? (
               <p className="team-muted">This project has no agents yet. Create one on the Reusable agents page.</p>
             ) : (
+              <>
+              <MemberDiscovery key={draft.project_id} agents={candidates} selected={draft.members} disabled={disabled}
+                add={id => change({ members: [...draft.members, id] })} />
               <div className="team-tool-options">
                 {candidates.map((item) => (
                   <label key={item.id}>
@@ -450,6 +454,7 @@ export function TeamForm({
                   </label>
                 ))}
               </div>
+              </>
             )}
           </DataState>
         </fieldset>

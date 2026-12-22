@@ -14,6 +14,7 @@ import (
 // or storage. Only a lease holder may apply it. A gateway must supply live
 // access checks, redacted input/replies and a fresh frame nonce.
 type Solo struct {
+	closed        bool
 	cancelledTurn int
 	subject       string
 	snapshot      Snapshot
@@ -41,7 +42,20 @@ func NewSolo(d DefinitionContent, project, subject, run, id string, now time.Tim
 		worker: Worker{ID: id, RunID: run, ProjectID: project, Role: RoleWorker, Agent: d.Name, Status: WorkerIdle, CreatedAt: now, UpdatedAt: now}}, nil
 }
 
+// Close succeeds only between turns after an answer. A completed worker
+// otherwise waits for another message until the trial expires.
+func (s *Solo) Close(now time.Time) error {
+	if s.closed || s.worker.Status != WorkerCompleted || now.Before(s.worker.UpdatedAt) || now.Sub(s.worker.CreatedAt) >= soloLifetime {
+		return errTrial
+	}
+	s.closed = true
+	return nil
+}
+
 func (s *Solo) Cancel() {
+	if s.closed || s.worker.Status == WorkerFailed {
+		return
+	}
 	if s.worker.Status == WorkerRunning {
 		s.cancelledTurn = s.worker.Turns + 1
 	}
@@ -59,7 +73,7 @@ func (s *Solo) allowed(access SoloAccess) bool {
 // detached transcript prevents a runner from changing prior turns.
 func (s *Solo) Prepare(turn int, question string, now time.Time, access SoloAccess, nonce func() string) (Worker, string, []Tool, error) {
 	w := s.worker
-	if turn != w.Turns+1 || (w.Status != WorkerIdle && w.Status != WorkerCompleted) || nonce == nil ||
+	if s.closed || turn != w.Turns+1 || (w.Status != WorkerIdle && w.Status != WorkerCompleted) || nonce == nil ||
 		!utf8.ValidString(question) || strings.TrimSpace(question) == "" || utf8.RuneCountInString(question) > 32000 {
 		return Worker{}, "", nil, errTrial
 	}

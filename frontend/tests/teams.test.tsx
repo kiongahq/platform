@@ -1140,3 +1140,42 @@ test("Advanced leaves instructions required when the starter has no goal", async
   assert.equal((view.getByLabelText("Instructions") as HTMLTextAreaElement).value, "");
   assert.ok(view.getByText(/Starter limits assume text replies/));
 });
+
+test("starter tool choices retain explicit approval and clear across projects", async () => {
+  gateway(...resources);
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="start" onNavigate={() => {}} />);
+  fireEvent.click(view.getByRole("button", { name: /Choose tools/ }));
+  fireEvent.click(await view.findByRole("checkbox", { name: /Runbooks/ }));
+  fireEvent.click(await view.findByRole("checkbox", { name: /CRM/ }));
+  fireEvent.click(view.getByRole("checkbox", { name: "Code sandbox" }));
+  fireEvent.click(view.getByRole("button", { name: /Hide tool/ }));
+  const summary = view.getByRole("region", { name: "Requested access" }).textContent || "";
+  assert.match(summary, /Search selected knowledge bases/);
+  assert.match(summary, /approval.*API calls/);
+  assert.match(summary, /Run code/);
+  fireEvent.click(view.getByRole("button", { name: /Writing coach/ }));
+  assert.equal(view.container.querySelectorAll(":required").length, 2);
+  fireEvent.click(view.getByRole("button", { name: "Advanced" }));
+  assert.equal((view.getByLabelText("Workspace") as HTMLSelectElement).value, "sandbox");
+  await view.findByRole("option", { name: "Support" });
+  fill(view, "Project", "p2");
+  assert.equal((view.getByLabelText("Workspace") as HTMLSelectElement).value, "none");
+  assert.match(view.getByRole("region", { name: "Requested access" }).textContent || "", /Only text/);
+  assert.equal(calls.filter(call => call.method === "POST").length, 0);
+});
+
+test("job search shortlists project cards without inspecting prompts or saving a team", async () => {
+  gateway(...resources, on("GET", "/api/v1/agent-definitions", { items: [
+    { ...validDefinition(), id: "a", name: "writer", description: "Review reports", instructions: "private" },
+    { ...validDefinition(), id: "b", name: "other", project_id: "p2", description: "Review reports" },
+  ] }));
+  const view = render(<TeamsView identity={writer} view="agent-teams" project="p1" resource="new" onNavigate={() => {}} />);
+  const search = await view.findByLabelText("Find agents for a job");
+  fireEvent.change(search, { target: { value: "private" } });
+  view.getByText(/No other matching agents/);
+  fireEvent.change(search, { target: { value: "review reports" } });
+  assert.equal(view.queryByRole("button", { name: "Add other" }), null);
+  fireEvent.click(view.getByRole("button", { name: "Add writer" }));
+  assert.equal((view.getByRole("checkbox", { name: /writer/ }) as HTMLInputElement).checked, true);
+  assert.equal(calls.filter(call => call.method === "POST").length, 0);
+});

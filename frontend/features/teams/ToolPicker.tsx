@@ -211,6 +211,7 @@ function GitGrants({
 }
 /** Grants come only from real project resources. A worker can use nothing beyond this list. */
 export function ToolPicker({
+  simple = false,
   project,
   identity,
   tools,
@@ -218,6 +219,7 @@ export function ToolPicker({
   disabled,
   onChange,
 }: {
+  simple?: boolean;
   project: string;
   identity: Identity;
   tools: ToolGrant[];
@@ -229,6 +231,7 @@ export function ToolPicker({
   return (
     <div className="field-wide team-tools" id="definition-tools" role="group" aria-labelledby="definition-tools-title">
       <h3 id="definition-tools-title">Tools</h3>
+      {simple && <p>Choose what this agent can use. Check that the goal describes when to use it. Open Advanced for repositories and limits. Changing projects clears tool choices.</p>}
       <div className="team-tool-grid">
         <fieldset className="team-tool-group" data-tool-kind="sandbox">
           <legend>Code workspace</legend>
@@ -263,7 +266,7 @@ export function ToolPicker({
             onChange={onChange}
           />
         ))}
-        <GitGrants project={project} tools={tools} errors={errors} disabled={disabled} onChange={onChange} />
+        {!simple && <GitGrants project={project} tools={tools} errors={errors} disabled={disabled} onChange={onChange} />}
       </div>
     </div>
   );

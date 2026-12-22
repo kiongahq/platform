@@ -20,6 +20,7 @@ import {
 import { AgentStarter, starterFields } from "./AgentStarter";
 import { PersonaEditor } from "./PersonaEditor";
 import { Portrait } from "../persona/Persona";
+import { AuthoritySummary } from "./AgentCapabilities";
 import { ToolPicker } from "./ToolPicker";
 import type { AgentDefinition, List } from "./types";
 import {
@@ -185,6 +186,7 @@ export function DefinitionForm({
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false);
   const [simple, setSimple] = useState(starter);
+  const [pickTools, setPickTools] = useState(false);
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
   const change = (patch: Partial<AgentDefinition>) => setDraft((old) => ({ ...old, ...patch }));
@@ -255,8 +257,9 @@ export function DefinitionForm({
         </button>
       )}
       <div className="form-grid">
-        <ProjectField id="definition-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value })} />
+        <ProjectField id="definition-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value, tools: [], workspace: "none" })} />
         {simple ? (
+          <>
           <AgentStarter draft={draft} disabled={disabled} error={errors.description}
             change={(patch) => { change(patch); setErrors({}); }}
             customize={() => {
@@ -264,6 +267,13 @@ export function DefinitionForm({
               setSimple(false);
               setErrors({});
             }} />
+          <button type="button" aria-expanded={pickTools} disabled={disabled} onClick={() => setPickTools(value => !value)}>
+            {pickTools ? "Hide tool choices" : "Choose tools (optional)"}
+          </button>
+          {pickTools && <ToolPicker simple project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
+            onChange={tools => change({ tools, workspace: tools.some(tool => tool.kind === "sandbox") ? "sandbox" : "none" })} />}
+          {draft.tools.length > 0 && <AuthoritySummary tools={draft.tools} />}
+          </>
         ) : <>
         <TextField id="definition-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} help="Lowercase letters, digits and hyphens. The coordinator starts this agent by name." onChange={(value) => change({ name: value })} />
         <PersonaEditor disabled={disabled} errors={errors} value={draft.persona} onChange={persona => change({ persona })} />
@@ -272,6 +282,7 @@ export function DefinitionForm({
         <SelectField id="definition-model" label="Model" value={draft.model} error={errors.model} disabled={disabled} options={MODEL_OPTIONS} onChange={(value) => change({ model: value })} />
         <SelectField id="definition-workspace" label="Workspace" value={draft.workspace} error={errors.workspace} disabled={disabled} help="Code sandbox and git access need the sandbox workspace." options={[{ value: "none", label: "None" }, { value: "sandbox", label: "Sandbox" }]} onChange={(value) => change({ workspace: value as AgentDefinition["workspace"] })} />
         <ToolPicker project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled} onChange={(tools) => change({ tools })} />
+        <AuthoritySummary tools={draft.tools} />
         <fieldset className="field-wide team-limits">
           <legend>Limits for each worker</legend>
           {starter && <p>Starter limits assume text replies. If you add tools, review the turn and token limits. Each turn can resend earlier messages and tool results.</p>}

@@ -65,6 +65,12 @@ test.describe('agent teams', () => {
     await form.getByRole('button', {name: /Meeting notes/}).click();
     await expect(form.locator('#definition-description')).toHaveValue(/action items/);
     await expect(form.locator('#definition-project_id')).toHaveValue(project);
+    await form.getByRole('button', {name: /Choose tools/}).click();
+    await form.locator('#definition-tool-sandbox').check();
+    await expect(form.getByRole('region', {name: 'Requested access'})).toContainText('Run code');
+    await assertLayout(page, 'optional tool choices');
+    await form.locator('#definition-tool-sandbox').uncheck();
+    await form.getByRole('button', {name: /Hide tool/}).click();
     await assertLayout(page, 'goal starter');
     await form.screenshot({path: screenshotPath(testInfo, 'goal-starter')});
     const results = await new AxeBuilder({page}).include('#agent-definition-form')

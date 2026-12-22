@@ -201,3 +201,50 @@ func TestSoloBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestSoloCloseAndCancel(t *testing.T) {
+	now := time.Unix(100, 0)
+	allow := func(string, string) bool { return true }
+	nonce := func() string { return "n" }
+	for _, mode := range []string{"idle", "failed", "completed", "closed", "malformed"} {
+		s, err := NewSolo(validDefinition(), "p", "u", "r", "w", now)
+		if err != nil || s.Close(now) == nil {
+			t.Fatal(mode, err)
+		}
+		if mode != "idle" {
+			if _, _, _, err = s.Prepare(1, "q", now, allow, nonce); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "failed":
+				_, _ = s.Accept(1, ModelReply{}, now, allow, nonce)
+			case "malformed":
+				s.Cancel()
+				if _, err = s.Accept(1, ModelReply{Usage: Usage{InputTokens: -1}}, now, allow, nonce); err == nil || s.worker.Usage.Total() != 0 {
+					t.Fatal("late invalid charge")
+				}
+			default:
+				if _, err = s.Accept(1, ModelReply{Content: "done"}, now, allow, nonce); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "closed" && s.Close(now) != nil {
+					t.Fatal("cannot close")
+				}
+			}
+		}
+		s.Cancel()
+		want := WorkerCancelled
+		if mode == "closed" {
+			want = WorkerCompleted
+		}
+		if mode == "failed" {
+			want = WorkerFailed
+		}
+		if s.worker.Status != want {
+			t.Fatal(mode, s.worker.Status)
+		}
+		if _, _, _, err = s.Prepare(s.worker.Turns+1, "again", now, allow, nonce); err == nil {
+			t.Fatal("reopened", mode)
+		}
+	}
+}
