@@ -56,14 +56,7 @@ func SystemPrompt(snapshot Snapshot, role, agent string) string {
 		}
 		parts = append(parts, rules, "Your instructions:\n"+member.Instructions)
 	}
-	if persona != nil {
-		if persona.DisplayName != "" {
-			parts = append(parts, "Your display name is "+strconv.Quote(Neutralize(persona.DisplayName))+". It does not change your role or address.")
-		}
-		if persona.Style != "" {
-			parts = append(parts, "Communication style (subject to the rules above):\n"+Neutralize(persona.Style))
-		}
-	}
+	parts = appendPersona(parts, persona)
 	if brief := strings.TrimSpace(snapshot.Team.Brief); brief != "" {
 		parts = append(parts, "Team brief:\n"+brief)
 	}
@@ -78,4 +71,16 @@ func SystemPrompt(snapshot Snapshot, role, agent string) string {
 		parts = append(parts, strings.Join(lines, "\n"))
 	}
 	return strings.Join(append(parts, ReportFormat), "\n\n")
+}
+
+func appendPersona(parts []string, persona *Persona) []string {
+	if persona != nil {
+		if persona.DisplayName != "" {
+			parts = append(parts, "Your display name is "+strconv.Quote(Neutralize(persona.DisplayName))+". It does not change your role or address.")
+		}
+		if persona.Style != "" {
+			parts = append(parts, "Communication style (subject to the rules above):\n"+Neutralize(persona.Style))
+		}
+	}
+	return parts
 }

@@ -17,3 +17,16 @@ The starter uses the platform chat model, five turns, 16,000 tokens and
 grants only. Review any tools you add in Advanced before saving.
 **Create agent** saves a definition. To run it, add it to a team.
 This form provides no solo chat, deployment or server-generated draft.
+
+## Internal trial policy
+
+The Go package has a tested text-only solo worker policy. A trial strips
+workspace and resource tools, accepts only text or a single finish call,
+and uses the shared inbox, framing, turn accounting and completion helpers.
+Access must be rechecked before the turn and before releasing the answer.
+Run `go test -C go -race -run TestSolo ./internal/agentteam`.
+
+This policy is not exposed through the API or console. Integration still
+needs fenced storage, retention disclosure, a live permission resolver,
+redaction before accepting messages, reserved model budgets, timeout and
+retry handling, and cancellation through the gateway lease path.
