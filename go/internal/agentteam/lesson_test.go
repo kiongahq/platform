@@ -184,7 +184,7 @@ func TestLessonRefusesUnreadableOccurrence(t *testing.T) {
 func TestLessonReviewBoundaries(t *testing.T) {
 	var l Lesson
 	a := lessonFixture()
-	for _, invisible := range []string{"\u200b", "\u202e", "\U000e0061", "\x00", "\x1b"} {
+	for _, invisible := range []string{"\ufe0f", "\U000e0100", "\u034f", "\u115f", "\u3164", "\u200b", "\u202e", "\U000e0061", "\x00", "\x1b"} {
 		if l.Propose(a, 0, sourceID(1), "check"+invisible+"count") == nil || l.revision != 0 {
 			t.Fatal("invisible text accepted")
 		}
