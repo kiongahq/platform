@@ -163,6 +163,15 @@ fields are private to storage and omitted from run list and detail views.
 | File listing failed | Record unavailable. A missing backend before dispatch leaves the ready slot untouched. |
 | Confirmed passed or check_failed | Only these outcomes may advance or fail a check. |
 
+A confirmed intent_not_dispatched permits a fresh claim with a new nonce
+on the next authorized invocation. No backend call was made. After two
+failed receipt transactions the holder makes a final fenced observation.
+It accepts the same receipt or closes its own pending command as unknown
+and an interrupted immutable read as unavailable. On reconcile_required
+the holder must stop renewing and release its lease or let it expire.
+Never wait on your own pending claim. Only mutations emit audit and outbox
+records, even when observations use the receipt transaction.
+
 A terminal run or expired budget fences late writes. The terminal run
 writer must retain unresolved intents for inspection. Never infer success
 or failure from expiry. This adapter does not implement judge calls.

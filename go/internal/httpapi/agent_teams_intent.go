@@ -19,6 +19,8 @@ import (
 type verificationRows interface {
 	UpdateDocument(string, string, func(json.RawMessage) (any, error), string, string) (json.RawMessage, error)
 }
+
+// Implementations audit mutations only. Locked observations produce no audit or outbox row.
 type verificationTx func(context.Context, string, string, string, func(verificationRows) error) error
 
 func bindVerification[T verificationRows](withRun func(context.Context, string, string, string, func(T) error) error) verificationTx {
@@ -126,7 +128,18 @@ func (a verificationAttempt) change(ctx context.Context, v sandboxVerification, 
 			if json.Unmarshal(fields["verification_slots"], &slots) != nil || slots == nil {
 				return nil, errVerificationFence
 			}
-			value, err := json.Marshal(slot)
+			var current map[string]json.RawMessage
+			if json.Unmarshal(slots[a.step], &current) != nil || current == nil {
+				return nil, errVerificationFence
+			}
+			// Update only journal-owned fields. Never overwrite a future pin.
+			for key, value := range map[string]string{"state": slot.State, "intent": slot.Intent, "lease_digest": slot.LeaseDigest} {
+				current[key], err = json.Marshal(value)
+				if err != nil {
+					return nil, err
+				}
+			}
+			value, err := json.Marshal(current)
 			if err != nil {
 				return nil, err
 			}
@@ -165,11 +178,11 @@ func (a verificationAttempt) claim(ctx context.Context, v sandboxVerification, i
 				return nil
 			}
 		// A new lease may replace an interrupted immutable read only.
-		case checkUnavailable:
-			if v.Path == "" || s.Intent == "" || s.LeaseDigest == "" {
+		case checkUnavailable, checkNotDispatched:
+			if (prior == checkUnavailable && v.Path == "") || id == s.Intent || s.Intent == "" || s.LeaseDigest == "" {
 				return errVerificationFence
 			}
-		case checkPassed, checkFailed, checkUnknown, checkNotDispatched:
+		case checkPassed, checkFailed, checkUnknown:
 			if s.Intent == "" || s.LeaseDigest == "" {
 				return errVerificationFence
 			}
@@ -201,7 +214,11 @@ func (a verificationAttempt) settle(ctx context.Context, v sandboxVerification, 
 	default:
 		return checkReconcile
 	}
-	for i := 0; i < 2; i++ {
+	// After two failed writes, make one last locked observation. If still
+	// open, only this holder can close its own pending nonce without
+	// waiting for lease expiry. Discard unconfirmed command evidence.
+	for i := 0; i < 3; i++ {
+		result := out
 		err := a.change(ctx, v, "receipt", func(s *agentteam.VerificationSlot, _ time.Time) error {
 			if id == "" || s.Intent != id || s.LeaseDigest != verificationDigest([]byte(a.lease)) {
 				return errVerificationFence
@@ -212,11 +229,17 @@ func (a verificationAttempt) settle(ctx context.Context, v sandboxVerification, 
 			if s.State != string(checkOpen) {
 				return errVerificationFence
 			}
-			s.State = string(out)
+			if i == 2 && out != checkNotDispatched {
+				result = checkUnknown
+				if v.Path != "" {
+					result = checkUnavailable
+				}
+			}
+			s.State = string(result)
 			return nil
 		})
 		if err == nil {
-			return out
+			return result
 		}
 		if errors.Is(err, errVerificationFence) || ctx.Err() != nil {
 			break
@@ -279,7 +302,7 @@ func (a verificationAttempt) reconcile(ctx context.Context, v sandboxVerificatio
 func (a verificationAttempt) execute(ctx context.Context, v sandboxVerification, b verificationBackend) verificationResult {
 	v.Argv = slices.Clone(v.Argv)
 	state, deadline := a.reconcile(ctx, v)
-	if state != checkReady && state != checkUnavailable {
+	if state != checkReady && state != checkUnavailable && state != checkNotDispatched {
 		return state
 	}
 	ctx, cancelDispatch := context.WithDeadline(ctx, deadline)

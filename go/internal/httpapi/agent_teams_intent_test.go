@@ -185,6 +185,10 @@ func verificationScenarios(t *testing.T, open verificationFactory) {
 				if state != checkReady {
 					t.Fatal(state)
 				}
+			} else if tc.want == checkNotDispatched {
+				if state != tc.want || next.execute(ctx, v, probe) != checkPassed || probe.calls.Load() != 1 {
+					t.Fatal("unstarted check stranded", state)
+				}
 			} else if state != tc.want || next.execute(ctx, v, probe) != state || probe.calls.Load() != tc.calls {
 				t.Fatal("non-idempotent recovery", state)
 			}
@@ -241,10 +245,26 @@ func verificationScenarios(t *testing.T, open verificationFactory) {
 			t.Fatal(got)
 		}
 	})
+	t.Run("same holder closes after receipt failures", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		a.tx = faultVerification(a.tx, "receipt", true, 2)
+		p := new(checkProbe)
+		if got := a.execute(ctx, v, p); got != checkUnknown || a.execute(ctx, v, p) != got || p.calls.Load() != 1 {
+			t.Fatal(got)
+		}
+	})
+	t.Run("file not dispatched retries", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, true)
+		a.tx = faultVerification(a.tx, "intent", false, 1)
+		p := new(checkProbe)
+		if got := a.execute(ctx, v, p); got != checkNotDispatched || p.calls.Load() != 0 || a.execute(ctx, v, p) != checkPassed || p.calls.Load() != 1 {
+			t.Fatal(got)
+		}
+	})
 	t.Run("receipt store offline", func(t *testing.T) {
 		a, v, _ := verificationSeed(t, open, false)
 		original := a
-		a.tx = faultVerification(a.tx, "receipt", true, 2)
+		a.tx = faultVerification(a.tx, "receipt", true, 3)
 		p := new(checkProbe)
 		if got := a.execute(ctx, v, p); got != checkReconcile {
 			t.Fatal(got)
@@ -327,8 +347,80 @@ func verificationScenarios(t *testing.T, open verificationFactory) {
 			return err
 		}
 		p := new(checkProbe)
-		if got := a.execute(dispatch, v, p); got != checkNotDispatched || original.execute(ctx, v, p) != got || p.calls.Load() != 0 {
+		if got := a.execute(dispatch, v, p); got != checkNotDispatched || p.calls.Load() != 0 || original.execute(ctx, v, p) != checkPassed || p.calls.Load() != 1 {
 			t.Fatal(got)
+		}
+	})
+	for _, tc := range []struct {
+		name, kind, key string
+		value           any
+	}{
+		{"expired", teamWorkerKind, "lease_expires_at", time.Now().Add(-time.Second)},
+		{"budget", teamRunKind, "usage", agentteam.Usage{InputTokens: 100}},
+		{"settled", teamRunKind, "settled_at", time.Now()},
+		{"terminal", teamRunKind, "status", agentteam.RunSucceeded},
+		{"worker stopped", teamWorkerKind, "status", agentteam.WorkerCompleted},
+		{"sandbox changed", teamWorkerKind, "sandbox_id", "sbx-" + strings.Repeat("b", 24)},
+		{"snapshot mismatch", teamRunKind, "content_sha256", "changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, v, db := verificationSeed(t, open, false)
+			id := a.run
+			if tc.kind == teamWorkerKind {
+				id = a.pin.Worker
+			}
+			_, err := db.UpdateDocument(tc.kind, id, func(raw json.RawMessage) (any, error) {
+				var fields map[string]any
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					return nil, err
+				}
+				fields[tc.key] = tc.value
+				return fields, nil
+			}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := new(checkProbe)
+			if got := a.execute(ctx, v, p); got != checkDenied || p.calls.Load() != 0 {
+				t.Fatal(got)
+			}
+		})
+	}
+	t.Run("preserve unknown fields", func(t *testing.T) {
+		a, v, db := verificationSeed(t, open, false)
+		_, err := db.UpdateDocument(teamRunKind, a.run, func(raw json.RawMessage) (any, error) {
+			var fields map[string]any
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				return nil, err
+			}
+			fields["future"] = "run"
+			slots := fields["verification_slots"].(map[string]any)
+			slots[a.step].(map[string]any)["future"] = "slot"
+			slots["sibling"] = map[string]any{"future": "sibling"}
+			return fields, nil
+		}, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.execute(ctx, v, new(checkProbe)); got != checkPassed {
+			t.Fatal(got)
+		}
+		err = a.tx(ctx, a.run, "team_run.verification_receipt", a.subject, func(rows verificationRows) error {
+			_, err := rows.UpdateDocument(teamRunKind, a.run, func(raw json.RawMessage) (any, error) {
+				var fields map[string]any
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					return nil, err
+				}
+				slots := fields["verification_slots"].(map[string]any)
+				if fields["future"] != "run" || slots[a.step].(map[string]any)["future"] != "slot" || slots["sibling"].(map[string]any)["future"] != "sibling" {
+					return nil, errors.New("lost fields")
+				}
+				return nil, store.ErrSkipWrite
+			}, "", "")
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	})
 	t.Run("concurrent claims", func(t *testing.T) {
