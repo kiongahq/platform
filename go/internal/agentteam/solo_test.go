@@ -152,3 +152,52 @@ func TestSoloAccounting(t *testing.T) {
 		})
 	}
 }
+
+func TestSoloBoundaries(t *testing.T) {
+	now := time.Unix(100, 0)
+	allow := func(string, string) bool { return true }
+	nonce := func() string { return "n" }
+	for _, mode := range []string{"cancelled", "expired", "negative", "overflow", "transcript"} {
+		t.Run(mode, func(t *testing.T) {
+			s, err := NewSolo(validDefinition(), "p", "u", "r", "w", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := now.Add(24 * time.Hour)
+			if _, _, _, err = s.Prepare(1, "q", end, allow, nonce); err == nil {
+				t.Fatal("expired trial started")
+			}
+			if _, _, _, err = s.Prepare(1, "q", end.Add(-time.Second), allow, nonce); err != nil {
+				t.Fatal(err)
+			}
+			reply := ModelReply{Content: "answer", Usage: Usage{InputTokens: 3, OutputTokens: 2}}
+			at := end.Add(-time.Millisecond)
+			want := 5
+			switch mode {
+			case "cancelled":
+				s.Cancel()
+			case "expired":
+				at = end
+			case "negative":
+				reply.Usage.InputTokens = -1
+				want = 0
+			case "overflow":
+				reply.Usage.InputTokens = int(^uint(0) >> 1)
+				want = 0
+			case "transcript":
+				s.worker.Transcript[0].Content = strings.Repeat("x", MaxTranscriptBytes+1)
+			}
+			for range 2 {
+				if answer, err := s.Accept(1, reply, at, allow, nonce); answer != "" || err == nil || s.worker.Usage.Total() != want {
+					t.Fatal(answer, err, s.worker.Usage)
+				}
+			}
+			if mode == "cancelled" && s.worker.Status != WorkerCancelled {
+				t.Fatal(s.worker.Status)
+			}
+			if mode == "transcript" && s.worker.LastError != ErrTranscriptTooLarge {
+				t.Fatal(s.worker.LastError)
+			}
+		})
+	}
+}

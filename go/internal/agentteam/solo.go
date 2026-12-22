@@ -14,9 +14,10 @@ import (
 // or storage. Only a lease holder may apply it. A gateway must supply live
 // access checks, redacted input/replies and a fresh frame nonce.
 type Solo struct {
-	subject  string
-	snapshot Snapshot
-	worker   Worker
+	cancelledTurn int
+	subject       string
+	snapshot      Snapshot
+	worker        Worker
 }
 
 type SoloAccess func(project, subject string) bool
@@ -41,6 +42,9 @@ func NewSolo(d DefinitionContent, project, subject, run, id string, now time.Tim
 }
 
 func (s *Solo) Cancel() {
+	if s.worker.Status == WorkerRunning {
+		s.cancelledTurn = s.worker.Turns + 1
+	}
 	s.worker.Status = WorkerCancelled
 	s.worker.NotifyPending = false
 }
@@ -92,7 +96,8 @@ func (s *Solo) Prepare(turn int, question string, now time.Time, access SoloAcce
 // arbitrary calls returned by a provider, even for one turn.
 func (s *Solo) Accept(turn int, reply ModelReply, now time.Time, access SoloAccess, nonce func() string) (string, error) {
 	w := &s.worker
-	if w.Status != WorkerRunning || turn != w.Turns+1 {
+	late := w.Status == WorkerCancelled && s.cancelledTurn == turn
+	if (!late && w.Status != WorkerRunning) || turn != w.Turns+1 {
 		return "", errTrial
 	}
 	fail := func(code string) (string, error) {
@@ -106,9 +111,16 @@ func (s *Solo) Accept(turn int, reply ModelReply, now time.Time, access SoloAcce
 	remaining := math.MaxInt - previous.Total()
 	u := reply.Usage
 	if u.InputTokens < 0 || u.OutputTokens < 0 || u.InputTokens > remaining || u.OutputTokens > remaining-u.InputTokens {
+		if late {
+			return "", errTrial
+		}
 		return fail(ErrBudgetExceeded)
 	}
 	w.Usage = previous.Add(u)
+	if late {
+		s.cancelledTurn = 0
+		return "", errTrial
+	}
 	if now.Before(w.UpdatedAt) {
 		return fail("clock_regression")
 	}

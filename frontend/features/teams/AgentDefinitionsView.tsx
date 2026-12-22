@@ -61,7 +61,7 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate }
     );
   const rows = (list.data?.items || []).filter((item) => !project || item.project_id === project);
   return (
-    <section aria-label="Agent definitions" id="agent-definitions">
+    <section aria-label="Reusable agents" id="agent-definitions">
       <div className="toolbar">
         <p>Reusable agents that a team's coordinator can start as workers.</p>
         {writable && (
