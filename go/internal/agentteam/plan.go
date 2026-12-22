@@ -3,6 +3,7 @@ package agentteam
 import (
 	"errors"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,12 +20,14 @@ type Plan struct {
 }
 
 type StepSpec struct {
+	Report    *ReportCheck // optional single, bound report check
 	ID        string
 	DependsOn []string
 	Checks    int // number of ordered results required, deterministic checks first
 }
 
 type planStep struct {
+	lastGeneration uint64
 	StepSpec
 	state, worker, candidate, accepted     string
 	attempt, passed, repairs, replacements int
@@ -57,6 +60,13 @@ func NewPlanWithLimits(specs []StepSpec, requireChecks bool, limits RecoveryBudg
 				return Plan{}, errInvalidPlan
 			}
 		}
+		if s.Report != nil {
+			if s.Checks != 1 || len(s.Report.required) == 0 {
+				return Plan{}, errInvalidPlan
+			}
+			copyCheck := *s.Report
+			s.Report = &copyCheck
+		}
 		s.DependsOn = slices.Clone(s.DependsOn)
 		p.steps[s.ID] = planStep{StepSpec: s, state: "pending"}
 	}
@@ -84,7 +94,7 @@ func (p Plan) Revise(expected int, specs []StepSpec) (Plan, error) {
 		if old.state == "pending" {
 			continue
 		}
-		if old.Checks != updated.Checks || !slices.Equal(old.DependsOn, updated.DependsOn) {
+		if !reflect.DeepEqual(old.Report, updated.Report) || old.Checks != updated.Checks || !slices.Equal(old.DependsOn, updated.DependsOn) {
 			return p, errTransition
 		}
 		next.steps[id] = old
@@ -134,6 +144,7 @@ func (p Plan) Start(id, worker string) (Plan, error) {
 				return p, errTransition
 			}
 		}
+		s.lastGeneration = 0
 		s.workers = append(slices.Clone(s.workers), worker)
 	}
 	s.attempt++
@@ -144,6 +155,13 @@ func (p Plan) Start(id, worker string) (Plan, error) {
 // Submit never stores report text. The caller supplies a reference to the
 // immutable output for this worker attempt, after redaction.
 func (p Plan) Submit(id, worker string, attempt int, ref string) (Plan, error) {
+	if p.steps[id].Report != nil {
+		return p, errTransition
+	}
+	return p.submit(id, worker, attempt, ref)
+}
+
+func (p Plan) submit(id, worker string, attempt int, ref string) (Plan, error) {
 	s := p.steps[id]
 	if s.state != "running" || s.worker != worker || s.attempt != attempt || strings.TrimSpace(ref) == "" {
 		return p, errTransition
@@ -159,6 +177,13 @@ func (p Plan) Submit(id, worker string, attempt int, ref string) (Plan, error) {
 // Check consumes exactly the next result. An unavailable check cannot pass.
 // Only a trusted check runner can supply this result.
 func (p Plan) Check(id string, attempt, index int, pass bool) (Plan, error) {
+	if p.steps[id].Report != nil {
+		return p, errTransition
+	}
+	return p.check(id, attempt, index, pass)
+}
+
+func (p Plan) check(id string, attempt, index int, pass bool) (Plan, error) {
 	s := p.steps[id]
 	if s.state != "verifying" || s.attempt != attempt || index != s.passed {
 		return p, errTransition

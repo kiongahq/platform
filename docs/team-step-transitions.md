@@ -23,3 +23,13 @@ reports over 64 KiB, duplicate keys, unknown properties, invalid types and
 trailing data. Numbers are checked without rounding through floating point.
 The validator has no reference loader and returns no report text. The limits
 are local admission decisions for this prototype. No worker invokes it yet.
+
+SettleReport handles a single bound report schema on a non-sandbox worker.
+Call it before publishing a completion. It checks run and worker identity,
+live access, lease, revision, attempt and completion generation. It returns
+a proposed plan and worker for one atomic commit. On failure it withholds
+the report, queues bounded repair feedback through the existing inbox or
+returns a recovery decision. Prior non-finish calls require inspection.
+The caller must bind worker IDs to approved definitions, reserve budgets,
+and keep completed reports immutable by worker ID and generation. The
+package does not schedule a replacement, save a run or publish events.
