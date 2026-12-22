@@ -27,6 +27,8 @@ export function AuthoritySummary({ tools }: { tools: ToolGrant[] }) {
       <strong>Requested access</strong>
       <p>{requested.length ? requested.map(kind => abilities[kind]).join(" · ") : "Only text supplied by the team."}</p>
       {tools.some(tool => "ref" in tool) && <p>Selected resources include {tools.flatMap(tool => "ref" in tool ? [tool.ref] : []).join(", ")}.</p>}
+      {tools.map((tool, index) => tool.kind === "git" &&
+        <p key={index}>Repository {tool.repository || "not set"} · Connection {tool.connection || "none"}</p>)}
       {ask.length > 0 ? <p>A person must give approval for {ask.join(", ")}. The run must also allow side effects.</p>
         : <p>No external actions requested.</p>}
       {requested.length < all.length && <p className="team-muted">Excluded capabilities include {all.filter(kind => !kinds.has(kind)).map(kind => abilities[kind]).join(" · ")}</p>}
@@ -69,7 +71,10 @@ export function MemberDiscovery({ agents, selected, add, disabled }: {
             <strong>{agent.name}</strong>
             <p>{agent.description}</p>
             <small>{granted.join(" · ") || "No resource tools"} · {agent.limits.max_turns} turns · {agent.limits.max_tokens} tokens · {agent.limits.max_seconds} seconds · Workspace {agent.workspace}</small>
-            <button type="button" disabled={disabled || selected.length >= 16} onClick={() => add(agent.id!)}>Add {agent.name}</button>
+            <button type="button" disabled={disabled || selected.length >= 16} onClick={() => {
+              add(agent.id!);
+              document.getElementById("member-search")?.focus();
+            }}>Add {agent.name}</button>
           </div>
         ))}
       </div>}

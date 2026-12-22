@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { DataState, Feedback, ResourceTable, type ViewProps } from "@/features/shared/View";
@@ -186,6 +186,13 @@ export function DefinitionForm({
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false);
   const [simple, setSimple] = useState(starter);
+  const focusAdvanced = useRef(false);
+  useEffect(() => {
+    if (!simple && focusAdvanced.current) {
+      focusAdvanced.current = false;
+      document.getElementById("definition-name")?.focus();
+    }
+  }, [simple]);
   const [pickTools, setPickTools] = useState(false);
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
@@ -258,11 +265,14 @@ export function DefinitionForm({
       )}
       <div className="form-grid">
         <ProjectField id="definition-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value, tools: [], workspace: "none" })} />
+        {!saved.id && (draft.tools.length > 0 || draft.workspace !== "none") &&
+          <small>Choosing another project clears tools and the workspace.</small>}
         {simple ? (
           <>
           <AgentStarter draft={draft} disabled={disabled} error={errors.description}
             change={(patch) => { change(patch); setErrors({}); }}
             customize={() => {
+              focusAdvanced.current = true;
               if (!draft.name) change(starterFields("", ""));
               setSimple(false);
               setErrors({});
@@ -272,6 +282,7 @@ export function DefinitionForm({
           </button>
           {pickTools && <ToolPicker simple project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
             onChange={tools => change({ tools, workspace: tools.some(tool => tool.kind === "sandbox") ? "sandbox" : "none" })} />}
+          {draft.tools.length > 0 && <p>Large tool results can exhaust the 16,000 token budget. Review limits in Advanced.</p>}
           {draft.tools.length > 0 && <AuthoritySummary tools={draft.tools} />}
           </>
         ) : <>

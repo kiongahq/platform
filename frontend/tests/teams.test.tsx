@@ -1153,9 +1153,11 @@ test("starter tool choices retain explicit approval and clear across projects", 
   assert.match(summary, /Search selected knowledge bases/);
   assert.match(summary, /approval.*API calls/);
   assert.match(summary, /Run code/);
+  view.getByText(/Large tool results/);
   fireEvent.click(view.getByRole("button", { name: /Writing coach/ }));
   assert.equal(view.container.querySelectorAll(":required").length, 2);
   fireEvent.click(view.getByRole("button", { name: "Advanced" }));
+  assert.equal(document.activeElement?.id, "definition-name");
   assert.equal((view.getByLabelText("Workspace") as HTMLSelectElement).value, "sandbox");
   await view.findByRole("option", { name: "Support" });
   fill(view, "Project", "p2");
@@ -1176,6 +1178,7 @@ test("job search shortlists project cards without inspecting prompts or saving a
   fireEvent.change(search, { target: { value: "review reports" } });
   assert.equal(view.queryByRole("button", { name: "Add other" }), null);
   fireEvent.click(view.getByRole("button", { name: "Add writer" }));
+  assert.equal(document.activeElement, search);
   assert.equal((view.getByRole("checkbox", { name: /writer/ }) as HTMLInputElement).checked, true);
   assert.equal(calls.filter(call => call.method === "POST").length, 0);
 });
