@@ -128,3 +128,18 @@ func TestTriggerAPI(t *testing.T) {
 		t.Fatal("invocation authority")
 	}
 }
+
+func TestTriggerLiveDenial(t *testing.T) {
+	s, h, now := triggerFixture()
+	resolve := func(TriggerScope) ([]byte, bool) { return []byte("public-example"), false }
+	if _, err := VerifyDelivery(s, h, []byte("{}"), now, resolve); err == nil {
+		t.Fatal("revoked key")
+	}
+	if _, err := VerifyDelivery(s, h, []byte("{}"), now.Add(-300*time.Second), func(TriggerScope) ([]byte, bool) { return []byte("public-example"), true }); err != nil {
+		t.Fatal(err)
+	}
+	s.Project = ""
+	if CheckInvocation(s, "invoker", "req", func(TriggerScope, string) bool { return true }) == nil {
+		t.Fatal("empty project")
+	}
+}
