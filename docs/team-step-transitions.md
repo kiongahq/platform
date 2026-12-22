@@ -33,3 +33,12 @@ returns a recovery decision. Prior non-finish calls require inspection.
 The caller must bind worker IDs to approved definitions, reserve budgets,
 and keep completed reports immutable by worker ID and generation. The
 package does not schedule a replacement, save a run or publish events.
+
+FindReplacements scores distinct words in authorized capability cards from
+the run snapshot. Only explicitly pinned reserves and selected members
+qualify. ReplaceWorker checks authorization again, requires a live coordinator
+lease and proposes a fresh worker and a worker slot together. Only matching
+workspace and subset grants are eligible. This conservative path refuses
+external call history and sandbox state. It requires a trusted locked list of
+reserves and workers, a current run usage total and live resource checks.
+The scheduler does not advertise a discovery tool or persist reserves yet.

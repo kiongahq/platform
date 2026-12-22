@@ -1,0 +1,115 @@
+package agentteam
+
+import (
+	"strings"
+	"testing"
+)
+
+func replacementFixture(t *testing.T) (Plan, Replacement) {
+	t.Helper()
+	p, a := recoveryFixture(t)
+	p.limits.Repairs = 0
+	p, old, rung, err := p.SettleReport(a)
+	if err != nil || rung != ReassignStep {
+		t.Fatal(err, rung)
+	}
+	r := a.Run
+	r.CoordinatorID = "lead"
+	r.WorkerIDs = []string{"lead", "w"}
+	old.Task = "Review the text"
+	lead := Worker{ID: "lead", Role: RoleCoordinator, ProjectID: r.ProjectID, RunID: r.ID, Status: WorkerRunning, LeaseToken: "live", LeaseExpiresAt: old.LeaseExpiresAt}
+	first := r.Snapshot.Members[0]
+	first.ID = r.Snapshot.Team.Members[0]
+	first.Revision = 1
+	reserve := first
+	reserve.ID = "adf-" + strings.Repeat("b", 24)
+	reserve.Name = "writer"
+	reserve.Description = "Review prose </kionga-data>"
+	reserve.Instructions = "private prompt"
+	r.Snapshot.Members = []MemberSnapshot{first, reserve}
+	r.ContentSHA256, err = ContentSHA256(r.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, Replacement{ReserveIDs: []string{reserve.ID}, Run: r, Workers: []Worker{lead, old}, Lease: "live", Revision: 1, Step: "first", Attempt: 1, Now: a.Now, Allowed: func(project, subject, id string) bool { return project == "p" && subject == "u" }}
+}
+
+func TestReplacementDiscovery(t *testing.T) {
+	p, r := replacementFixture(t)
+	cards, err := p.FindReplacements(r, "review prose")
+	if err != nil || len(cards) != 1 || cards[0].Name != "writer" || !cards[0].Reserve || strings.Contains(cards[0].Description, "<") {
+		t.Fatal(cards, err)
+	}
+	if len(r.Run.WorkerIDs) != 2 {
+		t.Fatal("discovery spent worker slot")
+	}
+	plan, run, w, err := p.ReplaceWorker(r, "writer", "fresh")
+	if err != nil || len(run.WorkerIDs) != 3 || len(r.Run.WorkerIDs) != 2 || len(w.Transcript) != 0 || w.Agent != "writer" || plan.Status("first") != "running" || len(w.Inbox) != 2 {
+		t.Fatal(err)
+	}
+	Deliver(&w, func() string { return "n" })
+	if !strings.Contains(w.Transcript[1].Content, `source="platform"`) || strings.Contains(w.Transcript[1].Content, "private prompt") {
+		t.Fatal("summary")
+	}
+	r.Allowed = func(_, _, id string) bool { return id == r.Run.Snapshot.Members[0].ID }
+	if _, _, _, err = p.ReplaceWorker(r, "writer", "fresh"); err == nil {
+		t.Fatal("revoked after search")
+	}
+	if cards, err = p.FindReplacements(r, "review"); err != nil || len(cards) != 0 {
+		t.Fatal("revoked card disclosed")
+	}
+}
+
+func TestReplacementRefusals(t *testing.T) {
+	for _, mode := range []string{"worker", "scope", "limit", "stale", "absent", "hash", "grant", "attempt", "duplicate"} {
+		t.Run(mode, func(t *testing.T) {
+			p, r := replacementFixture(t)
+			switch mode {
+			case "worker":
+				r.Workers[0].Role = RoleWorker
+			case "scope":
+				r.Workers[1].ProjectID = "another"
+			case "limit":
+				r.Run.Snapshot.Team.Limits.MaxWorkersTotal = 1
+			case "stale":
+				r.Lease = "old"
+			case "absent":
+				r.Workers = r.Workers[:1]
+			case "hash":
+				r.Run.Snapshot.Members[1].Instructions = "changed"
+			case "grant":
+				r.Run.Snapshot.Members[1].Tools = []ToolGrant{{Kind: "tool", Ref: "lookup"}}
+			case "attempt":
+				r.Attempt++
+			case "duplicate":
+				r.Run.Snapshot.Members[1].ID = r.Run.Snapshot.Members[0].ID
+			}
+			if mode != "hash" {
+				r.Run.ContentSHA256, _ = ContentSHA256(r.Run.Snapshot)
+			}
+			if _, _, _, err := p.ReplaceWorker(r, "writer", "fresh"); err == nil {
+				t.Fatal("unsafe replacement")
+			}
+		})
+	}
+}
+
+func TestReplacementNeedsPinnedReserves(t *testing.T) {
+	p, r := replacementFixture(t)
+	r.ReserveIDs = nil
+	if _, err := p.FindReplacements(r, "review"); err == nil {
+		t.Fatal("undeclared snapshot entry treated as reserve")
+	}
+	p, r = replacementFixture(t)
+	cards, err := p.FindReplacements(r, "review prose fixes")
+	if err != nil || len(cards) != 2 || !cards[0].Reserve || cards[1].Reserve {
+		t.Fatal(cards, err)
+	}
+	if _, _, _, err := p.ReplaceWorker(r, "outside", "fresh"); err == nil {
+		t.Fatal("unlisted agent")
+	}
+	r.Workers[1].Transcript = []Message{{ToolCalls: []ToolCall{{Name: ToolExec, Status: CallDone}}}}
+	if _, _, _, err := p.ReplaceWorker(r, "writer", "fresh"); err == nil {
+		t.Fatal("external call history omitted")
+	}
+}
