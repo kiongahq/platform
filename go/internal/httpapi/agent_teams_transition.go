@@ -172,9 +172,8 @@ func (e *teamEngine) recordFailure(run agentteam.Run, worker agentteam.Worker, l
 		change(w)
 		c.save(w, now)
 		saved = *w
-		event := teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: w.ID, Agent: w.Agent, Status: w.Status, Error: eventError(code, message)}
+		event := teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: w.ID, Agent: w.Agent, Role: w.Role, Status: w.Status, Error: eventError(code, message)}
 		if w.Status == agentteam.WorkerFailed {
-			event.Role = w.Role
 			if w.ID == c.run.CoordinatorID {
 				c.run.Status, c.run.Error, c.run.ErrorMessage = agentteam.RunFailed, code, previewText(message, 500)
 				c.run.FinishedAt, c.run.UpdatedAt = &now, now
