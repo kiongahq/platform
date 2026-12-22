@@ -160,12 +160,17 @@ write. The audit log stays intact. A crash before acknowledgement can
 redeliver confirmed records. Retry delay doubles up to one minute.
 Check the relay warning, endpoint, token, topic permissions, available
 disk and queue occupancy if progress stops. Do not edit the state file.
-This setting does not change the existing PostgreSQL publisher.
+The PostgreSQL publisher uses the same per-record acknowledgement for audit events. Other PostgreSQL topics keep their existing publication rules.
 
 ## Shutdown and recovery
 
 On interrupt or SIGTERM the gateway shares ten seconds between HTTP
-shutdown, scheduler drain and relay exit. PostgreSQL close gets up to
+shutdown, scheduler drain and relay exit. In-flight model requests have
+up to four seconds within this window to return usage. New steps stop
+immediately. Lease loss or run cancellation still interrupts a model
+request. The signal also closes HTTP request contexts including event
+streams. A provider that finishes after grace can still bill an unrecorded
+turn. Reconcile usage before retrying. PostgreSQL close gets up to
 two additional seconds. Allow at least this much termination grace plus
 scheduling margin. The engine waits for worker cleanup before signalling
 completion. A discarded reply can exhaust max_turns, leaving the worker
@@ -175,5 +180,5 @@ and uncertain side effects before resuming.
 
 TestTeamProcessDrain signals a disposable child running the real scheduler
 with a scripted runner, reopens the file store and acquires the released
-lease. TestGatewayDrain checks the gateway wait and timeout separately.
+lease. TestGatewaySignalDrain signals a child with an open HTTP request and a delayed worker. TestGatewayDrain checks the wait and timeout separately.
 This does not exercise a live cluster, real model, or Kafka broker.

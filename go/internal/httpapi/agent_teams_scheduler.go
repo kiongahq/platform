@@ -120,8 +120,26 @@ func StartTeamRuns(ctx context.Context, data store.Repository) <-chan struct{} {
 	return engine.start(ctx)
 }
 
+type drainContextKey struct{}
+
 func (e *teamEngine) start(ctx context.Context) <-chan struct{} {
+	// Stop new steps and tools immediately. Keep a short, separately
+	// cancellable window for the usage receipt of an in-flight model call.
+	grace, stop := context.WithCancel(context.WithoutCancel(ctx))
+	ctx = context.WithValue(ctx, drainContextKey{}, grace)
+
 	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			select {
+			case <-time.After(4 * time.Second):
+			case <-done:
+			}
+		case <-done:
+		}
+		stop()
+	}()
 	go func() { defer close(done); e.run(ctx) }()
 	return done
 }
@@ -355,6 +373,7 @@ func (e *teamEngine) updateSlot(runID, action string, update func(teamSlots, boo
 
 // teamLease is this gateway's hold on one worker.
 type teamLease struct {
+	turnCtx   context.Context
 	runID     string
 	workerID  string
 	token     string
@@ -516,11 +535,19 @@ func (e *teamEngine) runWorker(parent context.Context, runID, workerID string, d
 	defer e.release(lease)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	monitor := ctx
+	if grace, ok := parent.Value(drainContextKey{}).(context.Context); ok {
+		var stop context.CancelFunc
+		monitor, stop = context.WithCancel(grace)
+		lease.turnCtx = monitor
+		stopWorker := cancel
+		cancel = func() { stop(); stopWorker() }
+	}
 	var alive sync.WaitGroup
 	alive.Add(1)
 	go func() {
 		defer alive.Done()
-		e.keepAlive(ctx, cancel, run, lease, isWorker)
+		e.keepAlive(monitor, cancel, run, lease, isWorker)
 	}()
 	defer alive.Wait()
 	defer cancel()
@@ -640,7 +667,14 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 	if !e.canCommitTeamWork(run.ID) {
 		return worker, false
 	}
-	response, err := e.s.teamRunnerFor().Turn(ctx, turnRequest{
+	if ctx.Err() != nil {
+		return worker, false
+	}
+	turnCtx := ctx
+	if lease.turnCtx != nil {
+		turnCtx = lease.turnCtx
+	}
+	response, err := e.s.teamRunnerFor().Turn(turnCtx, turnRequest{
 		RunID: run.ID, WorkerID: worker.ID, Turn: worker.Turns + 1, Model: model,
 		System:          agentteam.SystemPrompt(run.Snapshot, worker.Role, worker.Agent),
 		Messages:        turnMessages(worker),

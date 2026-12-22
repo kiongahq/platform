@@ -436,6 +436,11 @@ func (k KafkaREST) Publish(ctx context.Context, topic string, event any) error {
 	)
 }
 
+type relayError string
+
+func (e relayError) Error() string      { return string(e) }
+func (e relayError) RelayClass() string { return string(e) }
+
 // PublishConfirmed requires an individual Kafka REST v2 acknowledgement.
 // A 2xx response may still contain a per-record error.
 func (k KafkaREST) PublishConfirmed(ctx context.Context, topic string, event json.RawMessage) error {
@@ -453,12 +458,15 @@ func (k KafkaREST) PublishConfirmed(ctx context.Context, topic string, event jso
 	}
 	err := c.jsonWithMediaType(ctx, http.MethodPost, "/topics/"+url.PathEscape(topic),
 		map[string]any{"records": []map[string]any{{"value": event}}}, &ack, "application/vnd.kafka.json.v2+json", "application/vnd.kafka.v2+json")
-	if err != nil || len(ack.Offsets) != 1 {
-		return errors.New("missing Kafka record acknowledgement")
+	if err != nil {
+		return relayError("request_or_decode_failed")
+	}
+	if len(ack.Offsets) != 1 {
+		return relayError("missing_acknowledgement")
 	}
 	a := ack.Offsets[0]
 	if a.Partition == nil || *a.Partition < 0 || a.Offset == nil || *a.Offset < 0 || (a.ErrorCode != nil && *a.ErrorCode != 0) || (a.Error != nil && *a.Error != "") {
-		return errors.New("Kafka record not confirmed")
+		return relayError("record_rejected")
 	}
 	return nil
 }

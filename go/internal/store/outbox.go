@@ -8,11 +8,18 @@ import (
 )
 
 type EventPublisher interface {
+	TeamPublisher
 	Publish(context.Context, string, any) error
 }
 
+type outboxRepository interface {
+	PendingOutbox(context.Context, int) ([]OutboxEvent, error)
+	MarkFailed(context.Context, int64, error) error
+	MarkPublished(context.Context, int64) error
+}
+
 type OutboxWorker struct {
-	repository *Postgres
+	repository outboxRepository
 	publisher  EventPublisher
 	interval   time.Duration
 }
@@ -50,8 +57,16 @@ func (w *OutboxWorker) Flush(ctx context.Context) error {
 			_ = w.repository.MarkFailed(ctx, event.Sequence, err)
 			continue
 		}
-		if err := w.publisher.Publish(ctx, event.Topic, payload); err != nil {
-			_ = w.repository.MarkFailed(ctx, event.Sequence, err)
+		var publishErr error
+		if event.Topic == "kionga.audit.operations" {
+			publishErr = w.publisher.PublishConfirmed(ctx, event.Topic, event.Payload)
+		} else {
+			publishErr = w.publisher.Publish(ctx, event.Topic, payload)
+		}
+		if publishErr != nil {
+			if err := w.repository.MarkFailed(ctx, event.Sequence, publishErr); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := w.repository.MarkPublished(ctx, event.Sequence); err != nil {

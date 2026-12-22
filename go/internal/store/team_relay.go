@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -25,7 +26,7 @@ func (s *Store) RunTeamRelay(ctx context.Context, p TeamPublisher) {
 			return
 		}
 		if err != nil {
-			log.Print("team audit relay stalled, retaining unconfirmed events")
+			log.Printf("team audit relay stalled (%v), retaining unconfirmed events", err)
 			delay = min(delay*2, time.Minute)
 		} else {
 			delay = time.Second
@@ -51,6 +52,7 @@ func (s *Store) flushTeamRelay(ctx context.Context, p TeamPublisher) error {
 		}
 		return strings.Compare(a, b)
 	})
+	total := len(ids)
 	ids = ids[:min(len(ids), 100)]
 	batch := make([]storedDocument, len(ids))
 	for i, id := range ids {
@@ -72,7 +74,12 @@ func (s *Store) flushTeamRelay(ctx context.Context, p TeamPublisher) error {
 			break
 		}
 		if err := p.PublishConfirmed(ctx, "kionga.audit.operations", slices.Clone(item.Payload)); err != nil {
-			failure = err
+			class := "publish_failed"
+			var safe interface{ RelayClass() string }
+			if errors.As(err, &safe) {
+				class = safe.RelayClass()
+			}
+			failure = fmt.Errorf("%s, audit=%q queued=%d", class, ids[i], total-confirmed)
 			break
 		}
 		confirmed++
@@ -89,7 +96,7 @@ func (s *Store) flushTeamRelay(ctx context.Context, p TeamPublisher) error {
 		}
 	}
 	if err := s.publishDocuments(stage); err != nil {
-		return err
+		return fmt.Errorf("acknowledgement persistence failed, queued=%d", len(s.data.Documents[teamAuditOutbox]))
 	}
 	return failure
 }

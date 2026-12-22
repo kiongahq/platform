@@ -82,7 +82,21 @@ func TestGatewayDrain(t *testing.T) {
 		t.Fatal("drain failed")
 	}
 	cancel()
+	if !waitForDrain(ctx, done, relay) {
+		t.Fatal("false timeout")
+	}
 	if waitForDrain(ctx, make(chan struct{})) {
 		t.Fatal("ignored deadline")
+	}
+}
+
+func TestRelaySettings(t *testing.T) {
+	for _, config := range [][2]string{{"unknown", ""}, {"kafka", ""}, {"kafka", "file:///tmp/a"}, {"kafka", "http://localhost?data=x"}} {
+		if _, err := startFileRelay(context.Background(), nil, config[0], config[1]); err == nil {
+			t.Fatal(config)
+		}
+	}
+	if done, err := startFileRelay(context.Background(), nil, "", "http://localhost"); err != nil || done != nil {
+		t.Fatal("implicit relay")
 	}
 }

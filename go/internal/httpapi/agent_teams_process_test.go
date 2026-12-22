@@ -22,12 +22,17 @@ func TestTeamProcessDrain(t *testing.T) {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 		defer stop()
 		h := newTeamHarness(t, store.New(path))
-		h.runner.set(func(context.Context, turnRequest) (turnResponse, error) {
+		h.runner.set(func(requestCtx context.Context, _ turnRequest) (turnResponse, error) {
 			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 				t.Error(err)
 			}
 			<-ctx.Done()
-			time.Sleep(40 * time.Millisecond)
+			select {
+			case <-requestCtx.Done():
+				t.Error("model cancelled before receipt grace")
+				return turnResponse{}, requestCtx.Err()
+			case <-time.After(40 * time.Millisecond):
+			}
 			return turnResponse{Content: "discarded", Usage: agentteam.Usage{InputTokens: 7}}, nil
 		})
 		h.start(h.team([]string{h.definition("one", nil)}, nil), false)

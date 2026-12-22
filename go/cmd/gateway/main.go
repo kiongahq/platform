@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -113,17 +116,9 @@ func main() {
 			log.Fatalf("file repository: %v", err)
 		}
 		repository = fileStore
-		switch os.Getenv("KIONGA_TEAM_AUDIT_RELAY") {
-		case "", "off":
-		case "kafka":
-			url := os.Getenv("KAFKA_REST_URL")
-			if url == "" {
-				log.Fatal("KIONGA_TEAM_AUDIT_RELAY=kafka requires KAFKA_REST_URL")
-			}
-			publisher := integrations.NewKafkaREST(url, os.Getenv("KAFKA_REST_TOKEN"))
-			relayDone = startRelay(ctx, func(ctx context.Context) { fileStore.RunTeamRelay(ctx, publisher) })
-		default:
-			log.Fatal("invalid KIONGA_TEAM_AUDIT_RELAY, use off or kafka")
+		relayDone, err = startFileRelay(ctx, fileStore, os.Getenv("KIONGA_TEAM_AUDIT_RELAY"), os.Getenv("KAFKA_REST_URL"))
+		if err != nil {
+			log.Fatal(err)
 		}
 		log.Printf("using local file repository at %s", dataPath)
 	}
@@ -270,24 +265,49 @@ func main() {
 		handler = httpapi.ApplicationHostRouter(handler, repository)
 	}
 	server := &http.Server{Addr: ":" + port, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
+	log.Printf("Kionga is ready at http://localhost:%s", port)
+	if err := serveAndDrain(ctx, server, server.ListenAndServe, teamsDone, relayDone); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func startFileRelay(ctx context.Context, repo *store.Store, mode, endpoint string) (<-chan struct{}, error) {
+	switch mode {
+	case "", "off":
+		return nil, nil
+	case "kafka":
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return nil, errors.New("KIONGA_TEAM_AUDIT_RELAY=kafka requires an HTTP(S) KAFKA_REST_URL without credentials, query or fragment")
+		}
+		publisher := integrations.NewKafkaREST(endpoint, os.Getenv("KAFKA_REST_TOKEN"))
+		return startRelay(ctx, func(ctx context.Context) { repo.RunTeamRelay(ctx, publisher) }), nil
+	default:
+		return nil, errors.New("invalid KIONGA_TEAM_AUDIT_RELAY, use off or kafka")
+	}
+}
+
+func serveAndDrain(ctx context.Context, server *http.Server, serve func() error, workers ...<-chan struct{}) error {
+	server.BaseContext = func(net.Listener) context.Context { return ctx }
 	drained := make(chan struct{})
-	go func() {
+	stop := context.AfterFunc(ctx, func() {
 		defer close(drained)
-		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			log.Print("HTTP drain deadline reached")
 		}
-		if !waitForDrain(shutdownCtx, teamsDone, relayDone) {
+		if !waitForDrain(shutdownCtx, workers...) {
 			log.Print("gateway drain deadline reached, reconcile outstanding team work")
 		}
-	}()
-	log.Printf("Kionga is ready at http://localhost:%s", port)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+	})
+	defer stop()
+	err := serve()
+	if err != http.ErrServerClosed || ctx.Err() == nil {
+		return err
 	}
 	<-drained
+	return nil
 }
 
 func startRelay(ctx context.Context, run func(context.Context)) <-chan struct{} {
@@ -304,7 +324,12 @@ func waitForDrain(ctx context.Context, workers ...<-chan struct{}) bool {
 		select {
 		case <-done:
 		case <-ctx.Done():
-			return false
+			select {
+			case <-done:
+				continue
+			default:
+				return false
+			}
 		}
 	}
 	return true

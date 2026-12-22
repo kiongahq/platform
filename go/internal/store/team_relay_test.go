@@ -71,3 +71,24 @@ func TestTeamRelayRestart(t *testing.T) {
 		t.Fatal("lost failed acknowledgement")
 	}
 }
+
+type auditProbe struct {
+	failed, published, other int64
+}
+
+func (p *auditProbe) PendingOutbox(context.Context, int) ([]OutboxEvent, error) {
+	return []OutboxEvent{{Sequence: 1, Topic: "kionga.audit.operations", Payload: json.RawMessage(`{"id":"example"}`)}, {Sequence: 2, Topic: "unrelated", Payload: json.RawMessage(`{}`)}}, nil
+}
+func (p *auditProbe) MarkFailed(_ context.Context, n int64, _ error) error { p.failed = n; return nil }
+func (p *auditProbe) MarkPublished(_ context.Context, n int64) error       { p.published = n; return nil }
+func (p *auditProbe) Publish(context.Context, string, any) error           { p.other++; return nil }
+func (p *auditProbe) PublishConfirmed(context.Context, string, json.RawMessage) error {
+	return errors.New("unconfirmed")
+}
+func TestOutboxRejectsFailedAuditRecord(t *testing.T) {
+	p := &auditProbe{}
+	worker := OutboxWorker{repository: p, publisher: p}
+	if err := worker.Flush(context.Background()); err != nil || p.failed != 1 || p.published != 2 || p.other != 1 {
+		t.Fatal(p, err)
+	}
+}
