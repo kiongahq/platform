@@ -40,6 +40,7 @@ retrieval. Synonyms may miss, and shared words can produce irrelevant hits.
 Scripts without spaces between words, including many Chinese and Japanese
 texts, can produce long single tokens with poor recall. Use segmented
 input or evaluate a configured external index for those languages.
+An unbroken token over 16 KiB cannot fit in a passage and fails indexing.
 Extractive mode does not run a language model or interpret prompt edits.
 
 | Setting | Default | Range |
@@ -66,12 +67,19 @@ including source text, vectors and settings is limited to 4 MiB before
 database encoding. A quota rejection returns 422 and leaves the saved
 revision intact. Reduce overlap or source size before retrying. Library
 lists use compact manifests written atomically with each index. If an
-external base disappears, retrieval fails closed. Delete the RAG by its
-saved ID to clean up. All configured knowledge permissions still apply.
+external base disappears, retrieval fails closed. The library shows an
+unavailable entry for authorized users. Restore the base or delete the RAG
+to clean up. All configured knowledge permissions still apply.
 The file store still rewrites its state on mutations. Use it for small trials
 with one gateway and use PostgreSQL for concurrent gateway processes.
 Queries allow 60 seconds for retrieval and generation combined. Allow
 at least 70 seconds for the gateway response in any upstream proxy.
+
+If the library fails to refresh, the open editor keeps its state in
+memory. After session expiry, sign in again as the same user and choose
+**Retry refresh**. If access is missing, the form stays hidden and actions
+are unavailable until the RAG is visible again. Closing the tab, changing
+projects or switching accounts discards the draft.
 
 ## Prompt roles and safeguards
 
@@ -244,15 +252,23 @@ Local results for the implementation based on platform c29886a
 
 - `make lint` and `make test-go` passed with a single worker. All 31 Go
   packages containing tests passed with race detection enabled.
-- TypeScript and all 219 frontend tests passed, including three RAG UI
-  tests. The separate vendor integrity test passed.
+- TypeScript and all 221 frontend tests passed, including five RAG UI
+  tests. The separate vendor integrity test passed. A one-worker Next.js
+  production build exported 39 static pages including `console/rags.html`
+  in a disposable tree.
 - All 12 focused gateway tests passed. The local rerun also compiled
   the optional `rageval` tag and explicitly excluded `TestRAGQuoteEval`.
   The synthetic retrieval evaluation scored 5/5 top-one and 2/2 no evidence.
 - The gateway tests used a short HTTP write deadline and slow simulated
   model. Storage tests exercised concurrent create and delete, quota
-  recovery and compact manifests in memory. PostgreSQL contention remains
-  unverified.
+  recovery and compact manifests. The storage test passed seven runs each
+  with the file store and PostgreSQL 15.17 on a private Unix socket. Each
+  run raced base removal against creation and two writers for the last
+  quota slot. This exercises concurrent transactions in one gateway process.
+  To repeat against a disposable PostgreSQL database, set `TEST_DATABASE_URL`
+  and run `go test -C go -race ./internal/httpapi -run '^TestRAGStorageInvariants$' -count=7`.
+  Each invocation creates test tenants and runs migrations. Never target
+  an existing production database.
 
 The React test in JSDOM sent HTTP requests to a real loopback Go gateway
 and verified the default preview, edited templates, a cited departure

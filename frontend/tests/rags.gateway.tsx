@@ -47,6 +47,7 @@ async function run() {
     await click("Preview prompts");
     await find(/Report the ferry time\./);
     await click("Save & reindex");
+    await find(/Revision 3 · ready/);
     await click("Ask RAG");
     await find("The Aurora ferry departs at 07:45. [1]");
     await find(/\[1\] timetable.md/);

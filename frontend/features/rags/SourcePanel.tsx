@@ -61,7 +61,7 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
     {local.length < saved.knowledge_base_ids.length && <p className="team-muted">Update external sources and their embeddings in the original vector store.</p>}
     {writable && !!local.length && <fieldset className="action-form" disabled={locked || reading}>
       <legend>{target ? "Replace " + target.name : "Add local source"}</legend>
-      <p className="team-muted">Paste text or select a UTF-8 file. Up to eight sources, 256 KiB each and 512 KiB combined. Source contents are stored with this RAG.</p>
+      <p className="team-muted">Paste text or select a UTF-8 file. Up to eight sources, 256 KiB each and 512 KiB combined. Source contents are stored with this RAG. Separate words with spaces for local retrieval. A single unbroken passage over 16 KiB cannot be indexed.</p>
       <label className="field">Local knowledge base<select disabled={!!target} value={selected} onChange={e => select(e.target.value)}>
         {local.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
       </select></label>

@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, APIError } from "@/lib/api";
-export function useQuery<T>(path: string | null, retainOnTransientError = false) {
+export function useQuery<T>(path: string | null, { lockOnReload = false } = {}) {
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{
     path: string | null;
@@ -10,7 +10,12 @@ export function useQuery<T>(path: string | null, retainOnTransientError = false)
     status?: number;
     loading: boolean;
   }>({ path, loading: !!path });
-  const reload = useCallback(() => setRevision((value) => value + 1), []);
+  const reload = useCallback(() => {
+    // Lock dependent actions in the same render as a completed mutation,
+    // before the fetch effect starts and while the old revision is visible.
+    if (lockOnReload) setState(old => old.path ? {...old, loading: true} : old);
+    setRevision((value) => value + 1);
+  }, [lockOnReload]);
   useEffect(() => {
     window.addEventListener("kionga:refresh", reload);
     return () => window.removeEventListener("kionga:refresh", reload);
@@ -33,16 +38,14 @@ export function useQuery<T>(path: string | null, retainOnTransientError = false)
       })
       .catch((error) => {
         if (!controller.signal.aborted)
-          setState((old) => ({
+          setState({
             path,
-            data: retainOnTransientError && old.path === path &&
-              (!(error instanceof APIError) || error.status >= 500) ? old.data : undefined,
             error: errorMessage(error),
             status: error instanceof APIError ? error.status : undefined,
             loading: false,
-          }));
+          });
       });
     return () => controller.abort();
-  }, [path, revision, retainOnTransientError]);
+  }, [path, revision]);
   return { ...state, reload, refetch: reload };
 }

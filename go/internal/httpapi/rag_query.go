@@ -172,7 +172,7 @@ func (s *Server) answerRAG(w http.ResponseWriter, r *http.Request, d ragDocument
 // Recheck scope and revision after retrieval and before returning any
 // provider output. Never forward an already superseded index to the model.
 func (s *Server) currentRAG(w http.ResponseWriter, r *http.Request, d ragDocument, generate bool) bool {
-	latest, err := store.GetDoc[ragConfig](s.store, ragKind, d.ID)
+	latest, err := store.GetDoc[ragConfig](s.store, store.RAGSummaryKind, d.ID)
 	if err != nil || latest.Revision != d.Revision {
 		ragStoreError(w, store.ErrConflict)
 		return false

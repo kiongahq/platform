@@ -152,3 +152,23 @@ test("failed save and failed refresh preserve the unsaved prompt", async () => {
   await find(/Save interrupted/);
   assert.equal((view.getByLabelText("System prompt") as HTMLTextAreaElement).value,"Keep my draft");
 });
+
+for (const failure of ["expired session","missing item"]) {
+  test("editor recovers unsaved work after " + failure, async () => {
+    const {view,fill,click,find} = setup({saved:true});
+    await click("Open Help");
+    fill("System prompt","Keep this prompt");
+    const healthy = globalThis.fetch;
+    globalThis.fetch = async (_,options) => {
+      const status = failure === "expired session" ? 401 : options?.method === "PUT" ? 503 : 200;
+      return new Response(JSON.stringify({items:[],bases:[],defaults}),{status});
+    };
+    await click("Save & reindex");
+    await find(/Refresh failed/);
+    assert.equal(view.queryByRole("button",{name:"Save & reindex"}), null);
+    globalThis.fetch = healthy;
+    await click("Retry refresh");
+    await view.findByRole("button",{name:"Save & reindex"});
+    assert.equal((view.getByLabelText("System prompt") as HTMLTextAreaElement).value,"Keep this prompt");
+  });
+}

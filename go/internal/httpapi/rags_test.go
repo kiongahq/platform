@@ -313,11 +313,17 @@ func TestRAGExternalAndModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectStatus(t, f.admin("POST", path, query), 404, "missing base")
+	if !strings.Contains(f.admin("GET", ragPath, "").Body.String(), "missing knowledge base") {
+		t.Fatal("orphan missing from management list")
+	}
 	expectStatus(t, f.admin("DELETE", strings.TrimSuffix(path, "/query"), ""), 204, "cleanup after base removal")
 }
 
 func TestRAGStorageInvariants(t *testing.T) {
-	repo := store.New()
+	forEachTeamStore(t, testRAGStorage)
+}
+
+func testRAGStorage(t *testing.T, repo store.Repository) {
 	add := func(id string) error {
 		_, err := store.UpdateDoc(repo, ragKind, id, func(_ ragDocument, _ bool) (ragDocument, error) {
 			return ragDocument{ID: id, ragConfig: ragConfig{ProjectID: "p", Bases: []string{"local-a"}}, Data: []ragIndex{{Source: rag.Source{Text: "private"}, Chunks: []rag.Chunk{{Citation: rag.Citation{Text: "private"}}}}}}, nil
@@ -347,10 +353,16 @@ func TestRAGStorageInvariants(t *testing.T) {
 	default:
 		t.Fatalf("inconsistent create/delete %v %v", added, removed)
 	}
-	for i := range store.MaxProjectRAGs {
+	for i := range store.MaxProjectRAGs - 1 {
 		if err := add(fmt.Sprint(i)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Two independent writes must not both claim the last project slot.
+	go func() { result <- add("last-a") }()
+	a, b := add("last-b"), <-result
+	if !(a == nil && b == store.ErrRAGLimit || b == nil && a == store.ErrRAGLimit) {
+		t.Fatalf("quota race %v %v", a, b)
 	}
 	if err := add("extra"); err != store.ErrRAGLimit {
 		t.Fatal(err)

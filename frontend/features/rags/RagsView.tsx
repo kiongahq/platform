@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { request, errorMessage } from "@/lib/api";
@@ -12,20 +12,42 @@ import type { Base, Config, Library, Rag, Settings, Result } from "./types";
 const path = "/api/v1/rags";
 const route = (id: string) => path + "/" + encodeURIComponent(id);
 
-export function RagsView({project, identity}: ViewProps) {
-  const {data, error, loading, reload} = useQuery<Library>(path, true);
+export function RagsView(props: ViewProps) {
+  return <LibraryView key={JSON.stringify([props.identity.subject, props.project])} {...props}/>;
+}
+
+function LibraryView({project, identity}: ViewProps) {
+  const {data, error, loading, reload, status} = useQuery<Library>(path, { lockOnReload: true });
   const [active, open] = useState("");
+  const [snapshot, remember] = useState<Library>();
   const writable = identity.roles.some(role => ["admin", "operator", "engineer", "user"].includes(role));
-  if (!data) return <DataState loading={loading} error={error} onRetry={reload}>{null}</DataState>;
-  const warning = error && <div role="alert">Refresh failed. Showing the last loaded library. {error} <button onClick={reload}>Retry refresh</button></div>;
-  const items = (data.items || []).filter(r => !project || project === r.project_id);
-  const saved = items.find(r => r.id === active);
-  if (active && (saved || active === "new")) {
-    return <>{warning}<Editor key={active} library={data} saved={saved} project={project} writable={writable}
-      open={open} reload={reload} refreshing={loading}/></>;
+  const visible = (library?: Library) => (library?.items || []).filter(r => !project || project === r.project_id);
+  const items = visible(data);
+  const available = data && (active === "new" || items.some(item => item.id === active));
+  // Preserve mounted form state through session renewal and incomplete
+  // refreshes. Never use the fallback to run actions or populate the list.
+  useEffect(() => {
+    if (!active) remember(undefined);
+    else if (available) remember(data);
+  }, [active, available, data]);
+  const library = available ? data : snapshot;
+  const saved = visible(library).find(r => r.id === active);
+  if (active && library && (saved || active === "new")) {
+    const restricted = !available && (!error || (status !== undefined && status < 500));
+    return <>
+      {!available && <div role="alert">
+        Refresh failed. Your edits are held in this tab. Check your session and access. {error}
+        <button disabled={loading} onClick={reload}>Retry refresh</button>
+        <button onClick={() => {if (window.confirm("Discard unsaved changes?")) open("");}}>Close editor</button>
+      </div>}
+      <div hidden={restricted}>
+        <Editor key={active} library={library} saved={saved} project={project} writable={writable}
+          open={open} reload={reload} refreshing={loading || !available}/>
+      </div>
+    </>;
   }
+  if (!data) return <DataState loading={loading} error={error} onRetry={reload}>{null}</DataState>;
   return <div className="resource-detail rag-view">
-    {warning}
     <div className="toolbar">
       <p>Build a retrieval-augmented generation (RAG) assistant that answers from selected passages.</p>
       {writable && <button className="primary" onClick={() => open("new")}><Icon name="plus"/>New RAG</button>}

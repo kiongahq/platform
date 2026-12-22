@@ -215,8 +215,13 @@ func (s *Server) listRAGs(w http.ResponseWriter, r *http.Request) {
 		if !s.ragProject(r, d.ProjectID) || !a.allowed(policy.RAGRead, policy.RAGResource(d.ProjectID, d.ID)) {
 			continue
 		}
-		if bases, err := s.ragBases(a, d.ragConfig); err == nil {
-			items = append(items, d.summary(bases))
+		if bases, err := s.resolveRAGBases(a, d.ragConfig, true); err == nil {
+			summary := d.summary(bases)
+			if len(bases) != len(d.Bases) {
+				summary.Status = "unavailable"
+				summary.Message = "A missing knowledge base prevents retrieval. Restore it or delete this RAG."
+			}
+			items = append(items, summary)
 		}
 	}
 	available := []knowledgeSummary{}
