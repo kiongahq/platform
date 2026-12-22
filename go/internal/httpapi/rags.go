@@ -219,7 +219,7 @@ func (s *Server) listRAGs(w http.ResponseWriter, r *http.Request) {
 			summary := d.summary(bases)
 			if len(bases) != len(d.Bases) {
 				summary.Status = "unavailable"
-				summary.Message = "A missing knowledge base prevents retrieval. Restore it or delete this RAG."
+				summary.Message = "A missing knowledge base prevents retrieval. Ask an operator to recover the original record and ID from backup, or delete this RAG."
 			}
 			items = append(items, summary)
 		}

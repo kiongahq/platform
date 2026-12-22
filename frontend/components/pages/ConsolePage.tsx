@@ -539,6 +539,8 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 )}
                 <button
                   id="refresh-view"
+                  disabled={view === "rags" && dirty}
+                  title={view === "rags" && dirty ? "Save or discard RAG edits before refreshing the page." : undefined}
                   aria-label="Refresh this page"
                   onClick={() => {
                     me.reload();

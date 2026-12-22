@@ -172,3 +172,21 @@ for (const failure of ["expired session","missing item"]) {
     assert.equal((view.getByLabelText("System prompt") as HTMLTextAreaElement).value,"Keep this prompt");
   });
 }
+
+for (const saved of [false, true]) {
+  test("session recovery retains " + (saved ? "pasted source text" : "a new RAG"), async () => {
+    const {view,fill,click,find} = setup({saved});
+    await click(saved ? "Open Help" : "New RAG");
+    const field = saved ? "Source text" : "RAG name";
+    if (saved) fill("Source name","Guide");
+    fill(field,"Unsaved example");
+    const healthy = globalThis.fetch;
+    globalThis.fetch = async () => new Response("{}", {status:401});
+    fireEvent(window, new window.Event("kionga:refresh"));
+    await find(/Refresh failed/);
+    globalThis.fetch = healthy;
+    await click("Retry refresh");
+    await waitFor(() => assert.equal(!!view.queryByText(/Refresh failed/),false));
+    assert.equal((view.getByLabelText(field) as HTMLInputElement).value,"Unsaved example");
+  });
+}
