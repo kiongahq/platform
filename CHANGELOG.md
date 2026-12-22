@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.2.7](https://github.com/kiongahq/platform/compare/v0.2.6...v0.2.7) (2026-12-22)
+
+
+### Features
+
+* **agents:** add custom personalities, voice playback and parallel swarms ([78f80f8](https://github.com/kiongahq/platform/commit/78f80f84621672a44807c7899dc167c698f46023))
+* **agents:** build expressive personas and bounded parallel swarms ([484bbcf](https://github.com/kiongahq/platform/commit/484bbcf13e7df773ac9558ba5eee7488dbd11068))
+* build project-scoped RAGs with indexed sources, grounded prompts and citations ([cf92850](https://github.com/kiongahq/platform/commit/cf92850774d5d5feebedb03778b5ec0ef2d55b81))
+* **console:** animate agent portraits, active nodes and swarm progress ([61df4b7](https://github.com/kiongahq/platform/commit/61df4b749ac67d71293de048b438c229f165af67))
+* **designer:** illustrate a first connection and distinguish approval waits ([c7e4a2b](https://github.com/kiongahq/platform/commit/c7e4a2bfb57214598760f7b7f602dcf4ebb11900))
+* **iam:** enforce resource actions across registry, agents, functions, storage and discovery ([d3aa84c](https://github.com/kiongahq/platform/commit/d3aa84c7e9072579080004c02fe1cb7f1af59b1e))
+* **iam:** enforce resource actions and preserve gateway admission boundaries ([136d34c](https://github.com/kiongahq/platform/commit/136d34cdda6ab0c53996a72b6c90cfe0bfda3bb1))
+* **iam:** report deny statements that will match resource actions ([81b4686](https://github.com/kiongahq/platform/commit/81b46869b2395c511d814d624a2da170b9494533))
+
+
+### Fixes
+
+* **agents:** recover interrupted swarms and wait for local voices ([48880e5](https://github.com/kiongahq/platform/commit/48880e5e4669966deec52e941f383ebbf7293997))
+* **agents:** stop telling team tools to deploy a name another project may own ([b4c9646](https://github.com/kiongahq/platform/commit/b4c9646075801e58cc5c71c4f1ee68e72bc9cee7))
+* **console:** patch Swagger UI dependencies and refresh semver and ws ([c9eaed7](https://github.com/kiongahq/platform/commit/c9eaed7b9e2d17703f0c701bb8e3e0b3803cbfd7))
+* **console:** patch Swagger UI dependencies and refresh semver and ws ([24f172c](https://github.com/kiongahq/platform/commit/24f172cd84a5ae9e372c5f30e5dfde3644ff4d5d))
+* **designer:** keep keyboard focus and drops on the starter canvas ([bc463ba](https://github.com/kiongahq/platform/commit/bc463babd499e6f47b4786dead45d7d78c71fdd3))
+* **functions:** hide older OpenFaaS gateway answers sent as 500 ([1d82a2e](https://github.com/kiongahq/platform/commit/1d82a2e05594aa8d7fe4a0d691669edfa8f8ba69))
+* **functions:** let a pipeline step's deadline replace the invoke client limit ([c337d3f](https://github.com/kiongahq/platform/commit/c337d3f7f35e03bcecac331e771ddbc6758635a6))
+* **iam:** close bucket and function pipeline bypasses ([d6e33cc](https://github.com/kiongahq/platform/commit/d6e33cc4857051392d2e299cc3a1593a233cb100))
+* **iam:** recheck function ownership on every pipeline attempt ([ee1be12](https://github.com/kiongahq/platform/commit/ee1be123f1d3f7acdefd87ceee33294a8530ec2e))
+* **models:** distinguish bundled replacement from Kubernetes canaries ([633bd5e](https://github.com/kiongahq/platform/commit/633bd5ebe94c3963543bf240b2cd2c3994753e71))
+* **models:** show canary controls only when the gateway supports traffic splitting ([a308349](https://github.com/kiongahq/platform/commit/a308349b30979d1e1352577e190b0e863a38849e))
+* **pipelines:** keep Kubernetes executor errors private and honor cancellation ([0b9fa88](https://github.com/kiongahq/platform/commit/0b9fa887cc7606511f28e1081287660feb6b302a))
+* **pipelines:** retry unknown function owners and keep engine errors private ([e93ad0c](https://github.com/kiongahq/platform/commit/e93ad0cc80fcb8eeddf93b40ed8dea19a1ffb3f8))
+* **pipelines:** retry unknown function owners and keep engine errors private ([e1d4ba9](https://github.com/kiongahq/platform/commit/e1d4ba9c033eb7cf9fc023af86821c01ebb28ce4))
+* protect function ownership and sanitize storage errors ([b443245](https://github.com/kiongahq/platform/commit/b4432450780db58cd6bdfe0d30bfdc6c1423c3f0))
+* **teams:** align swarm resume controls and reset provider retry timing ([3435058](https://github.com/kiongahq/platform/commit/3435058ff88c4f472f0eb810d819154ff767872f))
+* verify Kubernetes function ownership before invoking and deleting ([f196099](https://github.com/kiongahq/platform/commit/f19609947fd5c05aeca80d5c72a4b65708dc444b))
+
+
+### Documentation
+
+* **access-control:** state which invocations keep the client limit ([d6030a6](https://github.com/kiongahq/platform/commit/d6030a6f711a86e5128cbeb223a3c182c3688a94))
+
+
+### Automation
+
+* **agent-teams:** cover every gateway file, auth, store and module files ([3e00d67](https://github.com/kiongahq/platform/commit/3e00d67255a1ec1b5da7c230ba71cd515065dccd))
+* **agent-teams:** run the smoke when the handlers team tools call change ([c29886a](https://github.com/kiongahq/platform/commit/c29886a2614f2bb9c115d1ed66a783628375658b))
+* **agent-teams:** run the smoke when the handlers team tools call change ([1778440](https://github.com/kiongahq/platform/commit/177844034839c91a908e1151c2486a693e19c663))
+* retrigger missing CodeQL analysis for RAG workbench ([dd061d0](https://github.com/kiongahq/platform/commit/dd061d0238f7ba6e4f67829f9f14840f15554e79))
+
+
+### Maintenance
+
+* **cli:** mark the upgrade-check file read as user-named ([0b2b4fe](https://github.com/kiongahq/platform/commit/0b2b4fe03dcc4d209b06a4a07674b3a5700cb3d6))
+* **contracts:** pin the merged agent team schemas ([8ef6701](https://github.com/kiongahq/platform/commit/8ef6701c98065307df11bb379ceba90f4f6dba08))
+
 ## [0.2.6](https://github.com/kiongahq/platform/compare/v0.2.5...v0.2.6) (2026-12-15)
 
 
