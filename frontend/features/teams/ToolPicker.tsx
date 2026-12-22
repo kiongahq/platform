@@ -32,6 +32,7 @@ function ResourceGroup({
   identity,
   tools,
   disabled,
+  onLabel,
   onChange,
 }: {
   source: (typeof SOURCES)[number];
@@ -39,6 +40,7 @@ function ResourceGroup({
   identity: Identity;
   tools: ToolGrant[];
   disabled?: boolean;
+  onLabel?: (key: string, name: string) => void;
   onChange: (tools: ToolGrant[]) => void;
 }) {
   const permitted = !source.service || hasService(identity, source.service);
@@ -87,7 +89,10 @@ function ResourceGroup({
                   type="checkbox"
                   disabled={disabled}
                   checked={selected.includes(ref)}
-                  onChange={(event) => toggle(ref, event.target.checked)}
+                  onChange={(event) => {
+                    if (event.target.checked && item.name) onLabel?.(source.kind + ":" + ref, item.name);
+                    toggle(ref, event.target.checked);
+                  }}
                 />
                 <span>
                   {item.name || ref}
@@ -211,24 +216,29 @@ function GitGrants({
 }
 /** Grants come only from real project resources. A worker can use nothing beyond this list. */
 export function ToolPicker({
+  simple = false,
   project,
   identity,
   tools,
   errors,
   disabled,
+  onLabel,
   onChange,
 }: {
+  simple?: boolean;
   project: string;
   identity: Identity;
   tools: ToolGrant[];
   errors: FieldErrors;
   disabled?: boolean;
+  onLabel?: (key: string, name: string) => void;
   onChange: (tools: ToolGrant[]) => void;
 }) {
   const sandbox = tools.some((tool) => tool.kind === "sandbox");
   return (
     <div className="field-wide team-tools" id="definition-tools" role="group" aria-labelledby="definition-tools-title">
       <h3 id="definition-tools-title">Tools</h3>
+      {simple && <p>Choose what this agent can use. Check that the goal describes when to use it. Open Advanced for repositories and limits. Changing projects clears tool choices.</p>}
       <div className="team-tool-grid">
         <fieldset className="team-tool-group" data-tool-kind="sandbox">
           <legend>Code workspace</legend>
@@ -256,6 +266,7 @@ export function ToolPicker({
           <ResourceGroup
             key={source.kind}
             source={source}
+            onLabel={onLabel}
             project={project}
             identity={identity}
             tools={tools}
@@ -263,7 +274,7 @@ export function ToolPicker({
             onChange={onChange}
           />
         ))}
-        <GitGrants project={project} tools={tools} errors={errors} disabled={disabled} onChange={onChange} />
+        {!simple && <GitGrants project={project} tools={tools} errors={errors} disabled={disabled} onChange={onChange} />}
       </div>
     </div>
   );

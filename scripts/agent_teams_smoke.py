@@ -945,7 +945,10 @@ def scenario_7(s: Smoke) -> None:
     run_id = s.start(s.team(s.define(stuck, s.sandbox_tools(), "sandbox")), coordinator_input((stuck, script([call("exec", command="sleep 600"), finish("never")]))))
     s.wait_tool_started(run_id, "exec")
     worker_id = s.worker(run_id, stuck)["id"]
-    sandbox_id = s.worker(run_id, stuck)["sandbox_id"]
+    # The tool-call event precedes lazy sandbox allocation. Wait for its
+    # persisted ID before timing cancellation and testing retention.
+    sandbox_id = wait_for("the stuck worker sandbox ID",
+                          lambda: s.worker(run_id, stuck).get("sandbox_id"), 60, every=0.3)
     began = time.monotonic()
     cancelling = s.api.post(f"/team-runs/{run_id}/cancel", {}, expect=202)
     check(cancelling["status"] in ("cancelling", "cancelled"), f"cancel: {cancelling['status']}")
