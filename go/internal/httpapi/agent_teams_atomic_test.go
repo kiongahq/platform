@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kiongahq/platform/internal/agentteam"
+	"github.com/kiongahq/platform/internal/redact"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -353,24 +354,56 @@ func TestTeamCapacityStopsModel(t *testing.T) {
 }
 
 func TestTeamStoppedModelCharge(t *testing.T) {
-	h := newTeamHarness(t, store.New())
-	team := h.team([]string{h.definition("one", nil)}, nil)
-	run := h.run(h.start(team, false))
-	w, lease, _, _ := h.engine.acquireLease(run, run.CoordinatorID, false)
-	if lease == nil {
-		t.Fatal("lease")
+	for _, cancelled := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(context.Background())
+		h := newTeamHarness(t, store.New())
+		team := h.team([]string{h.definition("one", nil)}, nil)
+		run := h.run(h.start(team, false))
+		w, lease, _, _ := h.engine.acquireLease(run, run.CoordinatorID, false)
+		if lease == nil {
+			t.Fatal("lease")
+		}
+		usage := agentteam.Usage{InputTokens: 7}
+		h.runner.set(func(context.Context, turnRequest) (turnResponse, error) {
+			h.engine.failRun(run.ID, "stopped", "stopped")
+			if cancelled {
+				cancel()
+			}
+			return turnResponse{Content: "private", Usage: usage}, nil
+		})
+		if _, ok := h.engine.modelStep(ctx, run, w, lease); ok {
+			t.Fatal("accepted late reply")
+		}
+		cancel()
+		if h.worker(w.ID).Usage.Total() != 7 {
+			t.Fatal("missing usage")
+		}
+		h.engine.chargeStoppedTurn(run, w, lease, usage)
+		saved := h.worker(w.ID)
+		if saved.Usage.Total() != 7 || saved.Turns != 1 || len(saved.Transcript) != len(w.Transcript) {
+			t.Fatal(saved.Usage, saved.Turns)
+		}
 	}
-	usage := agentteam.Usage{InputTokens: 7}
-	h.runner.set(func(context.Context, turnRequest) (turnResponse, error) {
-		h.engine.failRun(run.ID, "stopped", "stopped")
-		return turnResponse{Content: "private", Usage: usage}, nil
-	})
-	if _, ok := h.engine.modelStep(context.Background(), run, w, lease); ok {
-		t.Fatal("accepted late reply")
-	}
-	h.engine.chargeStoppedTurn(run, w, lease, usage)
-	saved := h.worker(w.ID)
-	if saved.Usage.Total() != 7 || saved.Turns != 1 || len(saved.Transcript) != len(w.Transcript) {
-		t.Fatal(saved.Usage, saved.Turns)
+}
+
+func TestTeamReplayQuotedInput(t *testing.T) {
+	for _, input := range []string{`{"password":"x"}`, `password="x")`} {
+		h := newTeamHarness(t, store.New())
+		team := h.team([]string{h.definition("one", nil)}, nil)
+		body := mustJSON(t, map[string]any{"team_id": team, "input": input, "idempotency_key": "quoted"})
+		run := decodeTeam[teamRunView](t, h.api("POST", "/api/v1/team-runs", body, 202))
+		stored := h.run(run.ID)
+		if stored.Input != redact.String(input) || h.worker(stored.CoordinatorID).Task != stored.Input {
+			t.Fatal("altered task")
+		}
+		h.api("POST", "/api/v1/team-runs", body, 200)
+		_, err := store.UpdateDoc(h.repository, teamRunKind, run.ID, func(r agentteam.Run, _ bool) (agentteam.Run, error) { r.Input = input; return r, nil }, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := h.worker(stored.CoordinatorID)
+		w.Task = input
+		h.saveWorker(w)
+		h.api("POST", "/api/v1/team-runs", body, 200)
 	}
 }

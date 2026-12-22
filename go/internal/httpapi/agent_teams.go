@@ -207,7 +207,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 			if !exists {
 				return run, nil
 			}
-			if current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.TeamID != run.TeamID || redact.String(current.Input) != run.Input || current.AllowSideEffects != run.AllowSideEffects {
+			if current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.TeamID != run.TeamID || (current.Input != run.Input && redact.String(current.Input) != run.Input) || current.AllowSideEffects != run.AllowSideEffects {
 				return current, store.ErrConflict
 			}
 			replay = true
@@ -220,7 +220,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		if saved.Status == agentteam.RunRunning {
-			saved.Input = redact.String(saved.Input)
+			saved.Input = run.Input
 			if err := prepareTeamWorkers(tx, saved); err != nil {
 				return err
 			}
@@ -284,7 +284,7 @@ func prepareTeamWorkers(tx store.DocumentUpdater, run agentteam.Run) error {
 		}
 		_, err := store.UpdateDoc(tx, teamWorkerKind, id, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
 			if exists {
-				if current.ID != id || current.RunID != run.ID || current.ProjectID != run.ProjectID || current.Role != role || current.Agent != roster[id] || redact.String(current.Task) != redact.String(run.Input) {
+				if current.ID != id || current.RunID != run.ID || current.ProjectID != run.ProjectID || current.Role != role || current.Agent != roster[id] || (current.Task != run.Input && redact.String(current.Task) != run.Input) {
 					return current, store.ErrConflict
 				}
 				return current, store.ErrSkipWrite
