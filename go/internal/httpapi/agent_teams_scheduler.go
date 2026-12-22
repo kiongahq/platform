@@ -140,15 +140,18 @@ func (e *teamEngine) scan(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	// Keep the cleanup deadline separate from live worker contexts.
+	cleanup, cancel := context.WithTimeout(ctx, teamScanEvery)
+	defer cancel()
 	for id := range index.Runs {
 		if ctx.Err() != nil {
 			return
 		}
-		e.processRun(ctx, id)
+		e.processRun(ctx, cleanup, id)
 	}
 }
 
-func (e *teamEngine) processRun(ctx context.Context, runID string) {
+func (e *teamEngine) processRun(ctx, cleanup context.Context, runID string) {
 	run, err := store.GetDoc[agentteam.Run](e.docs(), teamRunKind, runID)
 	if errors.Is(err, store.ErrNotFound) {
 		_ = teamIndexSet(e.docs(), runID, false)
@@ -174,7 +177,7 @@ func (e *teamEngine) processRun(ctx context.Context, runID string) {
 		workers = teamWorkers(e.docs(), run)
 	}
 	if run.Status != agentteam.RunRunning {
-		e.settleRun(ctx, run, workers)
+		e.settleRun(cleanup, run, workers)
 	}
 }
 

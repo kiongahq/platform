@@ -11,6 +11,8 @@ import (
 	"github.com/kiongahq/platform/internal/store"
 )
 
+var errTeamRecord = errors.New("inconsistent team record")
+
 // The run lock serializes transitions. Read the required workers under
 // their own locks first, then save only changed rows. No repository
 // re-entry, runner calls or sandbox I/O inside change.
@@ -65,7 +67,7 @@ func (s *Server) changeTeam(ctx context.Context, id, action, actor string, ids [
 				return err
 			}
 			if w.ID != wid || w.RunID != id || w.ProjectID != r.ProjectID {
-				return store.ErrConflict
+				return errTeamRecord
 			}
 			c.workers[wid] = &w
 		}
@@ -255,7 +257,7 @@ func (e *teamEngine) settleRun(ctx context.Context, run agentteam.Run, _ []agent
 				for _, call := range m.ToolCalls {
 					if call.Status == agentteam.CallWaitingApproval && call.ApprovalID != "" {
 						if hashedID("apr-", r.ID, w.ID, call.ID) != call.ApprovalID {
-							return store.ErrConflict
+							return errTeamRecord
 						}
 						approvals = append(approvals, call.ApprovalID)
 					}
@@ -266,7 +268,7 @@ func (e *teamEngine) settleRun(ctx context.Context, run agentteam.Run, _ []agent
 		for _, id := range slices.Compact(approvals) {
 			_, err := store.UpdateDoc(c.tx, agentApprovalKind, id, func(a agentApproval, exists bool) (agentApproval, error) {
 				if !exists || a.Source != "team_run" || a.RunID != r.ID || a.ProjectID != r.ProjectID || a.ID != id {
-					return a, store.ErrConflict
+					return a, errTeamRecord
 				}
 				if a.Status != "pending" {
 					return a, store.ErrSkipWrite
@@ -298,6 +300,8 @@ func (e *teamEngine) settleRun(ctx context.Context, run agentteam.Run, _ []agent
 	})
 	if err == nil {
 		e.cleanupRun(ctx, run)
+	} else if errors.Is(err, errTeamRecord) {
+		log.Printf("team run %s: inconsistent worker or approval, settlement deferred", run.ID)
 	} else if !errors.Is(err, store.ErrConflict) {
 		log.Printf("team run %s: settlement deferred (%T)", run.ID, err)
 	}
@@ -306,7 +310,7 @@ func (e *teamEngine) settleRun(ctx context.Context, run agentteam.Run, _ []agent
 // The index holds a restartable cleanup intent. Resume checks it under
 // the same run lock. Retrying a completed DELETE treats not_found as success.
 func (e *teamEngine) cleanupRun(ctx context.Context, run agentteam.Run) {
-	if run.SettledAt == nil || e.now().Sub(*run.SettledAt) < e.retain {
+	if ctx.Err() != nil || run.SettledAt == nil || e.now().Sub(*run.SettledAt) < e.retain {
 		return
 	}
 	matches := func(r agentteam.Run) bool {

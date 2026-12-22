@@ -183,7 +183,9 @@ func (s *Store) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, e
 	}
 	stage.data.Documents[kind][id] = storedDocument{Payload: slices.Clone(payload), CreatedAt: created}
 	if action != "" {
-		stage.record(action, kind, id, actor, nil)
+		if err := stage.documentAudit(action, kind, id, actor); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.publishDocuments(stage); err != nil {
 		return nil, err
@@ -213,7 +215,9 @@ func (s *Store) DeleteDocument(kind, id, action, actor string) error {
 		delete(stage.data.Documents[RAGSummaryKind], id)
 	}
 	delete(stage.data.Documents[kind], id)
-	stage.record(action, kind, id, actor, nil)
+	if err := stage.documentAudit(action, kind, id, actor); err != nil {
+		return err
+	}
 	return s.publishDocuments(stage)
 }
 

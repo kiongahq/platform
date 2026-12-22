@@ -220,3 +220,40 @@ func TestTeamExpiredLeaseStopsBilling(t *testing.T) {
 		t.Fatal(w.ActiveMillis)
 	}
 }
+
+type stalledCleanup struct {
+	teamSandbox
+	calls int
+}
+
+func (b *stalledCleanup) Delete(ctx context.Context, _ string) error {
+	b.calls++
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestTeamCleanupSharedDeadline(t *testing.T) {
+	h := newTeamHarness(t, store.New(""))
+	id := h.start(h.team([]string{h.definition("one", nil)}, nil), false)
+	w := h.worker(h.run(id).CoordinatorID)
+	w.SandboxID = "synthetic"
+	h.saveWorker(w)
+	h.engine.retain = time.Minute
+	h.engine.failRun(id, agentteam.ErrOwnerAccessLost, "access")
+	stopped := h.drive(id)
+	h.clock.advance(2 * time.Minute)
+	block := &stalledCleanup{teamSandbox: h.sandbox}
+	h.server.teamSandboxClient = block
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	h.engine.cleanupRun(ctx, stopped)
+	h.engine.cleanupRun(ctx, stopped)
+	if block.calls != 1 || h.worker(w.ID).SandboxID == "" {
+		t.Fatal("cleanup did not retain pending intent")
+	}
+	h.server.teamSandboxClient = h.sandbox
+	h.step(h.engine)
+	if h.worker(w.ID).SandboxID != "" {
+		t.Fatal("no retry")
+	}
+}

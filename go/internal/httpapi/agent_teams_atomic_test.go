@@ -74,7 +74,11 @@ func TestTeamConcurrentAtomicStart(t *testing.T) {
 				}
 			}
 		} else {
-			pending = store.ListDocs[api.AuditEvent](repo, "team_audit_outbox")
+			for _, event := range store.ListDocs[api.AuditEvent](repo, "team_audit_outbox") {
+				if event.ResourceID == run.ID {
+					pending = append(pending, event)
+				}
+			}
 		}
 		if len(pending) != 1 || pending[0].ID != audits[0].ID {
 			t.Fatal("mismatched outbox")

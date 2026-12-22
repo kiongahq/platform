@@ -43,9 +43,25 @@ type TeamRunTransactions interface {
 	WithTeamRun(context.Context, string, string, string, func(DocumentUpdater) error) error
 }
 
-// Copy only touched buckets. Existing document payloads are immutable.
-// An in-memory single-document write cannot fail after validation.
+func teamResource(kind string) bool {
+	return kind == "agent_definition" || kind == "agent_team"
+}
+
+func (stage *Store) documentAudit(action, kind, id, actor string) error {
+	if teamResource(kind) {
+		if len(stage.data.Documents[teamAuditOutbox]) >= maxTeamOutbox-teamStopReserve {
+			return ErrTeamOutboxFull
+		}
+		return stage.teamAudit(action, kind, id, actor)
+	}
+	stage.record(action, kind, id, actor, nil)
+	return nil
+}
+
 func (s *Store) stageDocument(kind string) *Store {
+	if teamResource(kind) {
+		return s.stageBuckets(kind, teamAuditOutbox)
+	}
 	if s.path == "" {
 		return s
 	}

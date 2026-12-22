@@ -184,3 +184,42 @@ func TestTeamStopCapacity(t *testing.T) {
 		t.Fatal("missing outbox")
 	}
 }
+
+func TestTeamResourceOutbox(t *testing.T) {
+	for _, kind := range []string{"agent_team", "agent_definition"} {
+		path := filepath.Join(t.TempDir(), "state")
+		s := New(path)
+		put := func(v string) error {
+			_, err := UpdateDoc(s, kind, "one", func(string, bool) (string, error) { return v, nil }, kind+".saved", "owner")
+			return err
+		}
+		if put("created") != nil || put("updated") != nil {
+			t.Fatal(kind)
+		}
+		if err := os.Mkdir(path+".tmp", 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path+".tmp/block", []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if put("bad") == nil || s.DeleteDocument(kind, "one", kind+".deleted", "owner") == nil {
+			t.Fatal("expected rollback")
+		}
+		for _, db := range []*Store{s, New(path)} {
+			got, err := GetDoc[string](db, kind, "one")
+			if err != nil || got != "updated" || len(db.data.Documents[teamAuditOutbox]) != 2 {
+				t.Fatal(kind, err)
+			}
+			for _, event := range db.data.Audit[:2] {
+				if db.data.Documents[teamAuditOutbox][event.ID].Payload == nil {
+					t.Fatal("unpaired audit")
+				}
+			}
+		}
+		mem := New("")
+		s = mem
+		if put("created") != nil || mem.DeleteDocument(kind, "one", kind+".deleted", "owner") != nil || len(mem.data.Documents[teamAuditOutbox]) != 2 {
+			t.Fatal("delete")
+		}
+	}
+}
