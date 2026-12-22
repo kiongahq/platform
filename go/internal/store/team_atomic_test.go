@@ -266,13 +266,32 @@ func TestVerificationReadConfirmsRename(t *testing.T) {
 			t.Fatal("premature confirmation", err)
 		}
 	}
-	syncFile = original
+	rewrites := 0
+	syncFile = func(f *os.File) error {
+		if f.Name() == path+".tmp" {
+			rewrites++
+			if rewrites == 1 {
+				return errors.New("file unavailable")
+			}
+		}
+		return original(f)
+	}
+	if err := transition(false); !errors.Is(err, ErrCommitUncertain) {
+		t.Fatal("file failure ignored", err)
+	}
 	if err := transition(false); err != nil {
 		t.Fatal(err)
 	}
 	reopened, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := transition(false); err != nil || rewrites != 2 {
+		t.Fatal("unnecessary rewrite", err, rewrites)
+	}
+	db = reopened
+	if err := transition(false); err != nil || rewrites != 3 {
+		t.Fatal("reopen failed to confirm", err, rewrites)
 	}
 	if len(reopened.Audit()) != 1 || len(reopened.ListDocuments(teamAuditOutbox)) != 1 {
 		t.Fatal("receipt duplicated")

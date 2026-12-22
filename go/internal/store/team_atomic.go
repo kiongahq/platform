@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"path/filepath"
+
 	"strings"
 	"time"
 
@@ -92,6 +92,7 @@ func (s *Store) publishDocuments(stage *Store) error {
 	err := stage.persist()
 	if err == nil || errors.Is(err, ErrCommitUncertain) {
 		s.data = stage.data
+		s.unconfirmed = stage.unconfirmed
 	}
 	return err
 }
@@ -228,10 +229,10 @@ func (s *Store) WithTeamRun(ctx context.Context, run, action, actor string, fn f
 	}
 	if !t.changed {
 		// A visible receipt can come from a rename whose directory sync
-		// failed. Confirm that directory entry before acknowledging a replay.
+		// failed. Re-establish the file before acknowledging a replay.
 		// Do not emit a second audit or consume another queue slot.
 		if s.path != "" && strings.HasPrefix(action, "team_run.verification_") {
-			if err := syncDir(filepath.Dir(s.path)); err != nil {
+			if err := s.confirmVerification(); err != nil {
 				return errors.Join(ErrCommitUncertain, err)
 			}
 		}

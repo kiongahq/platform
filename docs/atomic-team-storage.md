@@ -239,9 +239,12 @@ to the race suite. Use -short to skip real lease waits during quick checks.
 
 ### Verification receipts
 
-A read-only team_run.verification_ transaction on the file store confirms
-the parent directory before returning success. This covers a prior rename
-whose directory sync failed. An error still means durability is uncertain.
+After opening existing state or a rename with uncertain directory sync,
+the first read-only team_run.verification_ transaction checks the file
+against its in-memory digest and rewrites the exact bytes through a fresh
+file sync, rename and directory sync. It preserves the previous backup.
+A successful ordinary persistence also clears the uncertainty. A digest
+mismatch blocks confirmation. Use one writer per file as before. An error still means durability is uncertain.
 A confirmation does not append another audit or outbox entry. Recording
 a receipt can use emergency queue capacity. Starting an intent cannot.
 These hooks do not activate a plan writer or a verification dispatcher.

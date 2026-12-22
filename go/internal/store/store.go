@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,9 +102,12 @@ func (s *Store) DeleteUserAccess(subject, actor string) error {
 }
 
 type Store struct {
-	mu   sync.RWMutex
-	path string
-	data state
+	// Set after opening existing state or a rename without confirmed
+	// directory sync. Protected by mu. Never trust a different file.
+	unconfirmed *[sha256.Size]byte
+	mu          sync.RWMutex
+	path        string
+	data        state
 	// logBuffer holds operational logs in memory (bounded); see logs.go.
 	logBuffer memoryLogs
 	// signIn holds redeemed single-use tokens and local sessions in memory
@@ -830,6 +834,8 @@ func (s *Store) load() (existed bool, err error) {
 		return true, err
 	}
 	s.data = data
+	digest := sha256.Sum256(raw)
+	s.unconfirmed = &digest
 	for i := range s.data.Agents {
 		NormalizeAgentRecord(&s.data.Agents[i])
 	}
@@ -857,21 +863,48 @@ func (s *Store) persist() error {
 	if err != nil {
 		return err
 	}
+	return s.replaceState(raw, true)
+}
+
+// Re-establish the exact bytes seen at load or publication, preserving
+// both the previous backup and unknown fields. A second directory sync
+// alone cannot exclude a prior writeback error.
+func (s *Store) confirmVerification() error {
+	if s.unconfirmed == nil {
+		return nil
+	}
+	raw, err := os.ReadFile(s.path) // #nosec G304 -- operator-configured store path
+	if err != nil {
+		return err
+	}
+	if sha256.Sum256(raw) != *s.unconfirmed {
+		return errors.New("unconfirmed store changed")
+	}
+	return s.replaceState(raw, false)
+}
+
+func (s *Store) replaceState(raw []byte, backup bool) error {
+	dir := filepath.Dir(s.path)
 	tmp := s.path + ".tmp"
 	if err := writeSynced(tmp, raw); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := keepBackup(s.path); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	if backup {
+		if err := keepBackup(s.path); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
 	if err := syncDir(dir); err != nil {
+		digest := sha256.Sum256(raw)
+		s.unconfirmed = &digest
 		return fmt.Errorf("%w: %w", ErrCommitUncertain, err)
 	}
+	s.unconfirmed = nil
 	return nil
 }
 
