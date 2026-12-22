@@ -435,3 +435,30 @@ func (k KafkaREST) Publish(ctx context.Context, topic string, event any) error {
 		"application/vnd.kafka.v2+json",
 	)
 }
+
+// PublishConfirmed requires an individual Kafka REST v2 acknowledgement.
+// A 2xx response may still contain a per-record error.
+func (k KafkaREST) PublishConfirmed(ctx context.Context, topic string, event json.RawMessage) error {
+	c := *k.client
+	client := *c.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.HTTP = &client
+	var ack struct {
+		Offsets []struct {
+			Partition *int    `json:"partition"`
+			Offset    *int64  `json:"offset"`
+			ErrorCode *int    `json:"error_code"`
+			Error     *string `json:"error"`
+		} `json:"offsets"`
+	}
+	err := c.jsonWithMediaType(ctx, http.MethodPost, "/topics/"+url.PathEscape(topic),
+		map[string]any{"records": []map[string]any{{"value": event}}}, &ack, "application/vnd.kafka.json.v2+json", "application/vnd.kafka.v2+json")
+	if err != nil || len(ack.Offsets) != 1 {
+		return errors.New("missing Kafka record acknowledgement")
+	}
+	a := ack.Offsets[0]
+	if a.Partition == nil || *a.Partition < 0 || a.Offset == nil || *a.Offset < 0 || (a.ErrorCode != nil && *a.ErrorCode != 0) || (a.Error != nil && *a.Error != "") {
+		return errors.New("Kafka record not confirmed")
+	}
+	return nil
+}

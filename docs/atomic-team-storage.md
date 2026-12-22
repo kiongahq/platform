@@ -27,8 +27,7 @@ changed buckets behind the store lock. A write failure before rename leaves
 the previous documents and audit visible. After rename, directory sync
 failure returns an uncertain commit and keeps the new visible version in
 memory. Check the saved state after restart. The local team_audit_outbox
-bucket retains a copy of each transaction audit by event ID. This local record
-has no automatic relay or pruning. Account for file growth in backups.
+bucket retains a copy of each transaction audit by event ID. By default no events leave this store. Account for file growth in backups.
 An in-memory store loses everything on process exit.
 
 ## Worker commits
@@ -102,8 +101,7 @@ indistinguishable, so always issue a new key for a different task.
 The local outbox stops normal transactions at 98,976 entries and reserves
 1,024 entries for shutdown, late costs and receipts up to a hard 100,000.
 No entries are silently discarded. Use PostgreSQL for sustained workloads
-and monitor capacity well before this ceiling. The file backend has no
-online drain and reaching the limit can stall active runs.
+and monitor capacity well before this ceiling. A disabled or stalled relay can exhaust capacity and stall active runs.
 
 At capacity the scheduler fails running work with team_outbox_full before
 dispatch. If another writer takes the last slot during inference, the
@@ -142,3 +140,40 @@ but adds no answer or tool intent. Actual reply commit failures still stop
 the run for inspection. A sandbox created as a run stops is recorded for
 cleanup while the lease is valid. Loss of the lease or storage before that
 receipt still requires manager-side expiry or operator reconciliation.
+
+
+## Local team audit relay
+
+Only on a single-process file store, set KIONGA_TEAM_AUDIT_RELAY=kafka
+and KAFKA_REST_URL to an authorized Kafka REST v2 endpoint. Configure
+KAFKA_REST_TOKEN_FILE if the endpoint requires it. Use TLS outside a
+trusted local network. The default is off, even with a Kafka URL. Enabling
+the relay exports existing queued events too. Restrict access to the
+kionga.audit.operations topic. It receives audit IDs, actions, resource
+identifiers, actors and timestamps. The relay does not send run documents.
+
+Each pass attempts up to 100 records, oldest first. Allow for duplicate
+delivery and deduplicate by audit ID. A record needs an explicit partition
+and offset without a record error. A failed publish stalls that record
+and the ones behind it. Confirmed entries leave the queue in one persisted
+write. The audit log stays intact. A crash before acknowledgement can
+redeliver confirmed records. Retry delay doubles up to one minute.
+Check the relay warning, endpoint, token, topic permissions, available
+disk and queue occupancy if progress stops. Do not edit the state file.
+This setting does not change the existing PostgreSQL publisher.
+
+## Shutdown and recovery
+
+On interrupt or SIGTERM the gateway shares ten seconds between HTTP
+shutdown, scheduler drain and relay exit. PostgreSQL close gets up to
+two additional seconds. Allow at least this much termination grace plus
+scheduling margin. The engine waits for worker cleanup before signalling
+completion. A discarded reply can exhaust max_turns, leaving the worker
+unable to resume. A timeout or hard process kill can lose the last usage
+charge and delay takeover until lease expiry. Reconcile provider usage
+and uncertain side effects before resuming.
+
+TestTeamProcessDrain signals a disposable child running the real scheduler
+with a scripted runner, reopens the file store and acquires the released
+lease. TestGatewayDrain checks the gateway wait and timeout separately.
+This does not exercise a live cluster, real model, or Kafka broker.

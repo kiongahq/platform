@@ -106,15 +106,24 @@ func newTeamEngine(s *Server, owner string) *teamEngine {
 
 // StartTeamRuns runs the Agent Teams scheduler until ctx ends. Every replica may
 // call it. Set KIONGA_TEAM_SCHEDULER=off to disable it on a replica.
-func StartTeamRuns(ctx context.Context, data store.Repository) {
+// The returned channel closes after all leased workers finish draining.
+func StartTeamRuns(ctx context.Context, data store.Repository) <-chan struct{} {
 	if os.Getenv("KIONGA_TEAM_SCHEDULER") == "off" {
 		log.Printf("team scheduler disabled by KIONGA_TEAM_SCHEDULER=off")
-		return
+		done := make(chan struct{})
+		close(done)
+		return done
 	}
 	host, _ := os.Hostname()
 	engine := newTeamEngine(&Server{store: data}, host+"-"+randomToken()[:8])
-	go engine.run(ctx)
 	log.Printf("team scheduler started (owner %s)", engine.owner)
+	return engine.start(ctx)
+}
+
+func (e *teamEngine) start(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	go func() { defer close(done); e.run(ctx) }()
+	return done
 }
 
 func (e *teamEngine) run(ctx context.Context) {

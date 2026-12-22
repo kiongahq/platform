@@ -1,0 +1,65 @@
+//go:build !windows
+
+package httpapi
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kiongahq/platform/internal/agentteam"
+	"github.com/kiongahq/platform/internal/store"
+)
+
+// Signal only this disposable child after the scripted runner is in flight.
+func TestTeamProcessDrain(t *testing.T) {
+	if path := os.Getenv("KIONGA_TEST_TEAM_CHILD"); path != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		defer stop()
+		h := newTeamHarness(t, store.New(path))
+		h.runner.set(func(context.Context, turnRequest) (turnResponse, error) {
+			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+				t.Error(err)
+			}
+			<-ctx.Done()
+			time.Sleep(40 * time.Millisecond)
+			return turnResponse{Content: "discarded", Usage: agentteam.Usage{InputTokens: 7}}, nil
+		})
+		h.start(h.team([]string{h.definition("one", nil)}, nil), false)
+		done := h.engine.start(ctx)
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("engine drain timed out")
+		}
+		return
+	}
+	path := filepath.Join(t.TempDir(), "state")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTeamProcessDrain$")
+	cmd.Env = []string{"KIONGA_TEST_TEAM_CHILD=" + path, "HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v %s", err, out)
+	}
+	db := store.New(path)
+	runs := store.ListDocs[agentteam.Run](db, teamRunKind)
+	if len(runs) != 1 || runs[0].Status != agentteam.RunRunning {
+		t.Fatal("expected resumable run")
+	}
+	run := runs[0]
+	h := newTeamHarness(t, db)
+	w := h.worker(run.CoordinatorID)
+	if w.LeaseToken != "" || w.LeaseOwner != "" || w.Turns != 1 || w.Usage.Total() != 7 {
+		t.Fatal("unreleased worker or missing cost", w.Turns, w.Usage)
+	}
+	next, lease, _, _ := h.newEngine("replacement").acquireLease(run, w.ID, false)
+	if lease == nil || next.Turns != 1 || next.Usage.Total() != 7 {
+		t.Fatal("takeover")
+	}
+}

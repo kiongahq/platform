@@ -63,3 +63,26 @@ func TestGatewayStartsKeyringWithoutCredentialKey(t *testing.T) {
 		t.Fatalf("keyring did not start:\n%s", out)
 	}
 }
+
+func TestGatewayDrain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	relay := make(chan struct{})
+	result := make(chan bool, 1)
+	go func() { result <- waitForDrain(ctx, done, nil, relay) }()
+	close(done)
+	select {
+	case <-result:
+		t.Fatal("returned before relay")
+	case <-time.After(10 * time.Millisecond):
+	}
+	close(relay)
+	if !<-result {
+		t.Fatal("drain failed")
+	}
+	cancel()
+	if waitForDrain(ctx, make(chan struct{})) {
+		t.Fatal("ignored deadline")
+	}
+}
