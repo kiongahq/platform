@@ -32,6 +32,7 @@ function ResourceGroup({
   identity,
   tools,
   disabled,
+  onLabel,
   onChange,
 }: {
   source: (typeof SOURCES)[number];
@@ -39,6 +40,7 @@ function ResourceGroup({
   identity: Identity;
   tools: ToolGrant[];
   disabled?: boolean;
+  onLabel?: (key: string, name: string) => void;
   onChange: (tools: ToolGrant[]) => void;
 }) {
   const permitted = !source.service || hasService(identity, source.service);
@@ -87,7 +89,10 @@ function ResourceGroup({
                   type="checkbox"
                   disabled={disabled}
                   checked={selected.includes(ref)}
-                  onChange={(event) => toggle(ref, event.target.checked)}
+                  onChange={(event) => {
+                    if (event.target.checked && item.name) onLabel?.(source.kind + ":" + ref, item.name);
+                    toggle(ref, event.target.checked);
+                  }}
                 />
                 <span>
                   {item.name || ref}
@@ -217,6 +222,7 @@ export function ToolPicker({
   tools,
   errors,
   disabled,
+  onLabel,
   onChange,
 }: {
   simple?: boolean;
@@ -225,6 +231,7 @@ export function ToolPicker({
   tools: ToolGrant[];
   errors: FieldErrors;
   disabled?: boolean;
+  onLabel?: (key: string, name: string) => void;
   onChange: (tools: ToolGrant[]) => void;
 }) {
   const sandbox = tools.some((tool) => tool.kind === "sandbox");
@@ -259,6 +266,7 @@ export function ToolPicker({
           <ResourceGroup
             key={source.kind}
             source={source}
+            onLabel={onLabel}
             project={project}
             identity={identity}
             tools={tools}

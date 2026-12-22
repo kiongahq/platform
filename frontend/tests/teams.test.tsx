@@ -240,6 +240,9 @@ test("the tool picker offers only this project's real resources and saves the do
   fireEvent.click(view.getByRole("button", { name: "Add repository" }));
   fill(view, "Repository URL", "https://github.com/o/r");
   fill(view, "Credential connection", "api-1");
+  const access = view.getByRole("region", { name: "Requested access" }).textContent || "";
+  assert.match(access, /Repository https:\/\/github.com\/o\/r · Connection api-1/);
+  assert.match(access, /approval.*Git pushes/);
   fill(view, "Name", "bug-fixer");
   fill(view, "When to use", "Fixes bugs");
   fill(view, "Instructions", "Fix it");
@@ -1153,6 +1156,7 @@ test("starter tool choices retain explicit approval and clear across projects", 
   assert.match(summary, /Search selected knowledge bases/);
   assert.match(summary, /approval.*API calls/);
   assert.match(summary, /Run code/);
+  assert.match(summary, /Runbooks \(/);
   view.getByText(/Large tool results/);
   fireEvent.click(view.getByRole("button", { name: /Writing coach/ }));
   assert.equal(view.container.querySelectorAll(":required").length, 2);

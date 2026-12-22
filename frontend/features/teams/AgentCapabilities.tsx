@@ -17,7 +17,7 @@ const approval: Partial<Record<ToolGrant["kind"], string>> = {
   git: "Git pushes",
 };
 
-export function AuthoritySummary({ tools }: { tools: ToolGrant[] }) {
+export function AuthoritySummary({ tools, names = {} }: { tools: ToolGrant[]; names?: Record<string, string> }) {
   const kinds = new Set(tools.map(tool => tool.kind));
   const all = Object.keys(abilities) as ToolGrant["kind"][];
   const requested = all.filter(kind => kinds.has(kind));
@@ -26,7 +26,11 @@ export function AuthoritySummary({ tools }: { tools: ToolGrant[] }) {
     <section className="field-wide team-tool-group" aria-label="Requested access" aria-live="polite">
       <strong>Requested access</strong>
       <p>{requested.length ? requested.map(kind => abilities[kind]).join(" · ") : "Only text supplied by the team."}</p>
-      {tools.some(tool => "ref" in tool) && <p>Selected resources include {tools.flatMap(tool => "ref" in tool ? [tool.ref] : []).join(", ")}.</p>}
+      {tools.some(tool => "ref" in tool) && <p>Selected resources include {tools.flatMap(tool => {
+        if (!("ref" in tool)) return [];
+        const label = names[tool.kind + ":" + tool.ref];
+        return [label && label !== tool.ref ? label + " (" + tool.ref + ")" : tool.ref];
+      }).join(", ")}.</p>}
       {tools.map((tool, index) => tool.kind === "git" &&
         <p key={index}>Repository {tool.repository || "not set"} · Connection {tool.connection || "none"}</p>)}
       {ask.length > 0 ? <p>A person must give approval for {ask.join(", ")}. The run must also allow side effects.</p>

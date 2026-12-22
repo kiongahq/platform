@@ -193,6 +193,7 @@ export function DefinitionForm({
       document.getElementById("definition-name")?.focus();
     }
   }, [simple]);
+  const [chosenNames, setChosenNames] = useState<Record<string, string>>({});
   const [pickTools, setPickTools] = useState(false);
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
@@ -264,7 +265,7 @@ export function DefinitionForm({
         </button>
       )}
       <div className="form-grid">
-        <ProjectField id="definition-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value, tools: [], workspace: "none" })} />
+        <ProjectField id="definition-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => { setChosenNames({}); change({ project_id: value, tools: [], workspace: "none" }); }} />
         {!saved.id && (draft.tools.length > 0 || draft.workspace !== "none") &&
           <small>Choosing another project clears tools and the workspace.</small>}
         {simple ? (
@@ -280,10 +281,10 @@ export function DefinitionForm({
           <button type="button" aria-expanded={pickTools} disabled={disabled} onClick={() => setPickTools(value => !value)}>
             {pickTools ? "Hide tool choices" : "Choose tools (optional)"}
           </button>
-          {pickTools && <ToolPicker simple project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
+          {pickTools && <ToolPicker simple onLabel={(key, name) => setChosenNames(old => ({ ...old, [key]: name }))} project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
             onChange={tools => change({ tools, workspace: tools.some(tool => tool.kind === "sandbox") ? "sandbox" : "none" })} />}
           {draft.tools.length > 0 && <p>Large tool results can exhaust the 16,000 token budget. Review limits in Advanced.</p>}
-          {draft.tools.length > 0 && <AuthoritySummary tools={draft.tools} />}
+          {draft.tools.length > 0 && <AuthoritySummary tools={draft.tools} names={chosenNames} />}
           </>
         ) : <>
         <TextField id="definition-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} help="Lowercase letters, digits and hyphens. The coordinator starts this agent by name." onChange={(value) => change({ name: value })} />
