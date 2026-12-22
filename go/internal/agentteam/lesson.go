@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kiongahq/platform/internal/redact"
@@ -69,6 +70,13 @@ func (l *Lesson) Propose(a LessonAccess, revision int, run, text string) error {
 	}
 	if len(text) > MaxToolOutput || !utf8.ValidString(text) {
 		return errLesson
+	}
+	// Reject invisible formatting before redaction and trimming so a
+	// reviewer and the receiving worker see the same advice.
+	for _, r := range text {
+		if unicode.Is(unicode.Cf, r) || (unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t') {
+			return errLesson
+		}
 	}
 	text = Neutralize(strings.TrimSpace(redact.String(text)))
 	if text == "" || utf8.RuneCountInString(text) > 600 {

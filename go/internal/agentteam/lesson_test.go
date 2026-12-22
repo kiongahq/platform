@@ -180,3 +180,22 @@ func TestLessonRefusesUnreadableOccurrence(t *testing.T) {
 		t.Fatal("accepted unreadable source")
 	}
 }
+
+func TestLessonReviewBoundaries(t *testing.T) {
+	var l Lesson
+	a := lessonFixture()
+	for _, invisible := range []string{"\u200b", "\u202e", "\U000e0061", "\x00", "\x1b"} {
+		if l.Propose(a, 0, sourceID(1), "check"+invisible+"count") == nil || l.revision != 0 {
+			t.Fatal("invisible text accepted")
+		}
+	}
+	if l.Propose(a, 0, sourceID(1), "check\ncount") != nil || l.Decide(a, 1, "keep") != nil {
+		t.Fatal("ordinary advice refused")
+	}
+	if l.Propose(a, 1, sourceID(2), "replacement") == nil || l.Record(a, 1, true) == nil {
+		t.Fatal("stale change accepted")
+	}
+	if l.revision != 2 || l.occurrences != 1 || len(l.sources) != 1 || l.pending != "" || l.uses != 0 || len(l.last) != 0 {
+		t.Fatal("stale change mutated state")
+	}
+}

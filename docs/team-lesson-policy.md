@@ -32,3 +32,9 @@ source. An inaccessible source prevents that person from retiring the
 record as well as reading or changing it. If nobody can read the full
 lineage, the record stays inaccessible. Before integration, define the
 operator retirement process without revealing the contents.
+
+Discarding the initial proposal permanently retires the scoped signature.
+Discarding a pending edit leaves the previously approved text active.
+Make that distinction explicit before asking a reviewer to decide. Reject
+Unicode format characters and controls except tabs and line breaks in new
+advice. Visible text can still mislead a reviewer.
