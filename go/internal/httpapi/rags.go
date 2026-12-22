@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	ragKind     = "rag"
-	ragBaseKind = "rag_local_base"
+	ragKind     = store.RAGKind
+	ragBaseKind = store.RAGBaseKind
 )
 
 // The complete local index lives in one versioned document. A reader never
@@ -36,6 +36,7 @@ type ragDocument struct {
 	Data []ragIndex `json:"indexes"`
 }
 type ragIndex struct {
+	Count    int         `json:"count,omitempty"`
 	Excluded bool        `json:"excluded"`
 	Source   rag.Source  `json:"source"`
 	Chunks   []rag.Chunk `json:"chunks"`
@@ -105,6 +106,10 @@ func ragStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, 404, "not_found", "RAG or knowledge base not found.")
+	case errors.Is(err, store.ErrRAGLimit):
+		writeError(w, 422, "limit", "Limit each project to 16 RAGs and each stored index including text and settings to 4 MiB. Reduce source size or overlap. The previous revision is unchanged.")
+	case errors.Is(err, store.ErrBaseInUse):
+		writeError(w, 409, "in_use", "Remove this knowledge base from all RAGs first.")
 	case errors.Is(err, store.ErrConflict):
 		writeError(w, 409, "conflict", "The resource changed. Refresh and retry.")
 	default:
@@ -119,6 +124,12 @@ func (s *Server) ragProject(r *http.Request, id string) bool {
 	return err == nil
 }
 func (s *Server) ragBases(a *authorizer, c ragConfig) ([]knowledgeBase, error) {
+	return s.resolveRAGBases(a, c, false)
+}
+
+// A removed external base must not strand local sources. Even cleanup
+// requires knowledge permission for every configured ID.
+func (s *Server) resolveRAGBases(a *authorizer, c ragConfig, cleanup bool) ([]knowledgeBase, error) {
 	out := make([]knowledgeBase, 0, len(c.Bases))
 	for _, id := range c.Bases {
 		if !a.allowed(policy.RAGUseKnowledge, policy.KnowledgeResource(c.ProjectID, id)) {
@@ -129,6 +140,9 @@ func (s *Server) ragBases(a *authorizer, c ragConfig) ([]knowledgeBase, error) {
 			kind = ragBaseKind
 		}
 		base, err := store.GetDoc[knowledgeBase](s.store, kind, id)
+		if cleanup && errors.Is(err, store.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -139,6 +153,17 @@ func (s *Server) ragBases(a *authorizer, c ragConfig) ([]knowledgeBase, error) {
 	}
 	return out, nil
 }
+func (d ragDocument) RAGManifest() any {
+	d.Data = slices.Clone(d.Data)
+	for i := range d.Data {
+		x := &d.Data[i]
+		x.Count = len(x.Chunks)
+		x.Chunks = nil
+		x.Source.Text = ""
+	}
+	return d
+}
+
 func (d ragDocument) summary(bases []knowledgeBase) ragSummary {
 	v := ragSummary{ragConfig: d.ragConfig, ID: d.ID, Status: "empty", Message: "Add a text or Markdown source to start.", Sources: []map[string]any{}}
 	for _, b := range bases {
@@ -167,8 +192,8 @@ func (d ragDocument) summary(bases []knowledgeBase) ragSummary {
 			v.Status = "ready"
 			v.Message = "Local index ready."
 		}
-		v.Chunks += len(x.Chunks)
-		v.Sources = append(v.Sources, map[string]any{"enabled": !x.Excluded, "id": x.Source.ID, "knowledge_base_id": x.Source.KnowledgeBaseID, "name": x.Source.Name, "revision": x.Source.Revision, "status": state, "message": x.Failure, "chunks": len(x.Chunks)})
+		v.Chunks += max(x.Count, len(x.Chunks))
+		v.Sources = append(v.Sources, map[string]any{"enabled": !x.Excluded, "id": x.Source.ID, "knowledge_base_id": x.Source.KnowledgeBaseID, "name": x.Source.Name, "revision": x.Source.Revision, "status": state, "message": x.Failure, "chunks": max(x.Count, len(x.Chunks))})
 	}
 	if (v.Status == "ready" || v.Status == "configured") && d.Settings.Mode == "model" {
 		if ragModelAvailable() {
@@ -186,7 +211,7 @@ func (s *Server) listRAGs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	a := s.authorizerFor(r)
 	items := []ragSummary{}
-	for _, d := range store.ListDocs[ragDocument](s.store, ragKind) {
+	for _, d := range store.ListDocs[ragDocument](s.store, store.RAGSummaryKind) {
 		if !s.ragProject(r, d.ProjectID) || !a.allowed(policy.RAGRead, policy.RAGResource(d.ProjectID, d.ID)) {
 			continue
 		}
@@ -245,12 +270,6 @@ func (s *Server) deleteRAGBase(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.requireResource(w, r, policy.RAGWrite, policy.RAGResource(b.ProjectID, "*")) || !s.requireResource(w, r, policy.RAGUseKnowledge, policy.KnowledgeResource(b.ProjectID, id)) {
 		return
-	}
-	for _, d := range store.ListDocs[ragDocument](s.store, ragKind) {
-		if slices.Contains(d.Bases, id) {
-			writeError(w, 409, "in_use", "Remove this knowledge base from all RAGs first.")
-			return
-		}
 	}
 	if err := s.store.DeleteDocument(ragBaseKind, id, "rag.base_deleted", actor(r)); err != nil {
 		ragStoreError(w, err)

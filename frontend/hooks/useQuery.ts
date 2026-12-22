@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, APIError } from "@/lib/api";
-export function useQuery<T>(path: string | null) {
+export function useQuery<T>(path: string | null, retainOnTransientError = false) {
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{
     path: string | null;
@@ -33,14 +33,16 @@ export function useQuery<T>(path: string | null) {
       })
       .catch((error) => {
         if (!controller.signal.aborted)
-          setState({
+          setState((old) => ({
             path,
+            data: retainOnTransientError && old.path === path &&
+              (!(error instanceof APIError) || error.status >= 500) ? old.data : undefined,
             error: errorMessage(error),
             status: error instanceof APIError ? error.status : undefined,
             loading: false,
-          });
+          }));
       });
     return () => controller.abort();
-  }, [path, revision]);
+  }, [path, revision, retainOnTransientError]);
   return { ...state, reload, refetch: reload };
 }

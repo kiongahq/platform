@@ -13,17 +13,19 @@ const path = "/api/v1/rags";
 const route = (id: string) => path + "/" + encodeURIComponent(id);
 
 export function RagsView({project, identity}: ViewProps) {
-  const {data, error, loading, reload} = useQuery<Library>(path);
+  const {data, error, loading, reload} = useQuery<Library>(path, true);
   const [active, open] = useState("");
   const writable = identity.roles.some(role => ["admin", "operator", "engineer", "user"].includes(role));
   if (!data) return <DataState loading={loading} error={error} onRetry={reload}>{null}</DataState>;
+  const warning = error && <div role="alert">Refresh failed. Showing the last loaded library. {error} <button onClick={reload}>Retry refresh</button></div>;
   const items = (data.items || []).filter(r => !project || project === r.project_id);
   const saved = items.find(r => r.id === active);
   if (active && (saved || active === "new")) {
-    return <Editor key={active} library={data} saved={saved} project={project} writable={writable}
-      open={open} reload={reload} refreshing={loading}/>;
+    return <>{warning}<Editor key={active} library={data} saved={saved} project={project} writable={writable}
+      open={open} reload={reload} refreshing={loading}/></>;
   }
   return <div className="resource-detail rag-view">
+    {warning}
     <div className="toolbar">
       <p>Build a retrieval-augmented generation (RAG) assistant that answers from selected passages.</p>
       {writable && <button className="primary" onClick={() => open("new")}><Icon name="plus"/>New RAG</button>}

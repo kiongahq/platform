@@ -139,3 +139,16 @@ test("read-only users cannot create, modify, test or remove a RAG", async () => 
   assert.equal(view.queryByText("Delete RAG"),null);
   assert.equal(calls.some(c => c.method !== "GET"), false);
 });
+
+test("failed save and failed refresh preserve the unsaved prompt", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  fill("System prompt","Keep my draft");
+  globalThis.fetch = async (_,options) => {
+    throw new Error(options?.method === "PUT" ? "Save interrupted" : "Library offline");
+  };
+  await click("Save & reindex");
+  await find(/Refresh failed/);
+  await find(/Save interrupted/);
+  assert.equal((view.getByLabelText("System prompt") as HTMLTextAreaElement).value,"Keep my draft");
+});

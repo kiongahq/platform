@@ -28,7 +28,8 @@ func (s *Server) ragRequest(w http.ResponseWriter, r *http.Request) {
 		ragStoreError(w, store.ErrNotFound)
 		return
 	}
-	bases, err := s.ragBases(a, d.ragConfig)
+	cleanup := r.Method == http.MethodDelete && r.PathValue("source") == ""
+	bases, err := s.resolveRAGBases(a, d.ragConfig, cleanup)
 	if err != nil {
 		ragStoreError(w, err)
 		return

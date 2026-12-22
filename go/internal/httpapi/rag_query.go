@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/rag"
 	"github.com/kiongahq/platform/internal/store"
 )
@@ -106,7 +107,11 @@ func (s *Server) answerRAG(w http.ResponseWriter, r *http.Request, d ragDocument
 		writeError(w, 422, "invalid_question", err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	// Leave time to send a structured failure even when retrieval uses
+	// the entire budget. The standard gateway write timeout is shorter.
+	const budget = 60 * time.Second
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(budget + 10*time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
 	citations, err := d.evidence(ctx, bases, in.Question, cfg)
 	if err != nil {
@@ -140,6 +145,9 @@ func (s *Server) answerRAG(w http.ResponseWriter, r *http.Request, d ragDocument
 			for i, c := range citations {
 				passages[i] = c.Text
 			}
+			if !s.currentRAG(w, r, d, true) {
+				return
+			}
 			answer, err = ragGenerate(ctx, system, user, cfg.Temperature, cfg.MaxTokens, passages)
 			if err != nil {
 				writeError(w, 503, "model_unavailable", "Model failed or returned an unsupported quote. Check the endpoint, model and output limit.")
@@ -156,11 +164,28 @@ func (s *Server) answerRAG(w http.ResponseWriter, r *http.Request, d ragDocument
 			result["answer"], result["status"] = answer, "answered"
 		}
 	}
-	// A replacement or delete during a slow provider call invalidates the result.
-	latest, err := store.GetDoc[ragDocument](s.store, ragKind, d.ID)
+	if s.currentRAG(w, r, d, !preview && cfg.Mode == "model") {
+		writeJSON(w, 200, result)
+	}
+}
+
+// Recheck scope and revision after retrieval and before returning any
+// provider output. Never forward an already superseded index to the model.
+func (s *Server) currentRAG(w http.ResponseWriter, r *http.Request, d ragDocument, generate bool) bool {
+	latest, err := store.GetDoc[ragConfig](s.store, ragKind, d.ID)
 	if err != nil || latest.Revision != d.Revision {
 		ragStoreError(w, store.ErrConflict)
-		return
+		return false
 	}
-	writeJSON(w, 200, result)
+	a := s.authorizerFor(r)
+	resource := policy.RAGResource(d.ProjectID, d.ID)
+	if !s.ragProject(r, d.ProjectID) || !a.gate(r, policy.RAGRead, resource).Allowed {
+		ragStoreError(w, store.ErrNotFound)
+		return false
+	}
+	if _, err = s.ragBases(a, latest); err != nil {
+		ragStoreError(w, err)
+		return false
+	}
+	return s.requireResource(w, r, policy.RAGQuery, resource) && (!generate || s.requireResource(w, r, policy.RAGGenerate, resource))
 }

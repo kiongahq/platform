@@ -46,6 +46,7 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build:frontend
+      - run: go test -C go -tags ragconsole -count=1 ./internal/httpapi -run ^TestRAGConsoleThroughGateway$
       # The runner image ships Google Chrome. Installing Playwright's Chromium needs
       # the Ubuntu package mirror, and a mirror outage then fails the build.
       - run: google-chrome --version

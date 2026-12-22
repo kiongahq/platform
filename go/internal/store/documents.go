@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
@@ -130,6 +131,34 @@ func (s *Store) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
+	var meta ragMetadata
+	if kind == RAGKind {
+		meta, err = ragMetadataFor(value, payload)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			count := 0
+			for _, doc := range s.data.Documents[RAGSummaryKind] {
+				var item ragMetadata
+				if err = json.Unmarshal(doc.Payload, &item); err != nil {
+					return nil, err
+				}
+				if item.Project == meta.Project {
+					count++
+				}
+			}
+			if count >= MaxProjectRAGs {
+				return nil, ErrRAGLimit
+			}
+		}
+		ids := meta.localBases()
+		for _, base := range ids {
+			if _, ok := s.data.Documents[RAGBaseKind][base]; !ok {
+				return nil, ErrNotFound
+			}
+		}
+	}
 	if s.data.Documents == nil {
 		s.data.Documents = map[string]map[string]storedDocument{}
 	}
@@ -139,6 +168,12 @@ func (s *Store) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, e
 	created := time.Now().UTC()
 	if ok {
 		created = existing.CreatedAt
+	}
+	if kind == RAGKind {
+		if s.data.Documents[RAGSummaryKind] == nil {
+			s.data.Documents[RAGSummaryKind] = map[string]storedDocument{}
+		}
+		s.data.Documents[RAGSummaryKind][id] = storedDocument{Payload: meta.summary, CreatedAt: created}
 	}
 	s.data.Documents[kind][id] = storedDocument{Payload: payload, CreatedAt: created}
 	if action != "" {
@@ -152,6 +187,20 @@ func (s *Store) DeleteDocument(kind, id, action, actor string) error {
 	defer s.mu.Unlock()
 	if _, ok := s.data.Documents[kind][id]; !ok {
 		return ErrNotFound
+	}
+	if kind == RAGBaseKind {
+		for _, d := range s.data.Documents[RAGSummaryKind] {
+			var item ragMetadata
+			if err := json.Unmarshal(d.Payload, &item); err != nil {
+				return err
+			}
+			if slices.Contains(item.IDs, id) {
+				return ErrBaseInUse
+			}
+		}
+	}
+	if kind == RAGKind {
+		delete(s.data.Documents[RAGSummaryKind], id)
 	}
 	delete(s.data.Documents[kind], id)
 	s.record(action, kind, id, actor, nil)
@@ -187,7 +236,7 @@ func (p *Postgres) ListDocuments(kind string) []json.RawMessage {
 
 func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
 	ctx := context.Background()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +270,39 @@ func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessa
 	if err != nil {
 		return nil, err
 	}
+	if kind == RAGKind {
+		meta, err := ragMetadataFor(value, payload)
+		if err != nil {
+			return nil, err
+		}
+		if current == nil {
+			// Serialize quota decisions across gateway processes.
+			if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))`, p.tenant, meta.Project); err != nil {
+				return nil, err
+			}
+			var count int
+			if err = tx.QueryRow(ctx, `SELECT count(*) FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND payload->>'project_id'=$3`, p.tenant, RAGSummaryKind, meta.Project).Scan(&count); err != nil {
+				return nil, err
+			}
+			if count >= MaxProjectRAGs {
+				return nil, ErrRAGLimit
+			}
+		}
+		for _, base := range meta.localBases() {
+			var held string
+			err = tx.QueryRow(ctx, `SELECT id FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3 FOR KEY SHARE`, p.tenant, RAGBaseKind, base).Scan(&held)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO platform_resources (tenant_id,kind,id,payload) VALUES ($1,$2,$3,$4)
+ ON CONFLICT (tenant_id,kind,id) DO UPDATE SET payload=EXCLUDED.payload, updated_at=now()`, p.tenant, RAGSummaryKind, resourceID, meta.summary); err != nil {
+			return nil, err
+		}
+	}
 	if _, err = tx.Exec(ctx, `INSERT INTO platform_resources (tenant_id,kind,id,payload) VALUES ($1,$2,$3,$4)
 		ON CONFLICT (tenant_id,kind,id) DO UPDATE SET payload=EXCLUDED.payload, updated_at=now()`, p.tenant, kind, resourceID, payload); err != nil {
 		return nil, err
@@ -235,7 +317,7 @@ func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessa
 
 func (p *Postgres) DeleteDocument(kind, resourceID, action, actor string) error {
 	ctx := context.Background()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -246,6 +328,22 @@ func (p *Postgres) DeleteDocument(kind, resourceID, action, actor string) error 
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if kind == RAGKind {
+		if _, err = tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3`, p.tenant, RAGSummaryKind, resourceID); err != nil {
+			return err
+		}
+	}
+	// DELETE waits for any referencing writer's key-share lock. A new
+	// statement in READ COMMITTED then sees that writer's committed references.
+	if kind == RAGBaseKind {
+		var used bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND (payload->'knowledge_base_ids') ? $3)`, p.tenant, RAGSummaryKind, resourceID).Scan(&used); err != nil {
+			return err
+		}
+		if used {
+			return ErrBaseInUse
+		}
 	}
 	if err = auditTx(ctx, tx, p.tenant, action, kind, resourceID, actor); err != nil {
 		return err

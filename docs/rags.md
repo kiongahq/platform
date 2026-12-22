@@ -37,6 +37,9 @@ case-folded Unicode words, omitting common English stop words. It scans
 the selected chunks by cosine similarity and quotes matching passages
 with one-based references. A zero score never counts. This is lexical
 retrieval. Synonyms may miss, and shared words can produce irrelevant hits.
+Scripts without spaces between words, including many Chinese and Japanese
+texts, can produce long single tokens with poor recall. Use segmented
+input or evaluate a configured external index for those languages.
 Extractive mode does not run a language model or interpret prompt edits.
 
 | Setting | Default | Range |
@@ -57,6 +60,18 @@ combined. Each source is limited to 512 chunks, 16 KiB per passage and
 1 MiB of overlapping text. Indexing is synchronous and bounded. The UI
 shows an indeterminate progress indicator while waiting. There is no
 background job, percentage estimate or external index rebuild.
+
+The gateway caps each project at 16 RAGs. Each complete serialized RAG
+including source text, vectors and settings is limited to 4 MiB before
+database encoding. A quota rejection returns 422 and leaves the saved
+revision intact. Reduce overlap or source size before retrying. Library
+lists use compact manifests written atomically with each index. If an
+external base disappears, retrieval fails closed. Delete the RAG by its
+saved ID to clean up. All configured knowledge permissions still apply.
+The file store still rewrites its state on mutations. Use it for small trials
+with one gateway and use PostgreSQL for concurrent gateway processes.
+Queries allow 60 seconds for retrieval and generation combined. Allow
+at least 70 seconds for the gateway response in any upstream proxy.
 
 ## Prompt roles and safeguards
 
@@ -225,12 +240,19 @@ go test -C go -race -buildvcs=false -count=1 ./internal/rag ./internal/policy ./
 go test -C go -tags ragconsole -race -buildvcs=false -count=1 -parallel 1 -v ./internal/httpapi -run '^Test(RAG|FrontendRoutes|QdrantKnowledgeIs|KnowledgeConfiguration|KnowledgeBackend)'
 ```
 
-On the local implementation based on platform c29886a, the three Go
-package suites and TypeScript passed. Both mocked UI tests passed.
-The focused gateway run passed 11 top-level tests with no skips. For
-that run the race-enabled test binary was built separately with
-`go test -c -tags ragconsole -race -buildvcs=false -ldflags='-s -w'`
-and executed from `go/internal/httpapi` using the pattern above.
+Local results for the implementation based on platform c29886a
+
+- `make lint` and `make test-go` passed with a single worker. All 31 Go
+  packages containing tests passed with race detection enabled.
+- TypeScript and all 219 frontend tests passed, including three RAG UI
+  tests. The separate vendor integrity test passed.
+- All 12 focused gateway tests passed. The local rerun also compiled
+  the optional `rageval` tag and explicitly excluded `TestRAGQuoteEval`.
+  The synthetic retrieval evaluation scored 5/5 top-one and 2/2 no evidence.
+- The gateway tests used a short HTTP write deadline and slow simulated
+  model. Storage tests exercised concurrent create and delete, quota
+  recovery and compact manifests in memory. PostgreSQL contention remains
+  unverified.
 
 The React test in JSDOM sent HTTP requests to a real loopback Go gateway
 and verified the default preview, edited templates, a cited departure
@@ -242,6 +264,24 @@ authentication suite checks tenant claim mismatches separately.
 
 The external embedding runner, Qdrant and model endpoints were simulated
 with loopback HTTP fixtures. No real model inference, pgvector or Qdrant
-service, production frontend build, live browser or deployment was tested.
+service, live browser or deployment was tested.
 The local path evaluates behavior on synthetic examples only. It does not
 measure retrieval quality on your corpus.
+
+## Repeatable evaluations
+
+The default Go suite runs `TestRAGRetrievalEval` against four synthetic
+documents. It requires the labelled document to rank first for all five
+answerable questions and both unrelated questions to return no evidence.
+
+Before enabling a model, after model or prompt changes and monthly while
+in use, run the optional synthetic quote evaluation against an approved
+test endpoint with the model settings above. This sends synthetic passages
+and questions to that endpoint and can incur charges. It requires two
+correctly cited answers and one abstention, including an instruction in
+a passage that conflicts with the first answer. Review failures before
+enabling the model. This check is excluded from default CI.
+
+```sh
+go test -C go -tags rageval -count=1 ./internal/httpapi -run '^TestRAGQuoteEval$'
+```

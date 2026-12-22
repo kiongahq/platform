@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/rag"
@@ -212,6 +213,7 @@ func TestRAGAccess(t *testing.T) {
 	}
 	createPolicy(t, f, fmt.Sprintf(`{"name":"Base block","statements":[{"effect":"deny","actions":["rag:UseKnowledge"],"resources":["kionga:project/%s/knowledge/%s"]}]}`, f.p1, base))
 	attach("base-block")
+	expectStatus(t, f.user("DELETE", path, ""), 404, "revoked knowledge blocks cleanup")
 	expectStatus(t, f.user("POST", path+"/reindex", "{}"), 404, "revoked base")
 	if body := f.user("GET", ragPath, "").Body.String(); strings.Contains(body, base) || strings.Contains(body, foreign) || strings.Contains(body, strings.TrimPrefix(path, ragPath+"/")) {
 		t.Fatal(body)
@@ -239,6 +241,7 @@ func TestRAGExternalAndModel(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"result":{"points":[{"id":"point42","score":0.99,"payload":{"project_id":%q,"knowledge_base_id":%q,"text":"Harbor opens at noon."}}]}}`, project, base)
 		case "/v1/chat/completions":
+			time.Sleep(250 * time.Millisecond)
 			if !strings.Contains(string(data), "Harbor opens at noon.") {
 				t.Error("model missing evidence")
 			}
@@ -269,7 +272,25 @@ func TestRAGExternalAndModel(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("provider reached")
 	}
-	res = f.admin("POST", path, query)
+	// A slow provider must still be able to return a structured response
+	// beyond the gateway default write deadline.
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}}
+		f.handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+	}))
+	server.Config.WriteTimeout = 100 * time.Millisecond
+	server.Start()
+	defer server.Close()
+	response, err := server.Client().Post(server.URL+path, "application/json", strings.NewReader(query))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	res = httptest.NewRecorder()
+	res.WriteHeader(response.StatusCode)
+	if _, err = io.Copy(res.Body, response.Body); err != nil {
+		t.Fatal(err)
+	}
 	expectStatus(t, res, 200, "configured provider")
 	if !strings.Contains(res.Body.String(), "at noon [1]") || !strings.Contains(res.Body.String(), "point42") || calls.Load() != 3 {
 		t.Fatal(res.Body)
@@ -287,5 +308,64 @@ func TestRAGExternalAndModel(t *testing.T) {
 	expectStatus(t, res, 503, "wrong scope")
 	if strings.Contains(res.Body.String(), "noon") || calls.Load() != 5 {
 		t.Fatal("untrusted backend reached generator")
+	}
+	if err := f.repo.DeleteDocument(knowledgeKind, base, "removed", "test"); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, f.admin("POST", path, query), 404, "missing base")
+	expectStatus(t, f.admin("DELETE", strings.TrimSuffix(path, "/query"), ""), 204, "cleanup after base removal")
+}
+
+func TestRAGStorageInvariants(t *testing.T) {
+	repo := store.New()
+	add := func(id string) error {
+		_, err := store.UpdateDoc(repo, ragKind, id, func(_ ragDocument, _ bool) (ragDocument, error) {
+			return ragDocument{ID: id, ragConfig: ragConfig{ProjectID: "p", Bases: []string{"local-a"}}, Data: []ragIndex{{Source: rag.Source{Text: "private"}, Chunks: []rag.Chunk{{Citation: rag.Citation{Text: "private"}}}}}}, nil
+		}, "", "")
+		return err
+	}
+	base := func() {
+		_, err := store.UpdateDoc(repo, ragBaseKind, "local-a", func(_ knowledgeBase, _ bool) (knowledgeBase, error) {
+			return knowledgeBase{ID: "local-a", ProjectID: "p"}, nil
+		}, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	base()
+	result := make(chan error, 1)
+	go func() { result <- add("race") }()
+	removed := repo.DeleteDocument(ragBaseKind, "local-a", "delete", "test")
+	added := <-result
+	switch {
+	case removed == nil && added == store.ErrNotFound:
+		base()
+	case removed == store.ErrBaseInUse && added == nil:
+		if err := repo.DeleteDocument(ragKind, "race", "delete", "test"); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("inconsistent create/delete %v %v", added, removed)
+	}
+	for i := range store.MaxProjectRAGs {
+		if err := add(fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := add("extra"); err != store.ErrRAGLimit {
+		t.Fatal(err)
+	}
+	rows := repo.ListDocuments(store.RAGSummaryKind)
+	if len(rows) != store.MaxProjectRAGs || strings.Contains(string(rows[0]), "private") {
+		t.Fatal("unexpected manifest")
+	}
+	if err := repo.DeleteDocument(ragKind, "0", "delete", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := add("replacement"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteDocument(ragBaseKind, "local-a", "delete", "test"); err != store.ErrBaseInUse {
+		t.Fatal(err)
 	}
 }
