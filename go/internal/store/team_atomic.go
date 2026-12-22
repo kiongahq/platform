@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,7 +27,7 @@ const teamStopReserve = 1024
 
 func teamOutboxLimit(action string) int {
 	switch action {
-	case "team_run.sandbox_recorded", "team_run.slot_released", "team_run.worker_released", "team_run.failed", "team_run.stopped_usage", "team_run.settled", "team_run.cancel_requested", "team_run.cancelled", "team_run.worker_cancelled", "team_run.tool_result":
+	case "team_run.verification_receipt", "team_run.sandbox_recorded", "team_run.slot_released", "team_run.worker_released", "team_run.failed", "team_run.stopped_usage", "team_run.settled", "team_run.cancel_requested", "team_run.cancelled", "team_run.worker_cancelled", "team_run.tool_result":
 		return maxTeamOutbox
 	default:
 		return maxTeamOutbox - teamStopReserve
@@ -222,8 +223,19 @@ func (s *Store) WithTeamRun(ctx context.Context, run, action, actor string, fn f
 	t := teamUpdate{run: run, write: func(kind, id string, change func(json.RawMessage) (any, error)) (json.RawMessage, error) {
 		return stage.UpdateDocument(kind, id, change, "", "")
 	}}
-	if err := t.apply(ctx, action, actor, fn); err != nil || !t.changed {
+	if err := t.apply(ctx, action, actor, fn); err != nil {
 		return err
+	}
+	if !t.changed {
+		// A visible receipt can come from a rename whose directory sync
+		// failed. Confirm that directory entry before acknowledging a replay.
+		// Do not emit a second audit or consume another queue slot.
+		if s.path != "" && strings.HasPrefix(action, "team_run.verification_") {
+			if err := syncDir(filepath.Dir(s.path)); err != nil {
+				return errors.Join(ErrCommitUncertain, err)
+			}
+		}
+		return ctx.Err()
 	}
 	if len(stage.data.Documents[teamAuditOutbox])+len(t.approvals) >= teamOutboxLimit(action) {
 		return ErrTeamOutboxFull

@@ -235,3 +235,49 @@ func TestTeamDocumentCommitClassification(t *testing.T) {
 		t.Fatal("unrelated document")
 	}
 }
+
+func TestVerificationReadConfirmsRename(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	db := New(path)
+	original := syncFile
+	t.Cleanup(func() { syncFile = original })
+	syncFile = func(f *os.File) error {
+		if f.Name() == filepath.Dir(path) {
+			return errors.New("directory unavailable")
+		}
+		return original(f)
+	}
+	transition := func(write bool) error {
+		return db.WithTeamRun(context.Background(), "r", "team_run.verification_receipt", "owner", func(tx DocumentUpdater) error {
+			_, err := UpdateDoc(tx, "team_run", "r", func(old string, exists bool) (string, error) {
+				if write {
+					return "confirmed", nil
+				}
+				if !exists || old != "confirmed" {
+					t.Fatal("missing visible receipt")
+				}
+				return old, ErrSkipWrite
+			}, "", "")
+			return err
+		})
+	}
+	for _, write := range []bool{true, false} {
+		if err := transition(write); !errors.Is(err, ErrCommitUncertain) {
+			t.Fatal("premature confirmation", err)
+		}
+	}
+	syncFile = original
+	if err := transition(false); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.Audit()) != 1 || len(reopened.ListDocuments(teamAuditOutbox)) != 1 {
+		t.Fatal("receipt duplicated")
+	}
+	if teamOutboxLimit("team_run.verification_receipt") != maxTeamOutbox || teamOutboxLimit("team_run.verification_intent") >= maxTeamOutbox {
+		t.Fatal("wrong reserve")
+	}
+}

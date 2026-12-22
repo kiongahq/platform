@@ -236,3 +236,12 @@ intent becomes outcome_unknown on takeover, with one dispatch in total.
 This covers the existing worker command path. The planned step verification
 dispatcher remains disabled. The two process cases add about two minutes
 to the race suite. Use -short to skip real lease waits during quick checks.
+
+### Verification receipts
+
+A read-only team_run.verification_ transaction on the file store confirms
+the parent directory before returning success. This covers a prior rename
+whose directory sync failed. An error still means durability is uncertain.
+A confirmation does not append another audit or outbox entry. Recording
+a receipt can use emergency queue capacity. Starting an intent cannot.
+These hooks do not activate a plan writer or a verification dispatcher.
