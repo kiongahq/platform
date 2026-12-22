@@ -1132,3 +1132,11 @@ test("starter opens the existing advanced editor with the proposal intact", asyn
   assert.match((view.getByLabelText("Instructions") as HTMLTextAreaElement).value, /action items/);
   assert.equal(calls.filter(c => c.method === "POST").length, 0);
 });
+
+test("Advanced leaves instructions required when the starter has no goal", async () => {
+  gateway(...resources);
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="start" onNavigate={() => {}} />);
+  fireEvent.click(view.getByRole("button", { name: "Advanced" }));
+  assert.equal((view.getByLabelText("Instructions") as HTMLTextAreaElement).value, "");
+  assert.ok(view.getByText(/Starter limits assume text replies/));
+});

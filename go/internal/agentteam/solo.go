@@ -3,6 +3,7 @@ package agentteam
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -44,8 +45,10 @@ func (s *Solo) Cancel() {
 	s.worker.NotifyPending = false
 }
 
-func (s *Solo) allowed(now time.Time, access SoloAccess) bool {
-	return access != nil && !now.Before(s.worker.UpdatedAt) && access(s.worker.ProjectID, s.subject)
+const soloLifetime = 24 * time.Hour
+
+func (s *Solo) allowed(access SoloAccess) bool {
+	return access != nil && access(s.worker.ProjectID, s.subject)
 }
 
 // Prepare uses the normal message delivery and worker budget rules. A
@@ -56,14 +59,17 @@ func (s *Solo) Prepare(turn int, question string, now time.Time, access SoloAcce
 		!utf8.ValidString(question) || strings.TrimSpace(question) == "" || utf8.RuneCountInString(question) > 32000 {
 		return Worker{}, "", nil, errTrial
 	}
-	if !s.allowed(now, access) {
+	if now.Before(w.UpdatedAt) || now.Sub(w.CreatedAt) >= soloLifetime {
+		return Worker{}, "", nil, errTrial
+	}
+	if !s.allowed(access) {
 		return Worker{}, "", nil, errors.New(ErrOwnerAccessLost)
 	}
 	if err := AddInbox(&w, InboxMessage{ID: w.ID + ":" + strconv.Itoa(turn), Source: "person", Kind: "message", Body: question}); err != nil {
 		return Worker{}, "", nil, err
 	}
 	Deliver(&w, nonce)
-	if NextStep(w) != StepModel || WorkerBudget(w, s.snapshot) != "" || TeamBudget(s.snapshot, w.Usage, w.CreatedAt, now) != "" {
+	if NextStep(w) != StepModel || WorkerBudget(w, s.snapshot) != "" {
 		return Worker{}, "", nil, errors.New(ErrBudgetExceeded)
 	}
 	w.Status, w.Report, w.UpdatedAt = WorkerRunning, "", now
@@ -94,11 +100,24 @@ func (s *Solo) Accept(turn int, reply ModelReply, now time.Time, access SoloAcce
 		w.NotifyPending = false
 		return "", errors.New(code)
 	}
-	if !s.allowed(now, access) {
+	// Charge the provider once, even when access was revoked or the reply
+	// cannot be released. Reject malformed counts before integer addition.
+	previous := w.Usage
+	remaining := math.MaxInt - previous.Total()
+	u := reply.Usage
+	if u.InputTokens < 0 || u.OutputTokens < 0 || u.InputTokens > remaining || u.OutputTokens > remaining-u.InputTokens {
+		return fail(ErrBudgetExceeded)
+	}
+	w.Usage = previous.Add(u)
+	if now.Before(w.UpdatedAt) {
+		return fail("clock_regression")
+	}
+	w.ActiveMillis += now.Sub(w.UpdatedAt).Milliseconds()
+	if !s.allowed(access) {
 		return fail(ErrOwnerAccessLost)
 	}
-	left := s.snapshot.Team.Limits.MaxTokens - w.Usage.Total()
-	if reply.Usage.InputTokens < 0 || reply.Usage.OutputTokens < 0 || reply.Usage.InputTokens > left || reply.Usage.OutputTokens > left-reply.Usage.InputTokens || TeamBudget(s.snapshot, w.Usage, w.CreatedAt, now) != "" {
+	limits := s.snapshot.Team.Limits
+	if w.Usage.Total() > limits.MaxTokens || w.ActiveMillis >= int64(limits.MaxSeconds)*1000 || now.Sub(w.CreatedAt) >= soloLifetime {
 		return fail(ErrBudgetExceeded)
 	}
 	answer := reply.Content
@@ -120,13 +139,17 @@ func (s *Solo) Accept(turn int, reply ModelReply, now time.Time, access SoloAcce
 	if len(answer) > MaxToolOutput || !utf8.ValidString(answer) || strings.TrimSpace(answer) == "" {
 		return fail(ErrInvalidArguments)
 	}
-	ApplyReply(w, reply)
-	if call, ok := PendingCall(*w); ok {
-		ApplyResult(w, call.ID, "Delivered.", nonce(), false)
+	candidate := *w
+	candidate.Usage = previous
+	candidate.Transcript = w.Transcript[:len(w.Transcript):len(w.Transcript)]
+	ApplyReply(&candidate, reply)
+	if call, ok := PendingCall(candidate); ok {
+		ApplyResult(&candidate, call.ID, "Delivered.", nonce(), false)
 	}
-	if TranscriptBytes(*w) > MaxTranscriptBytes {
+	if TranscriptBytes(candidate) > MaxTranscriptBytes {
 		return fail(ErrTranscriptTooLarge)
 	}
+	*w = candidate
 	Complete(w, answer)
 	w.NotifyPending = false
 	w.UpdatedAt = now

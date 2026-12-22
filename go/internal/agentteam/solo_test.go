@@ -91,3 +91,64 @@ func TestSoloDenials(t *testing.T) {
 		})
 	}
 }
+
+func TestSoloAccounting(t *testing.T) {
+	now := time.Unix(100, 0)
+	allow := func(string, string) bool { return true }
+	nonce := func() string { return "n" }
+	for _, mode := range []string{"idle", "clock", "revoked", "multiple", "extra", "oversize", "overrun", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			d := validDefinition()
+			s, err := NewSolo(d, "p", "u", "r", "w", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err = s.Prepare(1, strings.Repeat("x", 32001), now, allow, nonce); err == nil {
+				t.Fatal("oversize input")
+			}
+			start := now.Add(15 * time.Minute)
+			w, _, _, err := s.Prepare(1, "hello", start, allow, nonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Transcript[0].Content = "changed"
+			if s.worker.Transcript[0].Content == "changed" {
+				t.Fatal("aliased")
+			}
+			reply := ModelReply{Content: "answer", Usage: Usage{InputTokens: 5, OutputTokens: 3}}
+			at := start.Add(time.Second)
+			switch mode {
+			case "clock":
+				at = start.Add(-time.Second)
+			case "revoked":
+				allowTurn := func(string, string) bool { return false }
+				_, err = s.Accept(1, reply, at, allowTurn, nonce)
+			case "multiple":
+				reply.ToolCalls = []ModelCall{{Name: ToolFinish}, {Name: ToolFinish}}
+			case "extra":
+				reply.ToolCalls = []ModelCall{{Name: ToolFinish, Arguments: []byte(`{"report":"x","extra":"y"}`)}}
+			case "oversize":
+				reply.Content = strings.Repeat("x", MaxToolOutput+1)
+			case "overrun":
+				at = start.Add(time.Duration(s.snapshot.Team.Limits.MaxSeconds) * time.Second)
+			case "expired":
+				at = start.Add(24 * time.Hour)
+			}
+			if mode != "revoked" {
+				_, err = s.Accept(1, reply, at, allow, nonce)
+			}
+			if (mode == "idle") != (err == nil) || s.worker.Usage.Total() != 8 {
+				t.Fatal(err, s.worker.Usage)
+			}
+			if mode == "clock" && err.Error() == ErrOwnerAccessLost {
+				t.Fatal(err)
+			}
+			if mode == "idle" && s.worker.ActiveMillis != 1000 {
+				t.Fatal(s.worker.ActiveMillis)
+			}
+			if err != nil && len(s.worker.Transcript) != len(w.Transcript) {
+				t.Fatal("kept refused reply")
+			}
+		})
+	}
+}

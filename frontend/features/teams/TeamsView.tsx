@@ -128,7 +128,7 @@ export function TeamsView({ identity, project, resource, onNavigate }: ViewProps
           onApplied={(team) => {
             setSeed(team);
             setTemplateOpen(false);
-            setNotice("Agents are ready. Review this team, then save it. Add any grants the template lists on the Agent definitions page.");
+            setNotice("Agents are ready. Review this team, then save it. Add any grants the template lists on the Reusable agents page.");
             onNavigate(VIEW, "new");
           }}
         />
@@ -416,7 +416,7 @@ export function TeamForm({
             {!draft.project_id ? (
               <p className="team-muted">Select a project to list its agents.</p>
             ) : !candidates.length && !missing.length ? (
-              <p className="team-muted">This project has no agents yet. Create one on the Agent definitions page.</p>
+              <p className="team-muted">This project has no agents yet. Create one on the Reusable agents page.</p>
             ) : (
               <div className="team-tool-options">
                 {candidates.map((item) => (

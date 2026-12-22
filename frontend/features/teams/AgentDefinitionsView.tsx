@@ -274,6 +274,7 @@ export function DefinitionForm({
         <ToolPicker project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled} onChange={(tools) => change({ tools })} />
         <fieldset className="field-wide team-limits">
           <legend>Limits for each worker</legend>
+          {starter && <p>Starter limits assume text replies. If you add tools, review the turn and token limits. Each turn can resend earlier messages and tool results.</p>}
           <small id="definition-budget-note">{BUDGET_NOTE}</small>
           <div className="form-grid">
             {(Object.keys(DEFINITION_LIMITS) as Array<keyof typeof DEFINITION_LIMITS>).map((key) => {

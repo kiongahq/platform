@@ -30,3 +30,7 @@ This policy is not exposed through the API or console. Integration still
 needs fenced storage, retention disclosure, a live permission resolver,
 redaction before accepting messages, reserved model budgets, timeout and
 retry handling, and cancellation through the gateway lease path.
+
+Trial sessions expire 24 hours from creation. Only active model turns
+consume the worker time limit. Valid usage on a refused turn still counts
+toward the token budget. The answer is withheld.
