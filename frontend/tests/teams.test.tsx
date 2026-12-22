@@ -212,7 +212,7 @@ test("viewers get a read-only agent editor with no create, save or delete", asyn
   gateway(...resources, on("GET", "/api/v1/agent-definitions", { items: [doc] }), on("GET", "/api/v1/agent-definitions/adf-1", doc));
   const list = render(<AgentDefinitionsView identity={viewer} view="agent-definitions" project="p1" resource="" onNavigate={() => {}} />);
   await list.findByRole("button", { name: "View bug-fixer" });
-  assert.equal(list.queryByRole("button", { name: "New agent" }), null);
+  assert.equal(list.queryByRole("button", { name: "Create an agent" }), null);
   assert.equal(list.queryByRole("button", { name: "Delete bug-fixer" }), null);
   list.unmount();
   const form = render(<AgentDefinitionsView identity={viewer} view="agent-definitions" project="p1" resource="adf-1" onNavigate={() => {}} />);
@@ -1100,4 +1100,35 @@ test("the swarm map distinguishes queued, waiting, active and terminal workers a
   assert.equal(pulses(), 0);
   view.getByText("2 of 3 completed");
   view.getByRole("button", {name: /Coordinator running/});
+});
+
+test("starter requires at most two inputs and saves only an explicit, tool-free definition", async () => {
+  gateway(...resources, on("POST", "/api/v1/agent-definitions", (call: Call) => json({ ...call.body, id: "adf-1", revision: 1 }, 201)));
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="start" onNavigate={() => {}} />);
+  const goal = view.getByRole("textbox", { name: /What should this agent do/ });
+  assert.equal(view.container.querySelectorAll(":required").length, 2);
+  assert.equal(view.queryByLabelText("Instructions"), null);
+  const create = view.getByRole("button", { name: "Create agent" });
+  fireEvent.click(create);
+  fireEvent.change(goal, {target: {value: "a".repeat(1001)}});
+  fireEvent.click(create);
+  fireEvent.change(goal, {target: {value: "説明してください"}});
+  assert.equal(calls.filter(c => c.method === "POST").length, 0);
+  fireEvent.click(create);
+  await view.findByText(/Saved .*revision 1/);
+  const body = sent("POST", "/api/v1/agent-definitions")[0].body;
+  assert.deepEqual(body.tools, []);
+  assert.equal(body.workspace, "none");
+  assert.match(body.name, /^assistant-[a-f0-9]{12}$/);
+  assert.match(body.instructions, /説明してください/);
+  assert.equal(body.goal, undefined);
+});
+
+test("starter opens the existing advanced editor with the proposal intact", async () => {
+  gateway(...resources);
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="start" onNavigate={() => {}} />);
+  fireEvent.click(view.getByRole("button", { name: /Meeting notes/ }));
+  fireEvent.click(view.getByRole("button", { name: "Advanced" }));
+  assert.match((view.getByLabelText("Instructions") as HTMLTextAreaElement).value, /action items/);
+  assert.equal(calls.filter(c => c.method === "POST").length, 0);
 });

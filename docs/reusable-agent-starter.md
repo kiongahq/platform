@@ -1,0 +1,19 @@
+# Create a reusable team member
+
+Open **Reusable agents → Create an agent**. Select a project if one is
+not already selected. Write a goal or choose an example to replace it.
+Keep secrets out of the goal. The goal becomes the description shown to the
+coordinator and part of the saved worker instructions.
+
+The console fills out a template locally. No model key is needed to prepare
+it. The identifier uses a random suffix to avoid putting free text in names.
+The gateway checks uniqueness. Use **Advanced** to change the name or
+review instructions, tools, personality and limits before saving. Opening
+Advanced continues in the full editor. The existing new-definition link
+still opens that editor directly.
+
+The starter uses the platform chat model, five turns, 16,000 tokens and
+300 seconds, no workspace and no tools. The summary describes the initial
+grants only. Review any tools you add in Advanced before saving.
+**Create agent** saves a definition. To run it, add it to a team.
+This form provides no solo chat, deployment or server-generated draft.

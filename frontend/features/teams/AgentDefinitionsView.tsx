@@ -17,6 +17,7 @@ import {
   setSearchParam,
   type SaveConflict,
 } from "./shared";
+import { AgentStarter, starterFields } from "./AgentStarter";
 import { PersonaEditor } from "./PersonaEditor";
 import { Portrait } from "../persona/Persona";
 import { ToolPicker } from "./ToolPicker";
@@ -45,7 +46,8 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate }
     return (
       <DefinitionEditor
         key={resource}
-        id={resource === "new" ? "" : resource}
+        starter={resource === "start" && writable}
+        id={resource === "new" || resource === "start" ? "" : resource}
         project={project}
         identity={identity}
         writable={writable}
@@ -64,9 +66,9 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate }
         <p>Reusable agents that a team's coordinator can start as workers.</p>
         {writable && (
           <div className="button-row">
-            <button className="primary" id="new-agent-definition" onClick={() => onNavigate(VIEW, "new")}>
+            <button className="primary" id="new-agent-definition" onClick={() => onNavigate(VIEW, "start")}>
               <Icon name="plus" />
-              <span>New agent</span>
+              <span>Create an agent</span>
             </button>
           </div>
         )}
@@ -103,7 +105,7 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate }
         ) : (
           <div className="empty-state">
             <h2>No agents yet</h2>
-            <p>{writable ? "Create an agent from scratch with your own instructions, tools and limits. No template is required." : "Nobody has defined an agent in this project."}</p>
+            <p>{writable ? "Start with a goal or choose an example. You can adjust instructions, tools and limits in Advanced." : "Nobody has defined an agent in this project."}</p>
           </div>
         )}
       </DataState>
@@ -126,6 +128,7 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate }
   );
 }
 function DefinitionEditor({
+  starter,
   id,
   project,
   identity,
@@ -134,6 +137,7 @@ function DefinitionEditor({
   onNotice,
   onBack,
 }: {
+  starter: boolean;
   id: string;
   project: string;
   identity: ViewProps["identity"];
@@ -152,10 +156,11 @@ function DefinitionEditor({
       </DataState>
     );
   return (
-    <DefinitionForm initial={blankDefinition(project)} identity={identity} writable={writable} notice={notice} onNotice={onNotice} onBack={onBack} />
+    <DefinitionForm starter={starter} initial={blankDefinition(project)} identity={identity} writable={writable} notice={notice} onNotice={onNotice} onBack={onBack} />
   );
 }
 export function DefinitionForm({
+  starter = false,
   initial,
   identity,
   writable,
@@ -163,6 +168,7 @@ export function DefinitionForm({
   onNotice,
   onBack,
 }: {
+  starter?: boolean;
   initial: AgentDefinition;
   identity: ViewProps["identity"];
   writable: boolean;
@@ -178,6 +184,7 @@ export function DefinitionForm({
     [error, setError] = useState(""),
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false);
+  const [simple, setSimple] = useState(starter);
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
   const change = (patch: Partial<AgentDefinition>) => setDraft((old) => ({ ...old, ...patch }));
@@ -185,7 +192,13 @@ export function DefinitionForm({
     setDraft((old) => ({ ...old, limits: { ...old.limits, [key]: value === "" ? Number.NaN : Number(value) } }));
   async function save(event: React.FormEvent) {
     event.preventDefault();
+    if (!writable || busy) return;
     const found = validateDefinition(draft);
+    if (simple && !draft.description.trim()) {
+      delete found.name;
+      delete found.instructions;
+      found.description = "Describe what the agent should do or choose a starting point.";
+    }
     setErrors(found);
     setError("");
     setConflict(null);
@@ -199,6 +212,7 @@ export function DefinitionForm({
       const body = definitionPayload(draft, saved.id ? saved.revision : undefined);
       const result = saved.id ? await definitionsApi.update(saved.id, body) : await definitionsApi.create(body);
       // Fields typed while the request was pending stay in the editor as unsaved changes.
+      setSimple(false);
       setSaved(result);
       setBaseline(comparable(draft));
       setDraft((old) => ({ ...old, id: result.id, revision: result.revision }));
@@ -242,6 +256,15 @@ export function DefinitionForm({
       )}
       <div className="form-grid">
         <ProjectField id="definition-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value })} />
+        {simple ? (
+          <AgentStarter draft={draft} disabled={disabled} error={errors.description}
+            change={(patch) => { change(patch); setErrors({}); }}
+            customize={() => {
+              if (!draft.name) change(starterFields("", ""));
+              setSimple(false);
+              setErrors({});
+            }} />
+        ) : <>
         <TextField id="definition-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} help="Lowercase letters, digits and hyphens. The coordinator starts this agent by name." onChange={(value) => change({ name: value })} />
         <PersonaEditor disabled={disabled} errors={errors} value={draft.persona} onChange={persona => change({ persona })} />
         <TextField id="definition-description" label="When to use" required multiline rows={3} value={draft.description} error={errors.description} disabled={disabled} help={`Shown to the coordinator. At most ${TEXT_LIMITS.description.toLocaleString("en")} characters.`} onChange={(value) => change({ description: value })} />
@@ -261,6 +284,7 @@ export function DefinitionForm({
             })}
           </div>
         </fieldset>
+        </>}
       </div>
       {writable && (
         <div className="button-row">
