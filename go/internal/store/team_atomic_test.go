@@ -239,6 +239,15 @@ func TestTeamDocumentCommitClassification(t *testing.T) {
 func TestVerificationReadConfirmsRename(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state")
 	db := New(path)
+	read := func(name string) string {
+		t.Helper()
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	initial := read(path)
 	original := syncFile
 	t.Cleanup(func() { syncFile = original })
 	syncFile = func(f *os.File) error {
@@ -295,6 +304,20 @@ func TestVerificationReadConfirmsRename(t *testing.T) {
 	}
 	if len(reopened.Audit()) != 1 || len(reopened.ListDocuments(teamAuditOutbox)) != 1 {
 		t.Fatal("receipt duplicated")
+	}
+	if read(path+".bak") != initial {
+		t.Fatal("confirmation replaced previous backup")
+	}
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := read(path) + "\n"
+	if err := os.WriteFile(path, []byte(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := transition(false); !errors.Is(err, ErrCommitUncertain) || read(path) != changed || read(path+".bak") != initial {
+		t.Fatal("confirmed or replaced changed state", err)
 	}
 	if teamOutboxLimit("team_run.verification_receipt") != maxTeamOutbox || teamOutboxLimit("team_run.verification_intent") >= maxTeamOutbox {
 		t.Fatal("wrong reserve")
