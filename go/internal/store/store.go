@@ -869,7 +869,10 @@ func (s *Store) persist() error {
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
-	return syncDir(dir)
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%w: %w", ErrCommitUncertain, err)
+	}
+	return nil
 }
 
 func writeSynced(path string, raw []byte) error {

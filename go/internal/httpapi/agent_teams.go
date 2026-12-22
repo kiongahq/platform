@@ -38,8 +38,11 @@ type teamIndex struct {
 	Runs map[string]bool `json:"runs"`
 }
 
-func teamIndexSet(docs store.Documents, runID string, active bool) error {
-	_, err := store.UpdateDoc(docs, teamIndexKind, teamIndexID, func(current teamIndex, _ bool) (teamIndex, error) {
+func teamIndexSet(docs store.DocumentUpdater, runID string, active bool) error {
+	_, err := store.UpdateDoc(docs, teamIndexKind, teamIndexID, func(current teamIndex, exists bool) (teamIndex, error) {
+		if exists && current.Runs[runID] == active {
+			return current, store.ErrSkipWrite
+		}
 		if current.Runs == nil {
 			current.Runs = map[string]bool{}
 		}
@@ -194,51 +197,41 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 			run.WorkerIDs = append(run.WorkerIDs, hashedID("atw-", runID, member.ID))
 		}
 	}
-	coordinator := agentteam.Worker{ID: coordinatorID, RunID: runID, ProjectID: team.ProjectID, Role: agentteam.RoleCoordinator,
-		Agent: agentteam.ReservedName, Task: redact.String(req.Input), Status: agentteam.WorkerQueued, Transcript: []agentteam.Message{}, CreatedAt: now, UpdatedAt: now}
-	if err := agentteam.AddInbox(&coordinator, agentteam.InboxMessage{ID: runID + ":input", Source: "person", Kind: "task", Body: redact.String(req.Input)}); err != nil {
-		writeError(w, 500, "internal_error", "could not queue the task")
-		return
-	}
-	// Worker first, then run, then index: an interrupted create is invisible, and
-	// retrying the same idempotency key completes it.
-	if _, err := store.UpdateDoc(s.store, teamWorkerKind, coordinatorID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
-		if exists {
-			return current, store.ErrSkipWrite
-		}
-		return coordinator, nil
-	}, "", ""); err != nil {
-		writeError(w, 500, "save_failed", "could not save the run")
-		return
-	}
+	// Lock the run before materializing any workers. A retry must use
+	// the saved snapshot even if the team has since changed.
 	replay := false
-	saved, err := store.UpdateDoc(s.store, teamRunKind, runID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
-		if exists {
-			replay = true
-			if current.Input != req.Input || current.AllowSideEffects != req.AllowSideEffects {
+	var saved agentteam.Run
+	err = s.store.WithTeamRun(r.Context(), runID, "team_run.started", actor(r), func(tx store.DocumentUpdater) error {
+		var saveErr error
+		saved, saveErr = store.UpdateDoc(tx, teamRunKind, runID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
+			if !exists {
+				return run, nil
+			}
+			if current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.TeamID != run.TeamID || current.Input != req.Input || current.AllowSideEffects != run.AllowSideEffects {
 				return current, store.ErrConflict
 			}
+			replay = true
 			return current, store.ErrSkipWrite
+		}, "", "")
+		if saveErr != nil {
+			return saveErr
 		}
-		return run, nil
-	}, "team_run.started", actor(r))
+		if saved.Status == agentteam.RunRunning {
+			if err := prepareTeamWorkers(tx, saved); err != nil {
+				return err
+			}
+		}
+		if err := appendTeamStart(tx, saved); err != nil {
+			return err
+		}
+		return teamIndexSet(tx, runID, !saved.Terminal() || saved.SettledAt == nil)
+	})
 	if errors.Is(err, store.ErrConflict) {
 		writeError(w, 409, "idempotency_conflict", "This idempotency key was used for a different request.")
 		return
 	}
 	if err != nil {
 		writeError(w, 500, "save_failed", "could not save the run")
-		return
-	}
-	if saved.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm && saved.Status == agentteam.RunRunning {
-		if err := s.prepareSwarm(saved); err != nil {
-			writeError(w, 500, "save_failed", "could not queue swarm workers")
-			return
-		}
-	}
-	appendTeamStart(s.store, saved)
-	if err := teamIndexSet(s.store, runID, !saved.Terminal() || saved.SettledAt == nil); err != nil {
-		writeError(w, 500, "save_failed", "could not schedule the run")
 		return
 	}
 	status := 202
@@ -249,18 +242,43 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, s.teamRunDetail(r, saved))
 }
 
-// prepareSwarm materializes the reserved workers before indexing the run.
-// A retry after a partial write can only fill missing documents, never reset
-// an active worker or rerun a completed task.
-func (s *Server) prepareSwarm(run agentteam.Run) error {
-	for i, member := range run.Snapshot.Members {
-		id := run.WorkerIDs[i+1] // slot zero belongs to the coordinator
-		_, err := store.UpdateDoc(s.store, teamWorkerKind, id, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
+// Acquire workers in stable ID order. Never rewrite a worker on retry.
+func prepareTeamWorkers(tx store.DocumentUpdater, run agentteam.Run) error {
+	if len(run.WorkerIDs) == 0 || run.WorkerIDs[0] != run.CoordinatorID {
+		return store.ErrConflict
+	}
+	roster := map[string]string{run.CoordinatorID: agentteam.ReservedName}
+	if run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
+		if len(run.WorkerIDs) < len(run.Snapshot.Members)+1 {
+			return store.ErrConflict
+		}
+		for i, member := range run.Snapshot.Members {
+			id := run.WorkerIDs[i+1]
+			if _, exists := roster[id]; exists {
+				return store.ErrConflict
+			}
+			roster[id] = member.Name
+		}
+	}
+	ids := make([]string, 0, len(roster))
+	for id := range roster {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		role, note := agentteam.RoleWorker, id+":input"
+		if id == run.CoordinatorID {
+			role, note = agentteam.RoleCoordinator, run.ID+":input"
+		}
+		_, err := store.UpdateDoc(tx, teamWorkerKind, id, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
 			if exists {
+				if current.ID != id || current.RunID != run.ID || current.ProjectID != run.ProjectID || current.Role != role || current.Agent != roster[id] || current.Task != run.Input {
+					return current, store.ErrConflict
+				}
 				return current, store.ErrSkipWrite
 			}
-			worker := agentteam.Worker{ID: id, RunID: run.ID, ProjectID: run.ProjectID, Role: agentteam.RoleWorker, Agent: member.Name, Task: run.Input, Status: agentteam.WorkerQueued, Transcript: []agentteam.Message{}, CreatedAt: run.CreatedAt, UpdatedAt: run.CreatedAt}
-			err := agentteam.AddInbox(&worker, agentteam.InboxMessage{ID: id + ":input", Source: "person", Kind: "task", Body: run.Input})
+			worker := agentteam.Worker{ID: id, RunID: run.ID, ProjectID: run.ProjectID, Role: role, Agent: roster[id], Task: run.Input, Status: agentteam.WorkerQueued, Transcript: []agentteam.Message{}, CreatedAt: run.CreatedAt, UpdatedAt: run.CreatedAt}
+			err := agentteam.AddInbox(&worker, agentteam.InboxMessage{ID: note, Source: "person", Kind: "task", Body: run.Input})
 			return worker, err
 		}, "", "")
 		if err != nil {

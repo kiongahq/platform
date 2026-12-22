@@ -1,0 +1,52 @@
+# Atomic team run admission
+
+A new team run becomes eligible for scheduling only with its coordinator,
+initial swarm workers, initial event tail, active index entry, audit event and
+outbox record. Admission takes the run lock first, then worker IDs in sorted
+order, then the event tail and the active index. The transaction only uses
+the supplied document updater. Calling the repository from inside the
+callback can deadlock. Keep network calls and model execution outside it.
+
+Use a stable idempotency key for each intended start. A response of 202
+means a new admission, 200 means a matching replay and 409 means a conflict.
+A storage error or disconnected client can leave the outcome uncertain.
+Check the existing run before retrying with the same key. A retry fills
+missing initial records from an older partial creation without resetting
+existing workers. A no-op replay emits no second audit. A repair of a
+previously saved run records team_run.reconciled.
+
+## Backends
+
+PostgreSQL uses a tenant-scoped transaction and the existing advisory and
+row locks. The audit record and corresponding kionga.audit.operations
+outbox entry commit with the documents. The existing outbox publisher runs
+only when configured. Consumers should deduplicate by audit event ID.
+
+The file store assumes one process per state path. Document writes stage
+changed buckets behind the store lock. A write failure before rename leaves
+the previous documents and audit visible. After rename, directory sync
+failure returns an uncertain commit and keeps the new visible version in
+memory. Check the saved state after restart. The local team_audit_outbox
+bucket retains a copy of each admission audit by event ID. This local record
+has no automatic relay or pruning. Account for file growth in backups.
+An in-memory store loses everything on process exit.
+
+This transaction covers admission only. Existing execution events and
+worker updates remain separate. Future recovery decisions require their
+own transaction with fresh lease, revision, receipt and budget checks.
+The generic file rollback change covers document update and delete,
+including RAG summary records. Other file-store APIs retain their existing
+persistence behavior.
+
+## Verification
+
+Run each command separately from the repository root.
+
+```sh
+go test -C go -race -count=1 ./internal/store
+go test -C go -race -count=1 -run '^Test(Team|RAGStorageInvariants)' ./internal/httpapi
+```
+
+The second command exercises both stores when TEST_DATABASE_URL points
+to a disposable migrated PostgreSQL database. Without it the tests run
+locally against the file store. The CI Go job supplies this database.

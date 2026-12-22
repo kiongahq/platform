@@ -1,0 +1,143 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDocumentFailedPersist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	s := New(path)
+	put := func(val string) error {
+		_, err := UpdateDoc(s, "probe", "test", func(string, bool) (string, error) { return val, nil }, "saved", "owner")
+		return err
+	}
+	if err := put("accepted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".tmp/block", []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if put("uncommitted") == nil {
+		t.Fatal("expected failure")
+	}
+	verify := func() {
+		t.Helper()
+		for _, db := range []*Store{s, New(path)} {
+			got, err := GetDoc[string](db, "probe", "test")
+			if err != nil || got != "accepted" || len(db.Audit()) != 1 {
+				t.Fatalf("got %q audit %d error %v", got, len(db.Audit()), err)
+			}
+		}
+	}
+	verify()
+	if s.DeleteDocument("probe", "test", "removed", "owner") == nil {
+		t.Fatal("expected delete failure")
+	}
+	verify()
+}
+
+func TestAtomicTeamStorage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	s := New(path)
+	write := func(abort bool) error {
+		return s.WithTeamRun(context.Background(), "r", "team_run.started", "owner", func(tx DocumentUpdater) error {
+			for _, item := range [][2]string{{"team_run", "r"}, {"team_worker", "w"}, {"team_run_event_tail", "r"}, {"team_run_index", "active"}} {
+				_, err := UpdateDoc(tx, item[0], item[1], func(n int, exists bool) (int, error) { return n + 1, nil }, "", "")
+				if err != nil {
+					return err
+				}
+			}
+			if abort {
+				return errors.New("stopped")
+			}
+			return nil
+		})
+	}
+	check := func(want int) {
+		t.Helper()
+		for _, db := range []*Store{s, New(path)} {
+			if len(db.Audit()) != want || len(db.ListDocuments(teamAuditOutbox)) != want {
+				t.Fatal("audit or outbox diverged")
+			}
+			for _, kind := range []string{"team_run", "team_worker", "team_run_event_tail", "team_run_index"} {
+				values := ListDocs[int](db, kind)
+				if want == 0 && len(values) != 0 || want > 0 && (len(values) != 1 || values[0] != want) {
+					t.Fatal(kind, values)
+				}
+			}
+		}
+	}
+	if write(true) == nil {
+		t.Fatal("expected abort")
+	}
+	check(0)
+	if err := write(false); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	original := syncFile
+	t.Cleanup(func() { syncFile = original })
+	syncFile = func(f *os.File) error {
+		if f.Name() == path+".tmp" {
+			return errors.New("sync failure")
+		}
+		return original(f)
+	}
+	if write(false) == nil {
+		t.Fatal("expected fsync failure")
+	}
+	check(1)
+	syncFile = func(f *os.File) error {
+		if f.Name() == filepath.Dir(path) {
+			return errors.New("directory sync failure")
+		}
+		return original(f)
+	}
+	if err := write(false); !errors.Is(err, ErrCommitUncertain) {
+		t.Fatal("expected uncertain commit", err)
+	}
+	check(2)
+}
+
+func TestTeamTransactionRejectsInvalidOrderAndCancellation(t *testing.T) {
+	for _, mode := range []string{"cancel", "run", "worker", "bucket", "order", "tail"} {
+		t.Run(mode, func(t *testing.T) {
+			s := New()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			err := s.WithTeamRun(ctx, "r", "team_run.started", "actor", func(tx DocumentUpdater) error {
+				put := func(kind, id string) {
+					_, _ = UpdateDoc(tx, kind, id, func(string, bool) (string, error) { return "value", nil }, "", "")
+				}
+				put("team_run", "r")
+				switch mode {
+				case "cancel":
+					cancel()
+				case "run":
+					put("team_run", "other")
+				case "worker":
+					put("team_worker", "z")
+					put("team_worker", "a")
+				case "bucket":
+					put("unknown", "r")
+				case "order":
+					put("team_run_index", "active")
+					put("team_worker", "w")
+				case "tail":
+					put("team_run_event_tail", "other")
+				}
+				return nil
+			})
+			if err == nil || len(s.Audit()) != 0 || len(s.ListDocuments("team_run")) != 0 {
+				t.Fatal("partial commit")
+			}
+		})
+	}
+}
