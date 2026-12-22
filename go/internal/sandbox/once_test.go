@@ -154,7 +154,7 @@ func TestVerificationFailedSweep(t *testing.T) {
 				return 0, nil
 			}
 			_, err := service.exec(context.Background(), id, client.ExecRequest{Command: "fixture"}, true)
-			if err == nil || attempts != 1 || sweeps != 1 || len(driver.restarted) != 0 || !strings.Contains(logs.String(), "verification cleanup unconfirmed") {
+			if err == nil || attempts != 1 || sweeps != 1 || len(driver.restarted) != 0 || !strings.Contains(logs.String(), "verification cleanup unconfirmed") || strings.Count(logs.String(), service.containerName(id)) < 2 {
 				t.Fatal(err, attempts, sweeps, len(driver.restarted))
 			}
 		})

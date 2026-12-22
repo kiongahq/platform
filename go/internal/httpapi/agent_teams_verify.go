@@ -54,8 +54,11 @@ func (v sandboxVerification) run(ctx context.Context, b verificationBackend, beg
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	if v.Path != "" {
-		if v.Argv != nil || len(v.Path) > 256 || !checkFilePath.MatchString(v.Path) || !begin(v) || ctx.Err() != nil {
+		if v.Argv != nil || len(v.Path) > 256 || !checkFilePath.MatchString(v.Path) || !begin(v) {
 			return checkDenied
+		}
+		if ctx.Err() != nil {
+			return checkNotDispatched
 		}
 		parent := "."
 		parts := strings.Split(v.Path, "/")

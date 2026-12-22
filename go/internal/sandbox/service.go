@@ -460,7 +460,7 @@ func (s *Service) runUser(ctx context.Context, name string, argv []string, timeo
 		return result, nil
 	}
 	if once {
-		s.logger.Printf("sandbox: verification failed (%s)", verificationCause(err))
+		s.logger.Printf("sandbox: verification failed (%s) instance=%q", verificationCause(err), name)
 		// The engine may have started a process before the stream failed.
 		// Sweep the dedicated workspace without repeating the user command.
 		s.sweepProcesses(name, true)
@@ -498,7 +498,7 @@ func (s *Service) sweepProcesses(name string, once bool) {
 		return
 	}
 	if once {
-		s.logger.Print("sandbox: verification cleanup unconfirmed, isolate workspace before inspection")
+		s.logger.Printf("sandbox: verification cleanup unconfirmed, isolate workspace before inspection instance=%q", name)
 		return
 	}
 	s.restartQuietly(name)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -104,6 +105,11 @@ func TestTeamSandboxVerificationDeadline(t *testing.T) {
 	if v.run(cancelled, f, func(sandboxVerification) bool { interrupt(); return true }) != checkNotDispatched || f.seconds != 0 {
 		t.Fatal("lost recorded intent")
 	}
+	fileCtx, cancelFile := context.WithCancel(context.Background())
+	file := sandboxVerification{ID: v.ID, Path: "out/a.txt"}
+	if file.run(fileCtx, f, func(sandboxVerification) bool { cancelFile(); return true }) != checkNotDispatched {
+		t.Fatal("lost file intent")
+	}
 	short, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	if v.run(short, f, begin) != checkDenied || calls != 0 || f.seconds != 0 {
@@ -114,4 +120,17 @@ func TestTeamSandboxVerificationDeadline(t *testing.T) {
 	if v.run(bounded, f, begin) != checkPassed || calls != 1 || f.seconds < 1 || f.seconds > 9 {
 		t.Fatal("wrong timeout", f.seconds)
 	}
+}
+
+func TestTeamSandboxVerificationIntentBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		f := &verificationFixture{reply: `{"exit_code":0,"timed_out":false}`}
+		v := sandboxVerification{ID: "sbx-" + strings.Repeat("a", 24), Argv: []string{"true"}}
+		got := v.run(ctx, f, func(sandboxVerification) bool { time.Sleep(1500 * time.Millisecond); return true })
+		if got != checkNotDispatched || f.command != "" || ctx.Err() != nil {
+			t.Fatal("late command", got)
+		}
+	})
 }
