@@ -100,7 +100,7 @@ func (v sandboxVerification) run(ctx context.Context, b verificationBackend, beg
 		return checkDenied
 	}
 	result, err := backend.verifyCommand(ctx, v.ID, sandboxExecRequest{Command: strings.Join(quoted, " "), TimeoutSeconds: 30})
-	if err != nil || ctx.Err() != nil || result.Exit == nil || *result.Exit < 0 || result.Timeout == nil || *result.Timeout {
+	if err != nil || ctx.Err() != nil || result.Exit == nil || *result.Exit < 0 || *result.Exit >= 125 || result.Timeout == nil || *result.Timeout {
 		return checkUnknown
 	}
 	if *result.Exit != 0 {

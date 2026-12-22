@@ -22,7 +22,8 @@ func NewHandler(service *Service, token string, logger *log.Logger) http.Handler
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", api.health)
 	mux.Handle("POST /sandboxes", authorize(token, api.create))
-	mux.Handle("POST /sandboxes/{id}/exec", authorize(token, api.exec))
+	mux.Handle("POST /sandboxes/{id}/exec", authorize(token, api.exec(false)))
+	mux.Handle("POST /sandboxes/{id}/exec-once", authorize(token, api.exec(true)))
 	mux.Handle("GET /sandboxes/{id}/files", authorize(token, api.readFile))
 	mux.Handle("PUT /sandboxes/{id}/files", authorize(token, api.writeFile))
 	mux.Handle("POST /sandboxes/{id}/git/clone", authorize(token, api.gitClone))
@@ -123,18 +124,21 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sandbox)
 }
 
-func (a *api) exec(w http.ResponseWriter, r *http.Request) {
-	var request client.ExecRequest
-	if err := decode(w, r, &request); err != nil {
-		a.fail(w, err)
-		return
+func (a *api) exec(once bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var request client.ExecRequest
+		if err := decode(w, r, &request); err != nil {
+			a.fail(w, err)
+			return
+		}
+		result, err := a.service.exec(r.Context(), r.PathValue("id"), request, once)
+		if err != nil {
+			a.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
 	}
-	result, err := a.service.Exec(r.Context(), r.PathValue("id"), request)
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+
 }
 
 func (a *api) readFile(w http.ResponseWriter, r *http.Request) {

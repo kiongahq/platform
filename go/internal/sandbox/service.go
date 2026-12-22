@@ -365,6 +365,10 @@ func scriptArgv(script string, args ...string) []string {
 // Exec runs a model-chosen command. The deadline is enforced here, on the manager's
 // clock, so nothing inside the sandbox can extend it.
 func (s *Service) Exec(ctx context.Context, id string, request client.ExecRequest) (client.ExecResult, error) {
+	return s.exec(ctx, id, request, false)
+}
+
+func (s *Service) exec(ctx context.Context, id string, request client.ExecRequest, once bool) (client.ExecResult, error) {
 	if request.Command == "" {
 		return client.ExecResult{}, invalid("command is required")
 	}
@@ -396,7 +400,7 @@ func (s *Service) Exec(ctx context.Context, id string, request client.ExecReques
 			return client.ExecResult{}, err
 		}
 	}
-	return s.runUser(ctx, found.Name, userArgv(cwd, nil, "/bin/bash", "-c", request.Command), timeout, true)
+	return s.runUser(ctx, found.Name, userArgv(cwd, nil, "/bin/bash", "-c", request.Command), timeout, !once, once)
 }
 
 func (s *Service) resolveDir(ctx context.Context, name, dir string) (string, error) {
@@ -422,14 +426,14 @@ func (s *Service) resolveDir(ctx context.Context, name, dir string) (string, err
 // runUser runs argv under a deadline, killing what it started when the deadline
 // passes, the caller goes away or the output floods. retry allows one restart when
 // the exec could not start at all, which is what a fork bomb's survivors cause.
-func (s *Service) runUser(ctx context.Context, name string, argv []string, timeout time.Duration, retry bool) (client.ExecResult, error) {
+func (s *Service) runUser(ctx context.Context, name string, argv []string, timeout time.Duration, retry, once bool) (client.ExecResult, error) {
 	started := s.now()
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	stdout, stderr := newCapture(outputCap), newCapture(outputCap)
 	stdout.flood, stdout.onFlood = floodBytes, cancel
 	stderr.flood, stderr.onFlood = floodBytes, cancel
-	code, err := s.execAttested(execCtx, name, ExecRequest{Argv: argv, Stdout: stdout, Stderr: stderr})
+	code, err := s.execAttested(execCtx, name, ExecRequest{Argv: argv, Stdout: stdout, Stderr: stderr, SingleAttempt: once})
 	result := client.ExecResult{
 		ExitCode:   code,
 		Stdout:     stdout.String(),
@@ -455,10 +459,13 @@ func (s *Service) runUser(ctx context.Context, name string, argv []string, timeo
 		}
 		return result, nil
 	}
+	if once {
+		return result, unavailable("verification command outcome unknown")
+	}
 	s.logger.Printf("sandbox: exec could not run in %s: %v", name, err)
-	if retry {
+	if retry && !once {
 		s.restartQuietly(name)
-		return s.runUser(ctx, name, argv, timeout, false)
+		return s.runUser(ctx, name, argv, timeout, false, false)
 	}
 	return result, unavailable("the command could not be started in the sandbox")
 }

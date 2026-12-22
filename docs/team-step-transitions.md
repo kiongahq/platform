@@ -89,8 +89,18 @@ provider or claim of end-to-end sandbox confinement from these tests.
 Only report-bound steps support replacement. File checks walk directory
 listings from the root and reject symlink components and directories as
 targets. A missing entry in a complete listing fails verification. Missing,
-truncated or unreadable listings withhold verification. Negative command
-exit codes are uncertain. The current HTTP sandbox manager may retry
-ambiguous starts, so it intentionally cannot dispatch verification commands.
-A single-attempt backend is required. Authorize the full executable and
+truncated or unreadable listings withhold verification. For command checks the dedicated
+verification client uses only POST /sandboxes/{id}/exec-once. The manager
+keeps the usual sandbox restrictions and disables command replay. Its
+Kubernetes driver uses a single SPDY POST without redirects or fallback.
+Unsupported transport, missing or malformed receipt, timeout, negative
+exit and exit 125 or higher require inspection. Exit 1 through 124 fails
+verification. Output truncation alone does not change an exit verdict.
+The client discards stdout and stderr. Authorize the full executable and
 arguments, including any interpreter, before recording intent.
+
+Keep scheduler dispatch disabled until the contract is released, clients
+are pinned, all managers are upgraded and durable intent and completion
+checks are wired. Disable proxy retries. Single-attempt execution applies
+per request. It cannot prevent a caller from submitting two requests.
+Tests use local HTTP fixtures, a fake driver and no live sandbox runtime.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
+	transportspdy "k8s.io/client-go/transport/spdy"
 	utilexec "k8s.io/client-go/util/exec"
 )
 
@@ -340,15 +342,7 @@ func (r *RemoteExecer) Exec(ctx context.Context, namespace, pod string, request 
 			Stderr:    true,
 			TTY:       false,
 		}, scheme.ParameterCodec)
-	websocket, err := remotecommand.NewWebSocketExecutor(r.Config, "GET", call.URL().String())
-	if err != nil {
-		return 0, err
-	}
-	spdy, err := remotecommand.NewSPDYExecutor(r.Config, "POST", call.URL())
-	if err != nil {
-		return 0, err
-	}
-	executor, err := fallbackExecutor(websocket, spdy)
+	executor, err := r.executorFor(call.URL(), request.SingleAttempt)
 	if err != nil {
 		return 0, err
 	}
@@ -367,4 +361,25 @@ func fallbackExecutor(primary, secondary remotecommand.Executor) (remotecommand.
 	return remotecommand.NewFallbackExecutor(primary, secondary, func(err error) bool {
 		return err != nil && (httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err))
 	})
+}
+
+// Verification uses one POST. Do not replay an uncertain attempt through
+// a redirect or a fallback stream. An unsupported transport fails closed.
+func (r *RemoteExecer) executorFor(target *url.URL, once bool) (remotecommand.Executor, error) {
+	if once {
+		transport, upgrader, err := transportspdy.RoundTripperFor(r.Config)
+		if err != nil {
+			return nil, err
+		}
+		return remotecommand.NewSPDYExecutorRejectRedirects(transport, upgrader, "POST", target)
+	}
+	websocket, err := remotecommand.NewWebSocketExecutor(r.Config, "GET", target.String())
+	if err != nil {
+		return nil, err
+	}
+	spdy, err := remotecommand.NewSPDYExecutor(r.Config, "POST", target)
+	if err != nil {
+		return nil, err
+	}
+	return fallbackExecutor(websocket, spdy)
 }

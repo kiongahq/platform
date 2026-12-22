@@ -1510,7 +1510,7 @@ func testAPI(t *testing.T, extra map[string]string) (*httptest.Server, *Service,
 func TestAuthorizationEveryRouteButHealth(t *testing.T) {
 	server, _, driver, _ := testAPI(t, nil)
 	id := "sbx-" + strings.Repeat("a", 24)
-	routes := [][2]string{{"POST", "/sandboxes"}, {"POST", "/sandboxes/" + id + "/exec"}, {"GET", "/sandboxes/" + id + "/files?path=x"}, {"PUT", "/sandboxes/" + id + "/files?path=x"}, {"POST", "/sandboxes/" + id + "/git/clone"}, {"POST", "/sandboxes/" + id + "/git/push"}, {"GET", "/sandboxes/" + id + "/git/diff"}, {"DELETE", "/sandboxes/" + id}}
+	routes := [][2]string{{"POST", "/sandboxes"}, {"POST", "/sandboxes/" + id + "/exec"}, {"POST", "/sandboxes/" + id + "/exec-once"}, {"GET", "/sandboxes/" + id + "/files?path=x"}, {"PUT", "/sandboxes/" + id + "/files?path=x"}, {"POST", "/sandboxes/" + id + "/git/clone"}, {"POST", "/sandboxes/" + id + "/git/push"}, {"GET", "/sandboxes/" + id + "/git/diff"}, {"DELETE", "/sandboxes/" + id}}
 	headers := []string{"", "Bearer", "Bearer ", "Bearer wrong", "Basic " + testToken, "bearer " + testToken, "Bearer " + testToken + "x", "Bearer " + testToken[:len(testToken)-1]}
 	for _, route := range routes {
 		for _, header := range headers {
