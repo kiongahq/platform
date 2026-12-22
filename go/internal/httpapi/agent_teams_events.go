@@ -124,10 +124,18 @@ func appendTeamEvent(docs store.Documents, event teamEvent) {
 }
 
 func writeTeamEvent(docs store.Documents, event teamEvent, once bool) error {
+	tail, err := appendEventTail(docs, event, once)
+	if err != nil {
+		return err
+	}
+	return sealTeamPage(docs, event.RunID, tail)
+}
+
+func appendEventTail(docs store.DocumentUpdater, event teamEvent, once bool) (teamEventTail, error) {
 	if event.TS.IsZero() {
 		event.TS = time.Now().UTC()
 	}
-	tail, err := store.UpdateDoc(docs, teamEventTailKind, event.RunID, func(current teamEventTail, _ bool) (teamEventTail, error) {
+	return store.UpdateDoc(docs, teamEventTailKind, event.RunID, func(current teamEventTail, _ bool) (teamEventTail, error) {
 		if once {
 			for i := len(current.Events) - 1; i >= 0; i-- {
 				if current.Events[i].Type == event.Type {
@@ -144,21 +152,22 @@ func writeTeamEvent(docs store.Documents, event teamEvent, once bool) error {
 		current.Events = append(current.Events, event)
 		return current, nil
 	}, "", "")
-	if err != nil {
-		return err
-	}
+}
+
+// The durable tail is authoritative until a full page has been copied.
+func sealTeamPage(docs store.DocumentUpdater, runID string, tail teamEventTail) error {
 	if len(tail.Events) < 2*teamEventPageSize {
 		return nil
 	}
 	first := tail.Events[0].Seq
 	sealed := tail.Events[:teamEventPageSize]
 	last := sealed[len(sealed)-1].Seq
-	if _, err := store.UpdateDoc(docs, teamEventPageKind, teamEventPageID(event.RunID, (first-1)/teamEventPageSize), func(_ teamEventPage, _ bool) (teamEventPage, error) {
+	if _, err := store.UpdateDoc(docs, teamEventPageKind, teamEventPageID(runID, (first-1)/teamEventPageSize), func(_ teamEventPage, _ bool) (teamEventPage, error) {
 		return teamEventPage{Events: sealed}, nil
 	}, "", ""); err != nil {
 		return err
 	}
-	_, err = store.UpdateDoc(docs, teamEventTailKind, event.RunID, func(current teamEventTail, _ bool) (teamEventTail, error) {
+	_, err := store.UpdateDoc(docs, teamEventTailKind, runID, func(current teamEventTail, _ bool) (teamEventTail, error) {
 		kept := current.Events[:0]
 		for _, item := range current.Events {
 			if item.Seq > last {

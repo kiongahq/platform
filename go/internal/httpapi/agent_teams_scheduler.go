@@ -662,15 +662,15 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 		}
 		return e.failWorker(run, lease, worker, response.Error.Code, response.Error.Message, true), false
 	}
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
+	usage := response.Usage
+	event := teamEvent{Type: "worker.turn", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Role: worker.Role, Turn: worker.Turns + 1, Status: agentteam.WorkerRunning, Usage: &usage, OutputPreview: preview(response.Content)}
+	saved, err := e.commitWorkerEvent(run, worker, lease, "team_run.turn", event, "", func(current *agentteam.Worker) error {
 		agentteam.ApplyReply(current, agentteam.ModelReply{Content: redact.String(response.Content), ToolCalls: response.ToolCalls, Usage: response.Usage})
 		return nil
 	})
 	if err != nil {
 		return worker, false
 	}
-	usage := response.Usage
-	appendTeamEvent(e.docs(), teamEvent{Type: "worker.turn", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Role: saved.Role, Turn: saved.Turns, Status: agentteam.WorkerRunning, Usage: &usage, OutputPreview: preview(response.Content)})
 	return saved, true
 }
 
@@ -755,52 +755,22 @@ func (e *teamEngine) endStep(run agentteam.Run, worker agentteam.Worker, lease *
 		lastSaid = worker.Transcript[n-1].Content
 	}
 	report := agentteam.Cap(redact.String(lastSaid), agentteam.MaxToolOutput)
-	if worker.Role != agentteam.RoleCoordinator {
-		saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-			if len(current.Inbox) > 0 {
-				return nil
+	saved, err := e.commitFinish(run, worker, lease, "", report)
+	if errors.Is(err, errFinishBusy) || errors.Is(err, errFinishInbox) {
+		// Re-read under the lease. A message may have arrived since the
+		// transaction declined completion. Never park with a nonempty inbox.
+		saved, err = e.apply(lease, func(item *agentteam.Worker) error {
+			if len(item.Inbox) == 0 && item.Role == agentteam.RoleCoordinator {
+				item.Status = agentteam.WorkerIdle
 			}
-			agentteam.Complete(current, report)
 			return nil
 		})
-		if err != nil {
-			return worker, false
-		}
-		if saved.Status != agentteam.WorkerCompleted {
-			return saved, true
-		}
-		appendTeamEvent(e.docs(), teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Role: saved.Role, Status: agentteam.WorkerCompleted, OutputPreview: preview(report)})
-		e.notifyCoordinator(run, saved)
-		return saved, false
+		return saved, err == nil && len(saved.Inbox) > 0
 	}
-	current, err := store.GetDoc[agentteam.Run](e.docs(), teamRunKind, run.ID)
 	if err != nil {
 		return worker, false
 	}
-	live := agentteam.LiveWorkers(teamWorkers(e.docs(), current))
-	saved, err := e.apply(lease, func(item *agentteam.Worker) error {
-		if len(item.Inbox) > 0 {
-			return nil
-		}
-		if live > 0 {
-			item.Status = agentteam.WorkerIdle
-			return nil
-		}
-		agentteam.Complete(item, report)
-		return nil
-	})
-	if err != nil {
-		return worker, false
-	}
-	switch saved.Status {
-	case agentteam.WorkerCompleted:
-		appendTeamEvent(e.docs(), teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Role: saved.Role, Status: agentteam.WorkerCompleted, OutputPreview: preview(report)})
-		e.finishRun(run.ID, report)
-		return saved, false
-	case agentteam.WorkerIdle:
-		return saved, false
-	}
-	return saved, true
+	return saved, false
 }
 
 // notifyCoordinator moves a hand-back or failure into the coordinator's inbox.

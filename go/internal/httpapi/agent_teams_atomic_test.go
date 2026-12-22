@@ -112,3 +112,92 @@ func TestTeamLegacySwarmAdmission(t *testing.T) {
 		t.Fatal("legacy retry failed", err)
 	}
 }
+
+type failCompletionTail struct{ store.Repository }
+
+func (s failCompletionTail) WithTeamRun(ctx context.Context, run, action, actor string, fn func(store.DocumentUpdater) error) error {
+	return s.Repository.WithTeamRun(ctx, run, action, actor, func(tx store.DocumentUpdater) error { return fn(failTailUpdate{tx}) })
+}
+
+type failTailUpdate struct{ store.DocumentUpdater }
+
+func (f failTailUpdate) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if kind == teamEventTailKind {
+		return nil, store.ErrConflict
+	}
+	return f.DocumentUpdater.UpdateDocument(kind, id, fn, action, actor)
+}
+
+func TestTeamAtomicFinish(t *testing.T) {
+	forEachTeamStore(t, func(t *testing.T, repo store.Repository) {
+		h := newTeamHarness(t, repo)
+		team := h.team([]string{h.definition("notes", nil)}, nil)
+		run := h.run(h.start(team, false))
+		worker, lease, _, _ := h.engine.acquireLease(run, run.CoordinatorID, false)
+		if lease == nil {
+			t.Fatal("lease unavailable")
+		}
+		agentteam.Deliver(&worker, randomToken)
+		agentteam.ApplyReply(&worker, agentteam.ModelReply{ToolCalls: []agentteam.ModelCall{finishCall("done")}})
+		h.saveWorker(worker)
+		call, ok := agentteam.PendingCall(worker)
+		if !ok {
+			t.Fatal("missing finish")
+		}
+		finish := func() { h.engine.finishTool(run, worker, lease, call, map[string]any{"report": "done"}) }
+		unchanged := func() {
+			t.Helper()
+			if h.run(run.ID).Status != agentteam.RunRunning || h.worker(worker.ID).Status != agentteam.WorkerRunning || len(h.allEvents(run.ID)) != 2 {
+				t.Fatal("partial completion")
+			}
+		}
+		h.server.store = failCompletionTail{repo}
+		finish()
+		h.server.store = repo
+		unchanged()
+		old := worker
+		expired := h.clock.now().Add(-time.Minute)
+		old.LeaseExpiresAt = &expired
+		h.saveWorker(old)
+		finish()
+		unchanged()
+		h.saveWorker(worker)
+		finish()
+		finish()
+		if h.run(run.ID).Status != agentteam.RunSucceeded || h.worker(worker.ID).CompletionGeneration != 1 || len(h.allEvents(run.ID)) != 3 {
+			t.Fatal("completion was not atomic and unique")
+		}
+	})
+}
+
+func TestTeamReceiptBeforeDispatch(t *testing.T) {
+	forEachTeamStore(t, func(t *testing.T, repo store.Repository) {
+		h := newTeamHarness(t, repo)
+		team := h.team([]string{h.definition("one", nil)}, nil)
+		run := h.run(h.spawnOne(team, false))
+		w, lease, _, _ := h.engine.acquireLease(run, h.workerNamed(run.ID, "one").ID, false)
+		if lease == nil {
+			t.Fatal("lease unavailable")
+		}
+		agentteam.Deliver(&w, randomToken)
+		agentteam.ApplyReply(&w, agentteam.ModelReply{ToolCalls: []agentteam.ModelCall{toolCall(agentteam.ToolSendMessage, map[string]string{"to": "coordinator", "text": "message"})}})
+		h.saveWorker(w)
+		starter, _, _ := h.server.starterAccess(run)
+		dispatch := func() bool {
+			_, proceed := h.engine.toolStep(context.Background(), run, w, lease, starter)
+			return proceed
+		}
+		h.server.store = failCompletionTail{repo}
+		if dispatch() {
+			t.Fatal("dispatched despite failed receipt")
+		}
+		h.server.store = repo
+		call, pending := agentteam.PendingCall(h.worker(w.ID))
+		if !pending || call.StartedAt != nil || len(h.worker(run.CoordinatorID).Inbox) != 1 {
+			t.Fatal("partial start")
+		}
+		if !dispatch() || dispatch() || len(h.worker(run.CoordinatorID).Inbox) != 2 {
+			t.Fatal("call did not execute exactly once")
+		}
+	})
+}

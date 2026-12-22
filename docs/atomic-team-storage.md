@@ -27,12 +27,26 @@ changed buckets behind the store lock. A write failure before rename leaves
 the previous documents and audit visible. After rename, directory sync
 failure returns an uncertain commit and keeps the new visible version in
 memory. Check the saved state after restart. The local team_audit_outbox
-bucket retains a copy of each admission audit by event ID. This local record
+bucket retains a copy of each transaction audit by event ID. This local record
 has no automatic relay or pruning. Account for file growth in backups.
 An in-memory store loses everything on process exit.
 
-This transaction covers admission only. Existing execution events and
-worker updates remain separate. Future recovery decisions require their
+## Worker commits
+
+Successful model turns, tool start and result receipts, and successful
+worker completions use the same transaction boundary. The gateway checks
+the run ID and snapshot, worker membership, lease holder and expiry, turn
+number and completion generation. A coordinator finish also locks the
+roster and rejects live workers before committing the run result. Events
+enter the tail in the transaction. Copying sealed pages, notifying the
+coordinator and final cleanup happen later. The pending notification
+flag survives a crash.
+
+External execution stays outside the transaction. A failed receipt write
+prevents dispatch. An uncertain non-repeatable call remains subject to the
+existing crash rule. This does not guarantee exactly-once external effects.
+Provider failures, approval records, cancellation, lease housekeeping,
+hand-back delivery and final cleanup still have separate write paths. Future recovery decisions require their
 own transaction with fresh lease, revision, receipt and budget checks.
 The generic file rollback change covers document update and delete,
 including RAG summary records. Other file-store APIs retain their existing

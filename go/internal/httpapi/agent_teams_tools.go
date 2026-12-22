@@ -53,20 +53,26 @@ func toolJSON(value any) toolOutcome {
 
 // settleCall stores a result that never executed anything.
 func (e *teamEngine) settleCall(run agentteam.Run, worker agentteam.Worker, lease *teamLease, call agentteam.ToolCall, outcome toolOutcome) (agentteam.Worker, bool) {
+	return e.commitToolResult(run, worker, lease, call, outcome, nil)
+}
+
+func (e *teamEngine) commitToolResult(run agentteam.Run, worker agentteam.Worker, lease *teamLease, call agentteam.ToolCall, outcome toolOutcome, duration *int64) (agentteam.Worker, bool) {
 	content := agentteam.Cap(redact.String(outcome.content), agentteam.MaxToolOutput)
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-		agentteam.ApplyResult(current, call.ID, content, randomToken(), outcome.failed)
-		return nil
-	})
-	if err != nil {
-		return worker, false
-	}
-	event := teamEvent{Type: "worker.tool_result", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Tool: eventToolName(call.Name), ToolCallID: call.ID, OutputPreview: preview(content)}
+	event := teamEvent{Type: "worker.tool_result", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: eventToolName(call.Name), ToolCallID: call.ID, DurationMS: duration, OutputPreview: preview(content)}
 	if outcome.failed {
 		event.Error = eventError(outcome.code, outcome.message)
 	}
-	appendTeamEvent(e.docs(), event)
-	return saved, true
+	saved, err := e.commitWorkerEvent(run, worker, lease, "team_run.tool_result", event, "", func(current *agentteam.Worker) error {
+		pending, ok := agentteam.PendingCall(*current)
+		if !ok || pending.ID != call.ID || pending.Name != call.Name || (duration != nil) != (pending.StartedAt != nil) {
+			return errLeaseLost
+		}
+		if !agentteam.ApplyResult(current, call.ID, content, randomToken(), outcome.failed) {
+			return errLeaseLost
+		}
+		return nil
+	})
+	return saved, err == nil
 }
 
 var eventToolNameUnsafe = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
@@ -112,7 +118,12 @@ func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker age
 		}
 	}
 	started := e.now()
-	marked, err := e.apply(lease, func(current *agentteam.Worker) error {
+	event := teamEvent{Type: "worker.tool_call", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: call.Name, ToolCallID: call.ID, InputPreview: preview(string(redactArguments(call.Arguments)))}
+	marked, err := e.commitWorkerEvent(run, worker, lease, "team_run.tool_started", event, "", func(current *agentteam.Worker) error {
+		pending, ok := agentteam.PendingCall(*current)
+		if !ok || pending.ID != call.ID || pending.Name != call.Name || pending.StartedAt != nil {
+			return errLeaseLost
+		}
 		if !agentteam.MarkStarted(current, call.ID, started) {
 			return store.ErrNotFound
 		}
@@ -123,31 +134,17 @@ func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker age
 		return worker, false
 	}
 	worker = marked
-	appendTeamEvent(e.docs(), teamEvent{Type: "worker.tool_call", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: call.Name, ToolCallID: call.ID, InputPreview: preview(string(redactArguments(call.Arguments)))})
 	outcome := e.execute(ctx, run, worker, lease, call, tool, arguments, starter)
 	// A cancelled context leaves the call pending with started_at set, and the next
 	// holder applies the crash rule. Nothing can claim it finished.
 	if ctx.Err() != nil {
 		return worker, false
 	}
-	content := agentteam.Cap(redact.String(outcome.content), agentteam.MaxToolOutput)
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-		agentteam.ApplyResult(current, call.ID, content, randomToken(), outcome.failed)
-		return nil
-	})
-	if err != nil {
-		return worker, false
-	}
 	duration := e.now().Sub(started).Milliseconds()
 	if duration < 0 {
 		duration = 0
 	}
-	event := teamEvent{Type: "worker.tool_result", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Tool: call.Name, ToolCallID: call.ID, DurationMS: &duration, OutputPreview: preview(content)}
-	if outcome.failed {
-		event.Error = eventError(outcome.code, outcome.message)
-	}
-	appendTeamEvent(e.docs(), event)
-	return saved, true
+	return e.commitToolResult(run, worker, lease, call, outcome, &duration)
 }
 
 // gateApproval holds a side-effect call until a person decides. wait parks the
@@ -523,36 +520,12 @@ func (e *teamEngine) finishTool(run agentteam.Run, worker agentteam.Worker, leas
 	if strings.TrimSpace(report) == "" {
 		return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrInvalidArguments, "A report is required."))
 	}
-	if worker.Role == agentteam.RoleCoordinator {
-		current, err := store.GetDoc[agentteam.Run](e.docs(), teamRunKind, run.ID)
-		if err != nil {
-			return worker, false
-		}
-		if live := agentteam.LiveWorkers(teamWorkers(e.docs(), current)); live > 0 {
-			return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrWorkersLive, fmt.Sprintf("%d workers are still live; the run cannot finish yet.", live)))
-		}
+	saved, err := e.commitFinish(run, worker, lease, call.ID, report)
+	if errors.Is(err, errFinishBusy) || errors.Is(err, errFinishInbox) {
+		return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrWorkersLive, err.Error()))
 	}
-	refused := false
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-		if len(current.Inbox) > 0 {
-			refused = true
-			return nil
-		}
-		agentteam.ApplyResult(current, call.ID, `{"status":"finished"}`, randomToken(), false)
-		agentteam.Complete(current, report)
-		return nil
-	})
 	if err != nil {
 		return worker, false
-	}
-	if refused {
-		return e.settleCall(run, saved, lease, call, toolFailure(agentteam.ErrWorkersLive, "New messages arrived; read them before you finish."))
-	}
-	appendTeamEvent(e.docs(), teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Role: saved.Role, Status: agentteam.WorkerCompleted, OutputPreview: preview(report)})
-	if saved.Role == agentteam.RoleCoordinator {
-		e.finishRun(run.ID, report)
-	} else {
-		e.notifyCoordinator(run, saved)
 	}
 	return saved, false
 }
