@@ -81,8 +81,11 @@ func (p *auditProbe) PendingOutbox(context.Context, int) ([]OutboxEvent, error) 
 }
 func (p *auditProbe) MarkFailed(_ context.Context, n int64, _ error) error { p.failed = n; return nil }
 func (p *auditProbe) MarkPublished(_ context.Context, n int64) error       { p.published = n; return nil }
-func (p *auditProbe) Publish(context.Context, string, any) error           { p.other++; return nil }
-func (p *auditProbe) PublishConfirmed(context.Context, string, json.RawMessage) error {
+func (p *auditProbe) PublishConfirmed(_ context.Context, topic string, _ json.RawMessage) error {
+	if topic == "unrelated" {
+		p.other++
+		return nil
+	}
 	return errors.New("unconfirmed")
 }
 func TestOutboxRejectsFailedAuditRecord(t *testing.T) {

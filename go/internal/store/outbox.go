@@ -8,8 +8,7 @@ import (
 )
 
 type EventPublisher interface {
-	TeamPublisher
-	Publish(context.Context, string, any) error
+	PublishConfirmed(context.Context, string, json.RawMessage) error
 }
 
 type outboxRepository interface {
@@ -47,41 +46,51 @@ func (w *OutboxWorker) Run(ctx context.Context) {
 }
 
 func (w *OutboxWorker) Flush(ctx context.Context) error {
-	events, err := w.repository.PendingOutbox(ctx, 100)
-	if err != nil {
-		return err
-	}
-	for _, event := range events {
-		if db, ok := w.repository.(*Postgres); ok && event.Topic != "kionga.audit.operations" {
-			if err := db.publishCommand(ctx, event, func() error { return w.publish(ctx, event) }); err != nil {
-				return err
-			}
-			continue
-		}
-		if publishErr := w.publish(ctx, event); publishErr != nil {
-			if err := w.repository.MarkFailed(ctx, event.Sequence, publishErr); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := w.repository.MarkPublished(ctx, event.Sequence); err != nil {
+	// Refetch after a successful command to admit its successor within
+	// this poll. Keep the same total delivery budget even for hot keys.
+	for remaining := 100; remaining > 0 && ctx.Err() == nil; {
+		events, err := w.repository.PendingOutbox(ctx, remaining)
+		if err != nil {
 			return err
 		}
+		progress := false
+		for _, event := range events {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			remaining--
+			if db, ok := w.repository.(*Postgres); ok && event.Topic != "kionga.audit.operations" {
+				err := db.publishCommand(ctx, event, func() error {
+					err := w.publish(ctx, event)
+					if err == nil {
+						progress = true
+					}
+					return err
+				})
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if err := w.publish(ctx, event); err != nil {
+				if failure := w.repository.MarkFailed(ctx, event.Sequence, err); failure != nil {
+					return failure
+				}
+				continue
+			}
+			if err := w.repository.MarkPublished(ctx, event.Sequence); err != nil {
+				return err
+			}
+		}
+		if !progress {
+			break
+		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (w *OutboxWorker) publish(ctx context.Context, event OutboxEvent) error {
-	var payload any
-	if err := json.Unmarshal(event.Payload, &payload); err != nil {
-		return err
-	}
-	var publishErr error
-	if event.Topic == "kionga.audit.operations" {
-		publishErr = w.publisher.PublishConfirmed(ctx, event.Topic, event.Payload)
-	} else {
-		publishErr = w.publisher.Publish(ctx, event.Topic, payload)
-	}
+	publishErr := w.publisher.PublishConfirmed(ctx, event.Topic, event.Payload)
 	if publishErr != nil {
 		// Report the first failure and powers of two without exposing
 		// broker responses or the audit payload.
@@ -91,7 +100,7 @@ func (w *OutboxWorker) publish(ctx context.Context, event OutboxEvent) error {
 			if safe, ok := publishErr.(interface{ RelayClass() string }); ok {
 				class = safe.RelayClass()
 			}
-			log.Printf("outbox unconfirmed sequence=%d attempt=%d class=%q", event.Sequence, attempt, class)
+			log.Printf("outbox unconfirmed topic=%.100q sequence=%d attempt=%d class=%q", event.Topic, event.Sequence, attempt, class)
 		}
 	}
 	return publishErr

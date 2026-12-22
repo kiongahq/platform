@@ -504,13 +504,24 @@ func TestPostgresCommandBackoff(t *testing.T) {
 }
 
 type orderingSink struct {
+	onAudit func()
 	actions []string
 	during  func()
 }
 
-func (*orderingSink) PublishConfirmed(context.Context, string, json.RawMessage) error { return nil }
-func (p *orderingSink) Publish(_ context.Context, topic string, value any) error {
-	row := value.(map[string]any)
+func (p *orderingSink) PublishConfirmed(_ context.Context, topic string, raw json.RawMessage) error {
+	if topic == "kionga.audit.operations" {
+		if p.onAudit != nil {
+			f := p.onAudit
+			p.onAudit = nil
+			f()
+		}
+		return nil
+	}
+	var row map[string]any
+	if err := json.Unmarshal(raw, &row); err != nil {
+		return err
+	}
 	p.actions = append(p.actions, fmt.Sprint(row["id"], "/", row["action"]))
 	if p.during != nil {
 		check := p.during
@@ -572,8 +583,41 @@ func TestPostgresAccessOrder(t *testing.T) {
 	}
 	time.Sleep(2200 * time.Millisecond)
 	flush()
-	flush()
 	if strings.Join(sink.actions, ",") != "a/access.upserted,b/access.upserted,a/access.upserted,a/access.deleted" {
 		t.Fatal(sink.actions)
+	}
+}
+
+func TestPostgresStaleCommandSnapshot(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	db, err := store.OpenPostgres(ctx, url, fmt.Sprintf("overlap-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	grant := api.UpsertUserAccessRequest{Email: "a@example.com", Role: "user", Services: []string{"projects"}}
+	if _, err := db.UpsertUserAccess("a", grant, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	first, second := &orderingSink{}, &orderingSink{during: func() {}}
+	// First holds an old batch while second fails the command. Even after
+	// retry_after passes, the first snapshot has the wrong attempt count.
+	first.onAudit = func() {
+		if err := store.NewOutboxWorker(db, second, time.Second).Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2200 * time.Millisecond)
+	}
+	w := store.NewOutboxWorker(db, first, time.Second)
+	if err := w.Flush(ctx); err != nil || len(first.actions) != 0 || len(second.actions) != 1 {
+		t.Fatal(first.actions, second.actions, err)
+	}
+	if err := w.Flush(ctx); err != nil || len(first.actions) != 1 {
+		t.Fatal(first.actions, err)
 	}
 }

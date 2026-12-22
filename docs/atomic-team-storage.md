@@ -160,7 +160,11 @@ write. The audit log stays intact. A crash before acknowledgement can
 redeliver confirmed records. Retry delay doubles up to one minute.
 Check the relay warning, endpoint, token, topic permissions, available
 disk and queue occupancy if progress stops. Do not edit the state file.
-The PostgreSQL publisher uses the same per-record acknowledgement for audit events. Other PostgreSQL topics keep their existing acknowledgement rules.
+The PostgreSQL publisher requires the same per-record acknowledgement
+on every topic, including commands. Before enabling the publisher, verify
+that Kafka REST returns individual offsets. A status-only proxy will
+leave events pending. After a successful command, the publisher looks for
+eligible successors again within the same 100-row budget.
 Migration 008 adds a nullable retry_after timestamp. Failed PostgreSQL
 rows on every topic wait 2, 4, 8, 16, 32 and then 60 seconds between attempts.
 Audit rows and unrelated commands can pass a failed row. For commands,
@@ -177,6 +181,10 @@ the delay and ordering rule. This is publication order, not an end-to-end
 guarantee. Broker partitions, ambiguous acknowledgements and consumer
 retries can still cause duplicates and reordering.
 Monitor attempts, oldest pending age and the warning on powers of two.
+Alert on pending kionga.workspace.commands older than the access removal
+objective. Check the affected subject through authorized operator tooling.
+Verify single-partition ordered delivery for command topics before rollout.
+The publisher does not assign partition keys.
 Check the warning class, broker topic permissions and disk capacity.
 The audit publisher records its failure class in outbox_events.last_error.
 Limit access to this table. Other publishers can save integration errors.
