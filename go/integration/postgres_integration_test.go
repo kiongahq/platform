@@ -395,3 +395,37 @@ func TestPostgresSealedCredentials(t *testing.T) {
 	defer repository.Close()
 	storetest.SealedCredentials(t, repository, fmt.Sprint(time.Now().UnixNano()))
 }
+
+func TestPostgresAuditRetry(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx := context.Background()
+	db, err := store.OpenPostgres(ctx, url, fmt.Sprintf("retry-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, id := range []string{"first", "second"} {
+		if _, err := store.UpdateDoc(db, "agent_team", id, func(string, bool) (string, error) { return id, nil }, "agent_team.created", "fixture"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch, err := db.PendingOutbox(ctx, 2)
+	if err != nil || len(batch) != 2 || batch[0].Topic != "kionga.audit.operations" {
+		t.Fatal("expected audit pair", err)
+	}
+	if err := db.MarkFailed(ctx, batch[0].Sequence, fmt.Errorf("record_rejected")); err != nil {
+		t.Fatal(err)
+	}
+	next, err := db.PendingOutbox(ctx, 1)
+	if err != nil || len(next) != 1 || next[0].ID != batch[1].ID {
+		t.Fatal("later record blocked", err)
+	}
+	time.Sleep(2200 * time.Millisecond)
+	next, err = db.PendingOutbox(ctx, 1)
+	if err != nil || len(next) != 1 || next[0].ID != batch[0].ID || next[0].Attempts != 1 {
+		t.Fatal("retry not retained", err)
+	}
+}

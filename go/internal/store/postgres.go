@@ -781,7 +781,7 @@ func (p *Postgres) writeTx(ctx context.Context, tx pgx.Tx, kind, resourceID stri
 }
 
 func (p *Postgres) PendingOutbox(ctx context.Context, limit int) ([]OutboxEvent, error) {
-	rows, err := p.pool.Query(ctx, `SELECT sequence,id,topic,event_key,payload,attempts FROM outbox_events WHERE tenant_id=$1 AND published_at IS NULL ORDER BY sequence FOR UPDATE SKIP LOCKED LIMIT $2`, p.tenant, limit)
+	rows, err := p.pool.Query(ctx, `SELECT sequence,id,topic,event_key,payload,attempts FROM outbox_events WHERE tenant_id=$1 AND published_at IS NULL AND (retry_after IS NULL OR retry_after <= now()) ORDER BY sequence FOR UPDATE SKIP LOCKED LIMIT $2`, p.tenant, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -798,12 +798,15 @@ func (p *Postgres) PendingOutbox(ctx context.Context, limit int) ([]OutboxEvent,
 }
 
 func (p *Postgres) MarkPublished(ctx context.Context, sequence int64) error {
-	_, err := p.pool.Exec(ctx, `UPDATE outbox_events SET published_at=now(), attempts=attempts+1, last_error=NULL WHERE tenant_id=$1 AND sequence=$2`, p.tenant, sequence)
+	_, err := p.pool.Exec(ctx, `UPDATE outbox_events SET published_at=now(), attempts=attempts+1, last_error=NULL, retry_after=NULL WHERE tenant_id=$1 AND sequence=$2`, p.tenant, sequence)
 	return err
 }
 
 func (p *Postgres) MarkFailed(ctx context.Context, sequence int64, publishErr error) error {
-	_, err := p.pool.Exec(ctx, `UPDATE outbox_events SET attempts=attempts+1,last_error=$3 WHERE tenant_id=$1 AND sequence=$2`, p.tenant, sequence, publishErr.Error())
+	_, err := p.pool.Exec(ctx, `UPDATE outbox_events SET attempts=attempts+1,last_error=$3,
+        retry_after=CASE WHEN topic='kionga.audit.operations'
+          THEN now() + least(60, 2 << least(5, attempts)) * interval '1 second' END
+        WHERE tenant_id=$1 AND sequence=$2 AND published_at IS NULL`, p.tenant, sequence, publishErr.Error())
 	return err
 }
 

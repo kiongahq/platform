@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -106,7 +107,7 @@ func sameCallArguments(a, b json.RawMessage) bool {
 		dec.UseNumber()
 		var v any
 		err := dec.Decode(&v)
-		return v, err
+		return normalizedNumbers(v), err
 	}
 	left, err := decode(a)
 	if err != nil {
@@ -923,4 +924,51 @@ func redactSettledArguments(worker *agentteam.Worker) {
 			}
 		}
 	}
+}
+
+// Compare JSONB decimals exactly without expanding model-provided exponents.
+type callDecimal struct {
+	digits string
+	scale  int64
+}
+
+func normalizedNumbers(v any) any {
+	switch n := v.(type) {
+	case []any:
+		for i, x := range n {
+			n[i] = normalizedNumbers(x)
+		}
+	case map[string]any:
+		for k, x := range n {
+			n[k] = normalizedNumbers(x)
+		}
+	case json.Number:
+		text := string(n)
+		neg := strings.HasPrefix(text, "-")
+		text = strings.TrimPrefix(text, "-")
+		var scale int64
+		if i := strings.IndexAny(text, "eE"); i >= 0 {
+			exp, err := strconv.ParseInt(text[i+1:], 10, 32)
+			if err != nil {
+				return n
+			}
+			scale = exp
+			text = text[:i]
+		}
+		if i := strings.IndexByte(text, '.'); i >= 0 {
+			scale -= int64(len(text) - i - 1)
+			text = text[:i] + text[i+1:]
+		}
+		text = strings.TrimLeft(text, "0")
+		if text == "" {
+			return callDecimal{}
+		}
+		digits := strings.TrimRight(text, "0")
+		scale += int64(len(text) - len(digits))
+		if neg {
+			digits = "-" + digits
+		}
+		return callDecimal{digits, scale}
+	}
+	return v
 }

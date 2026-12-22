@@ -404,3 +404,15 @@ func TestTeamShutdownReplyTakeover(t *testing.T) {
 		t.Fatal("failed takeover", next.Turns, next.Usage)
 	}
 }
+
+func TestTeamArgumentDecimal(t *testing.T) {
+	a := json.RawMessage(`{"a":[1e2,-0.015E+2,-0,9007199254740993.0]}`)
+	if !sameCallArguments(a, json.RawMessage(`{"a":[100,-1.50,0,9007199254740993]}`)) {
+		t.Fatal("JSONB normalized values")
+	}
+	for _, b := range []string{`{"a":[100,-1.50,0,9007199254740992]}`, `{"a":["100",-1.50,0,9007199254740993]}`, `{"a":[1e999999999999,-1.50,0,9007199254740993]}`} {
+		if sameCallArguments(a, json.RawMessage(b)) {
+			t.Fatal("different values accepted")
+		}
+	}
+}

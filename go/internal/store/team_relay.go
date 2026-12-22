@@ -70,7 +70,7 @@ func (s *Store) flushTeamRelay(ctx context.Context, p TeamPublisher) error {
 			ID string `json:"id"`
 		}
 		if json.Unmarshal(item.Payload, &audit) != nil || audit.ID == "" || audit.ID != ids[i] {
-			failure = errors.New("invalid team audit event")
+			failure = fmt.Errorf("invalid team audit event, audit=%.128q queued=%d", ids[i], total-confirmed)
 			break
 		}
 		if err := p.PublishConfirmed(ctx, "kionga.audit.operations", slices.Clone(item.Payload)); err != nil {

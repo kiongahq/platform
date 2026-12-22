@@ -41,6 +41,9 @@ func TestKafkaRecordAcknowledgement(t *testing.T) {
 		}))
 		err := NewKafkaREST(server.URL, "").PublishConfirmed(context.Background(), "kionga.audit.operations", json.RawMessage(`{"id":"sample"}`))
 		server.Close()
+		if tc.status == 502 && err != relayError("http_502") {
+			t.Fatal("unsafe HTTP error classification")
+		}
 		if (err == nil) != tc.pass {
 			t.Fatal(tc, err)
 		}

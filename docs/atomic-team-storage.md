@@ -161,11 +161,12 @@ redeliver confirmed records. Retry delay doubles up to one minute.
 Check the relay warning, endpoint, token, topic permissions, available
 disk and queue occupancy if progress stops. Do not edit the state file.
 The PostgreSQL publisher uses the same per-record acknowledgement for audit events. Other PostgreSQL topics keep their existing publication rules.
-PostgreSQL retries on its regular poll interval. If 100 outstanding records
-keep failing, later records across topics can stall. Monitor pending age,
-attempts and the audit outbox warning (first failure and powers of two).
-Check Kafka REST record acknowledgements and topic permissions before
-enabling the publisher. Restore delivery and allow the queue to drain.
+Migration 008 adds a nullable retry_after timestamp. Failed PostgreSQL
+audit rows wait 2, 4, 8, 16, 32 and then 60 seconds between attempts.
+Later eligible rows can pass them. Consumers must tolerate reordering
+and duplicate IDs. Older gateways ignore this delay until upgraded.
+Monitor attempts, oldest pending age and the warning on powers of two.
+Check the HTTP status class, broker topic permissions and disk capacity.
 Never mark an uncertain record as delivered manually.
 
 ## Shutdown and recovery
@@ -188,3 +189,20 @@ TestTeamProcessDrain signals a disposable child running the real scheduler
 with a scripted runner, reopens the file store and acquires the released
 lease. TestGatewaySignalDrain signals a child with an open HTTP request and a delayed worker. TestGatewayDrain checks the wait and timeout separately.
 This does not exercise a live cluster, real model, or Kafka broker.
+
+
+### Process restart exercise
+
+Run `go test -race -count=1 ./cmd/gateway -run '^TestGatewayRestart$'`
+from go on Unix. Allow two minutes. The test runs the gateway startup
+path in disposable child processes with a minimal static fixture,
+loopback listeners, a scripted turn endpoint and a Kafka REST fixture.
+It sends SIGKILL during an unresolved turn and unconfirmed audit, checks
+the persisted lease, restarts against the same file, observes the same
+audit ID and waits for real lease expiry. It checks one takeover,
+settlement, usage from the returned reply, then restarts after SIGTERM.
+
+A lost provider response can still cost money. Only the returned usage
+is known. Reconcile externally using provider records. Never infer
+exactly-once execution from a successful restart. This test does not
+simulate power loss, live side effects, real Kafka or Kubernetes.

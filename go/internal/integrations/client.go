@@ -28,6 +28,15 @@ func (c *Client) JSON(ctx context.Context, method, path string, input, output an
 	return c.jsonWithMediaType(ctx, method, path, input, output, "application/json", "application/json")
 }
 
+type integrationHTTPError struct {
+	status  int
+	message string
+}
+
+func (e integrationHTTPError) Error() string {
+	return fmt.Sprintf("integration returned %d: %s", e.status, e.message)
+}
+
 func (c *Client) jsonWithMediaType(ctx context.Context, method, path string, input, output any, contentType, accept string) error {
 	if c.BaseURL == "" {
 		return errors.New("integration base URL is not configured")
@@ -56,7 +65,7 @@ func (c *Client) jsonWithMediaType(ctx context.Context, method, path string, inp
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("integration returned %d: %s", response.StatusCode, strings.TrimSpace(string(raw)))
+		return integrationHTTPError{response.StatusCode, strings.TrimSpace(string(raw))}
 	}
 	if output == nil || response.StatusCode == http.StatusNoContent {
 		return nil
@@ -459,7 +468,15 @@ func (k KafkaREST) PublishConfirmed(ctx context.Context, topic string, event jso
 	err := c.jsonWithMediaType(ctx, http.MethodPost, "/topics/"+url.PathEscape(topic),
 		map[string]any{"records": []map[string]any{{"value": event}}}, &ack, "application/vnd.kafka.json.v2+json", "application/vnd.kafka.v2+json")
 	if err != nil {
-		return relayError("request_or_decode_failed")
+		var failure integrationHTTPError
+		if errors.As(err, &failure) {
+			return relayError(fmt.Sprintf("http_%d", failure.status))
+		}
+		var transport *url.Error
+		if errors.As(err, &transport) {
+			return relayError("transport_failed")
+		}
+		return relayError("invalid_response")
 	}
 	if len(ack.Offsets) != 1 {
 		return relayError("missing_acknowledgement")

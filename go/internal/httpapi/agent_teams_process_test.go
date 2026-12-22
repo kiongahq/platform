@@ -4,6 +4,9 @@ package httpapi
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kiongahq/platform/internal/agentteam"
+	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
 )
 
@@ -73,16 +77,65 @@ func TestTeamStreamDrain(t *testing.T) {
 	h := newTeamHarness(t, store.New())
 	run := h.start(h.team([]string{h.definition("one", nil)}, nil), false)
 	drain := make(chan struct{})
-	h.server.teamDrain = drain
+	handler := NewWithTeamDrain(h.repository, nil, drain)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), h.starter)))
+	}))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 5 * time.Second
+	response, err := client.Get(server.URL + "/api/v1/team-runs/" + run + "/events/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatal(response.StatusCode)
+	}
 	close(drain)
-	done := make(chan int, 1)
-	go func() { done <- h.callAs(h.starter, "GET", "/api/v1/team-runs/"+run+"/events/stream", "").Code }()
-	select {
-	case status := <-done:
-		if status != 200 {
-			t.Fatal(status)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("event stream blocked shutdown")
+	if _, err := io.Copy(io.Discard, response.Body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTeamShutdownReceiptDeadline(t *testing.T) {
+	for _, mode := range []string{"expiry", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newTeamHarness(t, store.New())
+			runnerStarted := make(chan struct{})
+			h.runner.set(func(call context.Context, _ turnRequest) (turnResponse, error) {
+				close(runnerStarted)
+				select {
+				case <-call.Done():
+					return turnResponse{}, call.Err()
+				case <-time.After(8 * time.Second):
+					t.Error("unbounded receipt wait")
+					return turnResponse{}, context.DeadlineExceeded
+				}
+			})
+			run := h.start(h.team([]string{h.definition("one", nil)}, nil), false)
+			ctx, shutdown := context.WithCancel(context.Background())
+			defer shutdown()
+			done := h.engine.start(ctx)
+			select {
+			case <-runnerStarted:
+			case <-time.After(4 * time.Second):
+				t.Fatal("missing turn")
+			}
+			start := time.Now()
+			shutdown()
+			if mode == "cancel" {
+				h.api("POST", "/api/v1/team-runs/"+run+"/cancel", "", 202)
+			}
+			select {
+			case <-done:
+			case <-time.After(7 * time.Second):
+				t.Fatal("failed to drain")
+			}
+			elapsed := time.Since(start)
+			if mode == "cancel" && elapsed >= 3*time.Second || mode == "expiry" && elapsed < 4*time.Second {
+				t.Fatal("unexpected drain time", elapsed)
+			}
+		})
 	}
 }

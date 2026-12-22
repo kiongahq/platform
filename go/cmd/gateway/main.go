@@ -30,6 +30,12 @@ import (
 var web embed.FS
 
 func main() {
+	serveGatewayProcess(web, (*http.Server).ListenAndServe)
+}
+
+// Tests supply loopback listeners and a minimal UI fixture. Startup, store,
+// authentication, scheduling, signals and drain use the production path.
+func serveGatewayProcess(assets fs.FS, serve func(*http.Server) error) {
 	if err := runtimeconfig.Load(); err != nil {
 		log.Fatal(err)
 	}
@@ -53,7 +59,7 @@ func main() {
 	if transit := ring.Transit(); transit != nil && ring.Provider() == keyring.ProviderOpenBao {
 		go transit.RunRenewal(ctx)
 	}
-	static, err := fs.Sub(web, "frontend-dist")
+	static, err := fs.Sub(assets, "frontend-dist")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -144,7 +150,7 @@ func main() {
 		workspaceHandler := httpapi.DesignerRunIdentity(httpapi.WorkspaceIdentity(handler, workspaceClient, namespace, localToken, localSubject), handler, repository)
 		workspaceServer := &http.Server{Addr: ":8087", Handler: workspaceHandler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
 		go func() {
-			if err := workspaceServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			if err := serve(workspaceServer); err != nil && err != http.ErrServerClosed {
 				log.Printf("workspace API listener failed: %v", err)
 			}
 		}()
@@ -265,7 +271,7 @@ func main() {
 	}
 	server := &http.Server{Addr: ":" + port, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
 	log.Printf("Kionga is ready at http://localhost:%s", port)
-	if err := serveAndDrain(ctx, server, server.ListenAndServe, teamsDone, relayDone); err != nil {
+	if err := serveAndDrain(ctx, server, func() error { return serve(server) }, teamsDone, relayDone); err != nil {
 		log.Fatal(err)
 	}
 }
