@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -195,4 +196,27 @@ func TestTeamFailedTurnReconciliation(t *testing.T) {
 			t.Fatal("uncommitted turn not fenced")
 		}
 	})
+}
+
+func TestTeamCallArgumentRoundTrip(t *testing.T) {
+	original := json.RawMessage(`{"amount":5,"id":9007199254740993,"nested":[{"z":1,"a":false}]}`)
+	if !sameCallArguments(original, json.RawMessage(`{"nested": [{"a": false, "z": 1}], "id": 9007199254740993, "amount": 5}`)) {
+		t.Fatal("rejected JSONB formatting")
+	}
+	if sameCallArguments(original, json.RawMessage(`{"nested": [{"a": false, "z": 1}], "id": 9007199254740992, "amount": 5}`)) {
+		t.Fatal("lost integer precision")
+	}
+	if sameCallArguments(original, append(original, '0')) {
+		t.Fatal("trailing data")
+	}
+}
+func TestTeamExpiredLeaseStopsBilling(t *testing.T) {
+	start := time.Unix(100, 0)
+	expires := start.Add(time.Minute)
+	w := agentteam.Worker{ID: "worker", LeaseExpiresAt: &expires, ActiveSince: &start}
+	c := teamChange{changed: map[string]bool{}}
+	c.stoppedWorker(&w, expires.Add(time.Hour))
+	if w.ActiveMillis != 60000 {
+		t.Fatal(w.ActiveMillis)
+	}
 }

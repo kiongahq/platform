@@ -117,3 +117,11 @@ loss is also reported as commit_uncertain. Check the run before retrying.
 A settled replay leaves the retention index untouched. Adaptive spawn
 checks the coordinator lease inside the roster transaction. A known tool
 receipt can also settle during failure while the original lease is valid.
+
+If a reply cannot commit and the turn has not advanced, reconciliation
+stops the run for operator inspection. A manual resume of a failed adaptive
+run requeues the eligible coordinator but does not automatically recreate
+cancelled specialists. Inspect their tool receipts before assigning new
+work. Expired leases stop accruing active time at expiry. A cleanup pass
+shares a five-second deletion deadline per run. Logs identify deferred
+cleanup by run ID and error type without printing manager responses.

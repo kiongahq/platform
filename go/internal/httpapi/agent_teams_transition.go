@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"log"
 	"slices"
 	"time"
 
@@ -116,7 +117,13 @@ func (c *teamChange) leased(lease *teamLease, owner string, now time.Time) (*age
 }
 func (c *teamChange) save(w *agentteam.Worker, now time.Time) {
 	if w.ActiveSince != nil {
-		w.ActiveMillis += now.Sub(*w.ActiveSince).Milliseconds()
+		until := now
+		if w.LeaseExpiresAt != nil && until.After(*w.LeaseExpiresAt) {
+			until = *w.LeaseExpiresAt
+		}
+		if until.After(*w.ActiveSince) {
+			w.ActiveMillis += until.Sub(*w.ActiveSince).Milliseconds()
+		}
 		w.ActiveSince = &now
 	}
 	w.UpdatedAt = now
@@ -291,6 +298,8 @@ func (e *teamEngine) settleRun(ctx context.Context, run agentteam.Run, _ []agent
 	})
 	if err == nil {
 		e.cleanupRun(ctx, run)
+	} else if !errors.Is(err, store.ErrConflict) {
+		log.Printf("team run %s: settlement deferred (%T)", run.ID, err)
 	}
 }
 
@@ -333,14 +342,23 @@ func (e *teamEngine) cleanupRun(ctx context.Context, run agentteam.Run) {
 		}
 		return nil
 	})
+	if err != nil && !errors.Is(err, store.ErrConflict) {
+		log.Printf("team run %s: cleanup claim deferred (%T)", run.ID, err)
+	}
 	if err != nil || len(targets) == 0 {
 		return
 	}
+	cleanup, cancel := context.WithTimeout(ctx, teamScanEvery)
+	defer cancel()
 	removed := map[string]string{}
 	for id, sandbox := range targets {
-		if err := e.s.teamSandbox().Delete(ctx, sandbox); err != nil {
+		if cleanup.Err() != nil {
+			break
+		}
+		if err := e.s.teamSandbox().Delete(cleanup, sandbox); err != nil {
 			var failure *sandboxError
 			if !errors.As(err, &failure) || failure.Code != "not_found" {
+				log.Printf("team run %s: sandbox cleanup deferred (%T)", run.ID, err)
 				continue
 			}
 		}
@@ -351,7 +369,7 @@ func (e *teamEngine) cleanupRun(ctx context.Context, run agentteam.Run) {
 	if len(removed) == 0 {
 		return
 	}
-	_ = e.transition(run.ID, "team_run.cleanup_recorded", nil, func(c *teamChange) error {
+	err = e.transition(run.ID, "team_run.cleanup_recorded", nil, func(c *teamChange) error {
 		if !matches(c.run) {
 			return store.ErrConflict
 		}
@@ -381,4 +399,7 @@ func (e *teamEngine) cleanupRun(ctx context.Context, run agentteam.Run) {
 		}
 		return nil
 	})
+	if err != nil {
+		log.Printf("team run %s: cleanup receipt deferred (%T)", run.ID, err)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -91,6 +92,30 @@ func eventToolName(name string) string {
 	return name
 }
 
+// JSONB reorders object keys and changes whitespace. Never compare
+// through float64, which would conflate adjacent large integer IDs.
+func sameCallArguments(a, b json.RawMessage) bool {
+	if !json.Valid(a) || !json.Valid(b) {
+		return false
+	}
+	if bytes.Equal(a, b) {
+		return true
+	}
+	decode := func(raw []byte) (any, error) {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var v any
+		err := dec.Decode(&v)
+		return v, err
+	}
+	left, err := decode(a)
+	if err != nil {
+		return false
+	}
+	right, err := decode(b)
+	return err == nil && reflect.DeepEqual(left, right)
+}
+
 func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker agentteam.Worker, lease *teamLease, starter auth.Principal) (agentteam.Worker, bool) {
 	call, ok := agentteam.PendingCall(worker)
 	if !ok {
@@ -122,7 +147,7 @@ func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker age
 	event := teamEvent{Type: "worker.tool_call", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: call.Name, ToolCallID: call.ID, InputPreview: preview(string(redactArguments(call.Arguments)))}
 	marked, err := e.commitWorkerEvent(run, worker, lease, "team_run.tool_started", event, "", func(current *agentteam.Worker) error {
 		pending, ok := agentteam.PendingCall(*current)
-		if !ok || pending.ID != call.ID || pending.Name != call.Name || pending.StartedAt != nil || pending.ApprovalID != call.ApprovalID || !bytes.Equal(pending.Arguments, call.Arguments) {
+		if !ok || pending.ID != call.ID || pending.Name != call.Name || pending.StartedAt != nil || pending.ApprovalID != call.ApprovalID || !sameCallArguments(pending.Arguments, call.Arguments) {
 			return errLeaseLost
 		}
 		if !agentteam.MarkStarted(current, call.ID, started) {
@@ -165,7 +190,7 @@ func (e *teamEngine) gateApproval(run agentteam.Run, worker agentteam.Worker, le
 			return errLeaseLost
 		}
 		pending, ok := agentteam.PendingCall(*w)
-		if !ok || pending.ID != call.ID || pending.Name != call.Name || pending.StartedAt != nil || !bytes.Equal(pending.Arguments, call.Arguments) {
+		if !ok || pending.ID != call.ID || pending.Name != call.Name || pending.StartedAt != nil || !sameCallArguments(pending.Arguments, call.Arguments) {
 			return errLeaseLost
 		}
 		approval, err = store.UpdateDoc(c.tx, agentApprovalKind, id, func(current agentApproval, exists bool) (agentApproval, error) {
