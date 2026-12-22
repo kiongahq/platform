@@ -35,7 +35,8 @@ var (
 // teamIndex names runs the scheduler still has to look at, so a scan does not
 // read every run ever started.
 type teamIndex struct {
-	Runs map[string]bool `json:"runs"`
+	Runs     map[string]bool `json:"runs"`
+	Cleaning map[string]bool `json:"cleaning,omitempty"`
 }
 
 func teamIndexSet(docs store.DocumentUpdater, runID string, active bool) error {
@@ -478,16 +479,19 @@ func (s *Server) teamRunMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text := redact.String(req.Text)
-	_, err = store.UpdateDoc(s.store, teamWorkerKind, target.ID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
-		if !exists {
-			return current, store.ErrNotFound
+	err = s.changeTeam(r.Context(), run.ID, "team_run.message", actor(r), []string{target.ID}, func(c *teamChange) error {
+		if c.run.Status != agentteam.RunRunning || c.run.ResumeCount != run.ResumeCount {
+			return agentteam.ErrWorkerClosed
 		}
-		if err := agentteam.AddInbox(&current, agentteam.InboxMessage{ID: id, Source: "person", Kind: "message", Body: text}); err != nil {
-			return current, err
+		worker := c.workers[target.ID]
+		if err := agentteam.AddInbox(worker, agentteam.InboxMessage{ID: id, Source: "person", Kind: "message", Body: text}); err != nil {
+			return err
 		}
-		current.UpdatedAt = time.Now().UTC()
-		return current, nil
-	}, "team_run.message", actor(r))
+		worker.UpdatedAt = time.Now().UTC()
+		c.changed[target.ID] = true
+		c.events = []teamEvent{{Type: "worker.message", RunID: run.ID, From: "person", To: target.ID, WorkerID: target.ID, Agent: target.Agent, MessagePreview: preview(text)}}
+		return nil
+	})
 	if errors.Is(err, agentteam.ErrWorkerClosed) {
 		writeError(w, 409, "worker_closed", "This worker cannot receive messages.")
 		return
@@ -496,7 +500,6 @@ func (s *Server) teamRunMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "save_failed", "could not deliver the message")
 		return
 	}
-	appendTeamEvent(s.store, teamEvent{Type: "worker.message", RunID: run.ID, From: "person", To: target.ID, WorkerID: target.ID, Agent: target.Agent, MessagePreview: preview(text)})
 	kickTeamScheduler()
 	writeJSON(w, 202, map[string]string{"to": target.ID, "id": id})
 }
@@ -515,16 +518,15 @@ func (s *Server) cancelTeamRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "run not found")
 		return
 	}
-	saved, err := store.UpdateDoc(s.store, teamRunKind, run.ID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
-		if !exists {
-			return current, store.ErrNotFound
+	var saved agentteam.Run
+	err := s.changeTeam(r.Context(), run.ID, "team_run.cancel_requested", actor(r), []string{}, func(c *teamChange) error {
+		if c.run.Status == agentteam.RunRunning {
+			c.run.Status, c.run.UpdatedAt = agentteam.RunCancelling, time.Now().UTC()
+			c.saveRun = true
 		}
-		if current.Status != agentteam.RunRunning {
-			return current, store.ErrSkipWrite
-		}
-		current.Status, current.UpdatedAt = agentteam.RunCancelling, time.Now().UTC()
-		return current, nil
-	}, "team_run.cancel_requested", actor(r))
+		saved = c.run
+		return nil
+	})
 	if err != nil {
 		writeError(w, 500, "save_failed", "could not cancel the run")
 		return
@@ -563,73 +565,63 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "not_resumable", "This run has used its max_seconds.")
 		return
 	}
-	workers := teamWorkers(s.store, run)
-	swarm := run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm
-	requeue := 0
-	for _, worker := range workers {
-		if (worker.Status == agentteam.WorkerFailed && worker.LastErrorResumable) || (swarm && worker.Status == agentteam.WorkerCancelled) {
-			requeue++
-		}
-	}
-	if run.Status == agentteam.RunRunning && requeue == 0 {
-		writeError(w, 409, "not_resumable", "No worker in this run can be resumed.")
-		return
-	}
 	note, err := newOpaqueID("msg-")
 	if err != nil {
 		writeError(w, 500, "internal_error", "could not create a message ID")
 		return
 	}
-	saved, err := store.UpdateDoc(s.store, teamRunKind, run.ID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
-		if !exists {
-			return current, store.ErrNotFound
+	var saved agentteam.Run
+	err = s.changeTeam(r.Context(), run.ID, "team_run.resumed", actor(r), nil, func(c *teamChange) error {
+		now := time.Now().UTC()
+		if c.run.Status != run.Status || c.run.ResumeCount != run.ResumeCount || c.run.Error == agentteam.ErrBudgetExceeded || !now.Before(c.run.Deadline()) || (c.run.Status == agentteam.RunFailed && c.run.SettledAt == nil) {
+			return store.ErrConflict
 		}
-		if current.Status != agentteam.RunRunning && current.Status != agentteam.RunFailed {
-			return current, errors.New("run is no longer resumable")
-		}
-		current.Status, current.Error, current.ErrorMessage = agentteam.RunRunning, "", ""
-		current.FinishedAt, current.SettledAt = nil, nil
-		current.ResumeCount++
-		current.UpdatedAt = time.Now().UTC()
-		return current, nil
-	}, "team_run.resumed", actor(r))
-	if err != nil {
-		writeError(w, 409, "not_resumable", "This run can no longer resume.")
-		return
-	}
-	if err := teamIndexSet(s.store, run.ID, true); err != nil {
-		writeError(w, 500, "save_failed", "could not schedule the run")
-		return
-	}
-	for _, worker := range workers {
-		_, err := store.UpdateDoc(s.store, teamWorkerKind, worker.ID, func(current agentteam.Worker, _ bool) (agentteam.Worker, error) {
-			changed := agentteam.Requeue(&current)
-			// A failed run's settle sweep also cancels unfinished specialists.
-			// Swarm rosters are fixed. Requeue the same workers so their leases
-			// recover interrupted calls and their spent budgets remain in force.
-			if (current.Role == agentteam.RoleCoordinator || swarm) && current.Status == agentteam.WorkerCancelled {
-				current.Status = agentteam.WorkerQueued
-				current.FailingSince, current.NextAttemptAt, current.RetryAttempts = nil, nil, 0
+		swarm := c.run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm
+		for _, worker := range c.workers {
+			changed := agentteam.Requeue(worker)
+			if (worker.Role == agentteam.RoleCoordinator || swarm) && worker.Status == agentteam.WorkerCancelled {
+				worker.Status = agentteam.WorkerQueued
+				worker.FailingSince, worker.NextAttemptAt, worker.RetryAttempts = nil, nil, 0
 				changed = true
 			}
-			if current.Role == agentteam.RoleCoordinator && changed {
-				if err := agentteam.AddInbox(&current, agentteam.InboxMessage{ID: note, Source: "person", Kind: "message", Body: "A person resumed this run. Check your workers and continue."}); err != nil {
-					return current, err
+			if !changed {
+				continue
+			}
+			if worker.Role == agentteam.RoleCoordinator {
+				if err := agentteam.AddInbox(worker, agentteam.InboxMessage{ID: note, Source: "person", Kind: "message", Body: "A person resumed this run. Check your workers and continue."}); err != nil {
+					return err
 				}
 			}
-			if !changed {
-				return current, store.ErrSkipWrite
-			}
-			current.UpdatedAt = time.Now().UTC()
-			return current, nil
-		}, "", "")
-		if err != nil {
-			writeError(w, 500, "save_failed", "could not requeue a worker")
-			return
+			worker.UpdatedAt = now
+			c.changed[worker.ID] = true
 		}
+		if c.run.Status == agentteam.RunRunning && len(c.changed) == 0 {
+			return store.ErrConflict
+		}
+		c.run.Status, c.run.Error, c.run.ErrorMessage = agentteam.RunRunning, "", ""
+		c.run.FinishedAt, c.run.SettledAt = nil, nil
+		c.run.ResumeCount++
+		c.run.UpdatedAt = now
+		saved = c.run
+		c.saveRun = true
+		c.events = []teamEvent{{Type: "run.resumed", RunID: run.ID, Status: agentteam.RunRunning, ResumeCount: &saved.ResumeCount}}
+		c.index = func(idx *teamIndex) error {
+			if idx.Cleaning[run.ID] {
+				return store.ErrConflict
+			}
+			idx.Runs[run.ID] = true
+			return nil
+		}
+		return nil
+	})
+	if errors.Is(err, store.ErrConflict) {
+		writeError(w, 409, "not_resumable", "No worker can resume now. Wait for settlement and cleanup to finish.")
+		return
 	}
-	count := saved.ResumeCount
-	appendTeamEvent(s.store, teamEvent{Type: "run.resumed", RunID: run.ID, Status: agentteam.RunRunning, ResumeCount: &count})
+	if err != nil {
+		writeError(w, 503, "save_failed", "Check the run state before retrying resume.")
+		return
+	}
 	kickTeamScheduler()
 	writeJSON(w, 202, s.teamRunDetail(r, saved))
 }

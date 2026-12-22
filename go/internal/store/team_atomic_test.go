@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -150,5 +151,36 @@ func TestTeamCommitAcknowledgement(t *testing.T) {
 	}
 	if err := classifyTeamCommit(context.DeadlineExceeded); !errors.Is(err, ErrCommitUncertain) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
+	}
+}
+
+func TestTeamStopCapacity(t *testing.T) {
+	if teamOutboxLimit("team_run.turn") >= teamOutboxLimit("team_run.failed") || teamOutboxLimit("team_run.stopped_usage") != maxTeamOutbox {
+		t.Fatal("no shutdown reserve")
+	}
+	s := New()
+	if s.data.Documents == nil {
+		s.data.Documents = map[string]map[string]storedDocument{}
+	}
+	bucket := map[string]storedDocument{}
+	s.data.Documents[teamAuditOutbox] = bucket
+	for i := range maxTeamOutbox - teamStopReserve {
+		bucket[strconv.Itoa(i)] = storedDocument{}
+	}
+	if !errors.Is(s.TeamWriteCapacity(), ErrTeamOutboxFull) {
+		t.Fatal("normal capacity should be exhausted")
+	}
+	change := func(tx DocumentUpdater) error {
+		_, err := UpdateDoc(tx, "team_run", "r", func(string, bool) (string, error) { return "failed", nil }, "", "")
+		return err
+	}
+	if !errors.Is(s.WithTeamRun(context.Background(), "r", "team_run.turn", "test", change), ErrTeamOutboxFull) {
+		t.Fatal("turn used reserve")
+	}
+	if err := s.WithTeamRun(context.Background(), "r", "team_run.failed", "test", change); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Audit()) != 1 || len(s.data.Documents[teamAuditOutbox]) != len(bucket)+1 {
+		t.Fatal("missing outbox")
 	}
 }

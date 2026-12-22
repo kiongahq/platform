@@ -323,7 +323,8 @@ func (s *limitedTeamStore) TeamWriteCapacity() error {
 	return nil
 }
 func (s *limitedTeamStore) WithTeamRun(ctx context.Context, id, action, actor string, fn func(store.DocumentUpdater) error) error {
-	if s.full {
+	// Model the reserved capacity for shutdown and billing.
+	if s.full && action != "team_run.failed" && action != "team_run.stopped_usage" {
 		return store.ErrTeamOutboxFull
 	}
 	return s.Repository.WithTeamRun(ctx, id, action, actor, fn)

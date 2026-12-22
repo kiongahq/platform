@@ -20,6 +20,19 @@ const teamAuditOutbox = "team_audit_outbox"
 // Bound the single-process queue without dropping an unacknowledged entry.
 const maxTeamOutbox = 100000
 
+// Reserve a bounded emergency margin for stopping work and recording
+// already incurred costs after normal admission closes.
+const teamStopReserve = 1024
+
+func teamOutboxLimit(action string) int {
+	switch action {
+	case "team_run.slot_released", "team_run.worker_released", "team_run.failed", "team_run.stopped_usage", "team_run.settled", "team_run.cancel_requested", "team_run.cancelled", "team_run.worker_cancelled", "team_run.tool_result":
+		return maxTeamOutbox
+	default:
+		return maxTeamOutbox - teamStopReserve
+	}
+}
+
 var ErrTeamOutboxFull = errors.New("local team audit outbox full")
 
 // TeamRunTransactions serializes the run first, then its workers, event
@@ -70,7 +83,9 @@ type teamUpdate struct {
 	run                        string
 	started, changed, existing bool
 	phase                      int
-	lastWorker                 string
+	lastWorker, lastApproval   string
+	locked                     map[string]bool
+	approvals                  []struct{ action, id string }
 	failed                     error
 	write                      func(string, string, func(json.RawMessage) (any, error)) (json.RawMessage, error)
 }
@@ -83,21 +98,42 @@ func (t *teamUpdate) UpdateDocument(kind, id string, fn func(json.RawMessage) (a
 	}
 	// Impose one global order across all transactions, including retries.
 	valid := false
-	switch kind {
-	case "team_run":
-		valid = t.phase == 0 && id == t.run
-		t.phase = 1
-	case "team_worker":
-		valid = t.phase == 1 && id > t.lastWorker
-		t.lastWorker = id
-	case "team_run_event_tail":
-		valid = t.phase == 1 && id == t.run
-		t.phase = 2
-	case "team_run_index":
-		valid = (t.phase == 1 || t.phase == 2) && id == "active"
-		t.phase = 3
+	key := kind + "/" + id
+	if t.locked == nil {
+		t.locked = map[string]bool{}
 	}
-	if !valid || action != "" || actor != "" || fn == nil || t.write == nil {
+	// A read-for-update may be followed by a write on the same locked
+	// row. Only first acquisitions participate in lock ordering.
+	if t.phase <= 2 && t.locked[key] {
+		valid = true
+	} else {
+		switch kind {
+		case "team_run":
+			valid = t.phase == 0 && id == t.run
+			t.phase = 1
+		case "team_worker":
+			valid = t.phase == 1 && id > t.lastWorker
+			t.lastWorker = id
+		case "team_run_slots":
+			valid = t.phase == 1 && t.lastWorker == "" && id == t.run
+			t.phase = 4
+		case "agent_approval":
+			valid = (t.phase == 1 || t.phase == 2) && strings.HasPrefix(id, "apr-") && id > t.lastApproval
+			t.lastApproval = id
+			t.phase = 2
+		case "team_run_event_tail":
+			valid = t.phase >= 1 && t.phase <= 3 && id == t.run
+			t.phase = 3
+		case "team_run_index":
+			valid = t.phase >= 1 && t.phase <= 3 && id == "active"
+			t.phase = 4
+		}
+		if valid && t.phase <= 2 {
+			t.locked[key] = true
+		}
+	}
+	approvalAudit := kind == "agent_approval" && strings.HasPrefix(action, "agent_approval.")
+	if !valid || (action != "" && !approvalAudit) || actor != "" || fn == nil || t.write == nil {
 		t.failed = errTeamTransaction
 		return nil, t.failed
 	}
@@ -111,6 +147,9 @@ func (t *teamUpdate) UpdateDocument(kind, id string, fn func(json.RawMessage) (a
 		absentSkip = kind == "team_worker" && current == nil && errors.Is(err, ErrSkipWrite)
 		if err == nil {
 			t.changed = true
+			if approvalAudit {
+				t.approvals = append(t.approvals, struct{ action, id string }{action, id})
+			}
 		}
 		return value, err
 	})
@@ -152,7 +191,7 @@ func (t *teamUpdate) apply(ctx context.Context, action, actor string, fn func(Do
 func (s *Store) TeamWriteCapacity() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if len(s.data.Documents[teamAuditOutbox]) >= maxTeamOutbox {
+	if len(s.data.Documents[teamAuditOutbox]) >= maxTeamOutbox-teamStopReserve {
 		return ErrTeamOutboxFull
 	}
 	return nil
@@ -163,17 +202,29 @@ func (*Postgres) TeamWriteCapacity() error { return nil }
 func (s *Store) WithTeamRun(ctx context.Context, run, action, actor string, fn func(DocumentUpdater) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	stage := s.stageBuckets("team_run", "team_worker", "team_run_event_tail", "team_run_index", teamAuditOutbox)
+	stage := s.stageBuckets("team_run", "team_worker", "team_run_event_tail", "team_run_index", "team_run_slots", "agent_approval", teamAuditOutbox)
 	t := teamUpdate{run: run, write: func(kind, id string, change func(json.RawMessage) (any, error)) (json.RawMessage, error) {
 		return stage.UpdateDocument(kind, id, change, "", "")
 	}}
 	if err := t.apply(ctx, action, actor, fn); err != nil || !t.changed {
 		return err
 	}
-	if len(stage.data.Documents[teamAuditOutbox]) >= maxTeamOutbox {
+	if len(stage.data.Documents[teamAuditOutbox])+len(t.approvals) >= teamOutboxLimit(action) {
 		return ErrTeamOutboxFull
 	}
-	stage.record(t.auditAction(action), "team_run", run, actor, nil)
+	for _, a := range t.approvals {
+		if err := stage.teamAudit(a.action, "agent_approval", a.id, actor); err != nil {
+			return err
+		}
+	}
+	if err := stage.teamAudit(t.auditAction(action), "team_run", run, actor); err != nil {
+		return err
+	}
+	return s.publishDocuments(stage)
+}
+
+func (stage *Store) teamAudit(action, kind, id, actor string) error {
+	stage.record(action, kind, id, actor, nil)
 	event := stage.data.Audit[0]
 	payload, err := json.Marshal(event)
 	if err != nil {
@@ -183,7 +234,7 @@ func (s *Store) WithTeamRun(ctx context.Context, run, action, actor string, fn f
 		stage.data.Documents[teamAuditOutbox] = map[string]storedDocument{}
 	}
 	stage.data.Documents[teamAuditOutbox][event.ID] = storedDocument{Payload: payload, CreatedAt: event.CreatedAt}
-	return s.publishDocuments(stage)
+	return nil
 }
 
 func (p *Postgres) WithTeamRun(ctx context.Context, run, action, actor string, fn func(DocumentUpdater) error) error {
@@ -203,6 +254,11 @@ func (p *Postgres) WithTeamRun(ctx context.Context, run, action, actor string, f
 		return err
 	}
 	if t.changed {
+		for _, a := range t.approvals {
+			if err := auditTx(ctx, tx, p.tenant, a.action, "agent_approval", a.id, actor); err != nil {
+				return err
+			}
+		}
 		if err := auditTx(ctx, tx, p.tenant, t.auditAction(action), "team_run", run, actor); err != nil {
 			return err
 		}

@@ -3,7 +3,7 @@
 A new team run becomes eligible for scheduling only with its coordinator,
 initial swarm workers, initial event tail, active index entry, audit event and
 outbox record. Admission takes the run lock first, then worker IDs in sorted
-order, then the event tail and the active index. The transaction only uses
+order, then approval IDs in sorted order, the event tail and the active index. The transaction only uses
 the supplied document updater. Calling the repository from inside the
 callback can deadlock. Keep network calls and model execution outside it.
 
@@ -45,9 +45,33 @@ flag survives a crash.
 External execution stays outside the transaction. A failed receipt write
 prevents dispatch. An uncertain non-repeatable call remains subject to the
 existing crash rule. This does not guarantee exactly-once external effects.
-Provider failures, approval records, cancellation, lease housekeeping,
-hand-back delivery and final cleanup still have separate write paths. Future recovery decisions require their
-own transaction with fresh lease, revision, receipt and budget checks.
+Run changes now cover failure, retry, takeover, worker leases, slots,
+messages, hand-back, approval requests and decisions, cancellation,
+settlement, resume and cleanup. Each transition has a run audit and outbox
+entry. Approval changes also retain their own audit and outbox identity.
+Lease and slot renewals increase audit volume. The latest 500 audit rows
+may hide older activity in the default view.
+
+A failed hand-back keeps the worker notification pending. The coordinator
+inbox and the worker notification flag change together with the message
+event. Cancellation first records intent. Settlement waits for live
+workers and atomically closes pending approvals, cancels remaining workers,
+records total usage, appends the terminal event and updates scheduling.
+Failed runs must finish settling before resume. Resume requeues eligible
+workers and restores scheduling in the same transaction as the event.
+
+After retention the scheduler records a cleanup intent in the internal
+active index. Resume waits for that intent to clear. Sandbox deletion can
+repeat after crashes or concurrent scans. Treat missing sandboxes as
+already removed. Record successful removals under the original settlement
+timestamp and resume count. A persistent manager error keeps the run
+indexed for retry instead of abandoning it after 48 hours. Monitor these
+runs and restore manager access before resuming. No remote operation
+participates in the database transaction.
+
+The paged event cache and stale index repair are housekeeping. The event
+tail remains authoritative until a page copy succeeds. Future recovery
+decisions need their own lease, revision, receipt and budget checks.
 The generic file rollback change covers document update and delete,
 including RAG summary records. Other file-store APIs retain their existing
 persistence behavior.
@@ -75,16 +99,17 @@ A file admission with uncertain durability returns HTTP 503 with
 `commit_uncertain` and the run ID in the message. Compare retries using
 the stored redacted input. Different inputs that redact identically are
 indistinguishable, so always issue a new key for a different task.
-The local outbox stops accepting new transactions at 100,000 entries.
+The local outbox stops normal transactions at 98,976 entries and reserves
+1,024 entries for shutdown, late costs and receipts up to a hard 100,000.
 No entries are silently discarded. Use PostgreSQL for sustained workloads
 and monitor capacity well before this ceiling. The file backend has no
 online drain and reaching the limit can stall active runs.
 
 At capacity the scheduler fails running work with team_outbox_full before
 dispatch. If another writer takes the last slot during inference, the
-gateway fails the run and attempts a separate lease-fenced usage update.
-This exceptional cost update and failure are not atomic. A crash or lease
-loss can still lose the final charge. No rejected answer or tool intent
+gateway reconciles the turn under its original lease. A turn that has not
+advanced is charged and the run stopped together. A crash, lease loss,
+exhausted reserve or unavailable storage can still lose the final charge. No rejected answer or tool intent
 is published. Check provider usage before manually resuming. Reaching the
 limit requires operator intervention. PostgreSQL commit acknowledgement
 loss is also reported as commit_uncertain. Check the run before retrying.

@@ -9,9 +9,12 @@ import (
 
 func TestTeamCompletionNotificationStable(t *testing.T) {
 	h := newTeamHarness(t, store.New())
-	run := agentteam.Run{ID: "notify-run", CoordinatorID: "coordinator"}
-	h.saveWorker(agentteam.Worker{ID: run.CoordinatorID, Role: agentteam.RoleCoordinator, Status: agentteam.WorkerIdle})
-	worker := agentteam.Worker{ID: "worker", Role: agentteam.RoleWorker, UpdatedAt: h.clock.now()}
+	run := agentteam.Run{ID: "notify-run", CoordinatorID: "coordinator", Status: agentteam.RunRunning, WorkerIDs: []string{"coordinator", "worker"}}
+	if _, err := store.UpdateDoc(h.repository, teamRunKind, run.ID, func(agentteam.Run, bool) (agentteam.Run, error) { return run, nil }, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.saveWorker(agentteam.Worker{RunID: run.ID, ID: run.CoordinatorID, Role: agentteam.RoleCoordinator, Status: agentteam.WorkerIdle})
+	worker := agentteam.Worker{RunID: run.ID, ID: "worker", Role: agentteam.RoleWorker, UpdatedAt: h.clock.now()}
 	agentteam.Complete(&worker, "first")
 	h.saveWorker(worker)
 	h.engine.notifyCoordinator(run, worker)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kiongahq/platform/internal/agentteam"
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/redact"
 	"github.com/kiongahq/platform/internal/store"
@@ -180,7 +181,7 @@ func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 422, "validation_error", "decision must be approve or reject, with a comment of at most 1000 characters")
 		return
 	}
-	updated, err := store.UpdateDoc(s.store, agentApprovalKind, item.ID, func(current agentApproval, exists bool) (agentApproval, error) {
+	decide := func(current agentApproval, exists bool) (agentApproval, error) {
 		if !exists {
 			return agentApproval{}, store.ErrNotFound
 		}
@@ -190,7 +191,33 @@ func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		current.Status, current.DecidedBy, current.Comment, current.DecidedAt = status, caller.Subject, strings.TrimSpace(req.Comment), &now
 		return current, nil
-	}, "agent_approval."+status, actor(r))
+	}
+	var updated agentApproval
+	var err error
+	if item.Source == "team_run" {
+		err = s.changeTeam(r.Context(), item.RunID, "team_run.approval_"+status, actor(r), []string{item.WorkerID}, func(c *teamChange) error {
+			if c.run.Status != agentteam.RunRunning || c.run.ProjectID != item.ProjectID || !c.run.AllowSideEffects {
+				return errApprovalClosed
+			}
+			call, ok := agentteam.PendingCall(*c.workers[item.WorkerID])
+			if !ok || call.ID != item.NodeID || call.Name != item.ToolName || call.ApprovalID != item.ID || call.Status != agentteam.CallWaitingApproval || call.StartedAt != nil {
+				return errApprovalClosed
+			}
+			var saveErr error
+			updated, saveErr = store.UpdateDoc(c.tx, agentApprovalKind, item.ID, func(current agentApproval, exists bool) (agentApproval, error) {
+				if current.ID != item.ID || current.Source != item.Source || current.RunID != item.RunID || current.WorkerID != item.WorkerID || current.ProjectID != item.ProjectID || current.NodeID != item.NodeID || current.ToolName != item.ToolName {
+					return current, errApprovalClosed
+				}
+				return decide(current, exists)
+			}, "agent_approval."+status, "")
+			return saveErr
+		})
+		if err == nil {
+			kickTeamScheduler()
+		}
+	} else {
+		updated, err = store.UpdateDoc(s.store, agentApprovalKind, item.ID, decide, "agent_approval."+status, actor(r))
+	}
 	if errors.Is(err, errApprovalClosed) {
 		writeError(w, 409, "approval_closed", "This request was already decided or has expired.")
 		return

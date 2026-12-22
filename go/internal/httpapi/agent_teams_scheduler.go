@@ -32,7 +32,6 @@ const (
 	teamWatchEvery      = 2 * time.Second
 	teamPoolDefault     = 32
 	teamSandboxRetain   = 24 * time.Hour
-	teamSandboxGiveUp   = 48 * time.Hour
 	teamSchedulerSystem = "system:team-scheduler"
 )
 
@@ -278,7 +277,7 @@ func (e *teamEngine) acquireSlot(run agentteam.Run, workerID, token string) bool
 	expires := e.now().Add(e.leaseTTL)
 	limit := run.Snapshot.Team.Limits.MaxConcurrentWorkers
 	acquired := false
-	_, err := store.UpdateDoc(e.docs(), teamSlotKind, run.ID, func(current teamSlots, _ bool) (teamSlots, error) {
+	err := e.updateSlot(run.ID, "team_run.slot_acquired", func(current teamSlots, _ bool) (teamSlots, error) {
 		if current.Held == nil {
 			current.Held = map[string]time.Time{}
 		}
@@ -301,13 +300,13 @@ func (e *teamEngine) acquireSlot(run agentteam.Run, workerID, token string) bool
 		current.Held[workerID] = expires
 		acquired = true
 		return current, nil
-	}, "", "")
+	})
 	return err == nil && acquired
 }
 
 func (e *teamEngine) renewSlot(runID, workerID, token string) bool {
 	renewed := false
-	_, err := store.UpdateDoc(e.docs(), teamSlotKind, runID, func(current teamSlots, _ bool) (teamSlots, error) {
+	err := e.updateSlot(runID, "team_run.slot_renewed", func(current teamSlots, _ bool) (teamSlots, error) {
 		if _, held := current.Held[workerID]; !held || current.Tokens[workerID] != token {
 			return current, store.ErrSkipWrite
 		}
@@ -317,23 +316,34 @@ func (e *teamEngine) renewSlot(runID, workerID, token string) bool {
 		current.Held[workerID] = e.now().Add(e.leaseTTL)
 		renewed = true
 		return current, nil
-	}, "", "")
+	})
 	return err == nil && renewed
 }
 
 func (e *teamEngine) releaseSlot(runID, workerID, token string) {
-	_, _ = store.UpdateDoc(e.docs(), teamSlotKind, runID, func(current teamSlots, _ bool) (teamSlots, error) {
+	_ = e.updateSlot(runID, "team_run.slot_released", func(current teamSlots, _ bool) (teamSlots, error) {
 		if _, held := current.Held[workerID]; !held || current.Tokens[workerID] != token {
 			return current, store.ErrSkipWrite
 		}
 		delete(current.Held, workerID)
 		delete(current.Tokens, workerID)
 		return current, nil
-	}, "", "")
+	})
+}
+
+func (e *teamEngine) updateSlot(runID, action string, update func(teamSlots, bool) (teamSlots, error)) error {
+	return e.transition(runID, action, []string{}, func(c *teamChange) error {
+		if action != "team_run.slot_released" && c.run.Status != agentteam.RunRunning {
+			return errLeaseLost
+		}
+		_, err := store.UpdateDoc(c.tx, teamSlotKind, runID, update, "", "")
+		return err
+	})
 }
 
 // teamLease is this gateway's hold on one worker.
 type teamLease struct {
+	runID     string
 	workerID  string
 	token     string
 	slotToken string
@@ -346,10 +356,15 @@ func (e *teamEngine) acquireLease(run agentteam.Run, workerID string, decided bo
 	token := randomToken()
 	takeover := false
 	var unknown []string
-	worker, err := store.UpdateDoc(e.docs(), teamWorkerKind, workerID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
+	var worker agentteam.Worker
+	err := e.transition(run.ID, "team_run.worker_acquired", []string{workerID}, func(c *teamChange) error {
 		now := e.now()
-		if !exists || !agentteam.Eligible(current, decided, now) {
-			return current, store.ErrSkipWrite
+		if c.run.Status != agentteam.RunRunning || c.run.ContentSHA256 != run.ContentSHA256 {
+			return errLeaseLost
+		}
+		current := *c.workers[workerID]
+		if !agentteam.Eligible(current, decided, now) {
+			return errLeaseLost
 		}
 		takeover = current.LeaseOwner != ""
 		tools := agentteam.ToolsFor(run.Snapshot, current.Role, current.Agent)
@@ -364,54 +379,68 @@ func (e *teamEngine) acquireLease(run agentteam.Run, workerID string, decided bo
 		current.ActiveSince = &started
 		current.Status, current.NextAttemptAt = agentteam.WorkerRunning, nil
 		current.UpdatedAt = now
-		return current, nil
-	}, "", "")
+		worker = current
+		*c.workers[workerID] = current
+		c.changed[workerID] = true
+		if takeover {
+			c.run.ResumeCount++
+			c.run.UpdatedAt = now
+			c.saveRun = true
+			c.events = append(c.events, teamEvent{Type: "run.resumed", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Status: c.run.Status, ResumeCount: &c.run.ResumeCount})
+		}
+		for _, id := range unknown {
+			c.events = append(c.events, teamEvent{Type: "worker.tool_result", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: eventToolName(toolNameOf(worker, id)), ToolCallID: id, Error: eventError(agentteam.ErrOutcomeUnknown, "The call was interrupted and was not run again.")})
+		}
+		return nil
+	})
 	if err != nil || worker.LeaseToken != token {
 		return agentteam.Worker{}, nil, false, nil
 	}
-	return worker, &teamLease{workerID: workerID, token: token}, takeover, unknown
+	return worker, &teamLease{runID: run.ID, workerID: workerID, token: token}, takeover, unknown
 }
 
 // apply writes under the lease. It fails with errLeaseLost once another gateway
 // holds the worker, which is the fence that stops a stalled gateway.
 func (e *teamEngine) apply(lease *teamLease, change func(*agentteam.Worker) error) (agentteam.Worker, error) {
-	return store.UpdateDoc(e.docs(), teamWorkerKind, lease.workerID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
-		if !exists {
-			return current, store.ErrNotFound
-		}
-		if current.LeaseToken != lease.token {
-			return current, errLeaseLost
-		}
-		if err := change(&current); err != nil {
-			return current, err
-		}
-		redactSettledArguments(&current)
+	var saved agentteam.Worker
+	err := e.transition(lease.runID, "team_run.worker_updated", []string{lease.workerID}, func(c *teamChange) error {
 		now := e.now()
-		if current.ActiveSince != nil {
-			current.ActiveMillis += now.Sub(*current.ActiveSince).Milliseconds()
-			current.ActiveSince = &now
+		w, err := c.leased(lease, e.owner, now)
+		if err != nil || c.run.Status != agentteam.RunRunning {
+			return errLeaseLost
 		}
-		current.UpdatedAt = now
-		return current, nil
-	}, "", "")
+		if err := change(w); err != nil {
+			return err
+		}
+		redactSettledArguments(w)
+		c.save(w, now)
+		saved = *w
+		return nil
+	})
+	return saved, err
 }
 
 func (e *teamEngine) release(lease *teamLease) {
-	_, err := e.apply(lease, func(worker *agentteam.Worker) error { return nil })
-	if err != nil {
-		return
-	}
-	_, _ = e.apply(lease, func(worker *agentteam.Worker) error {
-		worker.ActiveSince = nil
-		worker.LeaseOwner, worker.LeaseToken, worker.LeaseExpiresAt = "", "", nil
+	_ = e.transition(lease.runID, "team_run.worker_released", []string{lease.workerID}, func(c *teamChange) error {
+		w := c.workers[lease.workerID]
+		if lease.token == "" || w.LeaseToken != lease.token || w.LeaseOwner != e.owner {
+			return errLeaseLost
+		}
+		now := e.now()
+		if w.LeaseExpiresAt != nil && now.After(*w.LeaseExpiresAt) {
+			now = *w.LeaseExpiresAt
+		}
+		c.save(w, now)
+		w.ActiveSince = nil
+		w.LeaseOwner, w.LeaseToken, w.LeaseExpiresAt = "", "", nil
 		return nil
 	})
 }
 
 func (e *teamEngine) renew(lease *teamLease) error {
-	_, err := e.apply(lease, func(worker *agentteam.Worker) error {
+	_, err := e.apply(lease, func(w *agentteam.Worker) error {
 		expires := e.now().Add(e.leaseTTL)
-		worker.LeaseExpiresAt = &expires
+		w.LeaseExpiresAt = &expires
 		return nil
 	})
 	return err
@@ -429,7 +458,7 @@ func (e *teamEngine) keepAlive(ctx context.Context, cancel context.CancelFunc, r
 		case <-ctx.Done():
 			return
 		case <-renew.C:
-			if err := e.renew(lease); errors.Is(err, errLeaseLost) {
+			if err := e.renew(lease); err != nil {
 				cancel()
 				return
 			}
@@ -465,7 +494,7 @@ func (e *teamEngine) runWorker(parent context.Context, runID, workerID string, d
 		}
 		defer e.releaseSlot(runID, workerID, slotToken)
 	}
-	worker, lease, takeover, unknown := e.acquireLease(run, workerID, decided)
+	worker, lease, _, _ := e.acquireLease(run, workerID, decided)
 	if lease == nil {
 		return
 	}
@@ -483,13 +512,6 @@ func (e *teamEngine) runWorker(parent context.Context, runID, workerID string, d
 	}()
 	defer alive.Wait()
 	defer cancel()
-	if takeover {
-		e.recordTakeover(run.ID, worker)
-	}
-	for _, id := range unknown {
-		appendTeamEvent(e.docs(), teamEvent{Type: "worker.tool_result", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: eventToolName(toolNameOf(worker, id)), ToolCallID: id,
-			Error: eventError(agentteam.ErrOutcomeUnknown, "The call was interrupted and was not run again.")})
-	}
 	e.loop(ctx, run.ID, worker, lease)
 }
 
@@ -502,22 +524,6 @@ func toolNameOf(worker agentteam.Worker, id string) string {
 		}
 	}
 	return "unknown"
-}
-
-func (e *teamEngine) recordTakeover(runID string, worker agentteam.Worker) {
-	saved, err := store.UpdateDoc(e.docs(), teamRunKind, runID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
-		if !exists {
-			return current, store.ErrNotFound
-		}
-		current.ResumeCount++
-		current.UpdatedAt = e.now()
-		return current, nil
-	}, "team_run.recovered", teamSchedulerSystem)
-	if err != nil {
-		return
-	}
-	count := saved.ResumeCount
-	appendTeamEvent(e.docs(), teamEvent{Type: "run.resumed", RunID: runID, WorkerID: worker.ID, Agent: worker.Agent, Status: saved.Status, ResumeCount: &count})
 }
 
 // loop is the turn loop. Each pass re-reads the run and re-resolves the starter,
@@ -577,37 +583,6 @@ func (e *teamEngine) stopIfRunEnded(runID string, lease *teamLease, worker agent
 	if err == nil && run.Status != agentteam.RunRunning {
 		e.cancelLeased(run, lease, worker)
 	}
-}
-
-func (e *teamEngine) cancelLeased(run agentteam.Run, lease *teamLease, worker agentteam.Worker) {
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-		if current.Terminal() {
-			return store.ErrSkipWrite
-		}
-		current.Status = agentteam.WorkerCancelled
-		current.NotifyPending = false
-		return nil
-	})
-	if err == nil && saved.Status == agentteam.WorkerCancelled {
-		appendTeamEvent(e.docs(), teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Role: worker.Role, Status: agentteam.WorkerCancelled})
-	}
-}
-
-func (e *teamEngine) failWorker(run agentteam.Run, lease *teamLease, worker agentteam.Worker, code, message string, resumable bool) agentteam.Worker {
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-		agentteam.Fail(current, code, previewText(message, 500), resumable)
-		return nil
-	})
-	if err != nil {
-		return worker
-	}
-	appendTeamEvent(e.docs(), teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Role: worker.Role, Status: agentteam.WorkerFailed, Error: eventError(code, message)})
-	if saved.Role == agentteam.RoleCoordinator {
-		e.failRun(run.ID, code, message)
-	} else {
-		e.notifyCoordinator(run, saved)
-	}
-	return saved
 }
 
 func (e *teamEngine) canCommitTeamWork(id string) bool {
@@ -687,14 +662,11 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 	})
 	if err != nil {
 		log.Printf("team run %s worker %s: model reply commit failed (%T)", run.ID, worker.ID, err)
+		code := "turn_commit_failed"
 		if errors.Is(err, store.ErrTeamOutboxFull) {
-			// A different worker took the last slot during inference. Stop before
-			// another dispatch. Record cost only, never apply uncommitted intents.
-			e.failRun(run.ID, "team_outbox_full", "Team audit storage filled during inference. Contact the operator.")
+			code = "team_outbox_full"
 		}
-		if errors.Is(err, store.ErrTeamOutboxFull) || errors.Is(err, errLeaseLost) {
-			e.chargeStoppedTurn(run, worker, lease, usage)
-		}
+		e.recordUncommittedTurn(run, worker, lease, usage, code)
 		return worker, false
 	}
 	return saved, true
@@ -703,18 +675,33 @@ func (e *teamEngine) modelStep(ctx context.Context, run agentteam.Run, worker ag
 // A valid response can race the stop watcher. Keep only its cost, once,
 // under the same live lease. Never commit a late answer or tool intent.
 func (e *teamEngine) chargeStoppedTurn(run agentteam.Run, worker agentteam.Worker, lease *teamLease, usage agentteam.Usage) {
-	current, err := store.GetDoc[agentteam.Run](e.docs(), teamRunKind, run.ID)
-	if err != nil || current.Status == agentteam.RunRunning {
-		return
-	}
-	if _, err = e.apply(lease, func(w *agentteam.Worker) error {
-		if w.RunID != run.ID || w.ID != worker.ID || w.Turns != worker.Turns || w.LeaseOwner != e.owner || w.LeaseExpiresAt == nil || !e.now().Before(*w.LeaseExpiresAt) {
+	e.recordUncommittedTurn(run, worker, lease, usage, "")
+}
+
+// If a reply commit failed, reconcile by turn number under the lease.
+// A lost acknowledgement may already have advanced the turn. Otherwise
+// stop and charge in one transaction, without accepting any new intent.
+func (e *teamEngine) recordUncommittedTurn(run agentteam.Run, worker agentteam.Worker, lease *teamLease, usage agentteam.Usage, code string) {
+	err := e.transition(run.ID, "team_run.stopped_usage", []string{worker.ID}, func(c *teamChange) error {
+		if (c.run.Status == agentteam.RunRunning && code == "") || c.run.SettledAt != nil {
 			return errLeaseLost
+		}
+		w, err := c.leased(lease, e.owner, e.now())
+		if err != nil || w.Turns != worker.Turns {
+			return errLeaseLost
+		}
+		if c.run.Status == agentteam.RunRunning {
+			now := e.now()
+			c.run.Status, c.run.Error, c.run.ErrorMessage = agentteam.RunFailed, code, "Model reply could not be committed. Check usage before resuming."
+			c.run.UpdatedAt, c.run.FinishedAt = now, &now
+			c.saveRun = true
 		}
 		w.Usage = w.Usage.Add(usage)
 		w.Turns++
+		c.save(w, e.now())
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		log.Printf("team run %s: unable to record final usage (%T)", run.ID, err)
 	}
 }
@@ -736,39 +723,6 @@ func (e *teamEngine) compactOrExhaust(run agentteam.Run, worker agentteam.Worker
 		return saved, true
 	}
 	return e.failWorker(run, lease, saved, agentteam.ErrContextExhausted, "The model refused the request with old tool results already removed: "+message, true), false
-}
-
-func (e *teamEngine) waitOrFail(run agentteam.Run, worker agentteam.Worker, lease *teamLease, code, message string, retryAfter int) (agentteam.Worker, bool) {
-	jitter := e.jitter()
-	failed := false
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-		now := e.now()
-		if code == "rate_limited" {
-			agentteam.ApplyRateLimit(current, retryAfter, jitter, now)
-			return nil
-		}
-		failed = agentteam.ApplyProviderFailure(current, previewText(message, 500), jitter, now)
-		return nil
-	})
-	if err != nil {
-		return worker, false
-	}
-	if failed {
-		appendTeamEvent(e.docs(), teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Role: saved.Role, Status: agentteam.WorkerFailed, Error: eventError(code, message)})
-		if saved.Role == agentteam.RoleCoordinator {
-			e.failRun(run.ID, code, message)
-		} else {
-			e.notifyCoordinator(run, saved)
-		}
-		return saved, false
-	}
-	event := teamEvent{Type: "worker.retrying", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Role: saved.Role, Status: agentteam.WorkerWaitingRetry,
-		Attempt: saved.RetryAttempts, NextAttemptAt: saved.NextAttemptAt, Error: eventError(code, message)}
-	if retryAfter > 0 {
-		event.RetryAfterSeconds = &retryAfter
-	}
-	appendTeamEvent(e.docs(), event)
-	return saved, false
 }
 
 // turnMessages sends only what the contract lists, never scheduler state. Old tool
@@ -821,33 +775,27 @@ func (e *teamEngine) endStep(run agentteam.Run, worker agentteam.Worker, lease *
 // notifyCoordinator moves a hand-back or failure into the coordinator's inbox.
 // The ID is stable until NotifyPending clears, so a re-drive cannot deliver twice.
 func (e *teamEngine) notifyCoordinator(run agentteam.Run, worker agentteam.Worker) {
-	body := fmt.Sprintf("Worker %s (%s) finished with status %s.\n\n%s", worker.ID, worker.Agent, worker.Status, worker.Report)
-	if worker.Status == agentteam.WorkerFailed {
-		body = fmt.Sprintf("Worker %s (%s) failed: %s: %s", worker.ID, worker.Agent, worker.LastError, worker.LastErrorMessage)
-	}
-	id := fmt.Sprintf("%s:notify:%d", worker.ID, worker.CompletionGeneration)
-	_, err := store.UpdateDoc(e.docs(), teamWorkerKind, run.CoordinatorID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
-		if !exists {
-			return current, store.ErrNotFound
+	err := e.transition(run.ID, "team_run.hand_back", []string{worker.ID, run.CoordinatorID}, func(c *teamChange) error {
+		w := c.workers[worker.ID]
+		lead := c.workers[run.CoordinatorID]
+		if c.run.Status != agentteam.RunRunning || !w.NotifyPending || w.CompletionGeneration != worker.CompletionGeneration || lead.ID != c.run.CoordinatorID {
+			return nil
 		}
-		if err := agentteam.AddInbox(&current, agentteam.InboxMessage{ID: id, Source: "worker:" + worker.Agent, Kind: "hand-back", Body: body}); err != nil {
-			return current, err
+		body := fmt.Sprintf("Worker %s (%s) finished with status %s.\n\n%s", w.ID, w.Agent, w.Status, w.Report)
+		if w.Status == agentteam.WorkerFailed {
+			body = fmt.Sprintf("Worker %s (%s) failed: %s: %s", w.ID, w.Agent, w.LastError, w.LastErrorMessage)
 		}
-		current.UpdatedAt = e.now()
-		return current, nil
-	}, "", "")
-	if err != nil && (!errors.Is(err, agentteam.ErrWorkerClosed) || run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm) {
-		return
-	}
-	_, err = store.UpdateDoc(e.docs(), teamWorkerKind, worker.ID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
-		if !exists || !current.NotifyPending || current.CompletionGeneration != worker.CompletionGeneration {
-			return current, store.ErrSkipWrite
+		id := fmt.Sprintf("%s:notify:%d", w.ID, w.CompletionGeneration)
+		if err := agentteam.AddInbox(lead, agentteam.InboxMessage{ID: id, Source: "worker:" + w.Agent, Kind: "hand-back", Body: body}); err != nil {
+			return err
 		}
-		current.NotifyPending = false
-		return current, nil
-	}, "", "")
+		w.NotifyPending = false
+		lead.UpdatedAt = e.now()
+		c.changed[w.ID], c.changed[lead.ID] = true, true
+		c.events = []teamEvent{{Type: "worker.message", RunID: run.ID, From: w.ID, To: lead.ID, WorkerID: w.ID, Agent: w.Agent, MessagePreview: preview(body)}}
+		return nil
+	})
 	if err == nil {
-		appendTeamEvent(e.docs(), teamEvent{Type: "worker.message", RunID: run.ID, From: worker.ID, To: run.CoordinatorID, WorkerID: worker.ID, Agent: worker.Agent, MessagePreview: preview(body)})
 		kickTeamScheduler()
 	}
 }
@@ -864,98 +812,18 @@ func (e *teamEngine) failRun(runID, code, message string) {
 }
 
 func (e *teamEngine) endRun(runID, status, code, message, report, action string) {
-	_, err := store.UpdateDoc(e.docs(), teamRunKind, runID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
-		if !exists || current.Status != agentteam.RunRunning {
-			return current, store.ErrSkipWrite
+	err := e.transition(runID, action, []string{}, func(c *teamChange) error {
+		if c.run.Status != agentteam.RunRunning {
+			return nil
 		}
 		now := e.now()
-		current.Status, current.Error, current.ErrorMessage, current.Report = status, code, previewText(message, 500), report
-		current.FinishedAt, current.UpdatedAt = &now, now
-		return current, nil
-	}, action, teamSchedulerSystem)
+		c.run.Status, c.run.Error, c.run.ErrorMessage, c.run.Report = status, code, previewText(message, 500), report
+		c.run.FinishedAt, c.run.UpdatedAt = &now, now
+		c.saveRun = true
+		return nil
+	})
 	if err != nil {
-		log.Printf("team run %s: could not record %s: %v", runID, status, err)
-	}
-}
-
-// settleRun takes a run that stopped running to its final state: cancels workers
-// nobody holds, waits out leases, writes run.finished once, then cleans up.
-func (e *teamEngine) settleRun(ctx context.Context, run agentteam.Run, workers []agentteam.Worker) {
-	now := e.now()
-	settled := true
-	// A completed specialist may still owe the coordinator its report when
-	// access is lost. Preserve it until a resume can deliver it once.
-	preserveReports := run.Status == agentteam.RunFailed && run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm
-	for _, worker := range workers {
-		if worker.NotifyPending && !preserveReports {
-			e.clearNotify(worker.ID)
-		}
-		if worker.Terminal() {
-			continue
-		}
-		if worker.LeaseOwner != "" && worker.LeaseExpiresAt != nil && worker.LeaseExpiresAt.After(now) {
-			settled = false
-			continue
-		}
-		e.cancelUnleased(run, worker)
-	}
-	if !settled {
-		return
-	}
-	if run.SettledAt == nil {
-		e.closeApprovals(workers)
-		final := sumUsage(teamWorkers(e.docs(), run))
-		status := run.Status
-		if status == agentteam.RunCancelling {
-			status = agentteam.RunCancelled
-		}
-		if err := writeTeamEvent(e.docs(), teamEvent{Type: "run.finished", RunID: run.ID, Status: status, Usage: &final, Error: runEventError(run)}, true); err != nil {
-			return
-		}
-		action := ""
-		if run.Status == agentteam.RunCancelling {
-			action = "team_run.cancelled"
-		}
-		saved, err := store.UpdateDoc(e.docs(), teamRunKind, run.ID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
-			if !exists || current.Status == agentteam.RunRunning {
-				return current, store.ErrSkipWrite
-			}
-			stamp := e.now()
-			if current.Status == agentteam.RunCancelling {
-				current.Status = agentteam.RunCancelled
-				current.FinishedAt = &stamp
-			}
-			current.SettledAt, current.Usage, current.UpdatedAt = &stamp, final, stamp
-			return current, nil
-		}, action, teamSchedulerSystem)
-		if err != nil {
-			return
-		}
-		run = saved
-	}
-	if run.SettledAt != nil {
-		e.cleanupRun(ctx, run)
-	}
-}
-
-// closeApprovals expires requests a stopped run left open, so nobody is asked to
-// decide something that can no longer happen.
-func (e *teamEngine) closeApprovals(workers []agentteam.Worker) {
-	for _, worker := range workers {
-		for _, message := range worker.Transcript {
-			for _, call := range message.ToolCalls {
-				if call.Status != agentteam.CallWaitingApproval || call.ApprovalID == "" {
-					continue
-				}
-				_, _ = store.UpdateDoc(e.docs(), agentApprovalKind, call.ApprovalID, func(current agentApproval, exists bool) (agentApproval, error) {
-					if !exists || current.view().Status != "pending" {
-						return current, store.ErrSkipWrite
-					}
-					current.ExpiresAt = time.Now().UTC().Add(-time.Second)
-					return current, nil
-				}, "agent_approval.expired", teamSchedulerSystem)
-			}
-		}
+		log.Printf("team run %s: failed to record stop (%T)", runID, err)
 	}
 }
 
@@ -964,73 +832,4 @@ func runEventError(run agentteam.Run) *teamEventError {
 		return nil
 	}
 	return eventError(run.Error, run.ErrorMessage)
-}
-
-func (e *teamEngine) clearNotify(workerID string) {
-	_, _ = store.UpdateDoc(e.docs(), teamWorkerKind, workerID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
-		if !exists || !current.NotifyPending {
-			return current, store.ErrSkipWrite
-		}
-		current.NotifyPending = false
-		return current, nil
-	}, "", "")
-}
-
-func (e *teamEngine) cancelUnleased(run agentteam.Run, worker agentteam.Worker) {
-	changed := false
-	_, err := store.UpdateDoc(e.docs(), teamWorkerKind, worker.ID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
-		now := e.now()
-		if !exists || current.Terminal() || (current.LeaseOwner != "" && current.LeaseExpiresAt != nil && current.LeaseExpiresAt.After(now)) {
-			return current, store.ErrSkipWrite
-		}
-		current.Status, current.NotifyPending, current.UpdatedAt = agentteam.WorkerCancelled, false, now
-		current.LeaseOwner, current.LeaseToken, current.LeaseExpiresAt, current.ActiveSince = "", "", nil, nil
-		changed = true
-		return current, nil
-	}, "", "")
-	if err == nil && changed {
-		appendTeamEvent(e.docs(), teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Role: worker.Role, Status: agentteam.WorkerCancelled})
-	}
-}
-
-// cleanupRun deletes sandboxes after the retention period, so reports can still
-// be verified, then drops the run from the scan. The manager's TTL reaper is the
-// backstop if the manager stays unreachable past the give-up time.
-func (e *teamEngine) cleanupRun(ctx context.Context, run agentteam.Run) {
-	workers := teamWorkers(e.docs(), run)
-	sandboxes := false
-	for _, worker := range workers {
-		sandboxes = sandboxes || worker.SandboxID != ""
-	}
-	if !sandboxes {
-		_ = teamIndexSet(e.docs(), run.ID, false)
-		return
-	}
-	since := e.now().Sub(*run.SettledAt)
-	if since < e.retain {
-		return
-	}
-	clean := true
-	for _, worker := range workers {
-		if worker.SandboxID == "" {
-			continue
-		}
-		if err := e.s.teamSandbox().Delete(ctx, worker.SandboxID); err != nil {
-			var failure *sandboxError
-			if !errors.As(err, &failure) || failure.Code != "not_found" {
-				clean = false
-				continue
-			}
-		}
-		_, _ = store.UpdateDoc(e.docs(), teamWorkerKind, worker.ID, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
-			if !exists {
-				return current, store.ErrSkipWrite
-			}
-			current.SandboxID = ""
-			return current, nil
-		}, "", "")
-	}
-	if clean || since >= e.retain+teamSandboxGiveUp {
-		_ = teamIndexSet(e.docs(), run.ID, false)
-	}
 }
