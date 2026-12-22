@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -113,6 +114,16 @@ func TestVerificationRequiresStatus(t *testing.T) {
 			if ctx.Err() != nil {
 				t.Fatal(ctx.Err())
 			}
+			switch tc.name {
+			case "empty", "partial", "drop":
+				if verificationCause(err) != "missing_status" {
+					t.Fatal("missing status not classified", err)
+				}
+			case "legacy":
+				if verificationCause(err) != "unsupported_protocol" {
+					t.Fatal("legacy not classified", err)
+				}
+			}
 			var exit utilexec.CodeExitError
 			got := -1
 			if err == nil {
@@ -128,9 +139,16 @@ func TestVerificationRequiresStatus(t *testing.T) {
 }
 
 func TestVerificationUpgradeDenial(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	closed := make(chan struct{}, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "sensitive reply", http.StatusForbidden)
 	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- struct{}{}
+		}
+	}
+	srv.Start()
 	defer srv.Close()
 	target, err := url.Parse(srv.URL)
 	if err != nil {
@@ -146,5 +164,10 @@ func TestVerificationUpgradeDenial(t *testing.T) {
 	err = ex.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: io.Discard})
 	if verificationCause(err) != "upgrade_http_403" {
 		t.Fatal("missing status class", err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("denial leaked socket")
 	}
 }

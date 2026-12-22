@@ -17,7 +17,6 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
-	transportspdy "k8s.io/client-go/transport/spdy"
 	utilexec "k8s.io/client-go/util/exec"
 )
 
@@ -367,11 +366,7 @@ func fallbackExecutor(primary, secondary remotecommand.Executor) (remotecommand.
 // a redirect or a fallback stream. An unsupported transport fails closed.
 func (r *RemoteExecer) executorFor(target *url.URL, once bool) (remotecommand.Executor, error) {
 	if once {
-		transport, upgrader, err := transportspdy.RoundTripperFor(r.Config)
-		if err != nil {
-			return nil, err
-		}
-		return remotecommand.NewSPDYExecutorRejectRedirects(transport, checkedUpgrade{upgrader}, "POST", target)
+		return newVerificationExecutor(r.Config, target)
 	}
 	websocket, err := remotecommand.NewWebSocketExecutor(r.Config, "GET", target.String())
 	if err != nil {

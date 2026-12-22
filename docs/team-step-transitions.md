@@ -109,7 +109,7 @@ Require an explicit Kubernetes v4 or v5 completion status. Empty EOF cannot prov
 
 Progress follows the current plan order. It exposes only step ID, status
 and attempt. Read it under the same lock as the definitions and revision.
-Discovery cards include authorized definition IDs for selection. They do
+Discovery cards include authorized definition IDs for identity checks. Select a replacement by its exact snapshot name. They do
 not carry tool resource references. Neither view authorizes dispatch.
 
 The local join test exercises the gateway verification client through
