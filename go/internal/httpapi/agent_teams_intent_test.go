@@ -1,0 +1,376 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kiongahq/platform/internal/agentteam"
+	"github.com/kiongahq/platform/internal/store"
+)
+
+// This draft has no multi-row storage adapter yet. Serialize the real file
+// store's single run write for local tests. The same scenarios can be run
+// with the gateway's WithTeamRun adapter on file and PostgreSQL.
+func TestTeamVerificationJournal(t *testing.T) {
+	verificationScenarios(t, func(t *testing.T) (store.Documents, verificationTx) {
+		path := filepath.Join(t.TempDir(), "state")
+		db, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lock sync.Mutex
+		tx := bindVerification(func(ctx context.Context, run, action, actor string, apply func(store.Documents) error) error {
+			lock.Lock()
+			defer lock.Unlock()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			current, err := store.Open(path)
+			if err != nil {
+				return err
+			}
+			return apply(current)
+		})
+		return db, tx
+	})
+}
+
+type checkProbe struct {
+	calls       atomic.Int32
+	onCommand   func()
+	unavailable bool
+}
+
+func (p *checkProbe) verifyCommand(context.Context, string, sandboxExecRequest) (commandEvidence, error) {
+	p.calls.Add(1)
+	if p.onCommand != nil {
+		p.onCommand()
+	}
+	return commandEvidence{Exit: new(int), Timeout: new(bool)}, nil
+}
+func (p *checkProbe) Files(context.Context, string, string) (sandboxFiles, error) {
+	p.calls.Add(1)
+	if p.unavailable {
+		return sandboxFiles{}, errors.New("listing failed")
+	}
+	return sandboxFiles{Entries: []sandboxEntry{{Name: "result", Type: "file"}}}, nil
+}
+
+type verificationFactory func(*testing.T) (store.Documents, verificationTx)
+
+func verificationSeed(t *testing.T, open verificationFactory, file bool) (verificationAttempt, sandboxVerification, store.Documents) {
+	t.Helper()
+	db, tx := open(t)
+	v := sandboxVerification{ID: "sbx-" + strings.Repeat("a", 24), Argv: []string{"test", "private fixture"}}
+	if file {
+		v.Argv = nil
+		v.Path = "result"
+	}
+	a := verificationAttempt{tx: tx, run: "run", project: "project", subject: "owner", step: "step", owner: "gateway", lease: "lease", pin: agentteam.VerificationPin{Revision: 2, Attempt: 1, Worker: "worker", Candidate: verificationDigest([]byte("output")), Check: v.digest()},
+		allowed: func(agentteam.Run, agentteam.Worker, sandboxVerification) bool { return true }}
+	run := agentteam.Run{ID: a.run, ProjectID: a.project, Subject: a.subject, WorkerIDs: []string{a.pin.Worker}, CreatedAt: time.Now().UTC(), Status: agentteam.RunRunning,
+		Verification: map[string]agentteam.VerificationSlot{a.step: {VerificationPin: a.pin, State: string(checkReady)}}}
+	run.Snapshot.Team.Limits = agentteam.TeamLimits{MaxSeconds: 600, MaxTokens: 100}
+	var err error
+	run.ContentSHA256, err = agentteam.ContentSHA256(run.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().UTC().Add(time.Minute)
+	worker := agentteam.Worker{ID: a.pin.Worker, ProjectID: a.project, Role: agentteam.RoleWorker, RunID: a.run, LeaseOwner: a.owner, LeaseToken: a.lease, LeaseExpiresAt: &expires, Status: agentteam.WorkerRunning, SandboxID: v.ID}
+	for kind, item := range map[string]struct {
+		id  string
+		row any
+	}{teamRunKind: {a.run, run}, teamWorkerKind: {worker.ID, worker}} {
+		if _, err := db.UpdateDocument(kind, item.id, func(json.RawMessage) (any, error) { return item.row, nil }, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a, v, db
+}
+
+func takeVerificationLease(t *testing.T, a verificationAttempt) verificationAttempt {
+	t.Helper()
+	a.lease = randomToken()
+	err := a.tx(context.Background(), a.run, "team_run.worker_acquired", a.subject, func(rows verificationRows) error {
+		if _, err := rows.UpdateDocument(teamRunKind, a.run, func(json.RawMessage) (any, error) { return nil, store.ErrSkipWrite }, "", ""); err != nil {
+			return err
+		}
+		_, err := rows.UpdateDocument(teamWorkerKind, a.pin.Worker, func(raw json.RawMessage) (any, error) {
+			var worker agentteam.Worker
+			if err := json.Unmarshal(raw, &worker); err != nil {
+				return nil, err
+			}
+			worker.LeaseToken = a.lease
+			return worker, nil
+		}, "", "")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+var lostAck = errors.New("commit response lost")
+
+type faultRows struct {
+	verificationRows
+	rollback bool
+	wrote    bool
+}
+
+func (f *faultRows) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	return f.verificationRows.UpdateDocument(kind, id, func(raw json.RawMessage) (any, error) {
+		row, err := fn(raw)
+		if err == nil {
+			f.wrote = true
+			if f.rollback {
+				return nil, lostAck
+			}
+		}
+		return row, err
+	}, action, actor)
+}
+
+// Inject the same ambiguous error on both sides of the commit boundary.
+func faultVerification(tx verificationTx, phase string, rollback bool, remaining int) verificationTx {
+	return func(ctx context.Context, run, action, actor string, apply func(verificationRows) error) error {
+		if remaining == 0 || action != "team_run.verification_"+phase {
+			return tx(ctx, run, action, actor, apply)
+		}
+		f := &faultRows{rollback: rollback}
+		err := tx(ctx, run, action, actor, func(rows verificationRows) error { f.verificationRows = rows; return apply(f) })
+		if f.wrote {
+			remaining--
+			if err == nil {
+				return lostAck
+			}
+		}
+		return err
+	}
+}
+
+func verificationScenarios(t *testing.T, open verificationFactory) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, phase string
+		rollback    bool
+		want        verificationResult
+		calls       int32
+	}{
+		{"lost intent", "intent", false, checkNotDispatched, 0},
+		{"absent intent", "intent", true, checkNotRecorded, 0},
+		{"lost receipt", "receipt", false, checkPassed, 1},
+		{"absent receipt", "receipt", true, checkPassed, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, v, _ := verificationSeed(t, open, false)
+			original := a
+			a.tx = faultVerification(a.tx, tc.phase, tc.rollback, 1)
+			probe := new(checkProbe)
+			if got := a.execute(ctx, v, probe); got != tc.want || probe.calls.Load() != tc.calls {
+				t.Fatal(got, probe.calls.Load())
+			}
+			next := takeVerificationLease(t, original)
+			state, _ := next.reconcile(ctx, v)
+			if tc.want == checkNotRecorded {
+				if state != checkReady {
+					t.Fatal(state)
+				}
+			} else if state != tc.want || next.execute(ctx, v, probe) != state || probe.calls.Load() != tc.calls {
+				t.Fatal("non-idempotent recovery", state)
+			}
+		})
+	}
+	for _, file := range []bool{false, true} {
+		name := "command"
+		if file {
+			name = "file"
+		}
+		t.Run(name+" takeover", func(t *testing.T) {
+			a, v, _ := verificationSeed(t, open, file)
+			if got, err := a.claim(ctx, v, "original"); err != nil || got != checkReady {
+				t.Fatal(got, err)
+			}
+			p := new(checkProbe)
+			if a.execute(ctx, v, p) != checkOpen {
+				t.Fatal("same lease reentered")
+			}
+			next := takeVerificationLease(t, a)
+			if a.settle(ctx, v, "original", checkPassed) != checkReconcile {
+				t.Fatal("late success accepted")
+			}
+			recovered, _ := next.reconcile(ctx, v)
+			if file {
+				if recovered != checkUnavailable || next.execute(ctx, v, p) != checkPassed || p.calls.Load() != 1 {
+					t.Fatal(recovered, p.calls.Load())
+				}
+			} else if recovered != checkUnknown || next.execute(ctx, v, p) != checkUnknown || p.calls.Load() != 0 {
+				t.Fatal(recovered, p.calls.Load())
+			}
+		})
+	}
+	t.Run("listing after intent", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, true)
+		p := &checkProbe{unavailable: true}
+		if a.execute(ctx, v, p) != checkUnavailable {
+			t.Fatal("false evidence")
+		}
+		if got, _ := a.reconcile(ctx, v); got != checkUnavailable {
+			t.Fatal(got)
+		}
+		p.unavailable = false
+		if a.execute(ctx, v, p) != checkPassed || p.calls.Load() != 2 {
+			t.Fatal("no pure retry")
+		}
+	})
+	t.Run("no backend no intent", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		if a.execute(ctx, v, defaultTeamSandbox) != checkUnavailable {
+			t.Fatal("unsupported manager")
+		}
+		if got, _ := a.reconcile(ctx, v); got != checkReady {
+			t.Fatal(got)
+		}
+	})
+	t.Run("receipt store offline", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		original := a
+		a.tx = faultVerification(a.tx, "receipt", true, 2)
+		p := new(checkProbe)
+		if got := a.execute(ctx, v, p); got != checkReconcile {
+			t.Fatal(got)
+		}
+		if takeVerificationLease(t, original).execute(ctx, v, p) != checkUnknown || p.calls.Load() != 1 {
+			t.Fatal("command replayed")
+		}
+	})
+	t.Run("lease changes during dispatch", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		var next verificationAttempt
+		p := &checkProbe{onCommand: func() { next = takeVerificationLease(t, a) }}
+		if got := a.execute(ctx, v, p); got != checkReconcile || next.execute(ctx, v, p) != checkUnknown || p.calls.Load() != 1 {
+			t.Fatal(got)
+		}
+	})
+	t.Run("fences", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		p := new(checkProbe)
+		for _, alter := range []func(*verificationAttempt){
+			func(b *verificationAttempt) { b.project = "other" }, func(b *verificationAttempt) { b.subject = "other" },
+			func(b *verificationAttempt) { b.pin.Attempt++ }, func(b *verificationAttempt) { b.pin.Index++ },
+			func(b *verificationAttempt) { b.pin.Revision++ }, func(b *verificationAttempt) { b.pin.Candidate = "wrong" },
+			func(b *verificationAttempt) { b.lease = "old" }, func(b *verificationAttempt) { b.owner = "other" },
+			func(b *verificationAttempt) {
+				b.allowed = func(agentteam.Run, agentteam.Worker, sandboxVerification) bool { return false }
+			},
+		} {
+			b := a
+			alter(&b)
+			if b.execute(ctx, v, p) != checkDenied {
+				t.Fatal("fence bypassed")
+			}
+		}
+		v.Argv[0] = "other"
+		if a.execute(ctx, v, p) != checkDenied || p.calls.Load() != 0 {
+			t.Fatal("changed argument")
+		}
+	})
+	t.Run("lost intent and store unavailable", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		original := a
+		fault := faultVerification(a.tx, "intent", false, 1)
+		offline := false
+		a.tx = func(ctx context.Context, run, action, actor string, apply func(verificationRows) error) error {
+			if offline {
+				return lostAck
+			}
+			err := fault(ctx, run, action, actor, apply)
+			offline = err != nil
+			return err
+		}
+		p := new(checkProbe)
+		if got := a.execute(ctx, v, p); got != checkReconcile || takeVerificationLease(t, original).execute(ctx, v, p) != checkUnknown || p.calls.Load() != 0 {
+			t.Fatal(got)
+		}
+	})
+	t.Run("wrong nonce", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		if _, err := a.claim(ctx, v, ""); err == nil {
+			t.Fatal("empty nonce")
+		}
+		if _, err := a.claim(ctx, v, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		if a.settle(ctx, v, "other", checkPassed) != checkReconcile || a.settle(ctx, v, "owner", checkFailed) != checkFailed || a.settle(ctx, v, "owner", checkPassed) != checkReconcile {
+			t.Fatal("receipt conflict")
+		}
+	})
+	t.Run("cancel immediately after intent commit", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		original := a
+		dispatch, cancel := context.WithCancel(ctx)
+		defer cancel()
+		a.tx = func(ctx context.Context, run, action, actor string, apply func(verificationRows) error) error {
+			err := original.tx(ctx, run, action, actor, apply)
+			if action == "team_run.verification_intent" {
+				cancel()
+			}
+			return err
+		}
+		p := new(checkProbe)
+		if got := a.execute(dispatch, v, p); got != checkNotDispatched || original.execute(ctx, v, p) != got || p.calls.Load() != 0 {
+			t.Fatal(got)
+		}
+	})
+	t.Run("concurrent claims", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		p := new(checkProbe)
+		var wg sync.WaitGroup
+		for i := 0; i < 5; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res := a.execute(ctx, v, p)
+				if res != checkOpen && res != checkPassed {
+					t.Error(res)
+				}
+			}()
+		}
+		wg.Wait()
+		if p.calls.Load() != 1 {
+			t.Fatal(p.calls.Load())
+		}
+	})
+}
+
+func TestTeamVerificationPrivacy(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newTeamHarness(t, db)
+	team := h.team([]string{h.definition("one", nil)}, nil)
+	id := h.start(team, false)
+	_, err = store.UpdateDoc(db, teamRunKind, id, func(run agentteam.Run, exists bool) (agentteam.Run, error) {
+		run.Verification = map[string]agentteam.VerificationSlot{"step": {Intent: "private-nonce"}}
+		return run, nil
+	}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"/" + id, "?team_id=" + team} {
+		raw := string(h.api("GET", "/api/v1/team-runs"+suffix, "", 200))
+		if !strings.Contains(raw, id) || strings.Contains(raw, "verification_slots") || strings.Contains(raw, "private-nonce") {
+			t.Fatal("checkpoint disclosure or run missing")
+		}
+	}
+}

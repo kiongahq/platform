@@ -271,6 +271,7 @@ func (s *Server) prepareSwarm(run agentteam.Run) error {
 }
 
 func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
+	run.Verification = nil
 	run.Input = redact.String(run.Input)
 	if !run.Terminal() {
 		run.Usage = sumUsage(teamWorkers(s.store, run))
@@ -290,6 +291,7 @@ func (s *Server) teamRuns(w http.ResponseWriter, r *http.Request) {
 		if !projectAllowed(s.store, principal(r), run.ProjectID) || (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
 			continue
 		}
+		run.Verification = nil
 		run.Input = redact.String(run.Input)
 		items = append(items, run)
 	}

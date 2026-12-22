@@ -135,3 +135,34 @@ then observed cancellation or insufficient time before calling the manager.
 Close the intent under the same lease and attempt fence. Do not charge a
 repair. If the close cannot be committed, the durable open intent still
 requires inspection on recovery.
+
+### Recovery of sandbox verification
+
+This internal adapter is dormant. No scheduler or HTTP route admits a
+new plan. Activation requires compatible readers, transactional run storage
+and a trusted plan writer. The writer must install a ready slot for each
+current step and supply a pure, locked check of the pinned plan, grants,
+budgets and immutable workspace. Use the same run transaction for applying
+the result to the plan and advancing its check index. Never use a free
+standing response to unlock a dependent step.
+
+The slot binds revision, attempt, worker, check index and hashes of the
+candidate and check. Before dispatch, compare the run snapshot, tenant,
+subject, worker, sandbox and current lease under lock. Only an acknowledged
+claim permits a call. The slot records a nonce and lease digest. These
+fields are private to storage and omitted from run list and detail views.
+
+| Observation | Recovery |
+| --- | --- |
+| Claim failed and locked read confirms ready | Return intent_not_recorded. No call occurred. |
+| Lost claim acknowledgement, own nonce still pending | Record intent_not_dispatched. Never close a competing nonce. |
+| Lost receipt acknowledgement | Retry only the conditional receipt write once. Accept the same durable receipt without another audit. |
+| Store still unavailable or conflicting ownership | Return reconcile_required. Reload under authority before proceeding. |
+| Pending on same lease | Wait for the holder. |
+| Pending on lease takeover | Preserve outcome_unknown for commands. Only immutable file reads can be tried again. |
+| File listing failed | Record unavailable. A missing backend before dispatch leaves the ready slot untouched. |
+| Confirmed passed or check_failed | Only these outcomes may advance or fail a check. |
+
+A terminal run or expired budget fences late writes. The terminal run
+writer must retain unresolved intents for inspection. Never infer success
+or failure from expiry. This adapter does not implement judge calls.
