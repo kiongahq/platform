@@ -156,19 +156,19 @@ fields are private to storage and omitted from run list and detail views.
 | --- | --- |
 | Claim failed and locked read confirms ready | Return intent_not_recorded. No call occurred. |
 | Lost claim acknowledgement, own nonce still pending | Record intent_not_dispatched. Never close a competing nonce. |
-| Lost receipt acknowledgement | Retry only the conditional receipt write once. Accept the same durable receipt without another audit. |
+| Lost receipt acknowledgement | Try the conditional receipt transaction at most three times total. Accept the same durable receipt without another audit. |
 | Store still unavailable or conflicting ownership | Return reconcile_required. Reload under authority before proceeding. |
-| Pending on same lease | Wait for the holder. |
+| Pending on same lease | Wait only for a known in-flight holder. Otherwise relinquish the lease. |
 | Pending on lease takeover | Preserve outcome_unknown for commands. Only immutable file reads can be tried again. |
 | File listing failed | Record unavailable. A missing backend before dispatch leaves the ready slot untouched. |
 | Confirmed passed or check_failed | Only these outcomes may advance or fail a check. |
 
 A confirmed intent_not_dispatched permits a fresh claim with a new nonce
-on the next authorized invocation. No backend call was made. After two
-failed receipt transactions the holder makes a final fenced observation.
-It accepts the same receipt or closes its own pending command as unknown
-and an interrupted immutable read as unavailable. On reconcile_required
-the holder must stop renewing and release its lease or let it expire.
+on the next authorized invocation. No backend call was made. Every receipt
+attempt uses the same observation, nonce and current authority. If the
+last acknowledgement is lost, the caller must remember reconcile_required
+and stop renewing. Release the lease or let it expire. A new holder reads
+any committed result before considering a pending command unknown.
 Never wait on your own pending claim. Only mutations emit audit and outbox
 records, even when observations use the receipt transaction.
 

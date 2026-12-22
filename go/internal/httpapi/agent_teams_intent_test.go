@@ -249,7 +249,31 @@ func verificationScenarios(t *testing.T, open verificationFactory) {
 		a, v, _ := verificationSeed(t, open, false)
 		a.tx = faultVerification(a.tx, "receipt", true, 2)
 		p := new(checkProbe)
-		if got := a.execute(ctx, v, p); got != checkUnknown || a.execute(ctx, v, p) != got || p.calls.Load() != 1 {
+		if got := a.execute(ctx, v, p); got != checkPassed || a.execute(ctx, v, p) != got || p.calls.Load() != 1 {
+			t.Fatal(got)
+		}
+	})
+	t.Run("final receipt response lost", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, false)
+		original := a
+		a.tx = faultVerification(faultVerification(a.tx, "receipt", true, 2), "receipt", false, 3)
+		p := new(checkProbe)
+		if got := a.execute(ctx, v, p); got != checkReconcile || takeVerificationLease(t, original).execute(ctx, v, p) != checkPassed || p.calls.Load() != 1 {
+			t.Fatal(got)
+		}
+	})
+	t.Run("final file receipt retains listing failure", func(t *testing.T) {
+		a, v, _ := verificationSeed(t, open, true)
+		a.tx = faultVerification(a.tx, "receipt", true, 2)
+		p := &checkProbe{unavailable: true}
+		if got := a.execute(ctx, v, p); got != checkUnavailable {
+			t.Fatal(got)
+		}
+		if state, _ := a.reconcile(ctx, v); state != checkUnavailable {
+			t.Fatal(state)
+		}
+		p.unavailable = false
+		if got := a.execute(ctx, v, p); got != checkPassed || p.calls.Load() != 2 {
 			t.Fatal(got)
 		}
 	})
@@ -355,6 +379,12 @@ func verificationScenarios(t *testing.T, open verificationFactory) {
 		name, kind, key string
 		value           any
 	}{
+		{"lease owner", teamWorkerKind, "lease_owner", "other"},
+		{"worker role", teamWorkerKind, "role", "coordinator"},
+		{"worker membership", teamRunKind, "worker_ids", []string{"other"}},
+		{"future run", teamRunKind, "created_at", time.Now().Add(time.Hour)},
+		{"worker run", teamWorkerKind, "run_id", "other"},
+		{"worker project", teamWorkerKind, "project_id", "other"},
 		{"expired", teamWorkerKind, "lease_expires_at", time.Now().Add(-time.Second)},
 		{"budget", teamRunKind, "usage", agentteam.Usage{InputTokens: 100}},
 		{"settled", teamRunKind, "settled_at", time.Now()},

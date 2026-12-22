@@ -177,8 +177,9 @@ func (a verificationAttempt) claim(ctx context.Context, v sandboxVerification, i
 				state = checkUnknown
 				return nil
 			}
-		// A new lease may replace an interrupted immutable read only.
+			// Only pending immutable reads can be taken over here.
 		case checkUnavailable, checkNotDispatched:
+			// Either lease may retry a failed listing or proven non-dispatch.
 			if (prior == checkUnavailable && v.Path == "") || id == s.Intent || s.Intent == "" || s.LeaseDigest == "" {
 				return errVerificationFence
 			}
@@ -214,11 +215,9 @@ func (a verificationAttempt) settle(ctx context.Context, v sandboxVerification, 
 	default:
 		return checkReconcile
 	}
-	// After two failed writes, make one last locked observation. If still
-	// open, only this holder can close its own pending nonce without
-	// waiting for lease expiry. Discard unconfirmed command evidence.
+	// Keep the observed result through both retries. A new lease cannot
+	// recover this local evidence and must treat a pending command as unknown.
 	for i := 0; i < 3; i++ {
-		result := out
 		err := a.change(ctx, v, "receipt", func(s *agentteam.VerificationSlot, _ time.Time) error {
 			if id == "" || s.Intent != id || s.LeaseDigest != verificationDigest([]byte(a.lease)) {
 				return errVerificationFence
@@ -229,17 +228,11 @@ func (a verificationAttempt) settle(ctx context.Context, v sandboxVerification, 
 			if s.State != string(checkOpen) {
 				return errVerificationFence
 			}
-			if i == 2 && out != checkNotDispatched {
-				result = checkUnknown
-				if v.Path != "" {
-					result = checkUnavailable
-				}
-			}
-			s.State = string(result)
+			s.State = string(out)
 			return nil
 		})
 		if err == nil {
-			return result
+			return out
 		}
 		if errors.Is(err, errVerificationFence) || ctx.Err() != nil {
 			break
