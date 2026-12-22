@@ -53,15 +53,11 @@ func (p Plan) candidates(a Replacement) (Worker, []Capability, error) {
 	lead := workers[r.CoordinatorID]
 	old := workers[s.workers[len(s.workers)-1]]
 	if lead.Role != RoleCoordinator || lead.Status != WorkerRunning || lead.LeaseToken != a.Lease || lead.LeaseExpiresAt == nil || !a.Now.Before(*lead.LeaseExpiresAt) ||
-		old.Role != RoleWorker || old.Status != WorkerCompleted || old.NotifyPending || old.CompletionGeneration != s.lastGeneration || strings.TrimSpace(old.Task) == "" || old.SandboxID != "" {
+		old.Role != RoleWorker || (old.Status != WorkerCompleted && !contextFailure(old)) || old.NotifyPending || old.CompletionGeneration != s.lastGeneration || strings.TrimSpace(old.Task) == "" || old.SandboxID != "" {
 		return Worker{}, nil, errTransition
 	}
-	for _, m := range old.Transcript {
-		for _, call := range m.ToolCalls {
-			if call.Name != ToolFinish || call.Status != CallDone {
-				return Worker{}, nil, errTransition
-			}
-		}
+	if externalHistory(old) {
+		return Worker{}, nil, errTransition
 	}
 	snap := r.Snapshot
 	if len(a.ReserveIDs) > 16 || len(snap.Team.Members) == 0 || len(snap.Team.Members) > 16 || len(snap.Members) != len(snap.Team.Members)+len(a.ReserveIDs) {
@@ -159,9 +155,13 @@ func (p Plan) ReplaceWorker(a Replacement, name, id string) (Plan, Run, Worker, 
 	}
 	r := a.Run
 	w := Worker{ID: id, RunID: r.ID, ProjectID: r.ProjectID, Agent: name, Role: RoleWorker, Status: WorkerQueued, Task: old.Task, CreatedAt: a.Now, UpdatedAt: a.Now}
+	feedback := "The previous report failed validation. Check the required fields before finishing."
+	if contextFailure(old) {
+		feedback = "The previous worker exhausted its context. Start with a concise approach."
+	}
 	for _, msg := range []InboxMessage{
 		{ID: id + ":task", Source: "coordinator", Kind: "task", Body: old.Task},
-		{ID: id + ":feedback", Source: "platform", Kind: "message", Body: "The previous report failed validation. Check the required fields before finishing."},
+		{ID: id + ":feedback", Source: "platform", Kind: "message", Body: feedback},
 	} {
 		if err := AddInbox(&w, msg); err != nil {
 			return p, Run{}, Worker{}, err

@@ -301,3 +301,21 @@ func (b RecoveryBudget) Next(f Failure) Rung {
 	}
 	return AskPerson
 }
+
+// ReplacementUnavailable resolves a reserved reassignment when no permitted
+// worker can start. Do not use for stale state, revoked authority or expired
+// budgets: reject those at the transaction boundary.
+func (p Plan) ReplacementUnavailable(id string, revision, attempt int, swarm bool) (Plan, Rung, error) {
+	s := p.steps[id]
+	if p.revision != revision || s.attempt != attempt || s.state != "repairing" || s.worker != "" || s.replacements == 0 {
+		return p, "", errTransition
+	}
+	s.state = "failed"
+	s.replacements = p.limits.Reassignments
+	s.repairs = p.limits.Repairs
+	remaining := p.limits
+	if swarm {
+		remaining.Revisions = 0
+	}
+	return p.replace(s), remaining.Next(Failure{Code: ErrMaxWorkers}), nil
+}

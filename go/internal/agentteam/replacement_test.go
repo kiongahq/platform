@@ -113,3 +113,44 @@ func TestReplacementNeedsPinnedReserves(t *testing.T) {
 		t.Fatal("external call history omitted")
 	}
 }
+
+func TestUnavailableReplacementProgress(t *testing.T) {
+	for _, tc := range []struct {
+		swarm bool
+		want  Rung
+	}{{false, RevisePlan}, {true, AskPerson}} {
+		p, r := replacementFixture(t)
+		next, rung, err := p.ReplacementUnavailable(r.Step, r.Revision, r.Attempt, tc.swarm)
+		if err != nil || rung != tc.want || next.Status(r.Step) != "failed" {
+			t.Fatal(rung, err)
+		}
+		if _, err = next.Start(r.Step, "escape"); err == nil {
+			t.Fatal("unexpected start")
+		}
+		if _, _, err = next.ReplacementUnavailable(r.Step, r.Revision, r.Attempt, tc.swarm); err == nil {
+			t.Fatal("duplicate transition")
+		}
+	}
+}
+
+func TestContextReplacement(t *testing.T) {
+	for _, code := range []string{ErrTranscriptTooLarge, ErrContextExhausted} {
+		p, a := recoveryFixture(t)
+		_, r := replacementFixture(t)
+		a.Run = r.Run
+		a.Worker = r.Workers[1]
+		a.Worker.Status = WorkerRunning
+		a.Worker.CompletionGeneration = 0
+		a.Allowed = r.Allowed
+		Fail(&a.Worker, code, "context limit", false)
+		next, old, rung, err := p.SettleReport(a)
+		if err != nil || rung != ReassignStep || old.NotifyPending {
+			t.Fatal(rung, err)
+		}
+		r.Workers[1] = old
+		_, _, fresh, err := next.ReplaceWorker(r, "writer", "fresh")
+		if err != nil || fresh.Agent != "writer" || len(fresh.Transcript) != 0 {
+			t.Fatal(err)
+		}
+	}
+}

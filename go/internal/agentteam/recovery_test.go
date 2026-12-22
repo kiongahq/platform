@@ -58,7 +58,7 @@ func TestReportRepairThenAccept(t *testing.T) {
 	a.Worker = w
 	a.Attempt++
 	pass, accepted, rung, err := next.SettleReport(a)
-	if err != nil || rung != "" || accepted.Report != w.Report || pass.Status("first") != "verified" {
+	if err != nil || rung != "" || !accepted.NotifyPending || accepted.Report != w.Report || pass.Status("first") != "verified" {
 		t.Fatal(err, rung)
 	}
 	refs, err := pass.Inputs("next")

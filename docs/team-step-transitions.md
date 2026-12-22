@@ -42,3 +42,9 @@ workspace and subset grants are eligible. This conservative path refuses
 external call history and sandbox state. It requires a trusted locked list of
 reserves and workers, a current run usage total and live resource checks.
 The scheduler does not advertise a discovery tool or persist reserves yet.
+
+A verified worker retains its pending hand-back. Context exhaustion and
+oversize transcripts can request fresh context even when the worker failed.
+If replacement is impossible, the gateway must call ReplacementUnavailable
+with the locked revision, attempt and swarm mode. A swarm cannot replan.
+Never use this transition for authority loss or a stale lease.
