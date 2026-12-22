@@ -285,6 +285,28 @@ func verificationScenarios(t *testing.T, open verificationFactory) {
 			t.Fatal(got)
 		}
 	})
+	for _, prior := range []verificationResult{checkUnavailable, checkNotDispatched} {
+		t.Run("rollback from "+string(prior), func(t *testing.T) {
+			a, v, _ := verificationSeed(t, open, prior == checkUnavailable)
+			if _, err := a.claim(ctx, v, "previous"); err != nil {
+				t.Fatal(err)
+			}
+			if got := a.settle(ctx, v, "previous", prior); got != prior {
+				t.Fatal(got)
+			}
+			a.tx = faultVerification(a.tx, "intent", true, 1)
+			p := new(checkProbe)
+			if got := a.execute(ctx, v, p); got != checkNotRecorded || p.calls.Load() != 0 {
+				t.Fatal(got)
+			}
+			if got, _ := a.reconcile(ctx, v); got != prior {
+				t.Fatal(got)
+			}
+			if got := a.execute(ctx, v, p); got != checkPassed || p.calls.Load() != 1 {
+				t.Fatal(got)
+			}
+		})
+	}
 	t.Run("receipt store offline", func(t *testing.T) {
 		a, v, _ := verificationSeed(t, open, false)
 		original := a

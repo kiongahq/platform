@@ -130,11 +130,12 @@ A network failure can also prevent cleanup. Isolate the sandbox and
 confirm no writer is active before inspecting or reusing the workspace.
 A sweep does not prove that an external effect was rolled back.
 
-An intent_not_dispatched result means the gateway recorded intent and
-then observed cancellation or insufficient time before calling the manager.
-Close the intent under the same lease and attempt fence. Do not charge a
-repair. If the close cannot be committed, the durable open intent still
-requires inspection on recovery.
+The raw verifier reports intent_not_dispatched if it observes cancellation
+or insufficient time after the claim and before calling the manager.
+The scheduler must use execute, which closes that intent under the same
+lease and attempt fence before returning intent_not_dispatched. Do not
+close it again or charge a repair. If closure cannot be confirmed, follow
+the reconciliation rules below.
 
 ### Recovery of sandbox verification
 
@@ -154,7 +155,7 @@ fields are private to storage and omitted from run list and detail views.
 
 | Observation | Recovery |
 | --- | --- |
-| Claim failed and locked read confirms ready | Return intent_not_recorded. No call occurred. |
+| Claim failed and locked read confirms ready, unavailable or intent_not_dispatched | Return intent_not_recorded. No call occurred. |
 | Lost claim acknowledgement, own nonce still pending | Record intent_not_dispatched. Never close a competing nonce. |
 | Lost receipt acknowledgement | Try the conditional receipt transaction at most three times total. Accept the same durable receipt without another audit. |
 | Store still unavailable or conflicting ownership | Return reconcile_required. Reload under authority before proceeding. |

@@ -325,7 +325,7 @@ func (a verificationAttempt) execute(ctx context.Context, v sandboxVerification,
 			// Rollback, concurrent ownership or another receipt. Reread even
 			// when begin failed before invoking its callback.
 			current, _ := a.reconcile(cleanup, v)
-			if current == checkReady {
+			if current == checkReady || current == checkUnavailable || current == checkNotDispatched {
 				return checkNotRecorded
 			}
 		}
