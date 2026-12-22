@@ -18,6 +18,17 @@ func (f *verificationFixture) verifyCommand(_ context.Context, _ string, r sandb
 	err := json.Unmarshal([]byte(f.reply), &out)
 	return out, err
 }
+func (f *verificationFixture) Files(ctx context.Context, id, parent string) (sandboxFiles, error) {
+	switch parent {
+	case ".":
+		return sandboxFiles{Entries: []sandboxEntry{{Name: "out", Type: "directory"}, {Name: "link", Type: "symlink"}, {Name: "lost", Type: "directory"}}}, nil
+	case "out":
+		return sandboxFiles{Entries: []sandboxEntry{{Name: "a.txt", Type: "file"}}}, nil
+	default:
+		return sandboxFiles{}, context.Canceled
+	}
+}
+
 func TestTeamSandboxVerification(t *testing.T) {
 	id := "sbx-" + strings.Repeat("a", 24)
 	f := &verificationFixture{fakeSandbox: &fakeSandbox{files: map[string]string{"out/a.txt": ""}}}
@@ -33,15 +44,29 @@ func TestTeamSandboxVerification(t *testing.T) {
 		t.Fatal("empty file")
 	}
 	v.Path = "missing"
-	if v.run(ctx, f, allow) == checkPassed {
+	if v.run(ctx, f, allow) != checkFailed {
 		t.Fatal("missing file")
 	}
+	for name, want := range map[string]verificationResult{"link/a.txt": checkFailed, "out": checkFailed, "lost/file": checkUnavailable} {
+		v.Path = name
+		if got := v.run(ctx, f, allow); got != want {
+			t.Fatal(name, got)
+		}
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if v.run(cancelled, f, allow) != checkDenied {
+		t.Fatal("cancelled")
+	}
 	v = sandboxVerification{ID: id, Argv: []string{"test", "a'b", "$(x)"}}
+	if v.run(ctx, defaultTeamSandbox, allow) != checkUnavailable {
+		t.Fatal("retrying backend accepted")
+	}
 	if v.run(ctx, f, nil) != checkDenied || v.run(ctx, f, func(sandboxVerification) bool { return false }) != checkDenied || f.command != "" {
 		t.Fatal("unfenced dispatch")
 	}
 	for raw, want := range map[string]verificationResult{
-		`{}`: checkUnknown, `{"exit_code":0}`: checkUnknown, `{"timed_out":false}`: checkUnknown,
+		`{"exit_code":-1,"timed_out":false}`: checkUnknown, `{}`: checkUnknown, `{"exit_code":0}`: checkUnknown, `{"timed_out":false}`: checkUnknown,
 		`{"exit_code":0,"timed_out":true}`:  checkUnknown,
 		`{"exit_code":1,"timed_out":false}`: checkFailed,
 		`{"exit_code":0,"timed_out":false}`: checkPassed,

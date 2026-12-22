@@ -2,7 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"net/http"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,19 +19,16 @@ type sandboxVerification struct {
 }
 type verificationBackend interface {
 	Files(context.Context, string, string) (sandboxFiles, error)
+}
+
+// The existing HTTP manager retries ambiguous starts. It deliberately
+// does not implement this interface.
+type singleAttemptBackend interface {
 	verifyCommand(context.Context, string, sandboxExecRequest) (commandEvidence, error)
 }
 type commandEvidence struct {
 	Exit    *int  `json:"exit_code"`
 	Timeout *bool `json:"timed_out"`
-}
-
-// Require explicit evidence even on a successful HTTP response. No command
-// output is copied into a report, event or error.
-func (c *httpTeamSandbox) verifyCommand(ctx context.Context, id string, req sandboxExecRequest) (commandEvidence, error) {
-	var evidence commandEvidence
-	err := c.doJSON(ctx, http.MethodPost, sandboxPath(id)+"/exec", req, "", &evidence)
-	return evidence, err
 }
 
 type verificationResult string
@@ -59,14 +56,34 @@ func (v sandboxVerification) run(ctx context.Context, b verificationBackend, beg
 		if v.Argv != nil || len(v.Path) > 256 || !checkFilePath.MatchString(v.Path) || !begin(v) || ctx.Err() != nil {
 			return checkDenied
 		}
-		f, err := b.Files(ctx, v.ID, v.Path)
-		if err != nil || ctx.Err() != nil {
-			return checkUnavailable
+		parent := "."
+		parts := strings.Split(v.Path, "/")
+		for i, name := range parts {
+			f, err := b.Files(ctx, v.ID, parent)
+			if err != nil || ctx.Err() != nil || f.Content != nil || f.Entries == nil || f.Truncated {
+				return checkUnavailable
+			}
+			index := slices.IndexFunc(f.Entries, func(e sandboxEntry) bool { return e.Name == name })
+			if index < 0 {
+				return checkFailed
+			}
+			entry := f.Entries[index]
+			if i == len(parts)-1 {
+				if entry.Type == "file" {
+					return checkPassed
+				}
+				return checkFailed
+			}
+			if entry.Type != "directory" {
+				return checkFailed
+			}
+			parent = path.Join(parent, name)
 		}
-		if f.Content == nil || f.Entries != nil {
-			return checkFailed
-		}
-		return checkPassed
+		return checkUnavailable
+	}
+	backend, ok := b.(singleAttemptBackend)
+	if !ok {
+		return checkUnavailable
 	}
 	if len(v.Argv) == 0 || len(v.Argv) > 32 {
 		return checkDenied
@@ -82,8 +99,8 @@ func (v sandboxVerification) run(ctx context.Context, b verificationBackend, beg
 	if !begin(v) || ctx.Err() != nil {
 		return checkDenied
 	}
-	result, err := b.verifyCommand(ctx, v.ID, sandboxExecRequest{Command: strings.Join(quoted, " "), TimeoutSeconds: 30})
-	if err != nil || ctx.Err() != nil || result.Exit == nil || result.Timeout == nil || *result.Timeout {
+	result, err := backend.verifyCommand(ctx, v.ID, sandboxExecRequest{Command: strings.Join(quoted, " "), TimeoutSeconds: 30})
+	if err != nil || ctx.Err() != nil || result.Exit == nil || *result.Exit < 0 || result.Timeout == nil || *result.Timeout {
 		return checkUnknown
 	}
 	if *result.Exit != 0 {

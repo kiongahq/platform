@@ -85,3 +85,12 @@ callback must verify pinned input, live access, the entire command policy,
 lease and budget and commit intent first. Persist evidence under a new
 fence. Tests use a synthetic backend. There is no live dispatch, judge
 provider or claim of end-to-end sandbox confinement from these tests.
+
+Only report-bound steps support replacement. File checks walk directory
+listings from the root and reject symlink components and directories as
+targets. A missing entry in a complete listing fails verification. Missing,
+truncated or unreadable listings withhold verification. Negative command
+exit codes are uncertain. The current HTTP sandbox manager may retry
+ambiguous starts, so it intentionally cannot dispatch verification commands.
+A single-attempt backend is required. Authorize the full executable and
+arguments, including any interpreter, before recording intent.

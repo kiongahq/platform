@@ -87,8 +87,8 @@ func TestReplacementRefusals(t *testing.T) {
 			if mode != "hash" {
 				r.Run.ContentSHA256, _ = ContentSHA256(r.Run.Snapshot)
 			}
-			if _, _, _, err := p.ReplaceWorker(r, "writer", "fresh"); err == nil {
-				t.Fatal("unsafe replacement")
+			if _, _, _, err := p.ReplaceWorker(r, "writer", "fresh"); err == nil || (mode == "limit" && err != ErrNoReplacement) {
+				t.Fatal("unsafe replacement", err)
 			}
 		})
 	}
