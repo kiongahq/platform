@@ -186,8 +186,8 @@ objective. Check the affected subject through authorized operator tooling.
 Verify single-partition ordered delivery for command topics before rollout.
 The publisher does not assign partition keys.
 Check the warning class, broker topic permissions and disk capacity.
-The audit publisher records its failure class in outbox_events.last_error.
-Limit access to this table. Other publishers can save integration errors.
+All topics now record failure classes in outbox_events.last_error.
+Limit table access. Older rows may still contain raw integration errors.
 The retry delay applies after a recorded failure. A database error,
 a hung publisher or a broker outage can still stall the queue.
 Never mark an uncertain record as delivered manually.

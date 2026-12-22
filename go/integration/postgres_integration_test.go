@@ -506,6 +506,7 @@ func TestPostgresCommandBackoff(t *testing.T) {
 type orderingSink struct {
 	onAudit func()
 	actions []string
+	actors  []string
 	during  func()
 }
 
@@ -522,6 +523,7 @@ func (p *orderingSink) PublishConfirmed(_ context.Context, topic string, raw jso
 	if err := json.Unmarshal(raw, &row); err != nil {
 		return err
 	}
+	p.actors = append(p.actors, fmt.Sprint(row["actor"]))
 	p.actions = append(p.actions, fmt.Sprint(row["id"], "/", row["action"]))
 	if p.during != nil {
 		check := p.during
@@ -619,5 +621,50 @@ func TestPostgresStaleCommandSnapshot(t *testing.T) {
 	}
 	if err := w.Flush(ctx); err != nil || len(first.actions) != 1 {
 		t.Fatal(first.actions, err)
+	}
+}
+
+func TestPostgresCommandBudget(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx := context.Background()
+	db, err := store.OpenPostgres(ctx, url, fmt.Sprintf("budget-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := 0; i < 101; i++ {
+		if _, err := db.UpsertUserAccess("same", api.UpsertUserAccessRequest{Email: "same@example.com", Role: "user", Services: []string{"projects"}}, fmt.Sprintf("fixture-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keep only the ordered commands pending so every budget unit is observable.
+	pending, err := db.PendingOutbox(ctx, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range pending {
+		if row.Topic == "kionga.audit.operations" {
+			if err := db.MarkPublished(ctx, row.Sequence); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sink := &orderingSink{}
+	worker := store.NewOutboxWorker(db, sink, time.Second)
+	for _, want := range []int{100, 101} {
+		if err := worker.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(sink.actions) != want {
+			t.Fatalf("got %d, want %d", len(sink.actions), want)
+		}
+		for i, action := range sink.actions {
+			if action != "same/access.upserted" || sink.actors[i] != fmt.Sprintf("fixture-%d", i) {
+				t.Fatal(i, action)
+			}
+		}
 	}
 }
