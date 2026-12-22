@@ -104,3 +104,5 @@ are pinned, all managers are upgraded and durable intent and completion
 checks are wired. Disable proxy retries. Single-attempt execution applies
 per request. It cannot prevent a caller from submitting two requests.
 Tests use local HTTP fixtures, a fake driver and no live sandbox runtime.
+
+Require an explicit Kubernetes v4 or v5 completion status. Empty EOF cannot prove success. For a generic step without report binding, use ReplacementUnavailable after confirming no eligible replacement. Never treat a stale lease or access denial as exhaustion.

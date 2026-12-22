@@ -371,7 +371,7 @@ func (r *RemoteExecer) executorFor(target *url.URL, once bool) (remotecommand.Ex
 		if err != nil {
 			return nil, err
 		}
-		return remotecommand.NewSPDYExecutorRejectRedirects(transport, upgrader, "POST", target)
+		return remotecommand.NewSPDYExecutorRejectRedirects(transport, checkedUpgrade{upgrader}, "POST", target)
 	}
 	websocket, err := remotecommand.NewWebSocketExecutor(r.Config, "GET", target.String())
 	if err != nil {

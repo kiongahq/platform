@@ -79,6 +79,14 @@ open forever. It then runs `kill -KILL -1` in the sandbox, which also reaches pr
 that left the group with `setsid`, and restarts the sandbox if that cannot run or anything
 survives. This also ends other background processes of that sandbox, by design.
 
+**Verification.** POST /sandboxes/{id}/exec-once accepts the ordinary
+exec body under the same bearer and runtime gates. It makes one attempt.
+Never redirect, replay through a proxy, or fall back to exec. On Kubernetes
+it uses a single SPDY POST with a v4 or v5 structured status. Missing
+status, lost connections and unsupported transports require inspection.
+Timeout cleanup may restart the sandbox to kill processes. It never reruns
+the command. Upgrade the manager before enabling any verification caller.
+
 **Paths.** A lexical check refuses `..`, control characters and anything outside
 `/workspace`. Then a fixed script resolves the path inside the sandbox with `realpath -m`,
 as the sandbox user, and checks the result. A race with the agent can only show it what it

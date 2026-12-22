@@ -77,3 +77,17 @@ func TestTeamSandboxVerification(t *testing.T) {
 		}
 	}
 }
+
+type partialVerification struct{ files sandboxFiles }
+
+func (p partialVerification) Files(context.Context, string, string) (sandboxFiles, error) {
+	return p.files, nil
+}
+func TestTeamSandboxVerificationPartial(t *testing.T) {
+	v := sandboxVerification{ID: "sbx-" + strings.Repeat("a", 24), Path: "artifact"}
+	for _, f := range []sandboxFiles{{}, {Entries: []sandboxEntry{{Name: "artifact", Type: "file"}}, Truncated: true}} {
+		if got := v.run(context.Background(), partialVerification{f}, func(sandboxVerification) bool { return true }); got != checkUnavailable {
+			t.Fatal(got)
+		}
+	}
+}

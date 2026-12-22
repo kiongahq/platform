@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"github.com/kiongahq/platform/internal/sandbox/client"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,5 +74,49 @@ func TestVerificationNoTransportFallback(t *testing.T) {
 	}
 	if err = executor.StreamWithContext(context.Background(), remotecommand.StreamOptions{Stdout: io.Discard}); err == nil || calls.Load() != 1 {
 		t.Fatal(err, calls.Load())
+	}
+}
+
+func TestVerificationInterrupted(t *testing.T) {
+	for _, mode := range []string{"timeout", "cancel", "flood"} {
+		t.Run(mode, func(t *testing.T) {
+			service, driver, _ := newTestService(t, nil)
+			id := createTest(t, service)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sweeps := 0
+			if mode == "timeout" {
+				service.driver = &blockingDriver{fakeDriver: driver, onSweep: func(w io.Writer) (int, error) { sweeps++; _, _ = io.WriteString(w, "3\n"); return 0, nil }}
+			} else {
+				driver.onExec = func(call execCall, r ExecRequest) (int, error) {
+					if containsArg(call.Argv, sweepScript) {
+						sweeps++
+						_, _ = io.WriteString(r.Stdout, "3\n")
+						return 0, nil
+					}
+					if mode == "cancel" {
+						cancel()
+					} else {
+						c := r.Stdout.(*capture)
+						c.flood = 1
+						_, _ = io.WriteString(c, "xx")
+					}
+					return 0, nil
+				}
+			}
+			result, err := service.exec(ctx, id, client.ExecRequest{Command: "fixture", TimeoutSeconds: 1}, true)
+			if sweeps != 1 || len(driver.restarted) != 0 {
+				t.Fatal(sweeps, driver.restarted)
+			}
+			if mode == "cancel" {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil || result.ExitCode != -1 || result.TimedOut != (mode == "timeout") {
+				t.Fatal(err, result)
+			}
+		})
 	}
 }

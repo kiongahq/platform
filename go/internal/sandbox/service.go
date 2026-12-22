@@ -444,7 +444,7 @@ func (s *Service) runUser(ctx context.Context, name string, argv []string, timeo
 	if quota := s.quotaError(name); quota != nil {
 		return result, quota
 	}
-	if err == nil && !execDidNotStart(code, result.Stdout, result.Stderr) {
+	if err == nil && (!once || execCtx.Err() == nil) && !execDidNotStart(code, result.Stdout, result.Stderr) {
 		return result, nil
 	}
 	if err == nil {
