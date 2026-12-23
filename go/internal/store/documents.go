@@ -18,18 +18,23 @@ import (
 // Repository methods. Every mutation writes an audit event in the same
 // transaction as the change.
 type Documents interface {
+	DocumentUpdater
 	// GetDocument returns the stored JSON or ErrNotFound.
 	GetDocument(kind, id string) (json.RawMessage, error)
 	// ListDocuments returns every document of a kind, newest first.
 	ListDocuments(kind string) []json.RawMessage
+	// DeleteDocument removes a document or returns ErrNotFound.
+	DeleteDocument(kind, id, action, actor string) error
+}
+
+// DocumentUpdater permits only transactional read-modify-write operations.
+type DocumentUpdater interface {
 	// UpdateDocument runs fn on the current value (nil when absent) while
 	// holding a row lock, and stores what fn returns. Returning
 	// ErrSkipWrite leaves the document unchanged without error. An empty
 	// action skips the audit record; use it only for internal bookkeeping
 	// such as leases, never for user-visible changes.
 	UpdateDocument(kind, id string, fn func(current json.RawMessage) (any, error), action, actor string) (json.RawMessage, error)
-	// DeleteDocument removes a document or returns ErrNotFound.
-	DeleteDocument(kind, id, action, actor string) error
 }
 
 // ErrSkipWrite lets an UpdateDocument callback decline to write.
@@ -59,7 +64,7 @@ func ListDocs[T any](docs Documents, kind string) []T {
 
 // UpdateDoc is the typed form of UpdateDocument. exists reports whether a
 // current value was found.
-func UpdateDoc[T any](docs Documents, kind, id string, fn func(current T, exists bool) (T, error), action, actor string) (T, error) {
+func UpdateDoc[T any](docs DocumentUpdater, kind, id string, fn func(current T, exists bool) (T, error), action, actor string) (T, error) {
 	var result T
 	raw, err := docs.UpdateDocument(kind, id, func(current json.RawMessage) (any, error) {
 		var value T
@@ -159,27 +164,33 @@ func (s *Store) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, e
 			}
 		}
 	}
-	if s.data.Documents == nil {
-		s.data.Documents = map[string]map[string]storedDocument{}
+	stage := s.stageDocument(kind)
+	if stage.data.Documents == nil {
+		stage.data.Documents = map[string]map[string]storedDocument{}
 	}
-	if s.data.Documents[kind] == nil {
-		s.data.Documents[kind] = map[string]storedDocument{}
+	if stage.data.Documents[kind] == nil {
+		stage.data.Documents[kind] = map[string]storedDocument{}
 	}
 	created := time.Now().UTC()
 	if ok {
 		created = existing.CreatedAt
 	}
 	if kind == RAGKind {
-		if s.data.Documents[RAGSummaryKind] == nil {
-			s.data.Documents[RAGSummaryKind] = map[string]storedDocument{}
+		if stage.data.Documents[RAGSummaryKind] == nil {
+			stage.data.Documents[RAGSummaryKind] = map[string]storedDocument{}
 		}
-		s.data.Documents[RAGSummaryKind][id] = storedDocument{Payload: meta.summary, CreatedAt: created}
+		stage.data.Documents[RAGSummaryKind][id] = storedDocument{Payload: meta.summary, CreatedAt: created}
 	}
-	s.data.Documents[kind][id] = storedDocument{Payload: payload, CreatedAt: created}
+	stage.data.Documents[kind][id] = storedDocument{Payload: slices.Clone(payload), CreatedAt: created}
 	if action != "" {
-		s.record(action, kind, id, actor, nil)
+		if err := stage.documentAudit(action, kind, id, actor); err != nil {
+			return nil, err
+		}
 	}
-	return payload, s.persist()
+	if err := s.publishDocuments(stage); err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 func (s *Store) DeleteDocument(kind, id, action, actor string) error {
@@ -199,12 +210,15 @@ func (s *Store) DeleteDocument(kind, id, action, actor string) error {
 			}
 		}
 	}
+	stage := s.stageDocument(kind)
 	if kind == RAGKind {
-		delete(s.data.Documents[RAGSummaryKind], id)
+		delete(stage.data.Documents[RAGSummaryKind], id)
 	}
-	delete(s.data.Documents[kind], id)
-	s.record(action, kind, id, actor, nil)
-	return s.persist()
+	delete(stage.data.Documents[kind], id)
+	if err := stage.documentAudit(action, kind, id, actor); err != nil {
+		return err
+	}
+	return s.publishDocuments(stage)
 }
 
 // --- PostgreSQL backend ---
@@ -241,6 +255,15 @@ func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessa
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	payload, err := p.updateDocumentTx(ctx, tx, kind, resourceID, fn, action, actor)
+	if err != nil {
+		return nil, err
+	}
+	return payload, classifyDocumentCommit(kind, tx.Commit(ctx))
+}
+
+func (p *Postgres) updateDocumentTx(ctx context.Context, tx pgx.Tx, kind, resourceID string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	var err error
 	// Serialize concurrent creators of the same id as well as updaters: a
 	// row lock alone cannot lock a row that does not exist yet.
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1 || '/' || $2 || '/' || $3))`, p.tenant, kind, resourceID); err != nil {
@@ -312,7 +335,7 @@ func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessa
 			return nil, err
 		}
 	}
-	return payload, tx.Commit(ctx)
+	return payload, nil
 }
 
 func (p *Postgres) DeleteDocument(kind, resourceID, action, actor string) error {
@@ -348,7 +371,14 @@ func (p *Postgres) DeleteDocument(kind, resourceID, action, actor string) error 
 	if err = auditTx(ctx, tx, p.tenant, action, kind, resourceID, actor); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return classifyDocumentCommit(kind, tx.Commit(ctx))
+}
+
+func classifyDocumentCommit(kind string, err error) error {
+	if teamResource(kind) {
+		return classifyTeamCommit(err)
+	}
+	return err
 }
 
 func auditTx(ctx context.Context, tx pgx.Tx, tenant, action, kind, resourceID, actor string) error {

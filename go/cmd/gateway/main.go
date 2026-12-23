@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -28,6 +30,12 @@ import (
 var web embed.FS
 
 func main() {
+	serveGatewayProcess(web, (*http.Server).ListenAndServe)
+}
+
+// Tests supply loopback listeners and a minimal UI fixture. Startup, store,
+// authentication, scheduling, signals and drain use the production path.
+func serveGatewayProcess(assets fs.FS, serve func(*http.Server) error) {
 	if err := runtimeconfig.Load(); err != nil {
 		log.Fatal(err)
 	}
@@ -51,7 +59,7 @@ func main() {
 	if transit := ring.Transit(); transit != nil && ring.Provider() == keyring.ProviderOpenBao {
 		go transit.RunRenewal(ctx)
 	}
-	static, err := fs.Sub(web, "frontend-dist")
+	static, err := fs.Sub(assets, "frontend-dist")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -64,12 +72,22 @@ func main() {
 	}
 	var repository store.Repository
 	var postgres *store.Postgres
+	var relayDone <-chan struct{}
 	if databaseURL := os.Getenv("DATABASE_URL"); databaseURL != "" {
 		postgres, err = store.OpenPostgres(ctx, databaseURL, os.Getenv("KIONGA_TENANT"))
 		if err != nil {
 			log.Fatalf("open PostgreSQL repository: %v", err)
 		}
-		defer postgres.Close()
+		defer func() {
+			// A stuck transaction must not keep the process alive indefinitely.
+			closed := make(chan struct{})
+			go func() { postgres.Close(); close(closed) }()
+			select {
+			case <-closed:
+			case <-time.After(2 * time.Second):
+				log.Print("database close deadline reached")
+			}
+		}()
 		go func() {
 			ticker := time.NewTicker(time.Hour)
 			defer ticker.Stop()
@@ -90,7 +108,7 @@ func main() {
 		repository = postgres
 		if kafkaURL := os.Getenv("KAFKA_REST_URL"); kafkaURL != "" {
 			worker := store.NewOutboxWorker(postgres, integrations.NewKafkaREST(kafkaURL, os.Getenv("KAFKA_REST_TOKEN")), time.Second)
-			go worker.Run(ctx)
+			relayDone = startRelay(ctx, worker.Run)
 		}
 		log.Printf("using PostgreSQL control-plane repository")
 	} else {
@@ -103,9 +121,13 @@ func main() {
 			log.Fatalf("file repository: %v", err)
 		}
 		repository = fileStore
+		relayDone, err = startFileRelay(ctx, fileStore, os.Getenv("KIONGA_TEAM_AUDIT_RELAY"), os.Getenv("KAFKA_REST_URL"))
+		if err != nil {
+			log.Fatal(err)
+		}
 		log.Printf("using local file repository at %s", dataPath)
 	}
-	handler := httpapi.New(repository, static)
+	handler := httpapi.NewWithTeamDrain(repository, static, ctx.Done())
 	// A separate cluster-internal listener accepts only verified workspace
 	// identities and agent designer run credentials; it is never exposed
 	// through the public gateway/Ingress.
@@ -128,7 +150,7 @@ func main() {
 		workspaceHandler := httpapi.DesignerRunIdentity(httpapi.WorkspaceIdentity(handler, workspaceClient, namespace, localToken, localSubject), handler, repository)
 		workspaceServer := &http.Server{Addr: ":8087", Handler: workspaceHandler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
 		go func() {
-			if err := workspaceServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			if err := serve(workspaceServer); err != nil && err != http.ErrServerClosed {
 				log.Printf("workspace API listener failed: %v", err)
 			}
 		}()
@@ -137,7 +159,7 @@ func main() {
 	httpapi.StartScheduler(ctx, repository)
 	httpapi.StartLogRetention(ctx, repository)
 	httpapi.StartEditorialPublisher(ctx, repository)
-	httpapi.StartTeamRuns(ctx, repository)
+	teamsDone := httpapi.StartTeamRuns(ctx, repository)
 	httpapi.LogRefusedSecretRefs(repository)
 	// Sign-in: single sign-on through an OIDC broker (Dex: LDAP, SAML,
 	// GitHub, Google, Microsoft, ...), local accounts, or both. Local
@@ -248,14 +270,71 @@ func main() {
 		handler = httpapi.ApplicationHostRouter(handler, repository)
 	}
 	server := &http.Server{Addr: ":" + port, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
-	}()
 	log.Printf("Kionga is ready at http://localhost:%s", port)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := serveAndDrain(ctx, server, func() error { return serve(server) }, teamsDone, relayDone); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func startFileRelay(ctx context.Context, repo *store.Store, mode, endpoint string) (<-chan struct{}, error) {
+	switch mode {
+	case "", "off":
+		return nil, nil
+	case "kafka":
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return nil, errors.New("KIONGA_TEAM_AUDIT_RELAY=kafka requires an HTTP(S) KAFKA_REST_URL without credentials, query or fragment")
+		}
+		publisher := integrations.NewKafkaREST(endpoint, os.Getenv("KAFKA_REST_TOKEN"))
+		return startRelay(ctx, func(ctx context.Context) { repo.RunTeamRelay(ctx, publisher) }), nil
+	default:
+		return nil, errors.New("invalid KIONGA_TEAM_AUDIT_RELAY, use off or kafka")
+	}
+}
+
+func serveAndDrain(ctx context.Context, server *http.Server, serve func() error, workers ...<-chan struct{}) error {
+	drained := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(drained)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Print("HTTP drain deadline reached")
+		}
+		if !waitForDrain(shutdownCtx, workers...) {
+			log.Print("gateway drain deadline reached, reconcile outstanding team work")
+		}
+	})
+	defer stop()
+	err := serve()
+	if err != http.ErrServerClosed || ctx.Err() == nil {
+		return err
+	}
+	<-drained
+	return nil
+}
+
+func startRelay(ctx context.Context, run func(context.Context)) <-chan struct{} {
+	done := make(chan struct{})
+	go func() { defer close(done); run(ctx) }()
+	return done
+}
+
+func waitForDrain(ctx context.Context, workers ...<-chan struct{}) bool {
+	for _, done := range workers {
+		if done == nil {
+			continue
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			select {
+			case <-done:
+				continue
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }

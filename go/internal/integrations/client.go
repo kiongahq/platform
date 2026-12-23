@@ -28,6 +28,15 @@ func (c *Client) JSON(ctx context.Context, method, path string, input, output an
 	return c.jsonWithMediaType(ctx, method, path, input, output, "application/json", "application/json")
 }
 
+type integrationHTTPError struct {
+	status  int
+	message string
+}
+
+func (e integrationHTTPError) Error() string {
+	return fmt.Sprintf("integration returned %d: %s", e.status, e.message)
+}
+
 func (c *Client) jsonWithMediaType(ctx context.Context, method, path string, input, output any, contentType, accept string) error {
 	if c.BaseURL == "" {
 		return errors.New("integration base URL is not configured")
@@ -56,7 +65,7 @@ func (c *Client) jsonWithMediaType(ctx context.Context, method, path string, inp
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("integration returned %d: %s", response.StatusCode, strings.TrimSpace(string(raw)))
+		return integrationHTTPError{response.StatusCode, strings.TrimSpace(string(raw))}
 	}
 	if output == nil || response.StatusCode == http.StatusNoContent {
 		return nil
@@ -434,4 +443,47 @@ func (k KafkaREST) Publish(ctx context.Context, topic string, event any) error {
 		"application/vnd.kafka.json.v2+json",
 		"application/vnd.kafka.v2+json",
 	)
+}
+
+type relayError string
+
+func (e relayError) Error() string      { return string(e) }
+func (e relayError) RelayClass() string { return string(e) }
+
+// PublishConfirmed requires an individual Kafka REST v2 acknowledgement.
+// A 2xx response may still contain a per-record error.
+func (k KafkaREST) PublishConfirmed(ctx context.Context, topic string, event json.RawMessage) error {
+	c := *k.client
+	client := *c.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.HTTP = &client
+	var ack struct {
+		Offsets []struct {
+			Partition *int    `json:"partition"`
+			Offset    *int64  `json:"offset"`
+			ErrorCode *int    `json:"error_code"`
+			Error     *string `json:"error"`
+		} `json:"offsets"`
+	}
+	err := c.jsonWithMediaType(ctx, http.MethodPost, "/topics/"+url.PathEscape(topic),
+		map[string]any{"records": []map[string]any{{"value": event}}}, &ack, "application/vnd.kafka.json.v2+json", "application/vnd.kafka.v2+json")
+	if err != nil {
+		var failure integrationHTTPError
+		if errors.As(err, &failure) {
+			return relayError(fmt.Sprintf("http_%d", failure.status))
+		}
+		var transport *url.Error
+		if errors.As(err, &transport) {
+			return relayError("transport_failed")
+		}
+		return relayError("invalid_response")
+	}
+	if len(ack.Offsets) != 1 {
+		return relayError("missing_acknowledgement")
+	}
+	a := ack.Offsets[0]
+	if a.Partition == nil || *a.Partition < 0 || a.Offset == nil || *a.Offset < 0 || (a.ErrorCode != nil && *a.ErrorCode != 0) || (a.Error != nil && *a.Error != "") {
+		return relayError("record_rejected")
+	}
+	return nil
 }

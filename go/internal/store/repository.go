@@ -3,6 +3,7 @@ package store
 import "github.com/kiongahq/platform/pkg/api"
 
 type Repository interface {
+	TeamRunTransactions
 	Documents
 	SignInState
 	HubAccount(string) (HubAccount, error)

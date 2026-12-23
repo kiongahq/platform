@@ -55,7 +55,25 @@ func TestTeamRedactionLifecycle(t *testing.T) {
 	if lease == nil {
 		t.Fatal("resume lease")
 	}
-	// Gateway calls can retry; explicitly settle as the execution path would.
+	// Recovery already closed the gateway call with an unknown outcome.
+	// A late result cannot replace that record or append another result.
+	before := mustJSON(t, worker.Transcript)
+	if !strings.Contains(before, agentteam.ErrOutcomeUnknown) || strings.Contains(before, secret) {
+		t.Fatal("incorrect crash settlement")
+	}
+	if _, accepted := h.engine.settleCall(run, worker, lease, call, toolFailure("test", "late")); accepted || mustJSON(t, h.worker(worker.ID).Transcript) != before {
+		t.Fatal("duplicate result accepted")
+	}
+	// A fresh call must still settle and redact before the next turn.
+	worker, ok = h.engine.modelStep(context.Background(), run, worker, lease)
+	if !ok {
+		t.Fatal("next model step")
+	}
+	fresh, pending := agentteam.PendingCall(worker)
+	if !pending || fresh.ID == call.ID || !strings.Contains(string(fresh.Arguments), secret) {
+		t.Fatal("expected a distinct pending call")
+	}
+	call = fresh
 	worker, ok = h.engine.settleCall(run, worker, lease, call, toolFailure("test", "done"))
 	if !ok {
 		t.Fatal("settle")
