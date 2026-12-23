@@ -199,6 +199,35 @@ func verificationStarter(pr auth.Principal, run agentteam.Run) bool {
 		auth.Allowed(pr, http.MethodPost, "/api/v1/team-runs") && (!projectScoped(pr) || slices.Contains(pr.ProjectIDs, run.ProjectID))
 }
 
+type verificationProfiles interface {
+	VerificationProfile() (api.UserAccess, error)
+}
+
+// A scan can be stale. Confirm the driver capability and current slot before
+// acquiring a lease. The claim transaction still rechecks all authority.
+func (d *verificationSchedule) canLease(ctx context.Context, run agentteam.Run, c scheduledCandidate) bool {
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	err := d.tx(bounded, run.ID, "team_run.verification_observe", run.Subject, func(rows verificationRows) error {
+		if _, ok := rows.(verificationProfiles); !ok {
+			return errVerificationFence
+		}
+		_, err := rows.UpdateDocument(teamRunKind, run.ID, func(raw json.RawMessage) (any, error) {
+			var current agentteam.Run
+			if json.Unmarshal(raw, &current) != nil || current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.ContentSHA256 != run.ContentSHA256 || current.Status != agentteam.RunRunning || current.SettledAt != nil {
+				return nil, errVerificationFence
+			}
+			original, slot := run.Verification[c.Step], current.Verification[c.Step]
+			if original.VerificationPin != slot.VerificationPin || original.State != slot.State || original.Intent != slot.Intent || slot.Definition != original.Definition {
+				return nil, errVerificationFence
+			}
+			return nil, store.ErrSkipWrite
+		}, "", "")
+		return err
+	})
+	return err == nil
+}
+
 func (e *teamEngine) scheduleChecks(ctx context.Context, run agentteam.Run, workers []agentteam.Worker) {
 	b, p, ok := e.verification.batch(run)
 	if !ok || ctx.Err() != nil {
@@ -220,6 +249,14 @@ func (e *teamEngine) scheduleChecks(ctx context.Context, run agentteam.Run, work
 		}
 		for _, w := range workers {
 			if w.ID == c.Worker && w.Agent == c.Agent && w.SandboxID == c.Checks[0].ID && len(w.Inbox) == 0 && w.Role == agentteam.RoleWorker && !w.NotifyPending && (w.Status == agentteam.WorkerRunning || w.Status == agentteam.WorkerQueued) && agentteam.Eligible(w, false, e.now()) {
+				if !e.verification.canLease(ctx, run, c) {
+					continue
+				}
+				member, _ := run.Snapshot.Member(c.Agent)
+				if w.ActiveMillis >= int64(member.Limits.MaxSeconds)*1000 || w.Usage.Total() >= member.Limits.MaxTokens {
+					e.failRun(run.ID, agentteam.ErrBudgetExceeded, "The verification worker exhausted its budget.")
+					return
+				}
 				e.launch(ctx, run.ID, w.ID, false)
 			}
 		}
@@ -252,9 +289,7 @@ func (e *teamEngine) verifyLeased(ctx context.Context, run agentteam.Run, w agen
 		// Read the actual profile under the run and worker locks. There is
 		// no fallback to snapshot roles or owner-only project membership.
 		refreshed := func(rows verificationRows) error {
-			profiles, ok := rows.(interface {
-				VerificationProfile() (api.UserAccess, error)
-			})
+			profiles, ok := rows.(verificationProfiles)
 			if !ok {
 				return errVerificationFence
 			}

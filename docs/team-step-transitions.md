@@ -228,3 +228,11 @@ requires explicit project membership. Snapshot roles and ownership alone
 cannot substitute for a missing grant. Revocation fences the receipt and a
 transient profile error permits bounded receipt retries. A verification
 manager still requires a separate policy for commands and workspace access.
+
+Check the starter profile and project membership during preparation.
+A driven verification run fails with owner_access_lost when the starter
+lacks a profile or a scoped starter has only project ownership. Restoring
+access cannot resume this frozen batch. Re-admission requires a fresh
+authorized plan and prior inspection of any unresolved effect. An exhausted
+verification worker stops the run with budget_exceeded and seals open
+intents. A missing transactional profile reader prevents leasing.

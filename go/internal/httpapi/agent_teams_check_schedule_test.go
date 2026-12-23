@@ -242,7 +242,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					t.Fatal("authorization failure not terminal", r.Status, r.Error)
 				}
 				return
-			case "no file backend", "no backend":
+			case "no reader", "no file backend", "no backend":
 				again := tick()
 				workers := teamWorkers(db, again)
 				for _, w := range workers {
@@ -254,7 +254,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					t.Fatal("changed without backend")
 				}
 				return
-			case "no reader", "disabled", "denied", "tampered":
+			case "disabled", "denied", "tampered":
 				if probe.calls.Load() != 0 || slot.State != string(checkReady) {
 					t.Fatal("fail open", slot.State)
 				}
@@ -276,6 +276,10 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			case "exhausted":
 				if slot.State != string(checkOpen) || probe.calls.Load() != 1 {
 					t.Fatal("accepted late receipt", slot.State)
+				}
+				stopped := tick()
+				if stopped.Status != agentteam.RunFailed || stopped.Error != agentteam.ErrBudgetExceeded || stopped.Verification["build"].State != string(checkUnknown) || probe.calls.Load() != 1 {
+					t.Fatal("exhaustion did not seal intent", stopped.Error)
 				}
 				return
 			case "revoked during call":
