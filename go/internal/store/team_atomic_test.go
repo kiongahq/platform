@@ -338,6 +338,9 @@ func TestVerificationProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := UpdateDoc(db, "agent_approval", "apr-later", func(string, bool) (string, error) { return "record", nil }, "", ""); err != nil {
+		t.Fatal(err)
+	}
 	var held *teamUpdate
 	check := func(tx DocumentUpdater) error {
 		held = tx.(*teamUpdate)
@@ -371,7 +374,7 @@ func TestVerificationProfile(t *testing.T) {
 	if err := db.WithTeamRun(ctx, "id", "team_run.started", "starter", check); !errors.Is(err, errTeamTransaction) {
 		t.Fatal("unrelated action", err)
 	}
-	for _, mode := range []string{"early", "missing worker", "after write"} {
+	for _, mode := range []string{"early", "missing worker", "after write", "after approval"} {
 		err := db.WithTeamRun(ctx, "id", action, "starter", func(tx DocumentUpdater) error {
 			if mode != "early" {
 				for _, kind := range []string{"team_run", "team_worker"} {
@@ -388,6 +391,12 @@ func TestVerificationProfile(t *testing.T) {
 					if err != nil && !errors.Is(err, ErrNotFound) {
 						return err
 					}
+				}
+			}
+			if mode == "after approval" {
+				_, err := UpdateDoc(tx, "agent_approval", "apr-later", func(s string, ok bool) (string, error) { return s, ErrSkipWrite }, "", "")
+				if err != nil {
+					return err
 				}
 			}
 			_, _ = tx.(*teamUpdate).VerificationProfile()
