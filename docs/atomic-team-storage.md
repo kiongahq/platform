@@ -248,3 +248,15 @@ mismatch blocks confirmation. Use one writer per file as before. An error still 
 A confirmation does not append another audit or outbox entry. Recording
 a receipt can use emergency queue capacity. Starting an intent cannot.
 These hooks do not activate a plan writer or a verification dispatcher.
+
+### Verification authority
+
+Verification transactions can call VerificationProfile after locking the
+existing run and worker and before mutation. It returns a copy of the
+transaction actor's profile. PostgreSQL uses a tenant-scoped FOR SHARE
+read on the same transaction. The file store reads under its write lock.
+Missing profiles fail closed. A profile read error aborts the transaction
+even if the callback ignores it. Never call repository access methods
+recursively. Use a bounded context for verification. The file lock wait
+honors cancellation, but an operating system file sync already in progress
+can still outlast a deadline. This primitive does not authorize commands.

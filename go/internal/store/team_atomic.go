@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 // ErrCommitUncertain includes an ambiguous PostgreSQL commit or directory sync failure.
@@ -97,7 +97,25 @@ func (s *Store) publishDocuments(stage *Store) error {
 	return err
 }
 
+// VerificationProfile reads only the transaction actor, never an arbitrary
+// subject. The run and worker must already be locked. Missing profiles
+// cannot authorize a check. A failed read poisons the transaction.
+func (t *teamUpdate) VerificationProfile() (api.UserAccess, error) {
+	if t.failed != nil {
+		return api.UserAccess{}, t.failed
+	}
+	if t.profile == nil || !t.existing || !t.hasWorker || t.phase != 1 || t.changed || t.write == nil {
+		t.failed = errTeamTransaction
+		return api.UserAccess{}, t.failed
+	}
+	profile, err := t.profile()
+	t.failed = err
+	return profile, err
+}
+
 type teamUpdate struct {
+	hasWorker                  bool
+	profile                    func() (api.UserAccess, error)
 	run                        string
 	started, changed, existing bool
 	phase                      int
@@ -161,6 +179,9 @@ func (t *teamUpdate) UpdateDocument(kind, id string, fn func(json.RawMessage) (a
 		if kind == "team_run" {
 			t.existing = current != nil
 		}
+		if kind == "team_worker" {
+			t.hasWorker = current != nil
+		}
 		value, err := fn(current)
 		absentSkip = kind == "team_worker" && current == nil && errors.Is(err, ErrSkipWrite)
 		if err == nil {
@@ -185,7 +206,7 @@ func (t *teamUpdate) auditAction(action string) string {
 }
 
 func (t *teamUpdate) apply(ctx context.Context, action, actor string, fn func(DocumentUpdater) error) error {
-	defer func() { t.write = nil }()
+	defer func() { t.write = nil; t.profile = nil }()
 	if t.run == "" || !strings.HasPrefix(action, "team_run.") || strings.TrimSpace(actor) == "" || fn == nil {
 		return errTeamTransaction
 	}
@@ -218,12 +239,41 @@ func (s *Store) TeamWriteCapacity() error {
 func (*Postgres) TeamWriteCapacity() error { return nil }
 
 func (s *Store) WithTeamRun(ctx context.Context, run, action, actor string, fn func(DocumentUpdater) error) error {
-	s.mu.Lock()
+	verifying := strings.HasPrefix(action, "team_run.verification_")
+	if verifying && ctx.Done() != nil {
+		for !s.mu.TryLock() {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	} else {
+		s.mu.Lock()
+	}
+
 	defer s.mu.Unlock()
 	stage := s.stageBuckets("team_run", "team_worker", "team_run_event_tail", "team_run_index", "team_run_slots", "agent_approval", teamAuditOutbox)
 	t := teamUpdate{run: run, write: func(kind, id string, change func(json.RawMessage) (any, error)) (json.RawMessage, error) {
 		return stage.UpdateDocument(kind, id, change, "", "")
 	}}
+	if verifying {
+		t.profile = func() (api.UserAccess, error) {
+			if err := ctx.Err(); err != nil {
+				return api.UserAccess{}, err
+			}
+			for _, value := range stage.data.UserAccess {
+				if value.Subject == actor {
+					raw, err := json.Marshal(value)
+					if err != nil {
+						return api.UserAccess{}, err
+					}
+					return decodeStoredValue[api.UserAccess](raw)
+				}
+			}
+			return api.UserAccess{}, ErrNotFound
+		}
+	}
 	if err := t.apply(ctx, action, actor, fn); err != nil {
 		return err
 	}
@@ -279,6 +329,19 @@ func (p *Postgres) WithTeamRun(ctx context.Context, run, action, actor string, f
 	t := teamUpdate{run: run, write: func(kind, id string, change func(json.RawMessage) (any, error)) (json.RawMessage, error) {
 		return p.updateDocumentTx(ctx, tx, kind, id, change, "", "")
 	}}
+	if strings.HasPrefix(action, "team_run.verification_") {
+		t.profile = func() (api.UserAccess, error) {
+			var raw []byte
+			err := tx.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2 FOR SHARE`, p.tenant, actor).Scan(&raw)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return api.UserAccess{}, ErrNotFound
+			}
+			if err != nil {
+				return api.UserAccess{}, err
+			}
+			return decodeStoredValue[api.UserAccess](raw)
+		}
+	}
 	if err := t.apply(ctx, action, actor, fn); err != nil {
 		return err
 	}

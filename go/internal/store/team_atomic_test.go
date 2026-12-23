@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"errors"
+	"github.com/kiongahq/platform/pkg/api"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -321,5 +323,58 @@ func TestVerificationReadConfirmsRename(t *testing.T) {
 	}
 	if teamOutboxLimit("team_run.verification_receipt") != maxTeamOutbox || teamOutboxLimit("team_run.verification_intent") >= maxTeamOutbox {
 		t.Fatal("wrong reserve")
+	}
+}
+
+func TestVerificationProfile(t *testing.T) {
+	db := New()
+	ctx := context.Background()
+	if _, err := db.UpsertUserAccess("starter", api.UpsertUserAccessRequest{Role: "engineer", Services: []string{"agents"}}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"team_run", "team_worker"} {
+		if _, err := UpdateDoc(db, k, "id", func(string, bool) (string, error) { return "record", nil }, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var held *teamUpdate
+	check := func(tx DocumentUpdater) error {
+		held = tx.(*teamUpdate)
+		for _, kind := range []string{"team_run", "team_worker"} {
+			if _, err := UpdateDoc(tx, kind, "id", func(s string, ok bool) (string, error) { return s, ErrSkipWrite }, "", ""); err != nil {
+				return err
+			}
+		}
+		p, err := held.VerificationProfile()
+		if err == nil {
+			if p.Subject != "starter" || len(p.Services) == 0 {
+				t.Fatal("wrong actor")
+			}
+			p.Services[0] = "changed"
+		}
+		return nil // errors still poison the transaction
+	}
+	const action = "team_run.verification_receipt"
+	if err := db.WithTeamRun(ctx, "id", action, "starter", check); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.VerificationProfile(); !errors.Is(err, errTeamTransaction) {
+		t.Fatal("escaped reader", err)
+	}
+	if p, err := db.AccessFor("starter"); err != nil || p.Services[0] != "agents" {
+		t.Fatal("aliased access")
+	}
+	if err := db.WithTeamRun(ctx, "id", action, "missing", check); !errors.Is(err, ErrNotFound) {
+		t.Fatal("unknown profile", err)
+	}
+	if err := db.WithTeamRun(ctx, "id", "team_run.started", "starter", check); !errors.Is(err, errTeamTransaction) {
+		t.Fatal("unrelated action", err)
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	timeout, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	if err := db.WithTeamRun(timeout, "id", action, "starter", check); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("ignored cancellation", err)
 	}
 }
