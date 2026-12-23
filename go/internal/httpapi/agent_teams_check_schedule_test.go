@@ -38,7 +38,7 @@ func TestTeamVerificationScheduler(t *testing.T) {
 
 func schedulerScenarios(t *testing.T, open verificationFactory) {
 	ctx := context.Background()
-	for _, mode := range []string{"short file", "stale budget", "no command support", "subsecond", "token limit", "preflight error", "no reader", "member", "nonmember", "owner only", "membership revoked", "no file backend", "transient profile", "missing profile", "file takeover", "access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
+	for _, mode := range []string{"fair", "single pool", "short file", "stale budget", "no command support", "subsecond", "token limit", "preflight error", "no reader", "member", "nonmember", "owner only", "membership revoked", "no file backend", "transient profile", "missing profile", "file takeover", "access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
 		t.Run(mode, func(t *testing.T) {
 			docs, tx := open(t)
 			db := docs.(store.Repository)
@@ -77,6 +77,9 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			}
 			if mode == "short file" || mode == "no file backend" || mode == "file takeover" || mode == "stale unavailable" {
 				defs[0].Checks[0] = sandboxVerification{ID: first, Path: "result"}
+			}
+			if mode == "fair" || mode == "single pool" {
+				defs[1].DependsOn = nil
 			}
 			if mode == "stale budget" {
 				defs[0].Checks = defs[0].Checks[:1]
@@ -128,7 +131,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			if mode == "short file" || mode == "subsecond" || mode == "token limit" {
 				_, err := store.UpdateDoc(db, teamWorkerKind, "one", func(w agentteam.Worker, exists bool) (agentteam.Worker, error) {
 					if mode == "short file" || mode == "subsecond" {
-						w.ActiveMillis = 119501
+						w.ActiveMillis = 119010
 					} else {
 						w.Usage.InputTokens = 50
 					}
@@ -206,6 +209,9 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 				tx = faultVerification(tx, "advance", false, 1)
 			}
 			driver := &verificationSchedule{tx: tx, backend: probe, load: func(agentteam.Run) ([]scheduledCandidate, bool) { return defs, true }, permit: func(pr auth.Principal, r agentteam.Run, w agentteam.Worker, c scheduledCandidate, index int) bool {
+				if (mode == "fair" || mode == "single pool") && c.Worker == "one" {
+					return false
+				}
 				return allow && pr.Subject == run.Subject && w.ID == c.Worker
 			}}
 			read := func() agentteam.Run {
@@ -243,6 +249,51 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					}
 				}
 				return read()
+			}
+			if mode == "fair" || mode == "single pool" {
+				// Keep the first preflight in the pool until the scan has
+				// offered both workers. No sleeps or goroutine ordering needed.
+				original := driver.tx
+				gate := make(chan struct{})
+				driver.tx = func(ctx context.Context, id, action, actor string, f func(verificationRows) error) error {
+					if action == "team_run.verification_observe" {
+						select {
+						case <-gate:
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					return original(ctx, id, action, actor, f)
+				}
+				scan := func() {
+					e := newTeamEngine(&Server{store: db}, randomToken())
+					e.verification = driver
+					n := 4
+					if mode == "single pool" {
+						n = 1
+					}
+					e.sem = make(chan struct{}, n)
+					r := read()
+					e.driveRun(ctx, r, teamWorkers(db, r))
+					active := len(e.sem)
+					close(gate)
+					e.wg.Wait()
+					if active != 1 {
+						t.Fatal("wrong number admitted", active)
+					}
+					gate = make(chan struct{})
+				}
+				scan()
+				if probe.calls.Load() != 0 {
+					t.Fatal("denied worker ran")
+				}
+				scan()
+				scan()
+				r := read()
+				if r.Verification["publish"].State != string(checkPassed) || r.Verification["build"].State != string(checkReady) || probe.calls.Load() != 1 {
+					t.Fatal("independent sibling starved")
+				}
+				return
 			}
 			r := tick()
 			slot := r.Verification["build"]

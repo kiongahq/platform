@@ -258,7 +258,18 @@ func (e *teamEngine) scheduleChecks(ctx context.Context, run agentteam.Run, work
 	if !ok || ctx.Err() != nil {
 		return
 	}
-	for _, c := range b.candidates {
+	// Prefer the least recently serviced worker. Lease release records
+	// UpdatedAt even on policy refusal. This ordering survives restart and
+	// does not change the immutable dependency order used for replay.
+	serviced := make(map[string]time.Time, len(workers))
+	for _, w := range workers {
+		serviced[w.ID] = w.UpdatedAt
+	}
+	order := slices.Clone(b.candidates)
+	slices.SortStableFunc(order, func(left, right scheduledCandidate) int {
+		return serviced[left.Worker].Compare(serviced[right.Worker])
+	})
+	for _, c := range order {
 		if p.Status(c.Step) != "verifying" {
 			continue
 		}
