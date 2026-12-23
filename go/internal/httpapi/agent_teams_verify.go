@@ -42,19 +42,37 @@ const (
 	checkUnavailable   verificationResult = "unavailable"
 )
 
+func (v sandboxVerification) valid() bool {
+	if !checkSandboxID.MatchString(v.ID) {
+		return false
+	}
+	if v.Path != "" {
+		return v.Argv == nil && len(v.Path) <= 256 && checkFilePath.MatchString(v.Path)
+	}
+	if len(v.Argv) == 0 || len(v.Argv) > 32 {
+		return false
+	}
+	for _, arg := range v.Argv {
+		if !utf8.ValidString(arg) || strings.TrimSpace(arg) == "" || utf8.RuneCountInString(arg) > 512 || strings.ContainsRune(arg, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 // begin must fence the pinned check, lease, grants, workspace and budgets
 // and durably record intent before dispatch. Require an immutable workspace
 // for file checks and policy approval of the entire argv for commands.
 // The caller must fence result persistence again. Never replay an uncertain
 // command. No scheduler caller until the ledger and receipt are available.
 func (v sandboxVerification) run(ctx context.Context, b verificationBackend, begin func(sandboxVerification) bool) verificationResult {
-	if b == nil || begin == nil || ctx.Err() != nil || !checkSandboxID.MatchString(v.ID) {
+	if b == nil || begin == nil || ctx.Err() != nil || !v.valid() {
 		return checkDenied
 	}
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	if v.Path != "" {
-		if v.Argv != nil || len(v.Path) > 256 || !checkFilePath.MatchString(v.Path) || !begin(v) {
+		if !begin(v) {
 			return checkDenied
 		}
 		if ctx.Err() != nil {
@@ -89,14 +107,8 @@ func (v sandboxVerification) run(ctx context.Context, b verificationBackend, beg
 	if !ok {
 		return checkUnavailable
 	}
-	if len(v.Argv) == 0 || len(v.Argv) > 32 {
-		return checkDenied
-	}
 	quoted := make([]string, len(v.Argv))
 	for i, arg := range v.Argv {
-		if !utf8.ValidString(arg) || strings.TrimSpace(arg) == "" || utf8.RuneCountInString(arg) > 512 || strings.ContainsRune(arg, 0) {
-			return checkDenied
-		}
 		quoted[i] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 	}
 	v.Argv = slices.Clone(v.Argv)

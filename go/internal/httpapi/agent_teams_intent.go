@@ -139,6 +139,14 @@ func (a verificationAttempt) change(ctx context.Context, v sandboxVerification, 
 					return nil, err
 				}
 			}
+			if slot.Index != a.pin.Index {
+				for key, value := range map[string]any{"index": slot.Index, "check": slot.Check, "passed": slot.Passed} {
+					current[key], err = json.Marshal(value)
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
 			value, err := json.Marshal(current)
 			if err != nil {
 				return nil, err

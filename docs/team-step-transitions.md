@@ -1,8 +1,9 @@
 # Team step transition tests
 
 This internal Go package models dependency and recovery decisions. It is
-disconnected from the scheduler, API and storage. Running a team still uses
-the existing execution path. There is no new request or snapshot field.
+used by an internal verification scheduler for already pinned candidates.
+There is no production driver or public admission route. Ordinary teams
+continue through the existing execution path. There is no new request or snapshot field.
 
 Run `go test -C go -race -count=1 ./internal/agentteam`. The tests exercise
 ordered dependencies, a failed second check, a successful repair, bounded
@@ -139,7 +140,7 @@ the reconciliation rules below.
 
 ### Recovery of sandbox verification
 
-This internal adapter is dormant. No scheduler or HTTP route admits a
+The internal scheduler has no production driver. No HTTP route admits a
 new plan. Activation requires compatible readers, transactional run storage
 and a trusted plan writer. The writer must install a ready slot for each
 current step and supply a pure, locked check of the pinned plan, grants,
@@ -176,3 +177,40 @@ records, even when observations use the receipt transaction.
 A terminal run or expired budget fences late writes. The terminal run
 writer must retain unresolved intents for inspection. Never infer success
 or failure from expiry. This adapter does not implement judge calls.
+
+### Scheduler integration and release boundary
+
+Test with `go test -C go -race -count=1 -run '^TestTeamVerificationScheduler$' ./internal/httpapi`.
+The test creates synthetic candidates, simulates sandbox calls and uses
+the gateway scheduler, concurrency slot, lease, release and starter checks.
+Its local adapter is single-worker. Multi-row atomicity requires the
+transactional store. No environment variable enables this path.
+
+The internal batch covers revision one, attempt one of already frozen
+sandbox candidates. It schedules verification of those outputs only.
+It does not produce them or hand them to a model. Preparation is for a new
+locked run only. Bind the run, project, starter, snapshot digest, dependency
+order, task and workspace digests, member, worker, immutable output reference
+and full check list. Each step needs its own worker and sandbox. Keep the
+definition in trusted immutable storage. The journal holds hashes and
+receipts. Never reconstruct missing slots as fresh work.
+
+A scan restores the dependency graph from those receipts. A passed prefix
+and the current result determine progress. The final receipt therefore
+unlocks inputs in the same transaction. An intermediate pass advances to
+the next check on a separate lease, retaining the previous receipt and
+issuing no command during advancement. A failed or uncertain result keeps
+dependents blocked. A lost advancement reply is resolved on the next scan.
+A stopped run seals pending intents as unknown, without inferring a pass
+or charging a repair. Disabled, unavailable and denied paths cannot fall
+through to a legacy model turn or coordinator completion.
+
+Before activation supply the released contract and upgraded readers and
+managers, immutable definition storage, authoritative live policy and
+budget checks and an atomic run transaction. The injected policy must be
+pure and check the entire operation, trusted input provenance, workspace
+isolation and active reservations. The current batch withholds hand-back
+and final success even after all checks pass. A production writer must
+integrate generation, recovery and human decisions, including a bounded
+retry decision for unavailable or confirmed undispatched checks. Do not
+enable this internal driver as a general-purpose worker loop.

@@ -54,16 +54,17 @@ func kickTeamScheduler() {
 }
 
 type teamEngine struct {
-	s          *Server
-	owner      string
-	now        func() time.Time
-	jitter     func() float64
-	leaseTTL   time.Duration
-	renewEvery time.Duration
-	scanEvery  time.Duration
-	watchEvery time.Duration
-	retain     time.Duration
-	compactAt  int
+	verification *verificationSchedule
+	s            *Server
+	owner        string
+	now          func() time.Time
+	jitter       func() float64
+	leaseTTL     time.Duration
+	renewEvery   time.Duration
+	scanEvery    time.Duration
+	watchEvery   time.Duration
+	retain       time.Duration
+	compactAt    int
 
 	mu     sync.Mutex
 	active map[string]bool
@@ -161,7 +162,7 @@ func (e *teamEngine) processRun(ctx context.Context, runID string) {
 	workers := teamWorkers(e.docs(), run)
 	if run.Status == agentteam.RunRunning {
 		for _, worker := range workers {
-			if worker.NotifyPending {
+			if run.Verification == nil && worker.NotifyPending {
 				e.notifyCoordinator(run, worker)
 			}
 		}
@@ -206,6 +207,10 @@ func (e *teamEngine) driveRun(ctx context.Context, run agentteam.Run, workers []
 	if reason := agentteam.TeamBudget(run.Snapshot, sumUsage(workers), run.CreatedAt, e.now()); reason != "" {
 		e.failRun(run.ID, agentteam.ErrBudgetExceeded, reason)
 		return false
+	}
+	if run.Verification != nil {
+		e.scheduleChecks(ctx, run, workers)
+		return true
 	}
 	for _, worker := range workers {
 		if worker.ID != run.CoordinatorID {
@@ -468,7 +473,9 @@ func (e *teamEngine) runWorker(parent context.Context, runID, workerID string, d
 	}
 	lease.slotToken = slotToken
 	// A message can wake this worker while its lease is still held, so look again.
-	defer kickTeamScheduler()
+	if run.Verification == nil {
+		defer kickTeamScheduler()
+	}
 	defer e.release(lease)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -541,6 +548,10 @@ func (e *teamEngine) loop(ctx context.Context, runID string, worker agentteam.Wo
 		if lost {
 			e.failRun(run.ID, agentteam.ErrOwnerAccessLost, "The person who started this run lost access.")
 			e.cancelLeased(run, lease, worker)
+			return
+		}
+		if run.Verification != nil {
+			e.verifyLeased(ctx, run, worker, lease, starter)
 			return
 		}
 		var proceed bool
@@ -854,6 +865,10 @@ func (e *teamEngine) endRun(runID, status, code, message, report, action string)
 			return current, store.ErrSkipWrite
 		}
 		now := e.now()
+		if current.Verification != nil && status == agentteam.RunSucceeded {
+			return current, store.ErrSkipWrite
+		}
+		closeVerification(&current)
 		current.Status, current.Error, current.ErrorMessage, current.Report = status, code, previewText(message, 500), report
 		current.FinishedAt, current.UpdatedAt = &now, now
 		return current, nil
@@ -910,6 +925,7 @@ func (e *teamEngine) settleRun(ctx context.Context, run agentteam.Run, workers [
 				current.Status = agentteam.RunCancelled
 				current.FinishedAt = &stamp
 			}
+			closeVerification(&current)
 			current.SettledAt, current.Usage, current.UpdatedAt = &stamp, final, stamp
 			return current, nil
 		}, action, teamSchedulerSystem)
