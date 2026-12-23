@@ -194,6 +194,11 @@ func (d *verificationSchedule) batch(run agentteam.Run) (checkBatch, agentteam.P
 	return b, p, err == nil
 }
 
+func verificationStarter(pr auth.Principal, run agentteam.Run) bool {
+	return pr.Provisioned && !pr.Disabled && pr.Subject == run.Subject &&
+		auth.Allowed(pr, http.MethodPost, "/api/v1/team-runs") && (!projectScoped(pr) || slices.Contains(pr.ProjectIDs, run.ProjectID))
+}
+
 func (e *teamEngine) scheduleChecks(ctx context.Context, run agentteam.Run, workers []agentteam.Worker) {
 	b, p, ok := e.verification.batch(run)
 	if !ok || ctx.Err() != nil {
@@ -205,7 +210,7 @@ func (e *teamEngine) scheduleChecks(ctx context.Context, run agentteam.Run, work
 		}
 		s := run.Verification[c.Step]
 		// No continuous retry of an unavailable backend or an uncertain call.
-		if s.State == string(checkReady) && e.verification.backend == nil {
+		if e.verification.backend == nil && (s.State == string(checkReady) || s.State == string(checkOpen) && c.Checks[s.Index].Path != "") {
 			continue
 		}
 		switch verificationResult(s.State) {
@@ -261,8 +266,7 @@ func (e *teamEngine) verifyLeased(ctx context.Context, run agentteam.Run, w agen
 				return err
 			}
 			pr := auth.Principal{Subject: access.Subject, Roles: []string{access.Role}, Services: access.Services, ProjectIDs: access.ProjectIDs, Disabled: access.Disabled, Provisioned: true}
-			if pr.Disabled || pr.Subject != run.Subject || !auth.Allowed(pr, http.MethodPost, "/api/v1/team-runs") ||
-				projectScoped(pr) && !slices.Contains(pr.ProjectIDs, run.ProjectID) {
+			if !verificationStarter(pr, run) {
 				return errVerificationFence
 			}
 			starter = pr

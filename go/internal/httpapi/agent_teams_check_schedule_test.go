@@ -38,12 +38,27 @@ func TestTeamVerificationScheduler(t *testing.T) {
 
 func schedulerScenarios(t *testing.T, open verificationFactory) {
 	ctx := context.Background()
-	for _, mode := range []string{"transient profile", "missing profile", "file takeover", "access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
+	for _, mode := range []string{"no reader", "member", "nonmember", "owner only", "membership revoked", "no file backend", "transient profile", "missing profile", "file takeover", "access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
 		t.Run(mode, func(t *testing.T) {
 			docs, tx := open(t)
 			db := docs.(store.Repository)
 			run := agentteam.Run{ID: "batch", Subject: "person", Roles: []string{auth.RoleAdmin}, ProjectID: "prj-demo", CoordinatorID: "coordinator", WorkerIDs: []string{"coordinator", "one", "two"}, Status: agentteam.RunRunning, CreatedAt: time.Now().UTC()}
-			if mode != "missing profile" {
+			if mode == "member" || mode == "nonmember" || mode == "owner only" || mode == "membership revoked" {
+				if mode == "owner only" {
+					project, err := db.CreateProject(api.CreateProjectRequest{Name: "Owned fixture", OwnerSubject: run.Subject}, "admin")
+					if err != nil {
+						t.Fatal(err)
+					}
+					run.ProjectID = project.ID
+				}
+				project := run.ProjectID
+				if mode == "nonmember" || mode == "owner only" {
+					project = "other"
+				}
+				if _, err := db.UpsertUserAccess(run.Subject, api.UpsertUserAccessRequest{Role: auth.RoleEngineer, Services: []string{"agents"}, ProjectIDs: []string{project}}, "admin"); err != nil {
+					t.Fatal(err)
+				}
+			} else if mode != "missing profile" {
 				if _, err := db.UpsertUserAccess(run.Subject, api.UpsertUserAccessRequest{Role: auth.RoleAdmin}, "admin"); err != nil {
 					t.Fatal(err)
 				}
@@ -60,7 +75,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 				{Step: "build", Worker: "one", Agent: "one", TaskDigest: hash, WorkspaceDigest: hash, OutputRef: "ref-1", Checks: []sandboxVerification{{ID: first, Argv: []string{"test", "output"}}, {ID: first, Path: "result"}}},
 				{Step: "publish", DependsOn: []string{"build"}, Worker: "two", Agent: "two", TaskDigest: hash, WorkspaceDigest: hash, OutputRef: "ref-2", Checks: []sandboxVerification{{ID: second, Path: "result"}}},
 			}
-			if mode == "file takeover" || mode == "stale unavailable" {
+			if mode == "no file backend" || mode == "file takeover" || mode == "stale unavailable" {
 				defs[0].Checks[0] = sandboxVerification{ID: first, Path: "result"}
 			}
 			if mode == "failed" {
@@ -72,7 +87,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			if prepareChecks(&run, defs) == nil {
 				t.Fatal("reinitialized")
 			}
-			if mode == "file takeover" || mode == "takeover" || mode == "deadline" || mode == "cancel" || strings.HasPrefix(mode, "stale ") {
+			if mode == "no file backend" || mode == "file takeover" || mode == "takeover" || mode == "deadline" || mode == "cancel" || strings.HasPrefix(mode, "stale ") {
 				slot := run.Verification["build"]
 				slot.State, slot.Intent, slot.LeaseDigest = string(checkOpen), "old", hash
 				if mode == "stale unavailable" {
@@ -125,6 +140,19 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					}
 				}
 			}
+			if mode == "no reader" {
+				original := tx
+				tx = func(ctx context.Context, id, action, actor string, apply func(verificationRows) error) error {
+					return original(ctx, id, action, actor, func(rows verificationRows) error { return apply(struct{ verificationRows }{rows}) })
+				}
+			}
+			if mode == "membership revoked" {
+				probe.onCommand = func() {
+					if _, err := db.UpsertUserAccess(run.Subject, api.UpsertUserAccessRequest{Role: auth.RoleEngineer, Services: []string{"agents"}, ProjectIDs: []string{"other"}}, "admin"); err != nil {
+						t.Error(err)
+					}
+				}
+			}
 			if mode == "access loss" {
 				probe.onCommand = func() {
 					if _, err := db.UpsertUserAccess(run.Subject, api.UpsertUserAccessRequest{Role: auth.RoleEngineer, Disabled: true}, "admin"); err != nil {
@@ -167,7 +195,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					e.verification = driver
 				}
 				r := read()
-				if mode == "no backend" {
+				if mode == "no file backend" || mode == "no backend" {
 					driver.backend = nil
 				}
 				switch mode {
@@ -209,7 +237,24 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					t.Fatal("stale retry")
 				}
 				return
-			case "missing profile", "no backend", "disabled", "denied", "tampered":
+			case "missing profile", "nonmember", "owner only":
+				if r.Status != agentteam.RunFailed || r.Error != agentteam.ErrOwnerAccessLost || tick().Status != agentteam.RunFailed || probe.calls.Load() != 0 {
+					t.Fatal("authorization failure not terminal", r.Status, r.Error)
+				}
+				return
+			case "no file backend", "no backend":
+				again := tick()
+				workers := teamWorkers(db, again)
+				for _, w := range workers {
+					if !w.UpdatedAt.IsZero() {
+						t.Fatal("leased without backend")
+					}
+				}
+				if probe.calls.Load() != 0 || again.Verification["build"].State != run.Verification["build"].State {
+					t.Fatal("changed without backend")
+				}
+				return
+			case "no reader", "disabled", "denied", "tampered":
 				if probe.calls.Load() != 0 || slot.State != string(checkReady) {
 					t.Fatal("fail open", slot.State)
 				}
@@ -219,7 +264,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					t.Fatal(slot.State, r.Error)
 				}
 				return
-			case "access loss":
+			case "membership revoked", "access loss":
 				if slot.State != string(checkOpen) || probe.calls.Load() != 1 {
 					t.Fatal("recorded after access loss", slot.State)
 				}

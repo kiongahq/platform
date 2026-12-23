@@ -200,7 +200,8 @@ func swarmPending(run agentteam.Run, workers []agentteam.Worker) bool {
 // true when the run stays running. These checks also cover a run with no active
 // worker, which has no turn that could notice a suspended starter or a deadline.
 func (e *teamEngine) driveRun(ctx context.Context, run agentteam.Run, workers []agentteam.Worker) bool {
-	if _, lost, err := e.s.starterAccess(run); err == nil && lost {
+	starter, lost, accessErr := e.s.starterAccess(run)
+	if accessErr == nil && lost {
 		e.failRun(run.ID, agentteam.ErrOwnerAccessLost, "The person who started this run lost access.")
 		return false
 	}
@@ -209,6 +210,13 @@ func (e *teamEngine) driveRun(ctx context.Context, run agentteam.Run, workers []
 		return false
 	}
 	if run.Verification != nil {
+		if accessErr != nil || e.verification == nil {
+			return true
+		}
+		if !verificationStarter(starter, run) {
+			e.failRun(run.ID, agentteam.ErrOwnerAccessLost, "Verification requires a current starter profile and project access.")
+			return false
+		}
 		e.scheduleChecks(ctx, run, workers)
 		return true
 	}
