@@ -199,6 +199,31 @@ func verificationStarter(pr auth.Principal, run agentteam.Run) bool {
 		auth.Allowed(pr, http.MethodPost, "/api/v1/team-runs") && (!projectScoped(pr) || slices.Contains(pr.ProjectIDs, run.ProjectID))
 }
 
+// Protected by teamEngine.mu alongside active. Keep at least half the
+// local pool available for ordinary work when there are multiple slots.
+type checkCapacity struct {
+	total  int
+	perRun map[string]int
+}
+
+func (c *checkCapacity) available(run string, limit, pool int) bool {
+	return c.total < max(1, pool/2) && c.perRun[run] < limit
+}
+func (c *checkCapacity) take(run string) {
+	if c.perRun == nil {
+		c.perRun = make(map[string]int)
+	}
+	c.perRun[run]++
+	c.total++
+}
+func (c *checkCapacity) release(run string) {
+	c.total--
+	c.perRun[run]--
+	if c.perRun[run] == 0 {
+		delete(c.perRun, run)
+	}
+}
+
 type verificationProfiles interface {
 	VerificationProfile() (api.UserAccess, error)
 }
@@ -255,7 +280,7 @@ func (e *teamEngine) scheduleChecks(ctx context.Context, run agentteam.Run, work
 		}
 		for _, w := range workers {
 			if w.ID == c.Worker && w.Agent == c.Agent && w.SandboxID == c.Checks[0].ID && len(w.Inbox) == 0 && w.Role == agentteam.RoleWorker && !w.NotifyPending && (w.Status == agentteam.WorkerRunning || w.Status == agentteam.WorkerQueued) && agentteam.Eligible(w, false, e.now()) {
-				e.launchWhen(ctx, run.ID, w.ID, false, func() bool {
+				e.launchWhen(ctx, run.ID, w.ID, false, run.Snapshot.Team.Limits.MaxConcurrentWorkers, func() bool {
 					if !e.verification.canLease(ctx, run, c) {
 						return false
 					}

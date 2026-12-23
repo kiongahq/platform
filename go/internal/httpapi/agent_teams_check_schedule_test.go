@@ -38,7 +38,7 @@ func TestTeamVerificationScheduler(t *testing.T) {
 
 func schedulerScenarios(t *testing.T, open verificationFactory) {
 	ctx := context.Background()
-	for _, mode := range []string{"stale budget", "no command support", "subsecond", "token limit", "preflight error", "no reader", "member", "nonmember", "owner only", "membership revoked", "no file backend", "transient profile", "missing profile", "file takeover", "access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
+	for _, mode := range []string{"short file", "stale budget", "no command support", "subsecond", "token limit", "preflight error", "no reader", "member", "nonmember", "owner only", "membership revoked", "no file backend", "transient profile", "missing profile", "file takeover", "access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
 		t.Run(mode, func(t *testing.T) {
 			docs, tx := open(t)
 			db := docs.(store.Repository)
@@ -75,7 +75,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 				{Step: "build", Worker: "one", Agent: "one", TaskDigest: hash, WorkspaceDigest: hash, OutputRef: "ref-1", Checks: []sandboxVerification{{ID: first, Argv: []string{"test", "output"}}, {ID: first, Path: "result"}}},
 				{Step: "publish", DependsOn: []string{"build"}, Worker: "two", Agent: "two", TaskDigest: hash, WorkspaceDigest: hash, OutputRef: "ref-2", Checks: []sandboxVerification{{ID: second, Path: "result"}}},
 			}
-			if mode == "no file backend" || mode == "file takeover" || mode == "stale unavailable" {
+			if mode == "short file" || mode == "no file backend" || mode == "file takeover" || mode == "stale unavailable" {
 				defs[0].Checks[0] = sandboxVerification{ID: first, Path: "result"}
 			}
 			if mode == "stale budget" {
@@ -125,9 +125,9 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			for _, c := range defs {
 				put(teamWorkerKind, c.Worker, agentteam.Worker{ID: c.Worker, Agent: c.Agent, RunID: run.ID, ProjectID: run.ProjectID, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, SandboxID: c.Checks[0].ID})
 			}
-			if mode == "subsecond" || mode == "token limit" {
+			if mode == "short file" || mode == "subsecond" || mode == "token limit" {
 				_, err := store.UpdateDoc(db, teamWorkerKind, "one", func(w agentteam.Worker, exists bool) (agentteam.Worker, error) {
-					if mode == "subsecond" {
+					if mode == "short file" || mode == "subsecond" {
 						w.ActiveMillis = 119501
 					} else {
 						w.Usage.InputTokens = 50
@@ -295,6 +295,11 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					t.Fatal("bad preflight recovery")
 				}
 				return
+			case "short file":
+				if slot.State != string(checkPassed) || r.Status != agentteam.RunRunning || probe.calls.Load() != 1 {
+					t.Fatal("short file refused", slot.State)
+				}
+				return
 			case "subsecond", "token limit":
 				if r.Error != agentteam.ErrBudgetExceeded || tick().Status != agentteam.RunFailed || probe.calls.Load() != 0 {
 					t.Fatal("spent budget not stopped", r.Error)
@@ -390,5 +395,57 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 				t.Fatal("duplicate dispatch")
 			}
 		})
+	}
+}
+
+func TestTeamVerificationPool(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	e := h.engine
+	e.sem = make(chan struct{}, 4)
+	id := h.start(h.team([]string{h.definition("one", nil)}, nil), false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer func() { cancel(); e.wg.Wait() }()
+	entered := make(chan string, 4)
+	block := func(run string) func() bool {
+		return func() bool {
+			entered <- run
+			<-ctx.Done()
+			return false
+		}
+	}
+	e.launchWhen(ctx, "a", "a1", false, 1, block("a"))
+	e.launchWhen(ctx, "a", "a2", false, 1, block("a"))
+	e.launchWhen(ctx, "b", "b1", false, 4, block("b"))
+	e.launchWhen(ctx, "b", "b2", false, 4, block("b"))
+	seen := map[string]bool{}
+	for range 2 {
+		select {
+		case run := <-entered:
+			seen[run] = true
+		case <-ctx.Done():
+			t.Fatal("admission blocked")
+		}
+	}
+	if !seen["a"] || !seen["b"] || len(e.sem) != 2 {
+		t.Fatal("preflight capacity exceeded")
+	}
+	started := make(chan struct{}, 1)
+	h.runner.set(func(context.Context, turnRequest) (turnResponse, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		return reply("", finishCall("done")), nil
+	})
+	e.launch(ctx, id, h.run(id).CoordinatorID, false)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("ordinary worker starved")
+	}
+	cancel()
+	e.wg.Wait()
+	if e.checks.total != 0 || len(e.checks.perRun) != 0 || len(e.sem) != 0 {
+		t.Fatal("pool capacity leaked")
 	}
 }

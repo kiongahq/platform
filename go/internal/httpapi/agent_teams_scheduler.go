@@ -55,6 +55,7 @@ func kickTeamScheduler() {
 
 type teamEngine struct {
 	verification *verificationSchedule
+	checks       checkCapacity
 	s            *Server
 	owner        string
 	now          func() time.Time
@@ -261,13 +262,13 @@ func (e *teamEngine) approvalDecided(worker agentteam.Worker) bool {
 
 // launch starts a worker unless this gateway already runs it or its pool is full.
 func (e *teamEngine) launch(ctx context.Context, runID, workerID string, decided bool) {
-	e.launchWhen(ctx, runID, workerID, decided, nil)
+	e.launchWhen(ctx, runID, workerID, decided, 0, nil)
 }
 
 // Run any blocking admission check only after obtaining local pool capacity.
-func (e *teamEngine) launchWhen(ctx context.Context, runID, workerID string, decided bool, ready func() bool) {
+func (e *teamEngine) launchWhen(ctx context.Context, runID, workerID string, decided bool, limit int, ready func() bool) {
 	e.mu.Lock()
-	if e.active[workerID] {
+	if e.active[workerID] || (ready != nil && !e.checks.available(runID, limit, cap(e.sem))) {
 		e.mu.Unlock()
 		return
 	}
@@ -277,12 +278,18 @@ func (e *teamEngine) launchWhen(ctx context.Context, runID, workerID string, dec
 		e.mu.Unlock()
 		return
 	}
+	if ready != nil {
+		e.checks.take(runID)
+	}
 	e.active[workerID] = true
 	e.wg.Add(1)
 	e.mu.Unlock()
 	go func() {
 		defer func() {
 			e.mu.Lock()
+			if ready != nil {
+				e.checks.release(runID)
+			}
 			delete(e.active, workerID)
 			e.mu.Unlock()
 			<-e.sem

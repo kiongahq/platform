@@ -239,3 +239,11 @@ left, the scheduler fails the whole run with budget_exceeded. This seals
 open intents, including commands still running on sibling workers, as unknown.
 Failed, unknown, unavailable and undispatched slots are held for a decision
 or the run deadline. They do not trigger this worker budget check. A missing transactional profile reader prevents leasing.
+
+A missing backend or one without single-attempt command support holds a
+ready command until a compatible backend is available, the run stops or
+its deadline expires. Check manager support before investigating a held
+command. File reads may still run with a positive subsecond worker budget.
+Verification preflights and workers share the per-run concurrency cap and
+use at most half of the local worker pool, rounded down with a minimum of
+one. A single-slot pool cannot reserve separate capacity for ordinary work.
