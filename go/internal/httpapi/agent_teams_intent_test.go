@@ -345,6 +345,7 @@ func verificationScenarios(t *testing.T, open verificationFactory) {
 			commit("before")
 			scheduled := a
 			scheduled.scheduled = true
+			scheduled.refresh = func(verificationRows) error { return nil }
 			if _, err := scheduled.claim(ctx, v, "unauthorized"); !errors.Is(err, errVerificationFence) {
 				t.Fatal("automatic retry", err)
 			}

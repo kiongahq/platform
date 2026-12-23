@@ -13,24 +13,41 @@ import (
 	"github.com/kiongahq/platform/pkg/api"
 )
 
+type profileFixture struct {
+	verificationRows
+	read func() (api.UserAccess, error)
+}
+
+func (f profileFixture) VerificationProfile() (api.UserAccess, error) { return f.read() }
+func (f *faultRows) VerificationProfile() (api.UserAccess, error) {
+	return f.verificationRows.(interface {
+		VerificationProfile() (api.UserAccess, error)
+	}).VerificationProfile()
+}
+
 func TestTeamVerificationScheduler(t *testing.T) {
 	schedulerScenarios(t, func(t *testing.T) (store.Documents, verificationTx) {
 		db := store.New()
 		// Single scheduled worker per tick. The storage draft supplies the
 		// transaction in the joined file and PostgreSQL tests.
-		return db, bindVerification(func(ctx context.Context, run, action, actor string, apply func(store.Documents) error) error {
-			return apply(db)
-		})
+		return db, func(ctx context.Context, run, action, actor string, apply func(verificationRows) error) error {
+			return apply(profileFixture{db, func() (api.UserAccess, error) { return db.AccessFor(actor) }})
+		}
 	})
 }
 
 func schedulerScenarios(t *testing.T, open verificationFactory) {
 	ctx := context.Background()
-	for _, mode := range []string{"access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
+	for _, mode := range []string{"transient profile", "missing profile", "file takeover", "access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
 		t.Run(mode, func(t *testing.T) {
 			docs, tx := open(t)
 			db := docs.(store.Repository)
 			run := agentteam.Run{ID: "batch", Subject: "person", Roles: []string{auth.RoleAdmin}, ProjectID: "prj-demo", CoordinatorID: "coordinator", WorkerIDs: []string{"coordinator", "one", "two"}, Status: agentteam.RunRunning, CreatedAt: time.Now().UTC()}
+			if mode != "missing profile" {
+				if _, err := db.UpsertUserAccess(run.Subject, api.UpsertUserAccessRequest{Role: auth.RoleAdmin}, "admin"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			run.Snapshot.Team.Limits = agentteam.TeamLimits{MaxSeconds: 600, MaxTokens: 100, MaxConcurrentWorkers: 1}
 			for _, name := range []string{"one", "two"} {
 				run.Snapshot.Members = append(run.Snapshot.Members, agentteam.MemberSnapshot{ID: name, Revision: 1, DefinitionContent: agentteam.DefinitionContent{Name: name, Workspace: "sandbox", Limits: agentteam.DefinitionLimits{MaxTurns: 3, MaxSeconds: 120, MaxTokens: 50}}})
@@ -43,7 +60,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 				{Step: "build", Worker: "one", Agent: "one", TaskDigest: hash, WorkspaceDigest: hash, OutputRef: "ref-1", Checks: []sandboxVerification{{ID: first, Argv: []string{"test", "output"}}, {ID: first, Path: "result"}}},
 				{Step: "publish", DependsOn: []string{"build"}, Worker: "two", Agent: "two", TaskDigest: hash, WorkspaceDigest: hash, OutputRef: "ref-2", Checks: []sandboxVerification{{ID: second, Path: "result"}}},
 			}
-			if mode == "stale unavailable" {
+			if mode == "file takeover" || mode == "stale unavailable" {
 				defs[0].Checks[0] = sandboxVerification{ID: first, Path: "result"}
 			}
 			if mode == "failed" {
@@ -55,7 +72,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			if prepareChecks(&run, defs) == nil {
 				t.Fatal("reinitialized")
 			}
-			if mode == "takeover" || mode == "deadline" || mode == "cancel" || strings.HasPrefix(mode, "stale ") {
+			if mode == "file takeover" || mode == "takeover" || mode == "deadline" || mode == "cancel" || strings.HasPrefix(mode, "stale ") {
 				slot := run.Verification["build"]
 				slot.State, slot.Intent, slot.LeaseDigest = string(checkOpen), "old", hash
 				if mode == "stale unavailable" {
@@ -117,6 +134,18 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			}
 			if mode == "revoked during call" {
 				probe.onCommand = func() { allow = false }
+			}
+			if mode == "transient profile" {
+				original := tx
+				failures := 0
+				tx = func(ctx context.Context, id, action, actor string, f func(verificationRows) error) error {
+					return original(ctx, id, action, actor, func(rows verificationRows) error {
+						if probe.calls.Load() == 1 && failures == 0 {
+							return f(profileFixture{rows, func() (api.UserAccess, error) { failures++; return api.UserAccess{}, lostAck }})
+						}
+						return f(rows)
+					})
+				}
 			}
 			if mode == "lost advance" {
 				tx = faultVerification(tx, "advance", false, 1)
@@ -180,7 +209,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					t.Fatal("stale retry")
 				}
 				return
-			case "no backend", "disabled", "denied", "tampered":
+			case "missing profile", "no backend", "disabled", "denied", "tampered":
 				if probe.calls.Load() != 0 || slot.State != string(checkReady) {
 					t.Fatal("fail open", slot.State)
 				}

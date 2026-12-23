@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/kiongahq/platform/internal/agentteam"
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 // No production constructor installs this driver. The host must obtain an
@@ -19,7 +23,7 @@ type verificationSchedule struct {
 	tx      verificationTx
 	backend verificationBackend
 	load    func(agentteam.Run) ([]scheduledCandidate, bool)
-	// The starter is refreshed immediately before each transaction. The pure permit must also
+	// The starter profile is locked within each transaction. The pure permit must also
 	// check current authority independently on every locked transition,
 	// including receipt writes. Reject stale or unavailable grants. Check all
 	// grants, workspace immutability, outstanding effects and budget reservations.
@@ -240,20 +244,31 @@ func (e *teamEngine) verifyLeased(ctx context.Context, run agentteam.Run, w agen
 		if s.State != string(checkReady) && s.State != string(checkOpen) && s.State != string(checkPassed) {
 			return checkDenied
 		}
-		// AccessFor can re-enter the store. Resolve outside the row locks;
-		// permit must still fence revocation between this read and commit.
-		refreshed := func(ctx context.Context, id, action, actor string, apply func(verificationRows) error) error {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			current, lost, err := e.s.starterAccess(run)
-			if err != nil || lost || current.Disabled || current.Subject != actor {
+		// Read the actual profile under the run and worker locks. There is
+		// no fallback to snapshot roles or owner-only project membership.
+		refreshed := func(rows verificationRows) error {
+			profiles, ok := rows.(interface {
+				VerificationProfile() (api.UserAccess, error)
+			})
+			if !ok {
 				return errVerificationFence
 			}
-			starter = current
-			return d.tx(ctx, id, action, actor, apply)
+			access, err := profiles.VerificationProfile()
+			if errors.Is(err, store.ErrNotFound) {
+				return errVerificationFence
+			}
+			if err != nil {
+				return err
+			}
+			pr := auth.Principal{Subject: access.Subject, Roles: []string{access.Role}, Services: access.Services, ProjectIDs: access.ProjectIDs, Disabled: access.Disabled, Provisioned: true}
+			if pr.Disabled || pr.Subject != run.Subject || !auth.Allowed(pr, http.MethodPost, "/api/v1/team-runs") ||
+				projectScoped(pr) && !slices.Contains(pr.ProjectIDs, run.ProjectID) {
+				return errVerificationFence
+			}
+			starter = pr
+			return nil
 		}
-		a := verificationAttempt{scheduled: true, tx: refreshed, run: run.ID, project: run.ProjectID, subject: run.Subject, owner: e.owner, lease: l.token, step: c.Step, pin: s.VerificationPin,
+		a := verificationAttempt{scheduled: true, refresh: refreshed, tx: d.tx, run: run.ID, project: run.ProjectID, subject: run.Subject, owner: e.owner, lease: l.token, step: c.Step, pin: s.VerificationPin,
 			allowed: func(current agentteam.Run, worker agentteam.Worker, _ sandboxVerification) bool {
 				// Renewal rolls active time forward. Check both the original
 				// deadline and the remaining locked budget, never extend either.

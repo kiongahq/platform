@@ -39,6 +39,7 @@ const (
 var errVerificationFence = errors.New("verification authority changed")
 
 type verificationAttempt struct {
+	refresh                                   func(verificationRows) error
 	scheduled                                 bool // automatic scans cannot authorize retries of closed checks
 	tx                                        verificationTx
 	run, project, subject, step, owner, lease string
@@ -97,6 +98,14 @@ func (a verificationAttempt) change(ctx context.Context, v sandboxVerification, 
 		}, "", "")
 		if err != nil {
 			return err
+		}
+		if a.scheduled {
+			if a.refresh == nil {
+				return errVerificationFence
+			}
+			if err := a.refresh(rows); err != nil {
+				return err
+			}
 		}
 		now := time.Now()
 		// Keep policy evaluation separate from the persisted row and request.
@@ -285,6 +294,11 @@ func (a verificationAttempt) observe(ctx context.Context, v sandboxVerification)
 			if s.LeaseDigest == verificationDigest([]byte(a.lease)) {
 				return store.ErrSkipWrite
 			}
+			// A scheduled immutable read can replace a stale open nonce
+			// directly under the claim lock. Never reopen a closed failure.
+			if a.scheduled && v.Path != "" {
+				return store.ErrSkipWrite
+			}
 			state = checkUnknown
 			if v.Path != "" {
 				state = checkUnavailable
@@ -316,10 +330,11 @@ func (a verificationAttempt) observe(ctx context.Context, v sandboxVerification)
 func (a verificationAttempt) execute(ctx context.Context, v sandboxVerification, b verificationBackend) verificationResult {
 	v.Argv = slices.Clone(v.Argv)
 	state, deadline, prior := a.observe(ctx, v)
-	if state != checkReady && state != checkUnavailable && state != checkNotDispatched {
+	resumeRead := a.scheduled && v.Path != "" && state == checkOpen
+	if !resumeRead && state != checkReady && state != checkUnavailable && state != checkNotDispatched {
 		return state
 	}
-	if a.scheduled && state != checkReady {
+	if a.scheduled && !resumeRead && state != checkReady {
 		return state
 	}
 	ctx, cancelDispatch := context.WithDeadline(ctx, deadline)

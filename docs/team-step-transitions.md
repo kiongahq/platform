@@ -218,7 +218,13 @@ enable this internal driver as a general-purpose worker loop.
 While verification inputs are frozen, the message and resume routes return
 HTTP 409 with verification_locked after checking access. Cancellation remains
 available. A stale launch cannot automatically replace a closed unavailable
-or undispatched receipt. The scheduler refreshes starter access outside
-the transaction before each observation, claim, advancement and receipt.
-This read alone cannot prevent a concurrent policy change. The production
-permit must independently fence live grants under the same transaction.
+or undispatched receipt. On takeover a still-open immutable file read can be
+claimed under the new lease and checked again. A closed failed listing
+requires a separate retry decision. Never repeat an interrupted command.
+
+The scheduled driver requires a provisioned starter profile. Each check
+transaction reads it after locking the run and worker. A scoped starter
+requires explicit project membership. Snapshot roles and ownership alone
+cannot substitute for a missing grant. Revocation fences the receipt and a
+transient profile error permits bounded receipt retries. A verification
+manager still requires a separate policy for commands and workspace access.
