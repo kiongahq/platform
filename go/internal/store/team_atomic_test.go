@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"github.com/kiongahq/platform/pkg/api"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 func TestDocumentFailedPersist(t *testing.T) {
@@ -370,11 +371,112 @@ func TestVerificationProfile(t *testing.T) {
 	if err := db.WithTeamRun(ctx, "id", "team_run.started", "starter", check); !errors.Is(err, errTeamTransaction) {
 		t.Fatal("unrelated action", err)
 	}
+	for _, mode := range []string{"early", "missing worker", "after write"} {
+		err := db.WithTeamRun(ctx, "id", action, "starter", func(tx DocumentUpdater) error {
+			if mode != "early" {
+				for _, kind := range []string{"team_run", "team_worker"} {
+					id := "id"
+					if kind == "team_worker" && mode == "missing worker" {
+						id = "absent"
+					}
+					_, err := UpdateDoc(tx, kind, id, func(s string, exists bool) (string, error) {
+						if kind == "team_worker" && mode == "after write" {
+							return "changed", nil
+						}
+						return s, ErrSkipWrite
+					}, "", "")
+					if err != nil && !errors.Is(err, ErrNotFound) {
+						return err
+					}
+				}
+			}
+			_, _ = tx.(*teamUpdate).VerificationProfile()
+			return nil
+		})
+		if !errors.Is(err, errTeamTransaction) {
+			t.Fatal(mode, err)
+		}
+	}
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	timeout, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	defer cancel()
 	if err := db.WithTeamRun(timeout, "id", action, "starter", check); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("ignored cancellation", err)
+	}
+}
+
+func TestVerificationProfilePostgres(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tenant := id("verify")
+	db, err := OpenPostgres(ctx, url, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	other, err := OpenPostgres(ctx, url, tenant+"-other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	for _, k := range []string{"team_run", "team_worker"} {
+		if _, err := UpdateDoc(db, k, "id", func(string, bool) (string, error) { return "record", nil }, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := other.UpsertUserAccess("starter", api.UpsertUserAccessRequest{Role: "admin"}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	// Probe the row locks needed for suspension and removal without modifying
+	// either tenant. A different connection must fail immediately.
+	lock := func(tenant string, exclusive bool) error {
+		query := "SELECT id FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id='starter' FOR NO KEY UPDATE NOWAIT"
+		if exclusive {
+			query = "SELECT id FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id='starter' FOR UPDATE NOWAIT"
+		}
+		var got string
+		return other.pool.QueryRow(ctx, query, tenant).Scan(&got)
+	}
+	read := func(tx DocumentUpdater) error {
+		for _, kind := range []string{"team_run", "team_worker"} {
+			if _, err := UpdateDoc(tx, kind, "id", func(s string, ok bool) (string, error) { return s, ErrSkipWrite }, "", ""); err != nil {
+				return err
+			}
+		}
+		p, err := tx.(*teamUpdate).VerificationProfile()
+		if err != nil {
+			return err
+		}
+		if !p.Disabled || p.Subject != "starter" {
+			return errors.New("wrong tenant or suspension lost")
+		}
+		if err := lock(other.tenant, true); err != nil {
+			return err
+		}
+		for _, exclusive := range []bool{false, true} {
+			var pg *pgconn.PgError
+			if err := lock(tenant, exclusive); !errors.As(err, &pg) || pg.Code != "55P03" {
+				return errors.New("profile lock missing")
+			}
+		}
+		return nil
+	}
+	const action = "team_run.verification_receipt"
+	if err := db.WithTeamRun(ctx, "id", action, "starter", read); !errors.Is(err, ErrNotFound) {
+		t.Fatal("cross-tenant lookup", err)
+	}
+	if _, err := db.UpsertUserAccess("starter", api.UpsertUserAccessRequest{Role: "engineer", Disabled: true}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithTeamRun(ctx, "id", action, "starter", read); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock(tenant, true); err != nil {
+		t.Fatal("profile lock leaked", err)
 	}
 }

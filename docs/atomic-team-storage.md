@@ -260,3 +260,9 @@ even if the callback ignores it. Never call repository access methods
 recursively. Use a bounded context for verification. The file lock wait
 honors cancellation, but an operating system file sync already in progress
 can still outlast a deadline. This primitive does not authorize commands.
+
+A successful read can return a suspended profile. Always refuse Disabled
+and recheck project and operation grants. The cancellable file wait uses
+TryLock and can time out under sustained reader contention. Treat that
+as storage unavailability. Retry only the receipt within its original
+budget. Never repeat a command to compensate for a lock timeout.

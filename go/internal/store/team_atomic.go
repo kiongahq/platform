@@ -99,7 +99,9 @@ func (s *Store) publishDocuments(stage *Store) error {
 
 // VerificationProfile reads only the transaction actor, never an arbitrary
 // subject. The run and worker must already be locked. Missing profiles
-// cannot authorize a check. A failed read poisons the transaction.
+// cannot authorize a check. A suspended profile has Disabled=true and
+// callers must refuse it even when the read succeeds.
+// A failed read poisons the transaction.
 func (t *teamUpdate) VerificationProfile() (api.UserAccess, error) {
 	if t.failed != nil {
 		return api.UserAccess{}, t.failed
