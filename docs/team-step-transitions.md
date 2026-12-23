@@ -233,6 +233,9 @@ Check the starter profile and project membership during preparation.
 A driven verification run fails with owner_access_lost when the starter
 lacks a profile or a scoped starter has only project ownership. Restoring
 access cannot resume this frozen batch. Re-admission requires a fresh
-authorized plan and prior inspection of any unresolved effect. An exhausted
-verification worker stops the run with budget_exceeded and seals open
-intents. A missing transactional profile reader prevents leasing.
+authorized plan and prior inspection of any unresolved effect. When a runnable verification worker has
+exhausted its budget or a ready command has under one second of active time
+left, the scheduler fails the whole run with budget_exceeded. This seals
+open intents, including commands still running on sibling workers, as unknown.
+Failed, unknown, unavailable and undispatched slots are held for a decision
+or the run deadline. They do not trigger this worker budget check. A missing transactional profile reader prevents leasing.

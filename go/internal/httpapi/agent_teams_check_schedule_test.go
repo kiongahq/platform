@@ -38,7 +38,7 @@ func TestTeamVerificationScheduler(t *testing.T) {
 
 func schedulerScenarios(t *testing.T, open verificationFactory) {
 	ctx := context.Background()
-	for _, mode := range []string{"no reader", "member", "nonmember", "owner only", "membership revoked", "no file backend", "transient profile", "missing profile", "file takeover", "access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
+	for _, mode := range []string{"stale budget", "no command support", "subsecond", "token limit", "preflight error", "no reader", "member", "nonmember", "owner only", "membership revoked", "no file backend", "transient profile", "missing profile", "file takeover", "access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
 		t.Run(mode, func(t *testing.T) {
 			docs, tx := open(t)
 			db := docs.(store.Repository)
@@ -78,6 +78,9 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			if mode == "no file backend" || mode == "file takeover" || mode == "stale unavailable" {
 				defs[0].Checks[0] = sandboxVerification{ID: first, Path: "result"}
 			}
+			if mode == "stale budget" {
+				defs[0].Checks = defs[0].Checks[:1]
+			}
 			if mode == "failed" {
 				defs[0].Checks[1].Path = "missing"
 			}
@@ -87,7 +90,7 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			if prepareChecks(&run, defs) == nil {
 				t.Fatal("reinitialized")
 			}
-			if mode == "no file backend" || mode == "file takeover" || mode == "takeover" || mode == "deadline" || mode == "cancel" || strings.HasPrefix(mode, "stale ") {
+			if mode == "no file backend" || mode == "file takeover" || mode == "takeover" || mode == "deadline" || mode == "cancel" || mode == "stale unavailable" || mode == "stale undispatched" {
 				slot := run.Verification["build"]
 				slot.State, slot.Intent, slot.LeaseDigest = string(checkOpen), "old", hash
 				if mode == "stale unavailable" {
@@ -121,6 +124,30 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			put(teamWorkerKind, coord.ID, coord)
 			for _, c := range defs {
 				put(teamWorkerKind, c.Worker, agentteam.Worker{ID: c.Worker, Agent: c.Agent, RunID: run.ID, ProjectID: run.ProjectID, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, SandboxID: c.Checks[0].ID})
+			}
+			if mode == "subsecond" || mode == "token limit" {
+				_, err := store.UpdateDoc(db, teamWorkerKind, "one", func(w agentteam.Worker, exists bool) (agentteam.Worker, error) {
+					if mode == "subsecond" {
+						w.ActiveMillis = 119501
+					} else {
+						w.Usage.InputTokens = 50
+					}
+					return w, nil
+				}, "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "preflight error" {
+				original := tx
+				fail := true
+				tx = func(ctx context.Context, id, action, actor string, f func(verificationRows) error) error {
+					if action == "team_run.verification_observe" && fail {
+						fail = false
+						return lostAck
+					}
+					return original(ctx, id, action, actor, f)
+				}
 			}
 			probe := new(checkProbe)
 			allow := mode != "denied"
@@ -195,6 +222,9 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					e.verification = driver
 				}
 				r := read()
+				if mode == "no command support" {
+					driver.backend = struct{ verificationBackend }{probe}
+				}
 				if mode == "no file backend" || mode == "no backend" {
 					driver.backend = nil
 				}
@@ -242,7 +272,35 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					t.Fatal("authorization failure not terminal", r.Status, r.Error)
 				}
 				return
-			case "no reader", "no file backend", "no backend":
+			case "stale budget":
+				if slot.State != string(checkPassed) {
+					t.Fatal(slot.State)
+				}
+				e := newTeamEngine(&Server{store: db}, "stale")
+				e.verification = driver
+				workers := teamWorkers(db, r)
+				for i := range workers {
+					if workers[i].ID == "one" {
+						workers[i].ActiveMillis = 120000
+					}
+				}
+				e.driveRun(ctx, run, workers)
+				e.wg.Wait()
+				if read().Status != agentteam.RunRunning || probe.calls.Load() != 1 {
+					t.Fatal("stale scan terminated verified run")
+				}
+				return
+			case "preflight error":
+				if slot.State != string(checkReady) || probe.calls.Load() != 0 || tick().Verification["build"].State != string(checkPassed) || probe.calls.Load() != 1 {
+					t.Fatal("bad preflight recovery")
+				}
+				return
+			case "subsecond", "token limit":
+				if r.Error != agentteam.ErrBudgetExceeded || tick().Status != agentteam.RunFailed || probe.calls.Load() != 0 {
+					t.Fatal("spent budget not stopped", r.Error)
+				}
+				return
+			case "no command support", "no reader", "no file backend", "no backend":
 				again := tick()
 				workers := teamWorkers(db, again)
 				for _, w := range workers {

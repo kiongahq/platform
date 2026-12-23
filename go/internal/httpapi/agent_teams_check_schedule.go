@@ -242,6 +242,12 @@ func (e *teamEngine) scheduleChecks(ctx context.Context, run agentteam.Run, work
 		if e.verification.backend == nil && (s.State == string(checkReady) || s.State == string(checkOpen) && c.Checks[s.Index].Path != "") {
 			continue
 		}
+		command := s.State == string(checkReady) && c.Checks[s.Index].Path == ""
+		if command {
+			if _, ok := e.verification.backend.(singleAttemptBackend); !ok {
+				continue
+			}
+		}
 		switch verificationResult(s.State) {
 		case checkOpen, checkReady, checkPassed:
 		default:
@@ -249,15 +255,18 @@ func (e *teamEngine) scheduleChecks(ctx context.Context, run agentteam.Run, work
 		}
 		for _, w := range workers {
 			if w.ID == c.Worker && w.Agent == c.Agent && w.SandboxID == c.Checks[0].ID && len(w.Inbox) == 0 && w.Role == agentteam.RoleWorker && !w.NotifyPending && (w.Status == agentteam.WorkerRunning || w.Status == agentteam.WorkerQueued) && agentteam.Eligible(w, false, e.now()) {
-				if !e.verification.canLease(ctx, run, c) {
-					continue
-				}
-				member, _ := run.Snapshot.Member(c.Agent)
-				if w.ActiveMillis >= int64(member.Limits.MaxSeconds)*1000 || w.Usage.Total() >= member.Limits.MaxTokens {
-					e.failRun(run.ID, agentteam.ErrBudgetExceeded, "The verification worker exhausted its budget.")
-					return
-				}
-				e.launch(ctx, run.ID, w.ID, false)
+				e.launchWhen(ctx, run.ID, w.ID, false, func() bool {
+					if !e.verification.canLease(ctx, run, c) {
+						return false
+					}
+					member, _ := run.Snapshot.Member(c.Agent)
+					left := int64(member.Limits.MaxSeconds)*1000 - w.ActiveMillis
+					if left <= 0 || command && left < 1000 || w.Usage.Total() >= member.Limits.MaxTokens {
+						e.failRun(run.ID, agentteam.ErrBudgetExceeded, "The verification worker exhausted its budget.")
+						return false
+					}
+					return true
+				})
 			}
 		}
 	}

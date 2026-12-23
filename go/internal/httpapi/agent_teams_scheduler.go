@@ -261,6 +261,11 @@ func (e *teamEngine) approvalDecided(worker agentteam.Worker) bool {
 
 // launch starts a worker unless this gateway already runs it or its pool is full.
 func (e *teamEngine) launch(ctx context.Context, runID, workerID string, decided bool) {
+	e.launchWhen(ctx, runID, workerID, decided, nil)
+}
+
+// Run any blocking admission check only after obtaining local pool capacity.
+func (e *teamEngine) launchWhen(ctx context.Context, runID, workerID string, decided bool, ready func() bool) {
 	e.mu.Lock()
 	if e.active[workerID] {
 		e.mu.Unlock()
@@ -283,7 +288,9 @@ func (e *teamEngine) launch(ctx context.Context, runID, workerID string, decided
 			<-e.sem
 			e.wg.Done()
 		}()
-		e.runWorker(ctx, runID, workerID, decided)
+		if ready == nil || ready() {
+			e.runWorker(ctx, runID, workerID, decided)
+		}
 	}()
 }
 
