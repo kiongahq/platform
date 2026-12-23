@@ -64,7 +64,7 @@ func (v sandboxVerification) valid() bool {
 // and durably record intent before dispatch. Require an immutable workspace
 // for file checks and policy approval of the entire argv for commands.
 // The caller must fence result persistence again. Never replay an uncertain
-// command. No scheduler caller until the ledger and receipt are available.
+// command. The verification scheduler uses the journal for both fences.
 func (v sandboxVerification) run(ctx context.Context, b verificationBackend, begin func(sandboxVerification) bool) verificationResult {
 	if b == nil || begin == nil || ctx.Err() != nil || !v.valid() {
 		return checkDenied

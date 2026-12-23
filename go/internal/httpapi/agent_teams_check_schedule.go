@@ -19,7 +19,9 @@ type verificationSchedule struct {
 	tx      verificationTx
 	backend verificationBackend
 	load    func(agentteam.Run) ([]scheduledCandidate, bool)
-	// A pure check against locked rows and the current starter. Check all
+	// The starter is refreshed immediately before each transaction. The pure permit must also
+	// check current authority independently on every locked transition,
+	// including receipt writes. Reject stale or unavailable grants. Check all
 	// grants, workspace immutability, outstanding effects and budget reservations.
 	permit func(auth.Principal, agentteam.Run, agentteam.Worker, scheduledCandidate, int) bool
 }
@@ -235,7 +237,23 @@ func (e *teamEngine) verifyLeased(ctx context.Context, run agentteam.Run, w agen
 		bounded, cancel := context.WithDeadline(ctx, until)
 		defer cancel()
 		ctx = bounded
-		a := verificationAttempt{tx: d.tx, run: run.ID, project: run.ProjectID, subject: run.Subject, owner: e.owner, lease: l.token, step: c.Step, pin: s.VerificationPin,
+		if s.State != string(checkReady) && s.State != string(checkOpen) && s.State != string(checkPassed) {
+			return checkDenied
+		}
+		// AccessFor can re-enter the store. Resolve outside the row locks;
+		// permit must still fence revocation between this read and commit.
+		refreshed := func(ctx context.Context, id, action, actor string, apply func(verificationRows) error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			current, lost, err := e.s.starterAccess(run)
+			if err != nil || lost || current.Disabled || current.Subject != actor {
+				return errVerificationFence
+			}
+			starter = current
+			return d.tx(ctx, id, action, actor, apply)
+		}
+		a := verificationAttempt{scheduled: true, tx: refreshed, run: run.ID, project: run.ProjectID, subject: run.Subject, owner: e.owner, lease: l.token, step: c.Step, pin: s.VerificationPin,
 			allowed: func(current agentteam.Run, worker agentteam.Worker, _ sandboxVerification) bool {
 				// Renewal rolls active time forward. Check both the original
 				// deadline and the remaining locked budget, never extend either.

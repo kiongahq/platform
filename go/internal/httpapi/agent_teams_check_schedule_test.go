@@ -10,6 +10,7 @@ import (
 	"github.com/kiongahq/platform/internal/agentteam"
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 func TestTeamVerificationScheduler(t *testing.T) {
@@ -25,11 +26,11 @@ func TestTeamVerificationScheduler(t *testing.T) {
 
 func schedulerScenarios(t *testing.T, open verificationFactory) {
 	ctx := context.Background()
-	for _, mode := range []string{"ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
+	for _, mode := range []string{"access loss", "cancel", "completed coordinator", "stale unavailable", "stale undispatched", "no backend", "ordered", "renew", "exhausted", "denied", "failed", "takeover", "lost advance", "deadline", "disabled", "tampered", "revoked during call"} {
 		t.Run(mode, func(t *testing.T) {
 			docs, tx := open(t)
 			db := docs.(store.Repository)
-			run := agentteam.Run{ID: "batch", Subject: "person", Roles: []string{auth.RoleAdmin}, ProjectID: "prj-demo", CoordinatorID: "coordinator", WorkerIDs: []string{"one", "two"}, Status: agentteam.RunRunning, CreatedAt: time.Now().UTC()}
+			run := agentteam.Run{ID: "batch", Subject: "person", Roles: []string{auth.RoleAdmin}, ProjectID: "prj-demo", CoordinatorID: "coordinator", WorkerIDs: []string{"coordinator", "one", "two"}, Status: agentteam.RunRunning, CreatedAt: time.Now().UTC()}
 			run.Snapshot.Team.Limits = agentteam.TeamLimits{MaxSeconds: 600, MaxTokens: 100, MaxConcurrentWorkers: 1}
 			for _, name := range []string{"one", "two"} {
 				run.Snapshot.Members = append(run.Snapshot.Members, agentteam.MemberSnapshot{ID: name, Revision: 1, DefinitionContent: agentteam.DefinitionContent{Name: name, Workspace: "sandbox", Limits: agentteam.DefinitionLimits{MaxTurns: 3, MaxSeconds: 120, MaxTokens: 50}}})
@@ -42,6 +43,9 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 				{Step: "build", Worker: "one", Agent: "one", TaskDigest: hash, WorkspaceDigest: hash, OutputRef: "ref-1", Checks: []sandboxVerification{{ID: first, Argv: []string{"test", "output"}}, {ID: first, Path: "result"}}},
 				{Step: "publish", DependsOn: []string{"build"}, Worker: "two", Agent: "two", TaskDigest: hash, WorkspaceDigest: hash, OutputRef: "ref-2", Checks: []sandboxVerification{{ID: second, Path: "result"}}},
 			}
+			if mode == "stale unavailable" {
+				defs[0].Checks[0] = sandboxVerification{ID: first, Path: "result"}
+			}
 			if mode == "failed" {
 				defs[0].Checks[1].Path = "missing"
 			}
@@ -51,9 +55,18 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			if prepareChecks(&run, defs) == nil {
 				t.Fatal("reinitialized")
 			}
-			if mode == "takeover" || mode == "deadline" {
+			if mode == "takeover" || mode == "deadline" || mode == "cancel" || strings.HasPrefix(mode, "stale ") {
 				slot := run.Verification["build"]
 				slot.State, slot.Intent, slot.LeaseDigest = string(checkOpen), "old", hash
+				if mode == "stale unavailable" {
+					slot.State = string(checkUnavailable)
+				}
+				if mode == "stale undispatched" {
+					slot.State = string(checkNotDispatched)
+				}
+				if mode == "cancel" {
+					run.Status = agentteam.RunCancelling
+				}
 				run.Verification["build"] = slot
 			}
 			if mode == "deadline" {
@@ -69,6 +82,11 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 				}
 			}
 			put(teamRunKind, run.ID, run)
+			coord := agentteam.Worker{ID: run.CoordinatorID, RunID: run.ID, ProjectID: run.ProjectID, Role: agentteam.RoleCoordinator, Status: agentteam.WorkerQueued}
+			if mode == "completed coordinator" {
+				coord.Status = agentteam.WorkerCompleted
+			}
+			put(teamWorkerKind, coord.ID, coord)
 			for _, c := range defs {
 				put(teamWorkerKind, c.Worker, agentteam.Worker{ID: c.Worker, Agent: c.Agent, RunID: run.ID, ProjectID: run.ProjectID, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, SandboxID: c.Checks[0].ID})
 			}
@@ -86,6 +104,13 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 						return w, nil
 					}, "", "")
 					if err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			if mode == "access loss" {
+				probe.onCommand = func() {
+					if _, err := db.UpsertUserAccess(run.Subject, api.UpsertUserAccessRequest{Role: auth.RoleEngineer, Disabled: true}, "admin"); err != nil {
 						t.Error(err)
 					}
 				}
@@ -113,7 +138,17 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 					e.verification = driver
 				}
 				r := read()
-				e.driveRun(ctx, r, teamWorkers(db, r))
+				if mode == "no backend" {
+					driver.backend = nil
+				}
+				switch mode {
+				case "cancel":
+					e.settleRun(ctx, r, teamWorkers(db, r))
+				case "stale unavailable", "stale undispatched":
+					e.runWorker(ctx, r.ID, "one", false)
+				default:
+					e.driveRun(ctx, r, teamWorkers(db, r))
+				}
 				e.wg.Wait()
 				for _, w := range teamWorkers(db, r) {
 					if w.LeaseToken != "" || w.LeaseOwner != "" || w.Turns != 0 {
@@ -128,7 +163,24 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 				t.Fatal("early dependency")
 			}
 			switch mode {
-			case "disabled", "denied", "tampered":
+			case "cancel":
+				if r.Status != agentteam.RunCancelled || r.SettledAt == nil || slot.State != string(checkUnknown) || probe.calls.Load() != 0 {
+					t.Fatal(r.Status, slot.State)
+				}
+				return
+			case "completed coordinator":
+				e := newTeamEngine(&Server{store: db}, "other")
+				e.finishRun(r.ID, "premature")
+				if r.Status != agentteam.RunRunning || read().Status != agentteam.RunRunning || probe.calls.Load() != 1 {
+					t.Fatal("premature completion or skipped verification")
+				}
+				return
+			case "stale unavailable", "stale undispatched":
+				if slot.Intent != "old" || slot.State != run.Verification["build"].State || probe.calls.Load() != 0 {
+					t.Fatal("stale retry")
+				}
+				return
+			case "no backend", "disabled", "denied", "tampered":
 				if probe.calls.Load() != 0 || slot.State != string(checkReady) {
 					t.Fatal("fail open", slot.State)
 				}
@@ -136,6 +188,15 @@ func schedulerScenarios(t *testing.T, open verificationFactory) {
 			case "deadline", "takeover":
 				if slot.State != string(checkUnknown) || probe.calls.Load() != 0 || mode == "deadline" && r.Error != agentteam.ErrBudgetExceeded {
 					t.Fatal(slot.State, r.Error)
+				}
+				return
+			case "access loss":
+				if slot.State != string(checkOpen) || probe.calls.Load() != 1 {
+					t.Fatal("recorded after access loss", slot.State)
+				}
+				stopped := tick()
+				if stopped.Error != agentteam.ErrOwnerAccessLost || stopped.Verification["build"].State != string(checkUnknown) || probe.calls.Load() != 1 {
+					t.Fatal("lost access did not stop run", stopped.Error)
 				}
 				return
 			case "exhausted":

@@ -418,6 +418,10 @@ func (s *Server) teamRunMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "run not found")
 		return
 	}
+	if run.Verification != nil {
+		writeError(w, 409, "verification_locked", "This run has frozen verification inputs. Messages and manual resume are unavailable.")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req struct {
 		To   string `json:"to"`
@@ -519,6 +523,10 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 	run, ok := s.teamRunFor(r)
 	if !ok {
 		writeError(w, 404, "not_found", "run not found")
+		return
+	}
+	if run.Verification != nil {
+		writeError(w, 409, "verification_locked", "This run has frozen verification inputs. Messages and manual resume are unavailable.")
 		return
 	}
 	switch {

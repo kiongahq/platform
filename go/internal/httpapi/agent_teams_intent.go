@@ -39,6 +39,7 @@ const (
 var errVerificationFence = errors.New("verification authority changed")
 
 type verificationAttempt struct {
+	scheduled                                 bool // automatic scans cannot authorize retries of closed checks
 	tx                                        verificationTx
 	run, project, subject, step, owner, lease string
 	pin                                       agentteam.VerificationPin
@@ -187,7 +188,10 @@ func (a verificationAttempt) claim(ctx context.Context, v sandboxVerification, i
 			}
 			// Only pending immutable reads can be taken over here.
 		case checkUnavailable, checkNotDispatched:
-			// Either lease may retry a failed listing or proven non-dispatch.
+			if a.scheduled {
+				return errVerificationFence
+			}
+			// Explicit retries may replace a failed listing or proven non-dispatch.
 			if (prior == checkUnavailable && v.Path == "") || id == s.Intent || s.Intent == "" || s.LeaseDigest == "" {
 				return errVerificationFence
 			}
@@ -306,13 +310,16 @@ func (a verificationAttempt) observe(ctx context.Context, v sandboxVerification)
 	return state, deadline, nonce
 }
 
-// execute is an internal boundary, never a scheduler or user route. begin
+// execute is internal to verification and has no public route. begin
 // may return false on either a refusal or a lost acknowledgement. Keep
 // the transaction outcome separate from the raw verifier's result.
 func (a verificationAttempt) execute(ctx context.Context, v sandboxVerification, b verificationBackend) verificationResult {
 	v.Argv = slices.Clone(v.Argv)
 	state, deadline, prior := a.observe(ctx, v)
 	if state != checkReady && state != checkUnavailable && state != checkNotDispatched {
+		return state
+	}
+	if a.scheduled && state != checkReady {
 		return state
 	}
 	ctx, cancelDispatch := context.WithDeadline(ctx, deadline)

@@ -330,6 +330,41 @@ func verificationScenarios(t *testing.T, open verificationFactory) {
 			t.Fatal(stored)
 		}
 	})
+	for _, closed := range []verificationResult{checkUnavailable, checkNotDispatched} {
+		t.Run("changed owner same state "+string(closed), func(t *testing.T) {
+			a, v, _ := verificationSeed(t, open, closed == checkUnavailable)
+			owner := a
+			commit := func(id string) {
+				if got, err := owner.claim(ctx, v, id); err != nil || got != checkReady {
+					t.Fatal(got, err)
+				}
+				if got := owner.settle(ctx, v, id, closed); got != closed {
+					t.Fatal(got)
+				}
+			}
+			commit("before")
+			scheduled := a
+			scheduled.scheduled = true
+			if _, err := scheduled.claim(ctx, v, "unauthorized"); !errors.Is(err, errVerificationFence) {
+				t.Fatal("automatic retry", err)
+			}
+			fail := faultVerification(a.tx, "intent", true, 1)
+			a.tx = func(c context.Context, r, action, actor string, apply func(verificationRows) error) error {
+				err := fail(c, r, action, actor, apply)
+				if err != nil && action == "team_run.verification_intent" {
+					commit("other")
+				}
+				return err
+			}
+			probe := new(checkProbe)
+			if got := a.execute(ctx, v, probe); got != checkReconcile || probe.calls.Load() != 0 {
+				t.Fatal(got)
+			}
+			if got, _, id := owner.observe(ctx, v); got != closed || id != "other" {
+				t.Fatal("competing receipt lost")
+			}
+		})
+	}
 	t.Run("receipt store offline", func(t *testing.T) {
 		a, v, _ := verificationSeed(t, open, false)
 		original := a
@@ -533,6 +568,12 @@ func TestTeamVerificationPrivacy(t *testing.T) {
 	}, "", "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, suffix := range []string{"/messages", "/resume"} {
+		raw := h.api("POST", "/api/v1/team-runs/"+id+suffix, "{}", 409)
+		if !strings.Contains(string(raw), "verification_locked") {
+			t.Fatal("missing freeze")
+		}
 	}
 	for _, suffix := range []string{"/" + id, "?team_id=" + team} {
 		raw := string(h.api("GET", "/api/v1/team-runs"+suffix, "", 200))

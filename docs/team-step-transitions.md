@@ -214,3 +214,11 @@ and final success even after all checks pass. A production writer must
 integrate generation, recovery and human decisions, including a bounded
 retry decision for unavailable or confirmed undispatched checks. Do not
 enable this internal driver as a general-purpose worker loop.
+
+While verification inputs are frozen, the message and resume routes return
+HTTP 409 with verification_locked after checking access. Cancellation remains
+available. A stale launch cannot automatically replace a closed unavailable
+or undispatched receipt. The scheduler refreshes starter access outside
+the transaction before each observation, claim, advancement and receipt.
+This read alone cannot prevent a concurrent policy change. The production
+permit must independently fence live grants under the same transaction.
