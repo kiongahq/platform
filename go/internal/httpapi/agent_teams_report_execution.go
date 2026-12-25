@@ -215,18 +215,33 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 			return errVerificationFence
 		}
 		w := l.workers[d.worker]
-		if w.Turns <= s.ReportStep.StartTurn || len(w.Transcript) < 2 {
+		if w.Turns != s.ReportStep.StartTurn+1 || len(w.Transcript) < 2 {
 			return errVerificationFence
 		}
-		reply, result := w.Transcript[len(w.Transcript)-2], w.Transcript[len(w.Transcript)-1]
-		if reply.Role != "assistant" || len(reply.ToolCalls) != 1 || result.Role != "tool" {
+		// match excluded every unresolved or non-finish call. Only a
+		// fully settled assistant turn can consume a repair generation.
+		end := len(w.Transcript)
+		i := end - 1
+		for i >= 0 && w.Transcript[i].Role == "tool" {
+			i--
+		}
+		if i < 0 || w.Transcript[i].Role != "assistant" {
 			return errVerificationFence
 		}
-		c := reply.ToolCalls[0]
-		if c.ID != fmt.Sprintf("call_%d_0", w.Turns) || result.ToolCallID != c.ID || c.Status != team.CallDone || c.Name != team.ToolFinish {
+		calls := w.Transcript[i].ToolCalls
+		if len(calls) != end-i-1 {
 			return errVerificationFence
 		}
-		raw, valid := team.FinishReport(c.Arguments)
+		for n, c := range calls {
+			if c.ID != fmt.Sprintf("call_%d_%d", w.Turns, n) || w.Transcript[i+1+n].ToolCallID != c.ID {
+				return errVerificationFence
+			}
+		}
+		var raw string
+		valid := false
+		if len(calls) == 1 && calls[0].Status == team.CallDone {
+			raw, valid = team.FinishReport(calls[0].Arguments)
+		}
 		if valid {
 			report = redact.String(raw)
 		}

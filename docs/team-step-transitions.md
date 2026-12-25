@@ -309,3 +309,9 @@ ordinary failure path stays held with its notification pending. Its siblings
 can record receipts, but it cannot publish that failure as an accepted
 output, resume automatically or allow successful finalization. Inspect
 the failure and cancel or wait for the original deadline.
+
+Call the report driver's finish operation after each persisted reply and
+all of its finish results. Prose without a finish, multiple settled finish
+calls or a failed finish result consume one schema failure. Pending calls,
+inconsistent call history and any other tool name hold for inspection.
+Do not execute unoffered tools or automatically retry a held step.
