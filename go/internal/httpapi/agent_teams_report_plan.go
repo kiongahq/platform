@@ -49,7 +49,7 @@ func (l *lockedReports) validate(defs []team.ReportDefinition, initial bool) (st
 	for i, d := range defs {
 		w := l.workers[d.Worker]
 		m, ok := r.Snapshot.Member(d.Agent)
-		if !ok || m.ID == "" || m.Revision < 1 || m.Workspace != "none" || len(m.Tools) != 0 || w == nil || seen[d.Worker] || w.Role != team.RoleWorker || w.Agent != d.Agent || w.Task != d.Task || w.SandboxID != "" || w.NotifyPending || !team.SafeReportHistory(*w) || !reportText(d.Task, 4000) || !reportText(d.Schema, 16384) {
+		if !ok || m.ID == "" || m.Revision < 1 || m.Workspace != "none" || len(m.Tools) != 0 || w == nil || seen[d.Worker] || w.Role != team.RoleWorker || w.Agent != d.Agent || w.Task != d.Task || w.SandboxID != "" || w.NotifyPending || !reportText(d.Task, 4000) || !reportText(d.Schema, 16384) {
 			return "", errVerificationFence
 		}
 		if swarm && (len(d.DependsOn) > 0 || r.Snapshot.Members[i].Name != d.Agent) {

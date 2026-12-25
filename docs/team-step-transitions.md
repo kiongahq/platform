@@ -287,3 +287,15 @@ Run `go test -C go -race -count=1 -run '^TestTeamVerificationReports$' ./interna
 The standalone fixture simulates leases and worker replies, scripts judge
 responses and uses sequential in-memory updates. It does not demonstrate
 transactional rollback or provider quality.
+
+First start delivers the framed task, schema, rubric if present, and only
+accepted dependencies. The host must restrict this path to finish calls.
+A working attempt may rebind to the current worker lease after backoff or
+takeover without changing the start turn. First settle any pending finish
+under the new lease. Never rebind an open judge intent. A judge requires
+at least a second of lease and run time at preparation. The host must
+renew the lease during calls and cancel the call context on ownership
+loss. The receipt checks the current lease, including renewals.
+Oversize final JSON returns a distinct aggregate error and leaves the
+run unfinalized. Allow space for escaping and framing when choosing a
+report schema. No attempt to truncate or summarize is made.
