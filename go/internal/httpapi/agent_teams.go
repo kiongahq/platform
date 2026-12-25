@@ -271,6 +271,7 @@ func (s *Server) prepareSwarm(run agentteam.Run) error {
 }
 
 func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
+	run.Verification = nil
 	run.Input = redact.String(run.Input)
 	if !run.Terminal() {
 		run.Usage = sumUsage(teamWorkers(s.store, run))
@@ -290,6 +291,7 @@ func (s *Server) teamRuns(w http.ResponseWriter, r *http.Request) {
 		if !projectAllowed(s.store, principal(r), run.ProjectID) || (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
 			continue
 		}
+		run.Verification = nil
 		run.Input = redact.String(run.Input)
 		items = append(items, run)
 	}
@@ -416,6 +418,10 @@ func (s *Server) teamRunMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "run not found")
 		return
 	}
+	if run.Verification != nil {
+		writeError(w, 409, "verification_locked", "This run has frozen verification inputs. Messages and manual resume are unavailable.")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req struct {
 		To   string `json:"to"`
@@ -517,6 +523,10 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 	run, ok := s.teamRunFor(r)
 	if !ok {
 		writeError(w, 404, "not_found", "run not found")
+		return
+	}
+	if run.Verification != nil {
+		writeError(w, 409, "verification_locked", "This run has frozen verification inputs. Messages and manual resume are unavailable.")
 		return
 	}
 	switch {
