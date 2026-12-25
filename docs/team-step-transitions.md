@@ -299,3 +299,13 @@ loss. The receipt checks the current lease, including renewals.
 Oversize final JSON returns a distinct aggregate error and leaves the
 run unfinalized. Allow space for escaping and framing when choosing a
 report schema. No attempt to truncate or summarize is made.
+
+Use the report driver's read-only prepare operation for worker requests.
+It replaces the ordinary prose report format with the checked schema in
+the system prompt and offers only finish. It does not dispatch a turn,
+reserve model calls or enforce exactly-once model invocation. The host
+must serialize dispatch and hold the lease. A worker failed through the
+ordinary failure path stays held with its notification pending. Its siblings
+can record receipts, but it cannot publish that failure as an accepted
+output, resume automatically or allow successful finalization. Inspect
+the failure and cancel or wait for the original deadline.

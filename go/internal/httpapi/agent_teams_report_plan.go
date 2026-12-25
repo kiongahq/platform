@@ -49,13 +49,13 @@ func (l *lockedReports) validate(defs []team.ReportDefinition, initial bool) (st
 	for i, d := range defs {
 		w := l.workers[d.Worker]
 		m, ok := r.Snapshot.Member(d.Agent)
-		if !ok || m.ID == "" || m.Revision < 1 || m.Workspace != "none" || len(m.Tools) != 0 || w == nil || seen[d.Worker] || w.Role != team.RoleWorker || w.Agent != d.Agent || w.Task != d.Task || w.SandboxID != "" || w.NotifyPending || !reportText(d.Task, 4000) || !reportText(d.Schema, 16384) {
+		if !ok || m.ID == "" || m.Revision < 1 || m.Workspace != "none" || len(m.Tools) != 0 || w == nil || seen[d.Worker] || w.Role != team.RoleWorker || w.Agent != d.Agent || w.Task != d.Task || w.SandboxID != "" || !reportText(d.Task, 4000) || !reportText(d.Schema, 16384) {
 			return "", errVerificationFence
 		}
 		if swarm && (len(d.DependsOn) > 0 || r.Snapshot.Members[i].Name != d.Agent) {
 			return "", errVerificationFence
 		}
-		if initial && (w.Turns != 0 || w.CompletionGeneration != 0 || len(w.Transcript)+len(w.Inbox)+len(w.InboxSeen) != 0 || w.Status != team.WorkerQueued || w.LeaseToken != "" || w.Report != "" || w.Usage.Total() != 0 || w.ActiveMillis != 0) {
+		if initial && (w.NotifyPending || w.Turns != 0 || w.CompletionGeneration != 0 || len(w.Transcript)+len(w.Inbox)+len(w.InboxSeen) != 0 || w.Status != team.WorkerQueued || w.LeaseToken != "" || w.Report != "" || w.Usage.Total() != 0 || w.ActiveMillis != 0) {
 			return "", errVerificationFence
 		}
 		if _, err := team.NewReportCheck([]byte(d.Schema)); err != nil {
@@ -152,7 +152,7 @@ func (d reportDriver) change(ctx context.Context, action string, initial []team.
 		pr := auth.Principal{Subject: a.Subject, Roles: []string{a.Role}, Services: a.Services, ProjectIDs: a.ProjectIDs, Disabled: a.Disabled, Provisioned: true}
 		l.now = time.Now().UTC()
 		coord, w := l.workers[r.CoordinatorID], l.workers[d.worker]
-		if !verificationStarter(pr, *r) || coord == nil || coord.Role != team.RoleCoordinator || coord.Status == team.WorkerCompleted || coord.Status == team.WorkerCancelled || coord.Status == team.WorkerFailed || w == nil || w.LeaseOwner != d.owner || w.LeaseToken != d.lease || w.LeaseExpiresAt == nil || !l.now.Before(*w.LeaseExpiresAt) || l.now.Before(r.CreatedAt) || team.TeamBudget(r.Snapshot, r.Usage, r.CreatedAt, l.now) != "" {
+		if !verificationStarter(pr, *r) || coord == nil || coord.Role != team.RoleCoordinator || coord.Status == team.WorkerCompleted || coord.Status == team.WorkerCancelled || coord.Status == team.WorkerFailed || w == nil || w.NotifyPending || w.LeaseOwner != d.owner || w.LeaseToken != d.lease || w.LeaseExpiresAt == nil || !l.now.Before(*w.LeaseExpiresAt) || l.now.Before(r.CreatedAt) || team.TeamBudget(r.Snapshot, r.Usage, r.CreatedAt, l.now) != "" {
 			return errVerificationFence
 		}
 		defs := initial
@@ -192,6 +192,9 @@ func (d reportDriver) change(ctx context.Context, action string, initial []team.
 			if err := apply(&l); err != nil {
 				return err
 			}
+		}
+		if action == "prepare_report" {
+			return nil
 		}
 		r.UpdatedAt = l.now
 		save := func(kind, id string, obj any, keys ...string) error {
