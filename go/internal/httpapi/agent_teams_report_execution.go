@@ -15,13 +15,22 @@ import (
 	"github.com/kiongahq/platform/internal/redact"
 )
 
+// One initial attempt and two repairs. Never increment a persisted
+// generation to compare it with a caller-provided attempt.
+func reportGeneration(generation uint64, completed int) bool {
+	if completed < 0 || completed > 3 {
+		return false
+	}
+	return generation == uint64(completed)
+}
+
 // A start is a separate durable transition. Queueing feedback never advances
 // the generation. The caller must acquire the worker lease first.
 func (d reportDriver) start(ctx context.Context, id string, attempt int) error {
 	return d.change(ctx, "start_report", nil, func(l *lockedReports) error {
 		s := l.run.Verification[id]
 		w := l.workers[d.worker]
-		if !team.SafeReportHistory(*w) || s.Worker != w.ID || w.Status != team.WorkerRunning || w.Report != "" || s.Attempt+1 != attempt || attempt > 3 || uint64(s.Attempt) != w.CompletionGeneration || team.WorkerBudget(*w, l.run.Snapshot) != "" {
+		if !team.SafeReportHistory(*w) || s.Worker != w.ID || w.Status != team.WorkerRunning || w.Report != "" || s.Attempt+1 != attempt || attempt > 3 || !reportGeneration(w.CompletionGeneration, s.Attempt) || team.WorkerBudget(*w, l.run.Snapshot) != "" {
 			return errVerificationFence
 		}
 		active := 0
@@ -116,7 +125,7 @@ func (d reportDriver) rebind(ctx context.Context, id string, attempt int) error 
 	return d.change(ctx, "rebind_report", nil, func(l *lockedReports) error {
 		w, s := l.workers[d.worker], l.run.Verification[id]
 		lease := verificationDigest([]byte(d.lease))
-		if s.State != "working" || s.Worker != w.ID || s.Attempt != attempt || s.LeaseDigest == lease || s.Intent != "" || w.Status != team.WorkerRunning || w.CompletionGeneration+1 != uint64(attempt) || w.Turns < s.ReportStep.StartTurn || !team.SafeReportHistory(*w) {
+		if s.State != "working" || s.Worker != w.ID || s.Attempt != attempt || s.LeaseDigest == lease || s.Intent != "" || w.Status != team.WorkerRunning || !reportGeneration(w.CompletionGeneration, attempt-1) || w.Turns < s.ReportStep.StartTurn || !team.SafeReportHistory(*w) {
 			return errVerificationFence
 		}
 		s.LeaseDigest = lease
@@ -207,7 +216,7 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 	match := func(l *lockedReports, s team.VerificationSlot) bool {
 		w := l.workers[d.worker]
 		_, pending := team.PendingCall(*w)
-		return team.SafeReportHistory(*w) && s.Worker == w.ID && s.LeaseDigest == lease && s.Attempt == attempt && w.CompletionGeneration+1 == uint64(attempt) && w.Status == team.WorkerRunning && !pending && len(w.Inbox) == 0 && w.Report == ""
+		return team.SafeReportHistory(*w) && s.Worker == w.ID && s.LeaseDigest == lease && s.Attempt == attempt && reportGeneration(w.CompletionGeneration, attempt-1) && w.Status == team.WorkerRunning && !pending && len(w.Inbox) == 0 && w.Report == ""
 	}
 	err := d.change(ctx, "finish_report", nil, func(l *lockedReports) error {
 		s := l.run.Verification[id]
@@ -315,7 +324,7 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 // definitive failure. No missing judge, failed prefix or stale generation
 // may authorize either dependency delivery or the final report.
 func acceptedReport(s team.VerificationSlot, w *team.Worker) bool {
-	if w == nil || w.NotifyPending || !team.SafeReportHistory(*w) || s.ReportStep == nil || s.State != "verified" || w.ID != s.Worker || w.Status != team.WorkerCompleted || w.CompletionGeneration != uint64(s.Attempt) || s.Attempt < 1 || verificationDigest([]byte(w.Report)) != s.Candidate {
+	if w == nil || w.NotifyPending || !team.SafeReportHistory(*w) || s.ReportStep == nil || s.State != "verified" || w.ID != s.Worker || w.Status != team.WorkerCompleted || !reportGeneration(w.CompletionGeneration, s.Attempt) || s.Attempt < 1 || verificationDigest([]byte(w.Report)) != s.Candidate {
 		return false
 	}
 	def := s.ReportStep.Step
