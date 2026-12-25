@@ -163,3 +163,23 @@ func reportInteger(number string) bool {
 	shift, _ := strconv.ParseInt(exponent, 10, 32)
 	return shift >= int64(len(significant)-len(whole))
 }
+
+// FinishReport bounds the decoded string independently of the JSON
+// envelope. Escapes can make a valid report larger on the wire.
+func FinishReport(raw []byte) (string, bool) {
+	if len(raw) > 6*65536+128 || !utf8.Valid(raw) {
+		return "", false
+	}
+	d := reportDecoder(raw)
+	var report string
+	ok := reportObject(d, func(k string) bool {
+		if k != "report" {
+			return false
+		}
+		v, err := d.Token()
+		s, ok := v.(string)
+		report = s
+		return err == nil && ok
+	})
+	return report, ok && reportEOF(d) && len(report) > 0 && len(report) <= 65536
+}

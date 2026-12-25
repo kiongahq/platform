@@ -52,3 +52,14 @@ func TestReportCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishReportEnvelope(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"report":"ok","report":"other"}`, `{"report":"ok","extra":true}`, `{"report":42}`, `{"report":"ok"} {}`, `{"report":"` + strings.Repeat("a", 65537) + `"}`} {
+		if _, ok := FinishReport([]byte(raw)); ok {
+			t.Fatal("accepted bad envelope")
+		}
+	}
+	if s, ok := FinishReport([]byte(`{"report":"` + strings.Repeat(`\u0061`, 65536) + `"}`)); !ok || len(s) != 65536 {
+		t.Fatal("rejected boundary")
+	}
+}

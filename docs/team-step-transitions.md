@@ -247,3 +247,43 @@ command. File reads may still run with a positive subsecond worker budget.
 Verification preflights and workers share the per-run concurrency cap and
 use at most half of the local worker pool, rounded down with a minimum of
 one. A single-slot pool cannot reserve separate capacity for ordinary work.
+
+## Report plan integration preview
+
+This separate internal driver is for synthetic integration tests. It has
+no runtime registration, public tool, deployment flag or effect on ordinary
+teams. It requires an atomic run transaction, a locked starter profile,
+a trusted grant and reservation policy, and a preallocated set of unused
+specialists without tools or workspaces. The coordinator admits one sealed
+revision. Each definition binds its worker, member snapshot, task, ordered
+dependencies, closed schema and optional single judge. Swarm order is fixed.
+The driver checks worker token limits plus three judge allowances per step
+against the remaining team budget at admission. The host must reserve time,
+enforce provider input limits and keep capacity for other turns.
+
+A start consumes only verified dependencies. The host must persist a fresh
+charged, redacted finish turn without publishing a report. The driver checks
+the last settled finish call against the start turn and current lease.
+A schema failure or below-threshold score queues framed feedback on the
+same worker, at most twice. Starting the next attempt is a separate leased
+operation. The judge gets one tool-free call with framed evidence. It must
+return a decimal in [0, 1] with at most nine fractional digits, the requested
+model and positive usage within the allowance. The full allowance is charged
+to coordinator input usage before dispatch even on an uncertain outcome.
+This is conservative accounting, not a provider invoice. Transport failure
+is uncertain. Missing, refused or malformed results cannot pass. A pending
+intent after a lost acknowledgement requires inspection. Never replay it.
+
+Only verified outputs enter the coordinator inbox. Finalization checks all
+receipts and inbox items and returns the reports in plan order as JSON.
+It refuses an aggregate above 64 KiB. This path does no synthesis.
+Exhaustion, uncertainty and unavailable checks hold for intervention.
+Automatic reassignment, replanning, human decisions, event projection,
+provider-specific reservation and live scheduler dispatch remain gated.
+Do not enable until the contracts release, compatible readers, atomic
+storage and an independent review of the complete writer path.
+
+Run `go test -C go -race -count=1 -run '^TestTeamVerificationReports$' ./internal/httpapi`.
+The standalone fixture simulates leases and worker replies, scripts judge
+responses and uses sequential in-memory updates. It does not demonstrate
+transactional rollback or provider quality.
