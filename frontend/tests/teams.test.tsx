@@ -281,7 +281,7 @@ test("the picker lists nothing until a project is chosen, and respects missing c
   const noCatalog = { ...writer, services: ["agents"] };
   const view = render(<AgentDefinitionsView identity={noCatalog} view="agent-definitions" project="" resource="new" onNavigate={() => {}} />);
   assert.equal(calls.some((call) => call.path === "/api/v1/knowledge-bases"), false);
-  ok(view.getAllByText("Select a project to list its resources.").length >= 1);
+  ok(view.getAllByText(/Select a project to list its resources/).length >= 1);
   await view.findByRole("option", { name: "Fraud" });
   fill(view, "Project", "p1");
   await view.findByText(/does not have access to the catalog/);
@@ -1185,4 +1185,36 @@ test("job search shortlists project cards without inspecting prompts or saving a
   assert.equal(document.activeElement, search);
   assert.equal((view.getByRole("checkbox", { name: /writer/ }) as HTMLInputElement).checked, true);
   assert.equal(calls.filter(call => call.method === "POST").length, 0);
+});
+
+test("personal agents save without a project and copy into a new project without losing the goal", async () => {
+  gateway(...resources, on("POST", "/api/v1/projects", () => json({id:"p3", name:"Research"}, 201)),
+    on("POST", "/api/v1/agent-definitions", (call: Call) => json({...call.body,id:"adf-"+call.body.project_id,revision:1},201)));
+  const identity = {...writer,permissions:{agents_write:true,projects_write:true}};
+  const view = render(<AgentDefinitionsView identity={identity} view="agent-definitions" project="" resource="start" onNavigate={() => {}} />);
+  fill(view, "What should this agent do?", "Take notes");
+  fireEvent.click(view.getByRole("button", {name:"Create agent"}));
+  fireEvent.click(await view.findByRole("button", {name:"Copy to project"}));
+  fill(view,"When to use","Take updated notes");
+  fireEvent.click(view.getByRole("button",{name:"Cancel copy"}));
+  assert.equal((view.getByLabelText("When to use") as HTMLTextAreaElement).value,"Take updated notes");
+  fireEvent.click(view.getByRole("button",{name:"Copy to project"}));
+  assert.equal(sent("POST","/api/v1/projects").length,0);
+  assert.equal(sent("POST","/api/v1/agent-definitions")[0].body.project_id,"personal");
+  fireEvent.click(view.getByRole("button", {name:"New project"}));
+  fill(view,"Project name","Research");
+  fireEvent.click(view.getByRole("button",{name:"Create project"}));
+  await view.findByRole("option",{name:"Research"});
+  fireEvent.click(view.getByRole("button",{name:"Cancel copy"}));
+  assert.equal((view.getByLabelText("Project") as HTMLSelectElement).value,"personal");
+  assert.equal(view.queryByText(/Created Research/),null);
+  assert.equal(sent("POST","/api/v1/agent-definitions").length,1);
+  fireEvent.click(view.getByRole("button",{name:"Copy to project"}));
+  fill(view,"Project","p3");
+  fireEvent.click(view.getByRole("button",{name:"Create project copy"}));
+  await waitFor(() => assert.equal(sent("POST","/api/v1/agent-definitions").length,2));
+  const copy = sent("POST","/api/v1/agent-definitions")[1].body;
+  assert.equal(copy.project_id,"p3");
+  assert.equal(copy.description,"Take updated notes");
+  assert.equal(copy.revision,undefined);
 });

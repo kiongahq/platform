@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { request } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { DataState, Feedback, ResourceTable, type ViewProps } from "@/features/shared/View";
@@ -60,11 +61,11 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate }
         }}
       />
     );
-  const rows = (list.data?.items || []).filter((item) => !project || item.project_id === project);
+  const rows = (list.data?.items || []).filter((item) => !project || item.project_id === project || item.project_id === "personal");
   return (
     <section aria-label="Reusable agents" id="agent-definitions">
       <div className="toolbar">
-        <p>Reusable agents that a team's coordinator can start as workers.</p>
+        <p>Project agents can join teams. Personal agents are visible only to you.</p>
         {writable && (
           <div className="button-row">
             <button className="primary" id="new-agent-definition" onClick={() => onNavigate(VIEW, "start")}>
@@ -82,7 +83,7 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate }
             columns={[
               { key: "name", label: "Name", render: (row) => (
                 <span className="persona-identity"><Portrait shape={row.persona?.avatar} />
-                  <span>{row.name}{row.persona?.display_name && <small>{row.persona.display_name}</small>}</span>
+                  <span>{row.name}{row.project_id === "personal" && <small>Personal</small>}{row.persona?.display_name && <small>{row.persona.display_name}</small>}</span>
                 </span>
               ) },
               { key: "description", label: "When to use" },
@@ -157,7 +158,7 @@ function DefinitionEditor({
       </DataState>
     );
   return (
-    <DefinitionForm starter={starter} initial={blankDefinition(project)} identity={identity} writable={writable} notice={notice} onNotice={onNotice} onBack={onBack} />
+    <DefinitionForm starter={starter} initial={blankDefinition(project || "personal")} identity={identity} writable={writable} notice={notice} onNotice={onNotice} onBack={onBack} />
   );
 }
 export function DefinitionForm({
@@ -185,6 +186,10 @@ export function DefinitionForm({
     [error, setError] = useState(""),
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false);
+  const [projectName, setProjectName] = useState<string | null>(null);
+  const [created, setCreated] = useState<{id:string; name:string}>();
+  const [copying, setCopying] = useState(false);
+  const personal = draft.project_id === "personal";
   const [simple, setSimple] = useState(starter);
   const focusAdvanced = useRef(false);
   useEffect(() => {
@@ -200,10 +205,35 @@ export function DefinitionForm({
   const change = (patch: Partial<AgentDefinition>) => setDraft((old) => ({ ...old, ...patch }));
   const limit = (key: keyof AgentDefinition["limits"], value: string) =>
     setDraft((old) => ({ ...old, limits: { ...old.limits, [key]: value === "" ? Number.NaN : Number(value) } }));
+  function chooseProject(value: string) {
+    setChosenNames({});
+    setErrors({});
+    change({project_id:value, tools:[], workspace:"none"});
+  }
   async function save(event: React.FormEvent) {
     event.preventDefault();
     if (!writable || busy) return;
+    if (projectName !== null) {
+      if (!projectName.trim()) { setError("Enter a project name."); return; }
+      setBusy(true);
+      setError("");
+      try {
+        const project = await request<{id:string; name:string}>("/api/v1/projects", {
+          method: "POST", body: {name: projectName.trim()},
+        });
+        setCreated(project);
+        chooseProject(project.id);
+        setProjectName(null);
+        onNotice("Created " + project.name + ". Save the agent when ready.");
+      } catch (failure) {
+        setError(failureText(failure));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     const found = validateDefinition(draft);
+    if (copying && personal) found.project_id = "Choose a project for your copy.";
     if (simple && !draft.description.trim()) {
       delete found.name;
       delete found.instructions;
@@ -219,15 +249,16 @@ export function DefinitionForm({
     }
     setBusy(true);
     try {
-      const body = definitionPayload(draft, saved.id ? saved.revision : undefined);
-      const result = saved.id ? await definitionsApi.update(saved.id, body) : await definitionsApi.create(body);
+      const body = definitionPayload(draft, copying ? undefined : saved.revision);
+      const result = saved.id && !copying ? await definitionsApi.update(saved.id, body) : await definitionsApi.create(body);
       // Fields typed while the request was pending stay in the editor as unsaved changes.
       setSimple(false);
+      setCopying(false);
       setSaved(result);
       setBaseline(comparable(draft));
       setDraft((old) => ({ ...old, id: result.id, revision: result.revision }));
       onNotice(`Saved ${result.name}, revision ${result.revision}.`);
-      if (!saved.id && result.id) setSearchParam("resource", result.id);
+      if ((!saved.id || copying) && result.id) setSearchParam("resource", result.id);
     } catch (failure) {
       const clash = conflictFrom(failure);
       setConflict(clash);
@@ -265,8 +296,31 @@ export function DefinitionForm({
         </button>
       )}
       <div className="form-grid">
-        <ProjectField id="definition-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => { setChosenNames({}); change({ project_id: value, tools: [], workspace: "none" }); }} />
-        {!saved.id && (draft.tools.length > 0 || draft.workspace !== "none") &&
+        <ProjectField personal created={created} id="definition-project_id" value={draft.project_id || ""} error={errors.project_id}
+          disabled={disabled || (!!saved.id && !copying) || projectName !== null} onChange={chooseProject} />
+        {personal && <small>Only you can see this agent. Select a project to list its resources. Teams, tools and workspaces require a project.</small>}
+        {saved.id && saved.project_id === "personal" && writable && !copying &&
+          <button type="button" disabled={busy} onClick={() => setCopying(true)}>Copy to project</button>}
+        {copying && <>
+          <small>The project’s readers will be able to see this copy. Review the instructions before saving.</small>
+          <button type="button" disabled={busy} onClick={() => {
+            setCopying(false);
+            onNotice("");
+            setProjectName(null);
+            setError("");
+            chooseProject("personal");
+          }}>Cancel copy</button>
+        </>}
+        {(!saved.id || copying) && writable && identity.permissions.projects_write && (
+          projectName === null ? <button type="button" disabled={busy} onClick={() => setProjectName("")}>New project</button> :
+          <fieldset className="field-wide">
+            <legend>New project</legend>
+            <TextField id="agent-project-name" label="Project name" required value={projectName} disabled={busy} onChange={setProjectName} />
+            <button type="submit" disabled={busy || !projectName.trim()}>Create project</button>
+            <button type="button" disabled={busy} onClick={() => { setProjectName(null); setError(""); }}>Cancel</button>
+          </fieldset>
+        )}
+        {(!saved.id || copying) && (draft.tools.length > 0 || draft.workspace !== "none") &&
           <small>Choosing another project clears tools and the workspace.</small>}
         {simple ? (
           <>
@@ -278,10 +332,10 @@ export function DefinitionForm({
               setSimple(false);
               setErrors({});
             }} />
-          <button type="button" aria-expanded={pickTools} disabled={disabled} onClick={() => setPickTools(value => !value)}>
+          {!personal && <button type="button" aria-expanded={pickTools} disabled={disabled} onClick={() => setPickTools(value => !value)}>
             {pickTools ? "Hide tool choices" : "Choose tools (optional)"}
-          </button>
-          {pickTools && <ToolPicker simple onLabel={(key, name) => setChosenNames(old => ({ ...old, [key]: name }))} project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
+          </button>}
+          {!personal && pickTools && <ToolPicker simple onLabel={(key, name) => setChosenNames(old => ({ ...old, [key]: name }))} project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
             onChange={tools => change({ tools, workspace: tools.some(tool => tool.kind === "sandbox") ? "sandbox" : "none" })} />}
           {draft.tools.length > 0 && <p>Large tool results can exhaust the 16,000 token budget. Review limits in Advanced.</p>}
           {draft.tools.length > 0 && <AuthoritySummary tools={draft.tools} names={chosenNames} />}
@@ -292,8 +346,10 @@ export function DefinitionForm({
         <TextField id="definition-description" label="When to use" required multiline rows={3} value={draft.description} error={errors.description} disabled={disabled} help={`Shown to the coordinator. At most ${TEXT_LIMITS.description.toLocaleString("en")} characters.`} onChange={(value) => change({ description: value })} />
         <TextField id="definition-instructions" label="Instructions" required multiline rows={10} value={draft.instructions} error={errors.instructions} disabled={disabled} help={`This agent's system prompt. At most ${TEXT_LIMITS.instructions.toLocaleString("en")} characters.`} onChange={(value) => change({ instructions: value })} />
         <SelectField id="definition-model" label="Model" value={draft.model} error={errors.model} disabled={disabled} options={MODEL_OPTIONS} onChange={(value) => change({ model: value })} />
+        {!personal && <>
         <SelectField id="definition-workspace" label="Workspace" value={draft.workspace} error={errors.workspace} disabled={disabled} help="Code sandbox and git access need the sandbox workspace." options={[{ value: "none", label: "None" }, { value: "sandbox", label: "Sandbox" }]} onChange={(value) => change({ workspace: value as AgentDefinition["workspace"] })} />
         <ToolPicker project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled} onChange={(tools) => change({ tools })} />
+        </>}
         <AuthoritySummary tools={draft.tools} />
         <fieldset className="field-wide team-limits">
           <legend>Limits for each worker</legend>
@@ -312,12 +368,12 @@ export function DefinitionForm({
       </div>
       {writable && (
         <div className="button-row">
-          <button className="primary" type="submit" id="definition-save" disabled={busy}>
-            {busy ? "Saving…" : saved.id ? "Save revision" : "Create agent"}
+          <button className="primary" type="submit" id="definition-save" disabled={busy || projectName !== null}>
+            {busy ? "Saving…" : copying ? "Create project copy" : saved.id ? "Save revision" : "Create agent"}
           </button>
         </div>
       )}
-      {saved.id && (
+      {saved.id && !copying && (
         <RevisionHistory<AgentDefinition>
           load={(signal) => definitionsApi.revisions(saved.id!, signal)}
           revision={saved.revision}

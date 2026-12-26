@@ -110,3 +110,22 @@ in supporting browsers, retaining platform form and keyboard behavior.
 See [Access rules](../docs/access-control.md) for policy evaluation and propagation
 and [GitHub connections](../docs/github-integration.md) for account encryption,
 App setup, repository import and its boundaries.
+
+### Personal reusable agents
+
+In Reusable agents, choose **Personal · No project** to save a text-only
+definition. This is the default without a project filter. It creates no
+project. The gateway reserves `project_id: "personal"` on
+`POST /api/v1/agent-definitions` for the signed-in owner's definitions.
+Personal definitions remain visible to their owner when filtering the
+builder by project. They are excluded from project membership and cannot
+use tools, workspaces or team execution. API tokens and project-scoped workspace credentials
+cannot access them.
+
+**Copy to project** starts a separate definition at revision one. Review the
+instructions before copying as the project's readers can see the copy.
+Users with project creation access can also choose **New project** in the
+editor. This posts the name to `POST /api/v1/projects` using normal defaults,
+quotas and policy checks. Project creation and saving the agent are separate.
+A created project remains if you cancel or the agent fails validation.
+Changing project clears tool grants and workspace selection.
