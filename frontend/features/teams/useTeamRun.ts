@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage } from "@/lib/api";
+import { APIError, errorMessage } from "@/lib/api";
 import { approvalsApi, runEventsStreamUrl, runsApi } from "./api";
 import { lastSeq, mergeEvents } from "./runState";
 import type { Approval, RunEvent, TeamRun, TeamWorker } from "./types";
@@ -22,6 +22,7 @@ export type RunConnection = "connecting" | "live" | "polling" | "finished";
 export function useTeamRun(id: string, pollMs = 2000) {
   const [run, setRun] = useState<TeamRun | null>(null),
     [workers, setWorkers] = useState<TeamWorker[]>([]),
+    [planMode, setPlanMode] = useState<"unknown" | "ordinary" | "checked">("unknown"),
     [events, setEvents] = useState<RunEvent[]>([]),
     [approvals, setApprovals] = useState<Approval[]>([]),
     [approvalsError, setApprovalsError] = useState(""),
@@ -57,6 +58,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
     setRun(null);
     setWorkers([]);
     setEvents([]);
+    setPlanMode("unknown");
     setApprovals([]);
     setLoading(true);
     void refresh();
@@ -76,7 +78,32 @@ export function useTeamRun(id: string, pollMs = 2000) {
       debounce: ReturnType<typeof setTimeout> | undefined,
       safety: ReturnType<typeof setInterval> | undefined,
       stopped = false;
+    const unavailable = () => {
+      if (controller.signal.aborted) return;
+      stopped = true;
+      controller.abort();
+      source?.close();
+      clearInterval(safety);
+      clearTimeout(debounce);
+      clearTimeout(pollTimer);
+      latestRefresh.current++;
+      after.current = -1;
+      setPlanMode("unknown");
+      setEvents([]);
+      setWorkers([]);
+      setApprovals([]);
+      setRun(null);
+      setError("Run unavailable. Retry to reload it.");
+    };
     const ingest = (incoming: RunEvent[]) => {
+      // An explicit resume still needs to consume events after the stream finished.
+      if (controller.signal.aborted) return;
+      // Keep the plan marker even when the rolling event window evicts it.
+      if (incoming.some(e => e.type === "plan.set" || !!e.step_id)) setPlanMode("checked");
+      // appendTeamStart omits the task preview on checked runs. A positive
+      // preview identifies an ordinary live run even when page reads fail.
+      else if (incoming.some(e => e.type === "run.started" && e.input_preview))
+        setPlanMode(mode => mode === "unknown" ? "ordinary" : mode);
       if (!incoming.length) return;
       after.current = lastSeq(incoming, after.current);
       setEvents((old) => mergeEvents(old, incoming));
@@ -84,6 +111,8 @@ export function useTeamRun(id: string, pollMs = 2000) {
       debounce = setTimeout(() => void refresh(), REFRESH_DEBOUNCE_MS);
     };
     const finish = () => {
+      // A complete stream can supply the log even if the initial page failed.
+      setPlanMode(mode => mode === "unknown" ? "ordinary" : mode);
       stopped = true;
       source?.close();
       clearTimeout(pollTimer);
@@ -94,10 +123,16 @@ export function useTeamRun(id: string, pollMs = 2000) {
     /** Reads pages until none is left. Returns true when the log says it is complete. */
     const readPages = async () => {
       for (;;) {
-        const page = await runsApi.events(id, after.current, controller.signal);
+        const cursor = after.current;
+        const page = await runsApi.events(id, cursor, controller.signal).catch(error => {
+          if (error instanceof APIError && error.status === 404) unavailable();
+          throw error;
+        });
+        if (controller.signal.aborted) return false;
         ingest(page.events || []);
+        setPlanMode(mode => mode === "unknown" ? "ordinary" : mode);
         if (page.done) return true;
-        if (!page.events?.length) return false;
+        if (!page.events?.length || after.current <= cursor) return false;
       }
     };
     const poll = async () => {
@@ -130,7 +165,19 @@ export function useTeamRun(id: string, pollMs = 2000) {
         }
         setConnection("live");
       });
-      source.addEventListener("end", finish);
+      source.addEventListener("end", event => {
+        if (stopped) return;
+        try {
+          const { status } = JSON.parse((event as MessageEvent).data);
+          if (status === "missing") return unavailable();
+          if (["succeeded", "failed", "cancelled"].includes(status)) return finish();
+        } catch {
+          // Missing or malformed status cannot confirm the log was complete.
+        }
+        source?.close();
+        setConnection("polling");
+        void poll();
+      });
       source.onerror = () => {
         if (stopped) return;
         source?.close();
@@ -172,5 +219,5 @@ export function useTeamRun(id: string, pollMs = 2000) {
     await catchUp.current();
     await refresh();
   }, [refresh]);
-  return { run, workers, events, approvals, approvalsError, error, loading, connection, refresh: sync };
+  return { run, workers, events, planMode, approvals, approvalsError, error, loading, connection, refresh: sync };
 }

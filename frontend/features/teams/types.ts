@@ -137,6 +137,8 @@ export type TeamWorker = {
 };
 /** One log entry, contracts agent-team/team-run-event.v1. Previews are redacted by the gateway. */
 export type RunEvent = {
+  step_id?: string;
+  check_index?: number;
   seq: number;
   type: string;
   run_id?: string;

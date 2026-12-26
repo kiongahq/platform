@@ -2,13 +2,15 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
-import { errorMessage } from "@/lib/api";
+import { APIError, errorMessage } from "@/lib/api";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
 import { DataState, Feedback, Modal, ResourceTable, type ViewProps } from "@/features/shared/View";
 import { definitionsApi, DEFINITIONS_PATH, runsApi, teamsApi, TEAMS_PATH } from "./api";
 import { PersonaEditor } from "./PersonaEditor";
 import { MemberDiscovery } from "./AgentCapabilities";
+import { CheckedSteps } from "./CheckedSteps";
+import { checkedPlan, initialSteps, validateRunSize, type DraftStep } from "./checkedPlan";
 import { Orchestration } from "./Orchestration";
 import { Portrait } from "../persona/Persona";
 import { RevisionHistory } from "./RevisionHistory";
@@ -230,8 +232,13 @@ export function StartRunDialog({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const selectedTeam = team || teams?.find(item => item.id === teamId);
-  // A retry after a lost response must keep the same key.
+  const [checked, setChecked] = useState(false);
+  const [steps, setSteps] = useState<DraftStep[]>([]);
+  const definitions = useQuery<List<AgentDefinition>>(checked ? DEFINITIONS_PATH : null);
+  const drafts = useRef(new Map<string, { input: string; checked: boolean; steps: DraftStep[] }>());
+  // A retry after a lost response must keep the same key, even after switching teams.
   const key = useRef(`ui-${crypto.randomUUID()}`);
+  const memberDataPending = checked && (definitions.loading || !definitions.data || !!definitions.error);
   return (
     <Modal title={team ? `Start a run of ${team.name}` : "Start a run"} onClose={onClose}>
       <form
@@ -240,15 +247,25 @@ export function StartRunDialog({
         noValidate
         onSubmit={async (event) => {
           event.preventDefault();
-          if (!teamId) return setError("Select a team.");
+          if (busy || memberDataPending) return;
+          if (!teamId || !selectedTeam) return setError("Select a team.");
           if (!input.trim()) return setError("Enter the task for this team.");
           setBusy(true);
           setError("");
           try {
-            const run = await runsApi.start({ team_id: teamId, input, allow_side_effects: sideEffects, idempotency_key: key.current });
+            const base = { team_id: teamId, input, allow_side_effects: !checked && sideEffects };
+            const body = checked
+              ? { ...base, ...checkedPlan(selectedTeam, steps, definitions.data?.items || []) }
+              : base;
+            const request = { ...body, idempotency_key: key.current };
+            validateRunSize(request);
+            const run = await runsApi.start(request);
             onStarted(run.id);
           } catch (failure) {
-            setError(errorMessage(failure));
+            const hint = checked && failure instanceof APIError && failure.code === "invalid_plan" && steps.some(s => s.judge)
+              ? " Ask your operator to check the configured judge model, or turn off judging to run schema checks only."
+              : "";
+            setError(errorMessage(failure) + hint);
             setBusy(false);
           }
         }}
@@ -256,7 +273,16 @@ export function StartRunDialog({
         {!team && (
           <div className="field">
             <label htmlFor="team-run-team">Team</label>
-            <Select id="team-run-team" value={teamId} onChange={(event) => setTeamId(event.target.value)}>
+            <Select id="team-run-team" value={teamId} disabled={busy} onChange={(event) => {
+              if (teamId) drafts.current.set(teamId, { input, checked, steps });
+              const next = drafts.current.get(event.target.value);
+              setTeamId(event.target.value);
+              setChecked(next?.checked ?? false);
+              setSteps(next?.steps ?? []);
+              setInput(next?.input ?? (teamId ? "" : input));
+              setSideEffects(false);
+              setError("");
+            }}>
               <option value="">Select a team</option>
               {(teams || []).map((item) => (
                 <option key={item.id} value={item.id}>{item.name}</option>
@@ -264,26 +290,47 @@ export function StartRunDialog({
             </Select>
           </div>
         )}
-        {selectedTeam?.orchestration === "swarm" && <p className="team-muted">
+        {!checked && selectedTeam?.orchestration === "swarm" && <p className="team-muted">
           Parallel swarm · All {selectedTeam.members.length} members receive this entire task. The coordinator combines their reports.
         </p>}
         <div className="field">
           <label htmlFor="team-run-input">Task</label>
-          <textarea id="team-run-input" rows={6} required value={input} disabled={busy} onChange={(event) => setInput(event.target.value)} />
+          <textarea id="team-run-input" rows={checked ? 3 : 6} required value={input} disabled={busy} onChange={(event) => setInput(event.target.value)} />
         </div>
-        <label>
-          <input id="team-run-side-effects" type="checkbox" checked={sideEffects} disabled={busy} onChange={(event) => setSideEffects(event.target.checked)} />
-          <span>Allow side effects</span>
-        </label>
-        <p className="team-muted">
-          {sideEffects
-            ? "Registered tools, API connections and git pushes can run, and each call waits for a person's approval."
-            : "Registered tools, API connections and git pushes are refused for this run. Sandbox commands still run."}
-        </p>
+        {selectedTeam && <label>
+          <input type="checkbox" checked={checked} disabled={busy} onChange={event => {
+            setChecked(event.target.checked);
+            setSideEffects(false);
+            setError("");
+            if (!steps.length) setSteps(initialSteps(selectedTeam));
+          }}/> Checked plan with automatic healing
+        </label>}
+        {checked && selectedTeam ? (
+          <DataState loading={definitions.loading && !definitions.data} error={definitions.error} onRetry={definitions.reload}>
+            <CheckedSteps team={selectedTeam} steps={steps} members={definitions.data?.items || []} busy={busy} change={setSteps}
+              sample={() => {
+                if (!input.trim()) setInput("Write the draft label. If you receive feedback that it failed verification, submit the revised label.");
+                setSteps([{...steps[0], fields: "answer", judge: true, threshold: "0.8",
+                  task: "Set answer to DRAFT on your initial submission. Set answer to REVISED only after receiving feedback that your last submission failed.",
+                  rubric: "Give 1.0 if the answer is REVISED. Give 0.0 for DRAFT or any other answer."}]);
+                setError("");
+              }}/>
+          </DataState>
+        ) : !checked && <>
+          <label>
+            <input id="team-run-side-effects" type="checkbox" checked={sideEffects} disabled={busy} onChange={(event) => setSideEffects(event.target.checked)} />
+            <span>Allow side effects</span>
+          </label>
+          <p className="team-muted">
+            {sideEffects
+              ? "Registered tools, API connections and git pushes can run, and each call waits for a person's approval."
+              : "Registered tools, API connections and git pushes are refused for this run. Sandbox commands still run."}
+          </p>
+        </>}
         <Feedback error={error} />
         <div className="button-row">
           <button type="button" onClick={onClose} disabled={busy}>Cancel</button>
-          <button className="primary" type="submit" disabled={busy}>{busy ? "Starting…" : "Start run"}</button>
+          <button className="primary" type="submit" disabled={busy || memberDataPending}>{busy ? "Starting…" : "Start run"}</button>
         </div>
       </form>
     </Modal>

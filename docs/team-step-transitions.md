@@ -264,6 +264,37 @@ different model name, mock judge, invalid score, refusal or missing usage
 cannot pass. Use synthetic inputs when validating a runner. Real calls can
 send project data to the configured provider and incur charges.
 
+### Start a checked run in the console
+
+In **Agent teams**, choose **Start run** on a saved team, then enable
+**Checked plan with automatic healing**. The same controls are available
+from **Team runs** after selecting a team. Use project members with the
+platform model, no tools and no workspace. The run owner needs a provisioned
+access profile with project and agent access. The gateway checks configuration
+and permissions at submission. Enabling the checkbox does not enable the runner.
+
+Enter a task, assign each step and specify up to 32 required text fields.
+Use lowercase names separated by commas. Avoid names containing password,
+passwd, secret, token, credential, API key, access key or private key, including
+joined, hyphenated and underscored spellings. The gateway rejects schemas
+altered by redaction. The editor builds a closed schema.
+Adaptive steps can depend on earlier verified reports. Swarms run one step
+per member independently. Enable **Judge this report** for a step to add
+criteria and a passing score above zero and at most one (default 0.8).
+Budget above the sum of member token limits across steps plus 216,000 per
+judged step. This covers three possible judge calls at 72,000 each.
+
+For a synthetic trial, start with a blank task on an adaptive team and
+choose **Use example steps and criteria**. The example requests a draft
+and a revised label after rejection. Model behavior can vary. Choose
+**Start run** and follow **Report checks** for schema and judge decisions,
+repair attempts and verification. The gateway permits up to two repairs
+for failed checks. Exhaustion fails the run. Messages and manual resume
+are locked. The plan applies to this run only. The event history gives
+pass or fail decisions and does not expose numeric model scores.
+
+### Start a checked run through the API
+
 Replace the example IDs with an accessible team and its member definition.
 A provisioned starter with agent and project access is required. The current
 execution subset requires explicit termination on exhaustion.

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Portrait, Speak } from "../persona/Persona";
 import type { Persona } from "../persona/profiles";
+import { CheckProgress } from "./CheckedSteps";
 import { SwarmProgress, workerPersona } from "./Orchestration";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { Select } from "@/components/ui/Select";
@@ -43,11 +44,21 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
   const live = useTeamRun(id, pollMs);
   const { run, workers, events, approvals } = live;
   const writable = identity.permissions.agents_write === true;
-  const [dialog, setDialog] = useState<"cancel" | "resume" | null>(null),
+  const [dialog, setDialog] = useState<{ action: "cancel" | "resume" } | null>(null),
     [notice, setNotice] = useState(""),
     [selected, setSelected] = useState(() => searchParam("worker"));
+  const actionEpoch = useRef(0);
+  useEffect(() => {
+    if (!run) {
+      actionEpoch.current++;
+      setDialog(null);
+      setNotice("");
+    }
+  }, [run]);
   const chosen = workers.find((worker) => worker.id === selected) || workers.find((worker) => worker.role === "coordinator") || workers[0];
-  const banner = sandboxNotice(run, workers, events);
+  const checked = live.planMode === "checked";
+  const ordinary = live.planMode === "ordinary";
+  const banner = checked ? null : sandboxNotice(run, workers, events);
   const report = finalReport(run, workers);
   const coordinator = run?.snapshot?.team?.coordinator?.persona;
   const selectWorker = (value: string) => {
@@ -77,10 +88,11 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
             {/* Keeps the last good data on screen while a refresh is failing. */}
             <Feedback error={live.error} message={notice} />
             <RunSummary run={run} workers={workers} />
-            {writable && (canCancel(run) || canResume(run, workers)) && (
+            {checked && <CheckProgress status={run.status} events={events} />}
+            {writable && (canCancel(run) || (ordinary && canResume(run, workers))) && (
               <div className="button-row" id="team-run-actions">
-                {canCancel(run) && <button type="button" className="danger" id="team-run-cancel" onClick={() => setDialog("cancel")}>Cancel run</button>}
-                {canResume(run, workers) && <button type="button" className="primary" id="team-run-resume" onClick={() => setDialog("resume")}>Resume failed workers</button>}
+                {canCancel(run) && <button type="button" className="danger" id="team-run-cancel" onClick={() => setDialog({ action: "cancel" })}>Cancel run</button>}
+                {ordinary && canResume(run, workers) && <button type="button" className="primary" id="team-run-resume" onClick={() => setDialog({ action: "resume" })}>Resume failed workers</button>}
               </div>
             )}
             <Approvals approvals={approvals} error={live.approvalsError} workers={workers} events={events} writable={writable} onDecided={live.refresh} />
@@ -103,7 +115,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
               {chosen ? <Transcript running={run.status === "running"} key={chosen.id} persona={workerPersona(run, chosen)} runId={id} worker={chosen} events={events} /> : <p className="empty-state">No workers have started yet.</p>}
               <div className="team-run-side">
                 <MessageFeed events={events} workers={workers} />
-                <SendMessage run={run} workers={workers} writable={writable} onSent={live.refresh} />
+                {ordinary && <SendMessage run={run} workers={workers} writable={writable} onSent={live.refresh} />}
               </div>
             </div>
             <details className="team-event-log" id="team-run-events">
@@ -123,14 +135,16 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
           </>
         )}
       </DataState>
-      {dialog === "cancel" && (
+      {run && dialog?.action === "cancel" && (
         <ConfirmDialog
           title="Cancel this run"
           confirm="Cancel run"
           danger
-          onClose={() => setDialog(null)}
+          onClose={() => setDialog(current => current === dialog ? null : current)}
           onConfirm={async () => {
+            const epoch = actionEpoch.current;
             await runsApi.cancel(id);
+            if (epoch !== actionEpoch.current) return;
             setNotice("Cancelling. Live workers stop after their current step.");
             await live.refresh();
           }}
@@ -138,13 +152,15 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
           <p>All live workers stop. A tool call already in progress may still finish, and a cancelled run cannot be resumed.</p>
         </ConfirmDialog>
       )}
-      {dialog === "resume" && (
+      {ordinary && dialog?.action === "resume" && (
         <ConfirmDialog
           title="Resume failed workers"
           confirm="Resume"
-          onClose={() => setDialog(null)}
+          onClose={() => setDialog(current => current === dialog ? null : current)}
           onConfirm={async () => {
+            const epoch = actionEpoch.current;
             await runsApi.resume(id);
+            if (epoch !== actionEpoch.current) return;
             setNotice("Failed workers were requeued.");
             await live.refresh();
           }}

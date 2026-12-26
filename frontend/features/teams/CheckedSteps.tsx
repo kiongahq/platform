@@ -1,0 +1,98 @@
+import { Select } from "@/components/ui/Select";
+import type { Team, AgentDefinition, RunEvent, TeamRun } from "./types";
+import { isTerminalRun } from "./runState";
+import { eligible, newStep, type DraftStep } from "./checkedPlan";
+
+export function CheckedSteps({team, members, steps, change, sample, busy}: {
+  team: Team; members: AgentDefinition[]; steps: DraftStep[]; change: (steps: DraftStep[]) => void;
+  sample: () => void; busy: boolean;
+}) {
+  const swarm = team.orchestration === "swarm";
+  const roster = team.members.map(id => members.find(m => m.id === id && m.project_id === team.project_id));
+  return <>
+    {swarm && <p className="team-muted">Swarm members work independently, one step per member in team order.</p>}
+    <p className="team-muted">Each report must match its required fields. A failed check allows up to two repairs, then the run fails. No tools, workspaces, side effects or manual messages. The plan locks when you start.</p>
+    {!swarm && steps.length === 1 && !steps[0].task && !steps[0].rubric && steps[0].fields === "answer" && !steps[0].judge &&
+      <button type="button" disabled={busy} onClick={sample}>Use example steps and criteria</button>}
+    {steps.map((step, index) => {
+      const patch = (value: Partial<DraftStep>) => change(steps.map(s => s === step ? {...s, ...value} : s));
+      return <fieldset className="team-members" key={step.id} disabled={busy}>
+        <legend>Step {index + 1}</legend>
+        <div className="field">
+          <label htmlFor={step.id+"-member"}>Member</label>
+          <Select id={step.id+"-member"} disabled={swarm || busy} value={step.agent} onChange={e => patch({agent:e.target.value})}>
+            {team.members.map((id,i) => <option key={id} value={id} disabled={!eligible(roster[i])}>{roster[i]?.name || id}{eligible(roster[i]) ? "" : " · unavailable"}</option>)}
+          </Select>
+          {!eligible(roster[team.members.indexOf(step.agent)]) && <small>Use a project member with model llm, no tools and no workspace.</small>}
+        </div>
+        <div className="field">
+          <label htmlFor={step.id+"-task"}>Step instructions</label>
+          <textarea id={step.id+"-task"} rows={3} value={step.task} onChange={e => patch({task:e.target.value})}/>
+        </div>
+        {!swarm && index > 0 && <div>Wait for verified reports from
+          {steps.slice(0,index).map((prev,i) => <label key={prev.id}>
+            <input type="checkbox" checked={step.dependencies.includes(prev.id)} onChange={e => patch({dependencies:e.target.checked ? [...step.dependencies,prev.id] : step.dependencies.filter(id => id !== prev.id)})}/> Step {i+1}
+          </label>)}
+        </div>}
+        <div className="field">
+          <label htmlFor={step.id+"-fields"}>Required text fields</label>
+          <input id={step.id+"-fields"} value={step.fields} onChange={e => patch({fields:e.target.value})}/>
+          <small>Separate up to 32 names with commas. The report must contain exactly these fields.</small>
+        </div>
+        <label><input type="checkbox" checked={step.judge} onChange={e => patch({judge:e.target.checked})}/> Judge this report</label>
+        {step.judge && <>
+          <div className="field">
+            <label htmlFor={step.id+"-rubric"}>Judge criteria</label>
+            <textarea id={step.id+"-rubric"} rows={3} value={step.rubric} onChange={e => patch({rubric:e.target.value})}/>
+            <small>Requires a configured judge model. It sees only the report and criteria. It cannot independently check external facts.</small>
+          </div>
+          <div className="field">
+            <label htmlFor={step.id+"-threshold"}>Passing score (above 0 to 1)</label>
+            <input type="number" id={step.id+"-threshold"} min="0" max="1" step="any" value={step.threshold} onChange={e => patch({threshold:e.target.value})}/>
+          </div>
+        </>}
+        {!swarm && index > 0 && index === steps.length-1 && <button type="button" onClick={() => change(steps.slice(0,-1))}>Remove last step</button>}
+      </fieldset>;
+    })}
+    {!swarm && steps.length < Math.min(50,team.limits.max_workers_total) &&
+      <button type="button" disabled={busy} onClick={() => change([...steps,newStep(steps.at(-1)?.agent || team.members[0], "step-"+(steps.length+1))])}>Add step</button>}
+  </>;
+}
+
+function describe(event: RunEvent) {
+  const check = event.check_index === 1 ? "Judge" : event.check_index === 0 ? "Schema" : "Check";
+  switch (event.type) {
+    case "step.started": return "Working";
+    case "step.verifying": return "Checking report";
+    case "step.check_passed": return check + " passed";
+    case "step.verify_failed": return check + " failed";
+    case "step.repairing": return "Repair requested";
+    case "step.verified": return "Verified";
+    case "step.failed": return "Failed";
+    default: return event.type;
+  }
+}
+
+export function CheckProgress({events, status}: {events: RunEvent[]; status: TeamRun["status"]}) {
+  const ended = isTerminalRun({ status });
+  const rows = new Map<string, RunEvent[]>();
+  for (const event of events) {
+    if (!event.step_id || !event.type.startsWith("step.")) continue;
+    const key = event.step_id + " · Attempt " + (event.attempt ?? "—");
+    if (!rows.has(key)) rows.set(key, []);
+    rows.get(key)!.push(event);
+  }
+  return <section className="panel" aria-label="Report checks">
+    <h2>Report checks</h2>
+    <div aria-live="polite">
+      {!rows.size && <p>{ended ? "Run " + status + ". No step events recorded." : "Waiting for step events…"}</p>}
+      {Array.from(rows, ([key, history]) => <div key={key}>
+        <strong>{key}</strong>
+        <p>{history.map(describe).join(" → ")}</p>
+        {ended && !["step.verified", "step.failed", "step.repairing"].includes(history.at(-1)!.type) &&
+          <p>Run {status}. No verification result recorded for this attempt.</p>}
+        {history.map(e => e.error && <p key={e.seq} className="team-field-error">{e.error.message} ({e.error.code})</p>)}
+      </div>)}
+    </div>
+  </section>;
+}
