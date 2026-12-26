@@ -1342,7 +1342,7 @@ for (const checked of [false, true]) {
     act(() => {
       source.emit("run", { seq: 1, type: "run.started" });
       if (checked) source.emit("run", { seq: 2, type: "plan.set" });
-      source.emit("end");
+      source.emit("end", { status: "failed" });
     });
     if (checked) {
       await view.findByText("Report checks");
@@ -1352,3 +1352,22 @@ for (const checked of [false, true]) {
     }
   });
 }
+
+test("stream evidence unlocks ordinary messaging but a missing log never unlocks an unknown run", async () => {
+  liveRun();
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, init) => String(input).startsWith(`${RUN}/events?`)
+    ? json({ message: "History unavailable" }, 503)
+    : original(input, init);
+  const view = openRun();
+  const source = await stream();
+  act(() => source.emit("end", { status: "missing" }));
+  await waitFor(() => assert.match(view.container.querySelector("#team-run-connection")?.textContent || "", /every few seconds/));
+  assert.equal(view.queryByLabelText("Message"), null);
+  view.unmount();
+  FakeEventSource.last = null;
+  const ordinary = openRun();
+  const live = await stream();
+  act(() => live.emit("run", { seq: 1, type: "run.started", input_preview: "Test task" }));
+  await ordinary.findByLabelText("Message");
+});

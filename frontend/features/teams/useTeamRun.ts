@@ -83,6 +83,10 @@ export function useTeamRun(id: string, pollMs = 2000) {
       if (controller.signal.aborted) return;
       // Keep the plan marker even when the rolling event window evicts it.
       if (incoming.some(e => e.type === "plan.set" || !!e.step_id)) setPlanMode("checked");
+      // appendTeamStart omits the task preview on checked runs. A positive
+      // preview identifies an ordinary live run even when page reads fail.
+      else if (incoming.some(e => e.type === "run.started" && e.input_preview))
+        setPlanMode(mode => mode === "unknown" ? "ordinary" : mode);
       if (!incoming.length) return;
       after.current = lastSeq(incoming, after.current);
       setEvents((old) => mergeEvents(old, incoming));
@@ -141,7 +145,18 @@ export function useTeamRun(id: string, pollMs = 2000) {
         }
         setConnection("live");
       });
-      source.addEventListener("end", finish);
+      source.addEventListener("end", event => {
+        if (stopped) return;
+        try {
+          const { status } = JSON.parse((event as MessageEvent).data);
+          if (["succeeded", "failed", "cancelled"].includes(status)) return finish();
+        } catch {
+          // Missing or malformed status cannot confirm the log was complete.
+        }
+        source?.close();
+        setConnection("polling");
+        void poll();
+      });
       source.onerror = () => {
         if (stopped) return;
         source?.close();
