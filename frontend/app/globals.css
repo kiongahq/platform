@@ -207,11 +207,13 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 @media (max-width: 1200px) { .graph-workbench { grid-template-columns: 160px minmax(0,1fr); } .graph-inspector { grid-column: 1 / -1; } }
 @media (max-width: 960px) {
   .mobile-menu { display: inline-flex; }
-  .app-shell:not(.studio-shell) .app-sidebar { display: none; position: fixed; top: 60px; bottom: 0; left: 0; width: min(320px,calc(100% - 32px)); height: calc(100dvh - 60px); z-index: 80; box-shadow: var(--shadow-key); }
+  .app-shell:not(.studio-shell) .app-sidebar { display: none; position: fixed; top: 60px; bottom: 0; left: 0; width: min(var(--sidebar-panel, 320px),calc(100% - 32px)); height: calc(100dvh - 60px); z-index: 80; box-shadow: var(--shadow-key); }
   .app-shell.nav-open .app-sidebar { display: flex; }
   .app-shell:not(.studio-shell) .app-sidebar nav { display: grid; }
   .app-topbar { position: relative; z-index: 40; }
-  .sidebar-resizer { display: none; }
+  .app-shell.nav-open .sidebar-resizer { right: 0; width: 16px; touch-action: none; }
+  .app-shell.nav-open .sidebar-resizer::after { content: ""; display: block; width: 4px; height: 44px; margin: auto; border-radius: 4px; background: var(--color-muted); }
+  .app-shell.nav-open .sidebar-resizer:focus-visible { outline-offset: -3px; }
   .studio-shell > .app-sidebar { grid-column: 1; grid-row: 2; height: auto; }
   .studio-shell > .studio-main { grid-column: 1; grid-row: 3; padding: var(--space-4); }
   .studio-header { flex-wrap: wrap; }

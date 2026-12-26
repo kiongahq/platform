@@ -132,7 +132,12 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     [prefs, setPrefs] = useState<Entity>({ theme: "light", live: true }),
     [searchOpen, setSearchOpen] = useState(false),
     [sidebarWidth, setSidebarWidth] = useState(224);
+  const [drawerWidth, setDrawerWidth] = useState(320);
+  const [drawerMax, setDrawerMax] = useState(360);
   const [isMobile, setIsMobile] = useState(false);
+  const minWidth = isMobile ? Math.min(224, drawerMax) : 64;
+  const maxWidth = isMobile ? drawerMax : 360;
+  const panelWidth = isMobile ? Math.min(drawerWidth, drawerMax) : sidebarWidth;
   const [navigationHint, setNavigationHint] = useState<{label:string;left:number;top:number} | null>(null);
   // With a mouse, the sidebar shows icons until the pointer or focus is on it, then
   // expands over the page. A width already narrowed to icons stays as chosen.
@@ -160,12 +165,13 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   useEffect(() => {
     const media = window.matchMedia("(max-width: 960px)");
     const change = () => {
+      setDrawerMax(Math.max(1, Math.min(360, window.innerWidth - 32)));
       setIsMobile(media.matches);
       if (!media.matches) setNavOpen(false);
     };
     change();
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
+    window.addEventListener("resize", change);
+    return () => window.removeEventListener("resize", change);
   }, []);
   useEffect(() => {
     if (!isMobile) return;
@@ -191,6 +197,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
             "a[href],button:not(:disabled),select",
           ) || [],
         ).filter((node) => node.offsetParent !== null);
+        if (toggleRef.current) controls.push(toggleRef.current);
         const first = controls[0],
           last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) {
@@ -210,6 +217,8 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const readPreferences = useCallback(() => {
     try {
       setPrefs(readConsolePreferences());
+      const drawer = Number(localStorage.getItem("kionga.drawer.width"));
+      if (drawer >= 224 && drawer <= 360) setDrawerWidth(drawer);
       const width = Number(localStorage.getItem("kionga.sidebar.width"));
       if (width >= 64 && width <= 360) setSidebarWidth(width);
     } catch {
@@ -303,9 +312,10 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const title =
     view === "pipeline-editor" ? "Pipeline editor" : titles[view] || "Console";
   function resize(width: number) {
-    const value = Math.max(64, Math.min(360, Math.round(width)));
-    setSidebarWidth(value);
-    try { localStorage.setItem("kionga.sidebar.width", String(value)); } catch { /* resizing remains available without storage */ }
+    const value = Math.max(minWidth, Math.min(maxWidth, Math.round(width)));
+    if (isMobile) setDrawerWidth(value);
+    else setSidebarWidth(value);
+    try { localStorage.setItem(isMobile ? "kionga.drawer.width" : "kionga.sidebar.width", String(value)); } catch { /* resizing remains available without storage */ }
   }
   return (
     <UnsavedContext.Provider value={setDirty}>
@@ -314,7 +324,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
         style={{
           // Auto-collapse reserves only the icon column, so expanding never moves the page.
           "--sidebar-width": `${autoCollapse ? 64 : sidebarWidth}px`,
-          "--sidebar-panel": `${sidebarWidth}px`,
+          "--sidebar-panel": `${panelWidth}px`,
         } as CSSProperties}
       >
         <a className="skip-link" href="#main">
@@ -430,23 +440,23 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
             aria-label="Navigation width"
             role="separator"
             aria-orientation="vertical"
-            aria-valuemin={64}
-            aria-valuetext={iconNavigation ? `${sidebarWidth} pixels, icons only` : `${sidebarWidth} pixels`}
-            aria-valuemax={360}
-            aria-valuenow={sidebarWidth}
-            onDoubleClick={() => resize(224)}
+            aria-valuemin={minWidth}
+            aria-valuetext={iconNavigation ? `${panelWidth} pixels, icons only` : `${panelWidth} pixels`}
+            aria-valuemax={maxWidth}
+            aria-valuenow={panelWidth}
+            onDoubleClick={() => resize(isMobile ? 320 : 224)}
             onKeyDown={(event) => {
               if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
               event.preventDefault();
-              if (event.key === "ArrowRight") resize(sidebarWidth + 10);
-              if (event.key === "ArrowLeft") resize(sidebarWidth - 10);
-              if (event.key === "Home") resize(64);
-              if (event.key === "End") resize(360);
+              if (event.key === "ArrowRight") resize(panelWidth + 10);
+              if (event.key === "ArrowLeft") resize(panelWidth - 10);
+              if (event.key === "Home") resize(minWidth);
+              if (event.key === "End") resize(maxWidth);
             }}
             onPointerDown={(event) => {
               event.preventDefault();
               const element = event.currentTarget;
-              const startX = event.clientX, startWidth = sidebarWidth;
+              const startX = event.clientX, startWidth = panelWidth;
               element.setPointerCapture(event.pointerId);
               sidebarPeek.hold(true);
               const move = (e: PointerEvent) => resize(startWidth + e.clientX - startX);
@@ -465,7 +475,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           />
         </aside>
         {navigationHint && createPortal(<div className="sidebar-tooltip" role="tooltip" style={{left:navigationHint.left,top:navigationHint.top}}>{navigationHint.label}</div>,document.body)}
-        <div className="app-content" inert={isMobile && navOpen}>
+        <div className="app-content">
           <header className="app-topbar">
             <button
               className="mobile-menu"
@@ -479,7 +489,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               <span>{navOpen ? "Close navigation" : "Navigation"}</span>
             </button>
             <button
-              className="resource-search-trigger"
+              className="resource-search-trigger" inert={isMobile && navOpen}
               aria-label="Search resources"
               onClick={() => setSearchOpen(true)}
               aria-keyshortcuts="Control+k Meta+k"
@@ -488,15 +498,15 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               <span className="search-label-long">Search resources</span><span className="search-label-short">Search</span>
               <kbd>⌘ K</kbd>
             </button>
-            <span id="live-indicator" role="status">
+            <span id="live-indicator" inert={isMobile && navOpen} role="status">
               {live}
             </span>
-            <a className="topbar-logout" href="/auth/logout">
+            <a className="topbar-logout" inert={isMobile && navOpen} href="/auth/logout">
               <Icon name="logout" />
               <span>Log out</span>
             </a>
           </header>
-          <main className="app-main" id="main">
+          <main className="app-main" inert={isMobile && navOpen} id="main">
             <SessionNotice />
             <header className="page-header console-page-header">
               <div>

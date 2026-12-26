@@ -101,3 +101,37 @@ test('Applications on a Compose install explain how to enable them', async ({pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
   expect(errors).toEqual([]);
 });
+
+test('console drawer resizes and closes from either control', async ({page}) => {
+  await page.setViewportSize({width:957, height:1262});
+  await signIn(page, admin);
+  const toggle = page.locator('#sidebar-toggle');
+  const drawer = page.locator('#sidebar');
+  await toggle.click();
+  await expect(drawer).toBeVisible();
+  await expect(page.locator('#main')).toHaveAttribute('inert', '');
+  await toggle.click();
+  await expect(drawer).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await toggle.click();
+  const grip = drawer.getByRole('separator', {name:'Navigation width'});
+  const box = await grip.boundingBox();
+  await page.mouse.move(box.x + box.width/2, box.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width/2 - 50, box.y + 100);
+  await page.mouse.up();
+  await expect(drawer).toHaveCSS('width', '270px');
+  await grip.press('ArrowRight');
+  await expect(drawer).toHaveCSS('width', '280px');
+  await page.reload();
+  await toggle.click();
+  await expect(drawer).toHaveCSS('width', '280px');
+  await page.setViewportSize({width:300, height:740});
+  await expect(grip).toHaveAttribute('aria-valuenow', '268');
+  await drawer.getByRole('button', {name:'Close navigation'}).click();
+  await expect(drawer).toBeHidden();
+  await toggle.click();
+  await page.keyboard.press('Escape');
+  await expect(toggle).toBeFocused();
+  await expect(page.locator('#main')).not.toHaveAttribute('inert', '');
+});
