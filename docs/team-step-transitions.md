@@ -248,70 +248,82 @@ Verification preflights and workers share the per-run concurrency cap and
 use at most half of the local worker pool, rounded down with a minimum of
 one. A single-slot pool cannot reserve separate capacity for ordinary work.
 
-## Report plan integration preview
+## Opt-in report plans
 
-This separate internal driver is for synthetic integration tests. It has
-no runtime registration, public tool, deployment flag or effect on ordinary
-teams. It requires an atomic run transaction, a locked starter profile,
-a trusted grant and reservation policy, and a preallocated set of unused
-specialists without tools or workspaces. The coordinator admits one sealed
-revision. Each definition binds its worker, member snapshot, task, ordered
-dependencies, closed schema and optional single judge. Swarm order is fixed.
-The driver checks worker token limits plus three judge allowances per step
-against the remaining team budget at admission. The host must reserve time,
-enforce provider input limits and keep capacity for other turns.
+The gateway accepts a run-specific plan at `POST /api/v1/team-runs`. Ordinary
+requests without a plan retain their original behavior. Upgrade every gateway
+and event consumer before enabling this preview. Older writers may drop
+private verification fields. Drain checked runs before rolling back.
 
-A start consumes only verified dependencies. The host must persist a fresh
-charged, redacted finish turn without publishing a report. The driver checks
-the last settled finish call against the start turn and current lease.
-A schema failure or below-threshold score queues framed feedback on the
-same worker, at most twice. Starting the next attempt is a separate leased
-operation. The judge gets one tool-free call with framed evidence. It must
-return a decimal in [0, 1] with at most nine fractional digits, the requested
-model and positive usage within the allowance. The full allowance is charged
-to coordinator input usage before dispatch even on an uncertain outcome.
-This is conservative accounting, not a provider invoice. Transport failure
-is uncertain. Missing, refused or malformed results cannot pass. A pending
-intent after a lost acknowledgement requires inspection. Never replay it.
+Set `KIONGA_TEAM_REPORTS=true` and configure the trusted designer runner
+through `KIONGA_AGENT_DESIGNER_RUNNER_URL` and its normal authentication.
+For a judge, also set `KIONGA_TEAM_JUDGE_MODEL` to the **exact model name
+returned by the runner**. Both turns request the platform alias `llm`.
+The judge uses the same provider with a fresh context and no tools. A
+different model name, mock judge, invalid score, refusal or missing usage
+cannot pass. Use synthetic inputs when validating a runner. Real calls can
+send project data to the configured provider and incur charges.
 
-Only verified outputs enter the coordinator inbox. Finalization checks all
-receipts and inbox items and returns the reports in plan order as JSON.
-It refuses an aggregate above 64 KiB. This path does no synthesis.
-Exhaustion, uncertainty and unavailable checks hold for intervention.
-Automatic reassignment, replanning, human decisions, event projection,
-provider-specific reservation and live scheduler dispatch remain gated.
-Do not enable until the contracts release, compatible readers, atomic
-storage and an independent review of the complete writer path.
+Replace the example IDs with an accessible team and its member definition.
+A provisioned starter with agent and project access is required. The current
+execution subset requires explicit termination on exhaustion.
 
-Run `go test -C go -race -count=1 -run '^TestTeamVerificationReports$' ./internal/httpapi`.
-The standalone fixture simulates leases and worker replies, scripts judge
-responses and uses sequential in-memory updates. It does not demonstrate
-transactional rollback or provider quality.
+```json
+{
+  "team_id": "atm-0123456789abcdef01234567",
+  "input": "Summarize the supplied release notes.",
+  "idempotency_key": "notes-1",
+  "recovery": {"on_exhausted": "fail"},
+  "plan": [{
+    "id": "summary",
+    "title": "Prepare summary",
+    "agent_id": "adf-0123456789abcdef01234567",
+    "task": "Write a concise summary using only the input.",
+    "depends_on": [],
+    "checks": [
+      {"kind": "report_schema", "schema": {
+        "type": "object", "additionalProperties": false,
+        "properties": {"answer": {"type": "string"}}, "required": ["answer"]
+      }},
+      {"kind": "judge", "rubric": "The answer is concise and specific.", "threshold": 0.8}
+    ]
+  }]
+}
+```
 
-First start delivers the framed task, schema, rubric if present, and only
-accepted dependencies. The host must restrict this path to finish calls.
-A working attempt may rebind to the current worker lease after backoff or
-takeover without changing the start turn. First settle any pending finish
-under the new lease. Never rebind an open judge intent. A judge requires
-at least a second of lease and run time at preparation. The host must
-renew the lease during calls and cancel the call context on ownership
-loss. The receipt checks the current lease, including renewals.
-Oversize final JSON returns a distinct aggregate error and leaves the
-run unfinalized. Allow space for escaping and framing when choosing a
-report schema. No attempt to truncate or summarize is made.
+Omit the judge for a deterministic schema check. Use a closed flat schema
+of at most 16 KiB. Steps reference earlier steps only. Swarm plans must
+match member order with no dependencies. Up to 50 steps each get a dedicated
+tool-free, workspace-free worker. The gateway seals the plan and roster
+before scheduling. Each specialist receives framed input, task, schema and
+verified dependencies and can only submit a finish report. The judge sees
+only framed rubric and report, so it cannot independently verify external
+facts. Framing cannot guarantee immunity to misleading evidence.
 
-Use the report driver's read-only prepare operation for worker requests.
-It replaces the ordinary prose report format with the checked schema in
-the system prompt and offers only finish. It does not dispatch a turn,
-reserve model calls or enforce exactly-once model invocation. The host
-must serialize dispatch and hold the lease. A worker failed through the
-ordinary failure path stays held with its notification pending. Its siblings
-can record receipts, but it cannot publish that failure as an accepted
-output, resume automatically or allow successful finalization. Inspect
-the failure and cancel or wait for the original deadline.
+A failed schema or sub-threshold score queues up to two in-place repairs.
+Inspect `GET /api/v1/team-runs/{id}/events` for plan.set, step.started,
+step.verifying, step.check_passed, step.verify_failed, step.repairing,
+step.verified and step.failed. Only verified reports reach the coordinator.
+The result is an ordered JSON array of step IDs and reports, capped at
+64 KiB. No synthesis, side effects, reassignment, replanning, human retry,
+sandbox checks or dynamic plan tools are enabled on this path.
 
-Call the report driver's finish operation after each persisted reply and
-all of its finish results. Prose without a finish, multiple settled finish
-calls or a failed finish result consume one schema failure. Pending calls,
-inconsistent call history and any other tool name hold for inspection.
-Do not execute unoffered tools or automatically retry a held step.
+Budget for every worker's token ceiling plus 72,000 tokens per possible
+judge invocation (three per judged step) and remaining team headroom.
+A worker reserves serialized request bytes plus 1,024 and bounded output,
+then replaces the charge with valid reported usage. Judge calls retain the
+full allowance. These are conservative accounting limits, not an invoice
+or a provider tokenization guarantee. Time, lease and profile checks fence
+dispatch and receipt. A lost acknowledgement keeps its charge and ends the
+run without repeating the uncertain call. Inspect provider records before
+starting another run. This subset stops on provider failure and requires
+an explicit new run after investigation.
+
+### Local evaluation
+
+Run `go test -C go -race -count=1 -run '^TestTeam(ReportRuntime|VerificationReports)$' ./internal/httpapi`.
+Use a disposable PostgreSQL database via `TEST_DATABASE_URL` for the additional
+runtime store case. All cases must pass. A scripted loopback runner measures
+the exact call sequence, two bounded repairs, scheduler replacement, final
+hand-back, denial, malformed and unavailable outcomes. This is a control-flow
+evaluation. It does not measure live model quality or prompt-injection resistance.

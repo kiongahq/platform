@@ -62,7 +62,7 @@ func (e *teamEngine) commitWorkerEvent(run agentteam.Run, observed agentteam.Wor
 			if !exists || r.ID != run.ID || r.ProjectID != run.ProjectID || r.CoordinatorID != run.CoordinatorID || (r.Status != agentteam.RunRunning && !lateReceipt) || r.ContentSHA256 != run.ContentSHA256 || !slices.Contains(r.WorkerIDs, observed.ID) {
 				return r, errLeaseLost
 			}
-			if r.Verification != nil && (finishRun || action == "team_run.worker_finished") {
+			if r.Verification != nil && (finishRun || event.Type == "worker.turn" || action == "team_run.worker_finished") {
 				return r, errLeaseLost
 			}
 			if !finishRun {

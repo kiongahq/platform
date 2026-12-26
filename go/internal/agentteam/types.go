@@ -191,6 +191,7 @@ func (u Usage) Add(other Usage) Usage {
 // Run is a team run document. Workers are separate documents so a transcript
 // write never rewrites the run.
 type Run struct {
+	ReportPlan string `json:"report_plan_sha256,omitempty"`
 	// Verification holds private per-step checkpoints. Omitted from API views.
 	Verification map[string]VerificationSlot `json:"verification_slots,omitempty"`
 

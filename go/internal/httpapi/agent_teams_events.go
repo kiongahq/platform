@@ -32,6 +32,9 @@ type teamEventError struct {
 
 // teamEvent is contracts agent-team/team-run-event.v1. Add a field there first.
 type teamEvent struct {
+	PlanRevision      int              `json:"plan_revision,omitempty"`
+	StepID            string           `json:"step_id,omitempty"`
+	CheckIndex        *int             `json:"check_index,omitempty"`
 	Seq               int              `json:"seq"`
 	Type              string           `json:"type"`
 	RunID             string           `json:"run_id"`
@@ -101,9 +104,18 @@ func appendTeamStart(docs store.DocumentUpdater, run agentteam.Run) error {
 			tail.Events = append(tail.Events, event)
 		}
 		task := preview(run.Input)
+		if run.ReportPlan != "" {
+			task = ""
+		}
 		add(teamEvent{Type: "run.started", Status: agentteam.RunRunning, InputPreview: task})
 		add(teamEvent{Type: "worker.spawned", WorkerID: run.CoordinatorID, Agent: agentteam.ReservedName, Role: agentteam.RoleCoordinator, Status: agentteam.WorkerQueued})
-		if run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
+		if run.ReportPlan != "" {
+			add(teamEvent{Type: "plan.set", PlanRevision: 1})
+			workers := reportWorkers(run)
+			for _, id := range run.WorkerIDs[1:] {
+				add(teamEvent{Type: "worker.spawned", WorkerID: id, Agent: workers[id].Agent, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued})
+			}
+		} else if run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
 			if len(run.WorkerIDs) < len(run.Snapshot.Members)+1 {
 				return tail, store.ErrConflict
 			}

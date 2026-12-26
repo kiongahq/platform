@@ -143,10 +143,14 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	var req struct {
-		TeamID           string `json:"team_id"`
-		Input            string `json:"input"`
-		AllowSideEffects bool   `json:"allow_side_effects"`
-		IdempotencyKey   string `json:"idempotency_key"`
+		Recovery *struct {
+			OnExhausted string `json:"on_exhausted"`
+		} `json:"recovery"`
+		Plan             json.RawMessage `json:"plan"`
+		TeamID           string          `json:"team_id"`
+		Input            string          `json:"input"`
+		AllowSideEffects bool            `json:"allow_side_effects"`
+		IdempotencyKey   string          `json:"idempotency_key"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeDecodeError(w, err)
@@ -193,7 +197,25 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reserve every swarm slot in the same write as the immutable snapshot.
 	// Replays use that saved roster even if someone has since edited the team.
-	if snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
+	if req.Recovery != nil && req.Plan == nil || req.Plan != nil && (req.Recovery == nil || req.Recovery.OnExhausted != "fail") {
+		writeError(w, 422, "invalid_recovery", "A report plan requires recovery.on_exhausted set to fail.")
+		return
+	}
+	if req.Plan != nil {
+		if !reportsEnabled() {
+			writeError(w, 503, "reports_disabled", "Configure the team runner and enable KIONGA_TEAM_REPORTS first.")
+			return
+		}
+		p, lost, err := s.starterAccess(run)
+		if err != nil || lost || !verificationStarter(p, run) {
+			writeError(w, 403, "access_denied", "Report runs require a provisioned starter with project access.")
+			return
+		}
+		if sealReports(&run, p, req.Plan) != nil {
+			writeError(w, 422, "invalid_plan", "Use a bounded plan of tool-free members with report_schema, optional configured judge, no side effects and sufficient budget.")
+			return
+		}
+	} else if snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
 		for _, member := range snapshot.Members {
 			run.WorkerIDs = append(run.WorkerIDs, hashedID("atw-", runID, member.ID))
 		}
@@ -208,7 +230,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 			if !exists {
 				return run, nil
 			}
-			if current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.TeamID != run.TeamID || (current.Input != run.Input && redact.String(current.Input) != run.Input) || current.AllowSideEffects != run.AllowSideEffects {
+			if current.ReportPlan != run.ReportPlan || current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.TeamID != run.TeamID || (current.Input != run.Input && redact.String(current.Input) != run.Input) || current.AllowSideEffects != run.AllowSideEffects {
 				return current, store.ErrConflict
 			}
 			replay = true
@@ -217,7 +239,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		if saveErr != nil {
 			return saveErr
 		}
-		if replay && saved.SettledAt != nil {
+		if replay && (saved.SettledAt != nil || saved.ReportPlan != "") {
 			return nil
 		}
 		if saved.Status == agentteam.RunRunning {
@@ -259,6 +281,9 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 func prepareTeamWorkers(tx store.DocumentUpdater, run agentteam.Run) error {
 	if len(run.WorkerIDs) == 0 || run.WorkerIDs[0] != run.CoordinatorID {
 		return store.ErrConflict
+	}
+	if run.ReportPlan != "" {
+		return createReportWorkers(tx, run)
 	}
 	roster := map[string]string{run.CoordinatorID: agentteam.ReservedName}
 	if run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
@@ -303,6 +328,7 @@ func prepareTeamWorkers(tx store.DocumentUpdater, run agentteam.Run) error {
 
 func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
 	run.Verification = nil
+	run.ReportPlan = ""
 	run.Input = redact.String(run.Input)
 	if !run.Terminal() {
 		run.Usage = sumUsage(teamWorkers(s.store, run))
@@ -323,6 +349,7 @@ func (s *Server) teamRuns(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		run.Verification = nil
+		run.ReportPlan = ""
 		run.Input = redact.String(run.Input)
 		items = append(items, run)
 	}
