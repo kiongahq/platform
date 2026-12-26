@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.2.8](https://github.com/kiongahq/platform/compare/v0.2.7...v0.2.8) (2026-12-26)
+
+
+### Features
+
+* **console:** configure checked team runs and track verification and repairs ([6cc7b68](https://github.com/kiongahq/platform/commit/6cc7b680ab27d58fd28f11efcb90be8a8f364c6a))
+* enable scoped knowledge search for team workers and improve agent evaluation workflows ([751e7aa](https://github.com/kiongahq/platform/commit/751e7aa806de849c5eec7b2c021b455026645766))
+* link project datasets from storage and pipelines and check registered locations ([d4b0482](https://github.com/kiongahq/platform/commit/d4b0482a2e3fdb0627685f49e8055202f0e7eef2))
+* scope agent knowledge search to indexed project sources and expose admitted worker choices ([2c87ac7](https://github.com/kiongahq/platform/commit/2c87ac71960bac95696f6eb0933e64d95a7623cf))
+
+
+### Fixes
+
+* **console:** advance the event cursor when resuming a settled team run ([1b68b55](https://github.com/kiongahq/platform/commit/1b68b5531b84c771c2e4aa4d6fc8b96ea7d71482))
+* **console:** clear confirmations and recover unavailable runs across transports ([2f38b08](https://github.com/kiongahq/platform/commit/2f38b089d806be23814f5aab7235ceb8d73e9dfc))
+* **console:** clear old notices on recovery and verify safety timer cleanup ([5742290](https://github.com/kiongahq/platform/commit/5742290b973183acf9a32c0ea9eabe9f3e9b2992))
+* **console:** ignore late team action receipts after access loss ([d0f3d78](https://github.com/kiongahq/platform/commit/d0f3d78332ca0284d24b4a47058b857a01988023))
+* **console:** keep incomplete event streams locked and recover ordinary live actions ([df63e2f](https://github.com/kiongahq/platform/commit/df63e2f09c90fe10359afee5cab717dcb80130b7))
+* **console:** preserve the initial task and reject redacted report fields ([f44faa6](https://github.com/kiongahq/platform/commit/f44faa667030134b5bc2599a56e40213f8c35c02))
+* **console:** restore ordinary run actions after stream fallback ([8486a12](https://github.com/kiongahq/platform/commit/8486a12404e132e0603af5d52a11f87fce8b3eeb))
+* **console:** scope confirmation dismissal to its originating dialog ([c078d40](https://github.com/kiongahq/platform/commit/c078d4001ad7809b197b0e21ef3d5c4a394c4961))
+* **console:** stop polling and clear stale actions when a run disappears ([91a3d41](https://github.com/kiongahq/platform/commit/91a3d41c028010eae90674c76e59b585d4ab1ef7))
+* distinguish repairs during scoring and surface runner capabilities and evidence ([defa8b6](https://github.com/kiongahq/platform/commit/defa8b6e42c2f95d266e27025e6706b0001c2926))
+* enforce conditional knowledge and transcript access, extend trial deadlines and scope health checks ([dbde503](https://github.com/kiongahq/platform/commit/dbde503c83a7ae064aea233baa839218466406bd))
+* isolate report checks, support saved agent trials and improve console discovery ([a8e77a9](https://github.com/kiongahq/platform/commit/a8e77a9c60d17326ee9d0147e9041daabf447721))
+* preserve short answers, deployment confirmation and accurate setup status ([f99a2d1](https://github.com/kiongahq/platform/commit/f99a2d13a1e4b031d4fa73ef2c4e9803baa4102d))
+* protect approval details and run replay when knowledge permissions change ([53ddf3e](https://github.com/kiongahq/platform/commit/53ddf3ebcf48504e8553fbd83d086b3d0031f764))
+* retain designer saves, version evaluated artifacts and clarify checks, events and setup ([9ed5a57](https://github.com/kiongahq/platform/commit/9ed5a572f05995e1bb0fed8fc26bce409ffa9cb1))
+
 ## [0.2.7](https://github.com/kiongahq/platform/compare/v0.2.6...v0.2.7) (2026-12-26)
 
 
