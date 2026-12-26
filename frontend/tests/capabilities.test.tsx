@@ -107,7 +107,11 @@ test("judging chosen before the answer arrives blocks the start until it is turn
 test("starting without a team asks for one, even when the runner cannot delegate", async () => {
   gateway({ ...everything, delegation: off("finish_only") });
   const view = render(<StartRunDialog teams={[team]} onClose={() => {}} onStarted={() => {}} />);
-  await new Promise(resolve => setTimeout(resolve, 20));
+  // The notice for a chosen team proves the runner's limits have arrived.
+  const choice = view.getByLabelText("Team");
+  fireEvent.change(choice, { target: { value: "t" } });
+  await view.findByText(/cannot start team members on its own/);
+  fireEvent.change(choice, { target: { value: "" } });
   fireEvent.click(start(view));
   await view.findByText("Select a team.");
   assert.deepEqual(posts, []);
