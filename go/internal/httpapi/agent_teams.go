@@ -192,6 +192,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 409, "idempotency_conflict", "This idempotency key was used for a different request.")
 				return
 			}
+			if !s.canReadRun(r, prior) {
+				writeError(w, 404, "not_found", "run not found")
+				return
+			}
 			writeJSON(w, 200, s.teamRunDetail(r, prior))
 			return
 		}
@@ -307,6 +311,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	status := 202
 	if replay {
+		if !s.canReadRun(r, saved) {
+			writeError(w, 404, "not_found", "run not found")
+			return
+		}
 		status = 200
 	}
 	kickTeamScheduler()
@@ -620,6 +628,15 @@ func (s *Server) cancelTeamRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, ok := s.teamRunFor(r)
+	// The starter or an administrator may still stop a hidden run, but
+	// the response must not expose any fields derived from its content.
+	if !ok && teamRunID.MatchString(r.PathValue("id")) {
+		original, err := store.GetDoc[agentteam.Run](s.store, teamRunKind, r.PathValue("id"))
+		caller := principal(r)
+		if err == nil && projectAllowed(s.store, caller, original.ProjectID) && (privileged(caller) || caller.Subject == original.Subject) {
+			run, ok = original, true
+		}
+	}
 	if !ok {
 		writeError(w, 404, "not_found", "run not found")
 		return
@@ -641,6 +658,10 @@ func (s *Server) cancelTeamRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kickTeamScheduler()
+	if !s.canReadRun(r, saved) {
+		writeJSON(w, 202, map[string]string{"id": saved.ID, "status": saved.Status})
+		return
+	}
 	writeJSON(w, 202, s.teamRunDetail(r, saved))
 }
 

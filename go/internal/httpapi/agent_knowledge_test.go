@@ -11,6 +11,7 @@ import (
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/rag"
+	"github.com/kiongahq/platform/internal/store"
 )
 
 func TestTeamKnowledgeLocal(t *testing.T) {
@@ -82,5 +83,44 @@ func TestTeamKnowledgeLocal(t *testing.T) {
 	expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", fmt.Sprintf(`{"policy_id":"no-agent-evidence","principal_type":"user","principal_id":%q}`, f.userName)), 201, "attach")
 	if strings.Contains(list(), ref) || !query("orders").failed {
 		t.Fatal("revoked knowledge still accessible")
+	}
+}
+
+func TestTeamKnowledgeHiddenRun(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	team := h.team([]string{h.definition("worker", nil)}, nil)
+	body := mustJSON(t, map[string]any{"team_id": team, "input": "question", "idempotency_key": "repeat"})
+	const runs = "/api/v1/team-runs"
+	run := decodeTeam[teamRunView](t, h.api("POST", runs, body, 202))
+	// Simulate a historical snapshot with a removed index. The current
+	// team no longer has that grant and still passes ordinary admission.
+	_, err := store.UpdateDoc(h.server.store, teamRunKind, run.ID, func(r agentteam.Run, _ bool) (agentteam.Run, error) {
+		r.Snapshot.Members[0].Tools = []agentteam.ToolGrant{{Kind: "knowledge", Ref: "kb-" + strings.Repeat("a", 64)}}
+		r.Report = "restricted-passage"
+		return r, nil
+	}, "fixture", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "apr-123456781234567812345678"
+	_, err = store.UpdateDoc(h.server.store, agentApprovalKind, id, func(_ agentApproval, _ bool) (agentApproval, error) {
+		return agentApproval{ID: id, ProjectID: h.project, RunID: run.ID, Source: "team_run", Status: "pending", Message: "restricted-passage"}, nil
+	}, "fixture", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const approvals = "/api/v1/agent-approvals"
+	for _, path := range []string{runs, approvals + "?run_id=" + run.ID} {
+		if strings.Contains(string(h.api("GET", path, "", 200)), run.ID) {
+			t.Fatal("hidden item in list")
+		}
+	}
+	for _, path := range []string{runs + "/" + run.ID, runs + "/" + run.ID + "/workers", runs + "/" + run.ID + "/events", approvals + "/" + id} {
+		h.api("GET", path, "", 404)
+	}
+	h.api("POST", approvals+"/"+id+"/decision", `{"decision":"approve"}`, 404)
+	h.api("POST", runs, body, 404)
+	if strings.Contains(string(h.api("POST", runs+"/"+run.ID+"/cancel", "{}", 202)), "restricted-passage") {
+		t.Fatal("report in cancellation")
 	}
 }
