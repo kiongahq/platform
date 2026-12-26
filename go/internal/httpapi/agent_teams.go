@@ -701,7 +701,7 @@ func init() {
 	})
 	summary := func(text string) map[string]any { return map[string]any{"summary": text} }
 	for route, ops := range map[string]map[string]any{
-		"/api/v1/agent-definitions":                {"get": summary("List reusable agent definitions in assigned projects"), "post": summary("Create an agent definition")},
+		"/api/v1/agent-definitions":                {"get": summary("List assigned project definitions and your personal definitions"), "post": summary("Create a project agent or use project_id personal for an owner-only template")},
 		"/api/v1/agent-definitions/{id}":           {"get": summary("Read an agent definition"), "put": summary("Save an agent definition; a stale revision returns 409 with latest"), "delete": summary("Delete an agent definition no team uses")},
 		"/api/v1/agent-definitions/{id}/revisions": {"get": summary("List an agent definition's last 20 revisions")},
 		"/api/v1/agent-teams":                      {"get": summary("List agent teams in assigned projects"), "post": summary("Create an agent team")},

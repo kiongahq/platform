@@ -119,7 +119,7 @@ project. The gateway reserves `project_id: "personal"` on
 `POST /api/v1/agent-definitions` for the signed-in owner's definitions.
 Personal definitions remain visible to their owner when filtering the
 builder by project. They are excluded from project membership and cannot
-use tools, workspaces or team execution. Project-scoped workspace credentials
+use tools, workspaces or team execution. API tokens and project-scoped workspace credentials
 cannot access them.
 
 **Copy to project** starts a separate definition at revision one. Review the

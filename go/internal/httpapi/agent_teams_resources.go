@@ -203,7 +203,12 @@ const personalDefinitions = "personal"
 
 func (spec resourceSpec[C]) visible(s *Server, p auth.Principal, doc versioned[C]) bool {
 	if doc.ProjectID == personalDefinitions {
-		return spec.kind == agentDefinitionKind && p.Subject != "" && p.Subject == doc.OwnerSubject && p.WorkspaceProjectID == "" && !machineCredential(p)
+		switch p.Credential {
+		case "", auth.CredentialLocalSession, auth.CredentialSSOSession, auth.CredentialOIDCToken:
+			return spec.kind == agentDefinitionKind && p.Subject != "" && p.Subject == doc.OwnerSubject && p.WorkspaceProjectID == ""
+		default:
+			return false
+		}
 	}
 	return projectAllowed(s.store, p, doc.ProjectID)
 }

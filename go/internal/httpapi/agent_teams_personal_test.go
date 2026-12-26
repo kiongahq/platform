@@ -1,10 +1,11 @@
 package httpapi
 
 import (
-	"github.com/kiongahq/platform/internal/auth"
-	"github.com/kiongahq/platform/internal/store"
 	"strings"
 	"testing"
+
+	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/store"
 )
 
 func TestPersonalDefinition(t *testing.T) {
@@ -20,7 +21,10 @@ func TestPersonalDefinition(t *testing.T) {
 	h.api("PUT", path, strings.Replace(body, `"name"`, `"revision":1,"name"`, 1), 200)
 	h.api("PUT", path, strings.Replace(body, `"name"`, `"revision":2,"tools":[{"kind":"sandbox"}],"name"`, 1), 422)
 	h.api("POST", "/api/v1/agent-teams", mustJSON(t, map[string]any{"project_id": h.project, "name": "example", "coordinator": map[string]string{"instructions": "Lead"}, "members": []string{d.ID}}), 422)
-	for _, other := range []auth.Principal{{Subject: "bob", Roles: []string{auth.RoleAdmin}}, {Subject: h.starter.Subject, WorkspaceProjectID: h.project}} {
+	for _, other := range []auth.Principal{{Subject: "bob", Roles: []string{auth.RoleAdmin}}, {Subject: h.starter.Subject, WorkspaceProjectID: h.project}, {Subject: h.starter.Subject, Credential: "api_token", ProjectIDs: []string{h.project}}} {
+		if other.Subject == h.starter.Subject && h.callAs(other, "POST", base, body).Code != 403 {
+			t.Fatal("restricted credential created personal definition")
+		}
 		for _, req := range [][2]string{{"GET", path}, {"GET", path + "/revisions"}, {"PUT", path}, {"DELETE", path}} {
 			if res := h.callAs(other, req[0], req[1], body); res.Code != 404 {
 				t.Fatalf("%v got %d", req, res.Code)

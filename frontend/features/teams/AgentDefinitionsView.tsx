@@ -301,6 +301,15 @@ export function DefinitionForm({
         {personal && <small>Only you can see this agent. Select a project to list its resources. Teams, tools and workspaces require a project.</small>}
         {saved.id && saved.project_id === "personal" && writable && !copying &&
           <button type="button" disabled={busy} onClick={() => setCopying(true)}>Copy to project</button>}
+        {copying && <>
+          <small>The project’s readers will be able to see this copy. Review the instructions before saving.</small>
+          <button type="button" disabled={busy} onClick={() => {
+            setCopying(false);
+            setProjectName(null);
+            setError("");
+            chooseProject("personal");
+          }}>Cancel copy</button>
+        </>}
         {(!saved.id || copying) && writable && identity.permissions.projects_write && (
           projectName === null ? <button type="button" disabled={busy} onClick={() => setProjectName("")}>New project</button> :
           <fieldset className="field-wide">

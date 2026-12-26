@@ -1195,6 +1195,10 @@ test("personal agents save without a project and copy into a new project without
   fill(view, "What should this agent do?", "Take notes");
   fireEvent.click(view.getByRole("button", {name:"Create agent"}));
   fireEvent.click(await view.findByRole("button", {name:"Copy to project"}));
+  fill(view,"When to use","Take updated notes");
+  fireEvent.click(view.getByRole("button",{name:"Cancel copy"}));
+  assert.equal((view.getByLabelText("When to use") as HTMLTextAreaElement).value,"Take updated notes");
+  fireEvent.click(view.getByRole("button",{name:"Copy to project"}));
   assert.equal(sent("POST","/api/v1/projects").length,0);
   assert.equal(sent("POST","/api/v1/agent-definitions")[0].body.project_id,"personal");
   fireEvent.click(view.getByRole("button", {name:"New project"}));
@@ -1205,6 +1209,6 @@ test("personal agents save without a project and copy into a new project without
   await waitFor(() => assert.equal(sent("POST","/api/v1/agent-definitions").length,2));
   const copy = sent("POST","/api/v1/agent-definitions")[1].body;
   assert.equal(copy.project_id,"p3");
-  assert.equal(copy.description,"Take notes");
+  assert.equal(copy.description,"Take updated notes");
   assert.equal(copy.revision,undefined);
 });
