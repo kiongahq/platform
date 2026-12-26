@@ -9,7 +9,7 @@ test('save a personal agent and copy it to a project created inline', async ({pa
   await page.locator('#definition-save').click();
   await page.getByRole('button',{name:'Copy to project'}).click();
   await page.getByRole('button',{name:'New project'}).click();
-  await page.locator('#agent-project-name').fill('Research notes');
+  await page.locator('#agent-project-name').fill('Research notes ' + test.info().project.name);
   await page.getByRole('button',{name:'Create project',exact:true}).click();
   await expect(page.locator('#definition-project_id')).toHaveValue(/^prj-/);
   await expect(page.locator('#definition-description')).toHaveValue('Summarize quarterly reports');
