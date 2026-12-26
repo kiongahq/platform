@@ -22,6 +22,7 @@ export type RunConnection = "connecting" | "live" | "polling" | "finished";
 export function useTeamRun(id: string, pollMs = 2000) {
   const [run, setRun] = useState<TeamRun | null>(null),
     [workers, setWorkers] = useState<TeamWorker[]>([]),
+    [planMode, setPlanMode] = useState<"unknown" | "ordinary" | "checked">("unknown"),
     [events, setEvents] = useState<RunEvent[]>([]),
     [approvals, setApprovals] = useState<Approval[]>([]),
     [approvalsError, setApprovalsError] = useState(""),
@@ -57,6 +58,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
     setRun(null);
     setWorkers([]);
     setEvents([]);
+    setPlanMode("unknown");
     setApprovals([]);
     setLoading(true);
     void refresh();
@@ -77,6 +79,9 @@ export function useTeamRun(id: string, pollMs = 2000) {
       safety: ReturnType<typeof setInterval> | undefined,
       stopped = false;
     const ingest = (incoming: RunEvent[]) => {
+      if (stopped || controller.signal.aborted) return;
+      // Keep the plan marker even when the rolling event window evicts it.
+      if (incoming.some(e => e.type === "plan.set" || !!e.step_id)) setPlanMode("checked");
       if (!incoming.length) return;
       after.current = lastSeq(incoming, after.current);
       setEvents((old) => mergeEvents(old, incoming));
@@ -95,7 +100,9 @@ export function useTeamRun(id: string, pollMs = 2000) {
     const readPages = async () => {
       for (;;) {
         const page = await runsApi.events(id, after.current, controller.signal);
+        if (controller.signal.aborted) return false;
         ingest(page.events || []);
+        setPlanMode(mode => mode === "unknown" ? "ordinary" : mode);
         if (page.done) return true;
         if (!page.events?.length) return false;
       }
@@ -172,5 +179,5 @@ export function useTeamRun(id: string, pollMs = 2000) {
     await catchUp.current();
     await refresh();
   }, [refresh]);
-  return { run, workers, events, approvals, approvalsError, error, loading, connection, refresh: sync };
+  return { run, workers, events, planMode, approvals, approvalsError, error, loading, connection, refresh: sync };
 }

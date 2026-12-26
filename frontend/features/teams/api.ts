@@ -44,7 +44,7 @@ export const runEventsStreamUrl = (id: string, after: number) =>
 export const runsApi = {
   listPath: (teamId = "") =>
     teamId ? `${RUNS_PATH}?team_id=${part(teamId)}` : RUNS_PATH,
-  start: (body: {
+  start: (body: (ReturnType<typeof import("./checkedPlan").checkedPlan> | { plan?: never; recovery?: never }) & {
     team_id: string;
     input: string;
     allow_side_effects: boolean;

@@ -53,7 +53,7 @@ export function DataState({
     return (
       <div className="feedback error" role="alert">
         <p>{error}</p>
-        {onRetry && <button onClick={onRetry}>Retry</button>}
+        {onRetry && <button type="button" onClick={onRetry}>Retry</button>}
       </div>
     );
   if (loading)

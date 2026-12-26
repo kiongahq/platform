@@ -9,9 +9,11 @@ import { Icon } from "../components/ui/Icon";
 import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
 import { SwarmProgress } from "../features/teams/Orchestration";
 import { RunView } from "../features/teams/RunView";
+import { checkedPlan, initialSteps, newStep, validateRunSize } from "../features/teams/checkedPlan";
+import { CheckProgress } from "../features/teams/CheckedSteps";
 import type { TeamRun, TeamWorker } from "../features/teams/types";
 import { activeTime, canResume, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
-import { TeamsView } from "../features/teams/TeamsView";
+import { StartRunDialog, TeamsView } from "../features/teams/TeamsView";
 import { TeamRunsView } from "../features/teams/TeamRunsView";
 import { blankDefinition, blankTeam, definitionPayload, validateDefinition, validateTeam } from "../features/teams/validation";
 
@@ -386,6 +388,7 @@ test("starting a run posts the documented body, side effects default off, and a 
   fill(view, "Task", "Fix the login bug");
   fireEvent.click(view.getByRole("button", { name: "Start run" }));
   await view.findByText("gateway busy");
+  fill(view, "Task", "Edited after an uncertain response");
   fireEvent.click(view.getByRole("button", { name: "Start run" }));
   await waitFor(() => assert.equal(view.container.querySelector("[data-location]")?.getAttribute("data-location"), "team-runs:atr-1"));
   const [first, second] = sent("POST", "/api/v1/team-runs").map((call) => call.body);
@@ -1185,4 +1188,131 @@ test("job search shortlists project cards without inspecting prompts or saving a
   assert.equal(document.activeElement, search);
   assert.equal((view.getByRole("checkbox", { name: /writer/ }) as HTMLInputElement).checked, true);
   assert.equal(calls.filter(call => call.method === "POST").length, 0);
+});
+
+test("checked plans preserve dependency order and reject unsafe members, budgets and malformed fields", () => {
+  const team = { ...blankTeam("p1"), members: ["m1", "m2"] };
+  const members = team.members.map(id => ({ ...blankDefinition("p1"), id }));
+  const first = { ...initialSteps(team)[0], task: "Write", fields: "summary,source" };
+  const second = { ...newStep("m2", "step-2"), task: "Review", dependencies: [first.id] };
+  const { plan } = checkedPlan(team, [first, second], members);
+  assert.deepEqual(plan[1].depends_on, ["step-1"]);
+  assert.deepEqual(plan[0].checks[0].schema?.required, ["summary", "source"]);
+  assert.equal(plan[0].checks.length, 1);
+  assert.throws(() => checkedPlan(team, [{ ...first, fields: Array.from({ length: 33 }, (_, i) => "f" + i).join(",") }], members), /32 fields/);
+  for (const fields of ["", "bad name", "a,a", "A", "a,"]) {
+    assert.throws(() => checkedPlan(team, [{ ...first, fields }], members), /unique field/);
+  }
+  assert.throws(() => checkedPlan(team, [second, first], members), /earlier/);
+  assert.throws(() => checkedPlan(team, [first], [{ ...members[0], project_id: "other" }]), /member/);
+  assert.throws(() => checkedPlan(team, [first], [{ ...members[0], workspace: "sandbox" }]), /member/);
+  assert.throws(() => checkedPlan(team, [first], [{ ...members[0], tools: [{ kind: "sandbox" }] }]), /member/);
+  const judged = { ...first, judge: true, rubric: "Contains evidence" };
+  for (const threshold of ["", "0", "-1", "1.1", "NaN"]) {
+    assert.throws(() => checkedPlan(team, [{ ...judged, threshold }], members), /passing score/);
+  }
+  assert.throws(() => checkedPlan({ ...team, limits: { ...team.limits, max_tokens: 1216000 } }, [judged], members), /token limit/);
+  const swarm = { ...team, orchestration: "swarm" as const };
+  assert.deepEqual(initialSteps(swarm).map(s => s.agent), team.members);
+  assert.throws(() => checkedPlan(swarm, [first, second], members), /independently/);
+});
+
+test("a checked start disables side effects, validates criteria and sends a sealed plan request", async () => {
+  const team = { ...blankTeam("p1"), id: "atm-1", name: "review", members: ["writer"] };
+  gateway(
+    on("GET", "/api/v1/agent-teams", { items: [team] }),
+    on("GET", "/api/v1/agent-definitions", { items: [{ ...blankDefinition("p1"), id: "writer", name: "writer" }] }),
+    on("POST", "/api/v1/team-runs", () => json({ message: "Configure the team runner" }, 503)),
+  );
+  const view = render(<Routed Component={TeamsView} />);
+  fireEvent.click(await view.findByRole("button", { name: "Start a run of review" }));
+  fireEvent.click(view.getByLabelText("Allow side effects"));
+  fireEvent.click(view.getByLabelText("Checked plan with automatic healing"));
+  assert.equal(view.queryByLabelText("Allow side effects"), null);
+  fireEvent.click(await view.findByText("Use example steps and criteria"));
+  fill(view, "Judge criteria", "");
+  fireEvent.click(view.getByRole("button", { name: "Start run" }));
+  await view.findByText(/Enter judge criteria/);
+  assert.equal(sent("POST", "/api/v1/team-runs").length, 0);
+  fill(view, "Judge criteria", "Use revised label");
+  fireEvent.click(view.getByRole("button", { name: "Start run" }));
+  await view.findByText("Configure the team runner");
+  const body = sent("POST", "/api/v1/team-runs")[0].body;
+  assert.equal(body.allow_side_effects, false);
+  assert.deepEqual(body.recovery, { on_exhausted: "fail" });
+  assert.equal(body.plan[0].agent_id, "writer");
+  assert.deepEqual(body.plan[0].checks[1], { kind: "judge", rubric: "Use revised label", threshold: 0.8 });
+});
+
+test("report history distinguishes failed judge, repair and verified second attempt", () => {
+  const view = render(<CheckProgress status="succeeded" events={[
+    { seq: 1, type: "step.check_passed", attempt: 1, step_id: "a", check_index: 0 },
+    { seq: 2, type: "step.verify_failed", attempt: 1, step_id: "a", check_index: 1 },
+    { seq: 3, type: "step.repairing", attempt: 1, step_id: "a" },
+    { seq: 4, type: "step.check_passed", attempt: 2, step_id: "a", check_index: 1 },
+    { seq: 5, type: "step.verified", attempt: 2, step_id: "a" },
+  ]}/>);
+  ok(view.getByText("Schema passed → Judge failed → Repair requested"));
+  ok(view.getByText("Judge passed → Verified"));
+});
+
+test("run limits count code points and all serialized request bytes", () => {
+  assert.doesNotThrow(() => validateRunSize({ input: "é".repeat(64000) }));
+  assert.throws(() => validateRunSize({ input: "a".repeat(64001) }), /64,000/);
+  assert.throws(() => validateRunSize({ input: "🐝".repeat(34000) }), /128 KiB/);
+  const request = { input: "write", plan: Array(40).fill({ task: "a".repeat(3500) }) };
+  assert.throws(() => validateRunSize(request), /128 KiB/);
+});
+
+test("switching teams isolates drafts and restores checked steps without restoring side effects", async () => {
+  const teams = ["one", "two"].map(id => ({ ...blankTeam(id), id, name: id, members: ["writer"] }));
+  gateway(on("GET", "/api/v1/agent-definitions", { items: [{ ...blankDefinition("one"), id: "writer", name: "writer" }] }));
+  const view = render(<StartRunDialog teams={teams} onClose={() => {}} onStarted={() => {}} />);
+  fill(view, "Team", "one");
+  fill(view, "Task", "Private draft");
+  fireEvent.click(view.getByLabelText("Checked plan with automatic healing"));
+  await view.findByLabelText("Step instructions");
+  fill(view, "Step instructions", "First project only");
+  fill(view, "Team", "two");
+  assert.equal((view.getByLabelText("Task") as HTMLTextAreaElement).value, "");
+  assert.equal(view.queryByLabelText("Step instructions"), null);
+  fireEvent.click(view.getByLabelText("Allow side effects"));
+  fill(view, "Team", "one");
+  assert.equal((await view.findByLabelText("Step instructions") as HTMLTextAreaElement).value, "First project only");
+  assert.equal((view.getByLabelText("Task") as HTMLTextAreaElement).value, "Private draft");
+  fill(view, "Team", "two");
+  assert.equal((view.getByLabelText("Allow side effects") as HTMLInputElement).checked, false);
+});
+
+test("cancelled reports never suggest a worker is still running", () => {
+  const view = render(<CheckProgress status="cancelled" events={[]} />);
+  ok(view.getByText(/Run cancelled. No step events/));
+  view.rerender(<CheckProgress status="cancelled" events={[{ seq: 1, step_id: "a", type: "step.started", attempt: 1 }]} />);
+  ok(view.getByText(/Run cancelled. No verification result/));
+});
+
+test("retrying member discovery does not submit the run form", async () => {
+  const team = { ...blankTeam("p1"), id: "t", members: ["m"] };
+  let attempts = 0;
+  gateway(on("GET", "/api/v1/agent-definitions", () => ++attempts === 1 ? json({ message: "Unavailable" }, 503) : json({ items: [] })));
+  const view = render(<StartRunDialog team={team} onClose={() => {}} onStarted={() => {}} />);
+  fireEvent.click(view.getByLabelText("Checked plan with automatic healing"));
+  fireEvent.click(await view.findByRole("button", { name: "Retry" }));
+  await view.findByLabelText("Step instructions");
+  assert.equal(view.queryByText("Enter the task for this team."), null);
+  assert.equal(sent("POST", "/api/v1/team-runs").length, 0);
+});
+
+test("checked runs keep messaging and manual resume locked after the event window rolls over", async () => {
+  const state = liveRun({ events: [{ seq: 1, type: "plan.set" }] });
+  const view = openRun();
+  await view.findByText("Report checks");
+  assert.equal(view.queryByLabelText("Message"), null);
+  state.events.push(...Array.from({ length: 2001 }, (_, index) => ({ seq: index + 2, type: "turn.started" })));
+  state.run.status = "failed";
+  const source = await stream();
+  act(() => source.onerror!());
+  await waitFor(() => assert.equal(statusOf(view), "failed"));
+  ok(view.getByText("Report checks"));
+  assert.equal(view.queryByRole("button", { name: "Resume failed workers" }), null);
 });
