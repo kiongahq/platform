@@ -8,6 +8,7 @@ type Service = {name: string; type: string; status: string; checked_at?: string}
 export function useServiceHealth(enabled: boolean) {
   const {data, error, reload, loading} = useQuery<Service[]>(enabled ? "/api/v1/components/health" : null);
   useEffect(() => {
+    if (!enabled) return;
     const refresh = () => { if (!document.hidden) reload(); };
     const timer = window.setInterval(refresh, 60000);
     document.addEventListener("visibilitychange", refresh);
@@ -15,7 +16,7 @@ export function useServiceHealth(enabled: boolean) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [reload]);
+  }, [enabled, reload]);
 
   const services = !error && Array.isArray(data) ? data : [];
   const healthy = services.filter(item => item.status === "healthy").length;

@@ -42,7 +42,7 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
         <h2>Pipeline training needs setup</h2>
         <p>Connect Prefect or Kubernetes before starting a training pipeline. Agent trials and checked plans use a separate runner.</p>
         <p>Missing platform connections · {data.missing_connections.join(", ")}</p>
-        <button onClick={() => onNavigate("platform")}>Review connections</button>
+        {has(identity, "platform") && <button onClick={() => onNavigate("platform")}>Review connections</button>}
       </section>}
       <div className="stat-row">
         {[
@@ -53,7 +53,7 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
             healthLabel ?? "Unavailable",
             "platform",
           ],
-        ].map(([label, value, view]) => (
+        ].filter(([, , view]) => view !== "platform" || has(identity, "platform")).map(([label, value, view]) => (
           <button
             key={label}
             className="stat"

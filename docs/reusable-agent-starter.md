@@ -68,7 +68,12 @@ A grant covers one RAG and one base. It follows included sources in the current
 revision, including future updates. Other RAGs using the same base stay out
 of scope. Removing a source from retrieval takes effect on subsequent
 searches. Earlier run transcripts can still contain previously retrieved text.
-Review team visibility and the configured model provider before granting access.
+All readers of a local knowledge run must still have access to every granted
+local index. Losing access or removing an index hides that run, including its
+report and transcript. A background worker has no client IP. IP-based allows
+cannot authorize it, and potentially applicable IP-based denies block it.
+UTC-hour limits are checked at execution time. Review the configured model
+provider before granting access.
 
 For the API, use `GET /api/v1/knowledge-bases?for=agents` and submit the
 returned opaque ID as a `knowledge` tool's `ref`. The ordinary base list and

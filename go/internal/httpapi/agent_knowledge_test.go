@@ -3,8 +3,11 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"github.com/kiongahq/platform/internal/agentteam"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/rag"
@@ -49,6 +52,31 @@ func TestTeamKnowledgeLocal(t *testing.T) {
 	expectStatus(t, f.admin("PUT", source, `{"name":"Orders","text":"Orders arrive Friday.","revision":1}`), 200, "update")
 	if current := query("orders"); !strings.Contains(current.content, "Friday") || strings.Contains(current.content, "Monday") {
 		t.Fatal(current)
+	}
+	run := agentteam.Run{ID: "atr-fixture", ProjectID: f.p1, Snapshot: agentteam.Snapshot{Members: []agentteam.MemberSnapshot{{DefinitionContent: agentteam.DefinitionContent{Tools: []agentteam.ToolGrant{{Kind: "knowledge", Ref: ref}}}}}}}
+	r := httptest.NewRequest("GET", "/api/v1/team-runs", nil)
+	r = r.WithContext(auth.WithPrincipal(r.Context(), p))
+	if !f.server.canReadRun(r, run) {
+		t.Fatal("expected run access")
+	}
+	attach := func(id string) {
+		expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", fmt.Sprintf(`{"policy_id":%q,"principal_type":"user","principal_id":%q}`, id, f.userName)), 201, "attach")
+	}
+	createPolicy(t, f, `{"name":"Network evidence","statements":[{"effect":"deny","actions":["rag:Query"],"resources":["*"],"conditions":{"ip_cidr":["203.0.113.0/24"]}}]}`)
+	attach("network-evidence")
+	if !query("orders").failed || !f.server.canReadRun(r, run) {
+		t.Fatal("wrong IP handling")
+	}
+	r.RemoteAddr = "203.0.113.2:8080"
+	if f.server.canReadRun(r, run) {
+		t.Fatal("IP deny bypassed")
+	}
+	r.RemoteAddr = "192.0.2.1:8080"
+	hour := time.Now().UTC().Hour()
+	createPolicy(t, f, fmt.Sprintf(`{"name":"Timed evidence","statements":[{"effect":"deny","actions":["rag:Query"],"resources":["*"],"conditions":{"utc_hours":{"start":%d,"end":%d}}}]}`, hour, (hour+2)%24))
+	attach("timed-evidence")
+	if !query("orders").failed || f.server.canReadRun(r, run) {
+		t.Fatal("conditional deny bypass")
 	}
 	createPolicy(t, f, `{"name":"No agent evidence","statements":[{"effect":"deny","actions":["rag:Query"],"resources":["*"]}]}`)
 	expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", fmt.Sprintf(`{"policy_id":"no-agent-evidence","principal_type":"user","principal_id":%q}`, f.userName)), 201, "attach")

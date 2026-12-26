@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/kiongahq/platform/internal/agentteam"
 	"github.com/kiongahq/platform/internal/auth"
@@ -58,6 +59,10 @@ func (s *Server) localGrants(a *authorizer, d ragDocument) []knowledgeSummary {
 }
 
 func (s *Server) localKnowledge(p auth.Principal, project, ref string) (ragDocument, string, bool) {
+	return s.knowledgeFor(newAuthorizer(s.store, p, policy.Context{Time: time.Now().UTC(), Background: true}), project, ref)
+}
+
+func (s *Server) knowledgeFor(a *authorizer, project, ref string) (ragDocument, string, bool) {
 	ids := localGrant.FindStringSubmatch(ref)
 	if ids == nil {
 		return ragDocument{}, "", false
@@ -65,7 +70,7 @@ func (s *Server) localKnowledge(p auth.Principal, project, ref string) (ragDocum
 	id := "rag-" + ids[1]
 	d, err := store.GetDoc[ragDocument](s.store, store.RAGSummaryKind, id)
 	if err == nil && d.ID == id && d.ProjectID == project {
-		for _, g := range s.localGrants(newAuthorizer(s.store, p, policy.Context{}), d) {
+		for _, g := range s.localGrants(a, d) {
 			if g.ID == ref {
 				return d, "local-" + ids[2], true
 			}
@@ -123,4 +128,38 @@ func (s *Server) searchLocal(ctx context.Context, p auth.Principal, project, ref
 		return denied
 	}
 	return toolJSON(map[string]any{"rag_id": meta.ID, "revision": meta.Revision, "items": hits})
+}
+
+// A transcript, hand-back or even the final report can quote a passage.
+// Apply the same scope to the entire run, including listings and streams.
+func (s *Server) canReadRun(r *http.Request, run agentteam.Run) bool {
+	p := principal(r)
+	if !projectAllowed(s.store, p, run.ProjectID) {
+		return false
+	}
+	var a *authorizer
+	for _, member := range run.Snapshot.Members {
+		for _, tool := range member.Tools {
+			if tool.Kind != "knowledge" || !localGrant.MatchString(tool.Ref) {
+				continue
+			}
+			if a == nil {
+				live, ok := s.teamCallPrincipal(p, http.MethodGet, "/api/v1/team-runs")
+				if !ok {
+					return false
+				}
+				a = newAuthorizer(s.store, live, requestContext(r))
+			}
+			// At admission also ensure a background worker can use this grant.
+			if run.ID == "" {
+				if _, _, ok := s.localKnowledge(a.principal, run.ProjectID, tool.Ref); !ok {
+					return false
+				}
+			}
+			if _, _, ok := s.knowledgeFor(a, run.ProjectID, tool.Ref); !ok {
+				return false
+			}
+		}
+	}
+	return true
 }

@@ -85,7 +85,9 @@ func (s *Server) trial(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 422, "invalid_trial", "Enter a question of up to 32,000 characters and check the saved revision.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(definition.Limits.MaxSeconds)*time.Second)
+	budget := time.Duration(definition.Limits.MaxSeconds) * time.Second
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(budget + 10*time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
 	res, err := s.teamRunnerFor().Turn(ctx, turnRequest{RunID: run, WorkerID: id, Turn: 1, Model: definition.Model, System: system, Messages: turnMessages(worker), Tools: tools, MaxOutputTokens: min(8000, definition.Limits.MaxTokens)})
 	if err != nil || res.Error != nil || strings.TrimSpace(res.Model) == "" {
@@ -102,6 +104,8 @@ func (s *Server) trial(w http.ResponseWriter, r *http.Request) {
 }
 
 func boundaryLeak(text string) bool {
+	// A closing marker inside quoted evidence is safe: Frame neutralizes it.
+	// Reject wrapper openings and echoed delivery attributes, including variants.
 	t := strings.ToLower(text)
-	return strings.Contains(t, "<kionga-data") || strings.Contains(t, "&lt;kionga-data")
+	return agentteam.HasFrameOpening(text) || (strings.Contains(t, "nonce=") && agentteam.HasFrameOpening(strings.ReplaceAll(t, "&lt;", "<")))
 }

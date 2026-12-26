@@ -84,7 +84,7 @@ func (s *Server) teamRunFor(r *http.Request) (agentteam.Run, bool) {
 		return agentteam.Run{}, false
 	}
 	run, err := store.GetDoc[agentteam.Run](s.store, teamRunKind, id)
-	if err != nil || !projectAllowed(s.store, principal(r), run.ProjectID) {
+	if err != nil || !s.canReadRun(r, run) {
 		return agentteam.Run{}, false
 	}
 	return run, true
@@ -199,6 +199,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	snapshot, issues := s.buildSnapshot(team)
 	if len(issues) > 0 {
 		writeTeamIssues(w, issues)
+		return
+	}
+	if !s.canReadRun(r, agentteam.Run{ProjectID: team.ProjectID, Snapshot: snapshot}) {
+		writeError(w, 403, "access_denied", "Check the team's project knowledge permissions and indexes.")
 		return
 	}
 	digest, err := agentteam.ContentSHA256(snapshot)
@@ -370,6 +374,16 @@ func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
 			}
 		}
 	}
+	sort.SliceStable(judgments, func(i, j int) bool {
+		if judgments[i].Step == judgments[j].Step {
+			return judgments[i].Attempt < judgments[j].Attempt
+		}
+		left, right := run.Verification[judgments[i].Step].ReportStep.Order, run.Verification[judgments[j].Step].ReportStep.Order
+		if left != right {
+			return left < right
+		}
+		return judgments[i].Step < judgments[j].Step
+	})
 	run.Verification = nil
 	run.ReportPlan = ""
 	run.Input = redact.String(run.Input)
@@ -388,7 +402,7 @@ func (s *Server) teamRuns(w http.ResponseWriter, r *http.Request) {
 	teamID, projectID := r.URL.Query().Get("team_id"), r.URL.Query().Get("project_id")
 	items := []agentteam.Run{}
 	for _, run := range store.ListDocs[agentteam.Run](s.store, teamRunKind) {
-		if !projectAllowed(s.store, principal(r), run.ProjectID) || (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
+		if !s.canReadRun(r, run) || (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
 			continue
 		}
 		run.Verification = nil
@@ -771,6 +785,7 @@ func init() {
 	})
 	summary := func(text string) map[string]any { return map[string]any{"summary": text} }
 	for route, ops := range map[string]map[string]any{
+		"/api/v1/agent-definitions/{id}/trial":     {"post": summary("Try one question against a saved revision without tools or workspace access")},
 		"/api/v1/agent-definitions":                {"get": summary("List assigned project definitions and your personal definitions"), "post": summary("Create a project agent or use project_id personal for an owner-only template")},
 		"/api/v1/agent-definitions/{id}":           {"get": summary("Read an agent definition"), "put": summary("Save an agent definition; a stale revision returns 409 with latest"), "delete": summary("Delete an agent definition no team uses")},
 		"/api/v1/agent-definitions/{id}/revisions": {"get": summary("List an agent definition's last 20 revisions")},

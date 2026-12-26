@@ -132,7 +132,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
         permissions: me.data.permissions || {},
       }
     : { subject: "", roles: [], services: [], permissions: {}, mode: "" };
-  const health = useServiceHealth(!!me.data);
+  const health = useServiceHealth(!!me.data && hasService(identity, "platform"));
   const [navOpen, setNavOpen] = useState(false),
     [dirty, setDirty] = useState(false),
     [prefs, setPrefs] = useState<Entity>({ theme: "light", live: true }),

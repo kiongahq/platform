@@ -107,7 +107,7 @@ type resourceSpec[C any] struct {
 	kind, prefix, audit, label string
 	id                         *regexp.Regexp
 	defaults                   func(C) C
-	validate                   func(s *Server, caller auth.Principal, projectID, selfID string, content C) []string
+	validate                   func(s *Server, r *http.Request, caller auth.Principal, projectID, selfID string, content C) []string
 	name                       func(C) string
 	inUse                      func(s *Server, doc versioned[C]) bool
 }
@@ -285,7 +285,7 @@ func (spec resourceSpec[C]) create(s *Server) http.HandlerFunc {
 			}
 		}
 		content = spec.defaults(content)
-		if issues := spec.validate(s, caller, projectID, "", content); len(issues) > 0 {
+		if issues := spec.validate(s, r, caller, projectID, "", content); len(issues) > 0 {
 			writeTeamIssues(w, issues)
 			return
 		}
@@ -335,7 +335,7 @@ func (spec resourceSpec[C]) update(s *Server) http.HandlerFunc {
 			return
 		}
 		content = spec.defaults(content)
-		if issues := spec.validate(s, caller, existing.ProjectID, existing.ID, content); len(issues) > 0 {
+		if issues := spec.validate(s, r, caller, existing.ProjectID, existing.ID, content); len(issues) > 0 {
 			writeTeamIssues(w, issues)
 			return
 		}
@@ -432,7 +432,7 @@ var definitionSpec = resourceSpec[agentteam.DefinitionContent]{
 	kind: agentDefinitionKind, prefix: "adf-", audit: "agent_definition", label: "agent definition", id: agentDefinitionID,
 	defaults: agentteam.DefaultDefinition,
 	name:     func(c agentteam.DefinitionContent) string { return c.Name },
-	validate: func(s *Server, caller auth.Principal, projectID, _ string, content agentteam.DefinitionContent) []string {
+	validate: func(s *Server, r *http.Request, caller auth.Principal, projectID, _ string, content agentteam.DefinitionContent) []string {
 		issues := agentteam.ValidateDefinition(content)
 		if projectID == personalDefinitions {
 			if content.Workspace != "none" || len(content.Tools) > 0 {
@@ -444,7 +444,13 @@ var definitionSpec = resourceSpec[agentteam.DefinitionContent]{
 		for i, grant := range content.Tools {
 			switch grant.Kind {
 			case "tool", "connection", "knowledge", "dataset":
-				if !s.teamResourceAllowed(caller, projectID, grant.Kind, grant.Ref) {
+				var allowed bool
+				if grant.Kind == "knowledge" && localGrant.MatchString(grant.Ref) {
+					_, _, allowed = s.knowledgeFor(s.authorizerFor(r), projectID, grant.Ref)
+				} else {
+					allowed = check(grantResourceKind(grant.Kind), grant.Ref)
+				}
+				if !allowed {
 					issues = append(issues, fmt.Sprintf("tools[%d]: %s %s is not available in this project", i, grant.Kind, grant.Ref))
 				}
 			case "git":
@@ -471,7 +477,7 @@ var teamSpec = resourceSpec[agentteam.TeamContent]{
 	kind: agentTeamKind, prefix: "atm-", audit: "agent_team", label: "team", id: agentTeamID,
 	defaults: agentteam.DefaultTeam,
 	name:     func(c agentteam.TeamContent) string { return c.Name },
-	validate: func(s *Server, _ auth.Principal, projectID, _ string, content agentteam.TeamContent) []string {
+	validate: func(s *Server, _ *http.Request, _ auth.Principal, projectID, _ string, content agentteam.TeamContent) []string {
 		issues := agentteam.ValidateTeam(content)
 		for i, id := range content.Members {
 			member, err := store.GetDoc[agentDefinitionDoc](s.store, agentDefinitionKind, id)
