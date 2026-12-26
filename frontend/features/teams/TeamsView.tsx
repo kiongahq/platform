@@ -256,8 +256,9 @@ export function StartRunDialog({
         noValidate
         onSubmit={async (event) => {
           event.preventDefault();
-          if (busy || memberDataPending || startBlocked) return;
+          if (busy) return;
           if (!teamId || !selectedTeam) return setError("Select a team.");
+          if (memberDataPending || startBlocked) return;
           if (!input.trim()) return setError("Enter the task for this team.");
           setBusy(true);
           setError("");

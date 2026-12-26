@@ -104,6 +104,15 @@ test("judging chosen before the answer arrives blocks the start until it is turn
   await waitFor(() => assert.equal(start(view).disabled, false));
 });
 
+test("starting without a team asks for one, even when the runner cannot delegate", async () => {
+  gateway({ ...everything, delegation: off("finish_only") });
+  const view = render(<StartRunDialog teams={[team]} onClose={() => {}} onStarted={() => {}} />);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  fireEvent.click(start(view));
+  await view.findByText("Select a team.");
+  assert.deepEqual(posts, []);
+});
+
 test("the team editor warns before saving and the trial box explains a missing runner", async () => {
   gateway({ trials: off("runner_missing"), delegation: off("runner_missing"), checked_plans: off("runner_missing"), judge: off("judge_missing") });
   const editor = render(<TeamForm initial={team} writable notice="" onNotice={() => {}} onBack={() => {}} onStarted={() => {}} />);

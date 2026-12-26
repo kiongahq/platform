@@ -118,6 +118,9 @@ func TestTeamJudgeRubricStaysPrivate(t *testing.T) {
 		t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_URL", runner.URL)
 		t.Setenv("KIONGA_TEAM_REPORTS", "true")
 		t.Setenv("KIONGA_TEAM_JUDGE_MODEL", "fixture")
+		// A judge configured on this machine must never receive the fixture.
+		t.Setenv("KIONGA_TEAM_JUDGE_RUNNER_URL", "")
+		t.Setenv("KIONGA_TEAM_JUDGE_RUNNER_TOKEN", "")
 		if _, err := db.UpsertUserAccess(h.starter.Subject, api.UpsertUserAccessRequest{Role: auth.RoleAdmin}, "admin"); err != nil {
 			t.Fatal(err)
 		}
