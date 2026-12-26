@@ -90,6 +90,8 @@ export function useTeamRun(id: string, pollMs = 2000) {
       debounce = setTimeout(() => void refresh(), REFRESH_DEBOUNCE_MS);
     };
     const finish = () => {
+      // A complete stream can supply the log even if the initial page failed.
+      setPlanMode(mode => mode === "unknown" ? "ordinary" : mode);
       stopped = true;
       source?.close();
       clearTimeout(pollTimer);

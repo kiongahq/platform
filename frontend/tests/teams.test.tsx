@@ -1329,3 +1329,26 @@ test("checked runs keep messaging and manual resume locked after the event windo
   ok(view.getByText("Report checks"));
   assert.equal(view.queryByRole("button", { name: "Resume failed workers" }), null);
 });
+
+for (const checked of [false, true]) {
+  test("a complete stream identifies a " + (checked ? "checked" : "regular") + " run after the initial event page fails", async () => {
+    liveRun({ run: { status: "failed" } });
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input, init) => String(input).startsWith(`${RUN}/events?`)
+      ? json({ message: "History unavailable" }, 503)
+      : original(input, init);
+    const view = openRun();
+    const source = await stream();
+    act(() => {
+      source.emit("run", { seq: 1, type: "run.started" });
+      if (checked) source.emit("run", { seq: 2, type: "plan.set" });
+      source.emit("end");
+    });
+    if (checked) {
+      await view.findByText("Report checks");
+      assert.equal(view.queryByRole("button", { name: "Resume failed workers" }), null);
+    } else {
+      await view.findByRole("button", { name: "Resume failed workers" });
+    }
+  });
+}
