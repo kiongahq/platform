@@ -41,8 +41,9 @@ Scripts without spaces between words, including many Chinese and Japanese
 texts, can produce long single tokens with poor recall. Use segmented
 input or evaluate a configured external index for those languages.
 An unbroken token over 16 KiB cannot fit in a passage and fails indexing.
-Extractive mode quotes the first sentence or line with the most distinct
-query terms in each matched passage. Read the full citations for exceptions
+Extractive mode quotes a sentence or line with the most distinct query terms
+in each passage. Ties favor the first match, except that a longer match or
+a number takes precedence over a one- or two-word heading without numbers. Read the full citations for exceptions
 and neighboring context. Choose **Show evidence** to open the source passage with the matching quote highlighted. Extractive mode does not run a language model or interpret prompt edits.
 
 | Setting | Default | Range |

@@ -960,7 +960,7 @@ test("overview omits system health and platform actions for a restricted project
 test("failed pipeline connections retain actionable setup guidance", async () => {
   setup({ "/api/v1/dashboard?project_id=p1": { projects: 1, pipeline_status: "unhealthy" } });
   const view = app("overview", { identity: { ...identity, roles: ["user"], services: ["overview", "platform"] } });
-  await view.findByText(/pipeline connection failed/);
+  await view.findByText(/pipeline connection has not been verified/);
   view.getByRole("button", {name:"Review connections"});
 });
 

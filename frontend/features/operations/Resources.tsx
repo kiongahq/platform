@@ -41,7 +41,7 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
       {(data?.pipeline_status === "unhealthy" || data?.missing_connections?.includes("Pipeline Engine")) && <section className="panel" style={{marginBottom:"1rem"}} aria-label="Training prerequisites">
         <h2>Pipeline training needs setup</h2>
         <p>Connect Prefect or Kubernetes before starting a training pipeline. Agent trials and checked plans use a separate runner.</p>
-        {data.pipeline_status === "unhealthy" && <p>The pipeline connection failed its health check. Check its address and test it again.</p>}
+        {data.pipeline_status === "unhealthy" && <p>The pipeline connection has not been verified. Check its address and test it again.</p>}
         {!!data.missing_connections?.length && <p>Missing platform connections · {data.missing_connections.join(", ")}</p>}
         {has(identity, "platform") && <button onClick={() => onNavigate("platform")}>Review connections</button>}
       </section>}

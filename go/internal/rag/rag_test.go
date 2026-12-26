@@ -166,3 +166,11 @@ func TestExtractRefundHeading(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestExtractTiedFacts(t *testing.T) {
+	for _, text := range []string{"Refund: 30 days.\nRefund requests need a receipt.", "Refund policy.\nRefund: 30 days."} {
+		if got := ExtractForQuestion("What is the refund period?", []Citation{{Text: text}}); got != "Refund: 30 days. [1]" {
+			t.Fatal(got)
+		}
+	}
+}

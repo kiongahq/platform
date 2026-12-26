@@ -115,8 +115,7 @@ export function DesignStudio({
       onNodeStatus("", "end");
       source?.close();
       clearTimeout(timer);
-      setPendingDeploy(null);
-    setRun(null);
+      setRun(null);
       evaluations.reload();
     };
     const handle = (event: Entity) => {

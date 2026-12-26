@@ -177,6 +177,7 @@ func ExtractForQuestion(question string, citations []Citation) string {
 	quotes := slices.Clone(citations)
 	for i, c := range citations {
 		best := 0
+		bestHeading := false
 		start := 0
 		consider := func(end int) {
 			sentence := strings.TrimSpace(c.Text[start:end])
@@ -190,12 +191,11 @@ func ExtractForQuestion(question string, citations []Citation) string {
 					score++
 				}
 			}
-			// Prefer a full matching sentence over a short section heading,
-			// but retain short, self-contained facts and the original citations.
-			if score > 0 && len(strings.Fields(sentence)) >= 4 {
-				score++
-			}
-			if score > best {
+			// Break equal scores against short, non-numeric headings.
+			// Never demote compact numeric facts such as "Refund: 30 days."
+			heading := len(strings.Fields(sentence)) <= 2 && strings.IndexFunc(sentence, unicode.IsNumber) < 0
+			if score > best || (score == best && score > 0 && bestHeading && !heading) {
+				bestHeading = heading
 				best, quotes[i].Text = score, sentence
 			}
 		}
