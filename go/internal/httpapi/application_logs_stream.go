@@ -15,6 +15,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/kiongahq/platform/internal/store"
 )
 
 // Log streaming: GET /api/v1/applications/{name}/logs?follow=true answers
@@ -286,6 +288,8 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 	}
 	heartbeat := time.NewTicker(logHeartbeat)
 	defer heartbeat.Stop()
+	recheck := time.NewTicker(streamAccessCheck)
+	defer recheck.Stop()
 	for {
 		select {
 		case entry, open := <-lines:
@@ -302,6 +306,16 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 				event = "id: " + position.encode() + "\n"
 			}
 			if !send(event + "event: log\ndata: " + string(payload) + "\n\n") {
+				return
+			}
+		case <-recheck.C:
+			live, ok := s.liveRequest(r)
+			if ok {
+				app, err := store.GetApplication(s.store, name)
+				ok = err == nil && projectAllowed(s.store, principal(live), app.ProjectID)
+			}
+			if !ok {
+				end("access to this application ended")
 				return
 			}
 		case <-heartbeat.C:

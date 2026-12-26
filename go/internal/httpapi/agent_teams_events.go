@@ -267,7 +267,8 @@ func (s *Server) teamRunEventStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		// Read the run before the events, so a settled run's log is complete.
 		current, err := store.GetDoc[agentteam.Run](s.store, teamRunKind, run.ID)
-		if err != nil || !s.canReadRun(r, current) {
+		live, ok := s.liveRequest(r)
+		if err != nil || !ok || !s.canReadRun(live, current) {
 			fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
 			flusher.Flush()
 			return

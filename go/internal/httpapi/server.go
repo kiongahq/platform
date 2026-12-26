@@ -1024,8 +1024,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	send := func() bool {
-		// Rebuilt every tick so policy changes apply to open streams.
-		digest := s.digestFor(s.authorizerFor(r))
+		// Rebuilt every tick so policy and access changes apply to open streams.
+		live, ok := s.liveRequest(r)
+		if !ok {
+			return false
+		}
+		digest := s.digestFor(s.authorizerFor(live))
 		raw, err := json.Marshal(digest)
 		if err != nil {
 			return false

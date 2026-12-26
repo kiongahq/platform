@@ -749,11 +749,16 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.Now()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
-	live, unsubscribe := deltas.subscribe(run.ID)
+	tokens, unsubscribe := deltas.subscribe(run.ID)
 	defer unsubscribe()
 	for {
-		current, err := store.GetDoc[designRun](s.store, designRunKind, run.ID)
-		if err != nil {
+		// Reads the design and its run again, so lost access ends the stream.
+		live, ok := s.liveRequest(r)
+		var current designRun
+		if ok {
+			current, ok = s.designRunFor(live)
+		}
+		if !ok {
 			fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
 			flusher.Flush()
 			return
@@ -785,7 +790,7 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case raw := <-live:
+		case raw := <-tokens:
 			fmt.Fprintf(w, "event: delta\ndata: %s\n\n", raw) // #nosec G705 -- JSON event from the runner
 			flusher.Flush()
 			heartbeat = time.Now()

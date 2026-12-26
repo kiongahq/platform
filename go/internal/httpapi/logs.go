@@ -292,6 +292,14 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	heartbeat := time.Now()
 	for {
+		// The filter names a run or project, so check it again as well.
+		live, ok := s.liveRequest(r)
+		if !ok {
+			return
+		}
+		if _, status, _ := s.logFilterFor(live); status != 0 {
+			return
+		}
 		entries, err := logs.QueryLogs(filter)
 		if err != nil {
 			fmt.Fprintf(w, "event: error\ndata: %q\n\n", "log query failed")
@@ -301,7 +309,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		if len(entries) > 0 {
 			filter.After = entries[len(entries)-1].Sequence
 			page := len(entries)
-			entries = s.visibleLogs(r, entries)
+			entries = s.visibleLogs(live, entries)
 			if len(entries) == 0 {
 				if page == filter.Limit {
 					continue
