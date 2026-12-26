@@ -44,7 +44,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
   const live = useTeamRun(id, pollMs);
   const { run, workers, events, approvals } = live;
   const writable = identity.permissions.agents_write === true;
-  const [dialog, setDialog] = useState<"cancel" | "resume" | null>(null),
+  const [dialog, setDialog] = useState<{ action: "cancel" | "resume" } | null>(null),
     [notice, setNotice] = useState(""),
     [selected, setSelected] = useState(() => searchParam("worker"));
   const actionEpoch = useRef(0);
@@ -91,8 +91,8 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
             {checked && <CheckProgress status={run.status} events={events} />}
             {writable && (canCancel(run) || (ordinary && canResume(run, workers))) && (
               <div className="button-row" id="team-run-actions">
-                {canCancel(run) && <button type="button" className="danger" id="team-run-cancel" onClick={() => setDialog("cancel")}>Cancel run</button>}
-                {ordinary && canResume(run, workers) && <button type="button" className="primary" id="team-run-resume" onClick={() => setDialog("resume")}>Resume failed workers</button>}
+                {canCancel(run) && <button type="button" className="danger" id="team-run-cancel" onClick={() => setDialog({ action: "cancel" })}>Cancel run</button>}
+                {ordinary && canResume(run, workers) && <button type="button" className="primary" id="team-run-resume" onClick={() => setDialog({ action: "resume" })}>Resume failed workers</button>}
               </div>
             )}
             <Approvals approvals={approvals} error={live.approvalsError} workers={workers} events={events} writable={writable} onDecided={live.refresh} />
@@ -135,12 +135,12 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
           </>
         )}
       </DataState>
-      {run && dialog === "cancel" && (
+      {run && dialog?.action === "cancel" && (
         <ConfirmDialog
           title="Cancel this run"
           confirm="Cancel run"
           danger
-          onClose={() => setDialog(null)}
+          onClose={() => setDialog(current => current === dialog ? null : current)}
           onConfirm={async () => {
             const epoch = actionEpoch.current;
             await runsApi.cancel(id);
@@ -152,11 +152,11 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
           <p>All live workers stop. A tool call already in progress may still finish, and a cancelled run cannot be resumed.</p>
         </ConfirmDialog>
       )}
-      {ordinary && dialog === "resume" && (
+      {ordinary && dialog?.action === "resume" && (
         <ConfirmDialog
           title="Resume failed workers"
           confirm="Resume"
-          onClose={() => setDialog(null)}
+          onClose={() => setDialog(current => current === dialog ? null : current)}
           onConfirm={async () => {
             const epoch = actionEpoch.current;
             await runsApi.resume(id);

@@ -1427,7 +1427,12 @@ for (const late of [false, true]) {
     act(() => source.emit("end", { status: "missing" }));
     fireEvent.click(await view.findByRole("button", { name: "Retry" }));
     await view.findByRole("button", { name: "Cancel run" });
-    if (late) await act(async () => { resolve(json({})); });
+    if (late) {
+      fireEvent.click(view.getByRole("button", { name: "Cancel run" }));
+      const newDialog = view.getByRole("dialog", { hidden: true });
+      await act(async () => { resolve(json({})); });
+      assert.equal(view.getByRole("dialog", { hidden: true }), newDialog);
+    }
     assert.equal(view.queryByText(/Cancelling\. Live workers/), null);
   });
 }
