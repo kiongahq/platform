@@ -39,7 +39,7 @@ const VIEW = "agent-definitions";
 const fieldId = (key: string) => `definition-${key.replaceAll(".", "-")}`;
 const comparable = (draft: AgentDefinition) => JSON.stringify(definitionPayload(draft));
 
-export function AgentDefinitionsView({ identity, project, resource, onNavigate }: ViewProps) {
+export function AgentDefinitionsView({ identity, project, resource, onNavigate, projectOptions }: ViewProps) {
   const writable = identity.permissions.agents_write === true;
   const [notice, setNotice] = useState("");
   const list = useQuery<List<AgentDefinition>>(resource ? null : DEFINITIONS_PATH);
@@ -83,9 +83,11 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate }
             columns={[
               { key: "name", label: "Name", render: (row) => (
                 <span className="persona-identity"><Portrait shape={row.persona?.avatar} />
-                  <span>{row.name}{row.project_id === "personal" && <small>Personal</small>}{row.persona?.display_name && <small>{row.persona.display_name}</small>}</span>
+                  <span>{row.name}{row.persona?.display_name && <small>{row.persona.display_name}</small>}</span>
                 </span>
               ) },
+              { key: "project_id", label: "Project", render: row => row.project_id === "personal" ? "Personal" :
+                projectOptions?.find(item => item.id === row.project_id)?.name || row.project_id },
               { key: "description", label: "When to use" },
               { key: "workspace", label: "Workspace" },
               { key: "tools", label: "Tools", render: (row) => (row.tools || []).length },
@@ -219,9 +221,10 @@ export function DefinitionForm({
       setError("");
       try {
         const project = await request<{id:string; name:string}>("/api/v1/projects", {
-          method: "POST", body: {name: projectName.trim()},
+          method: "POST", body: {name: projectName.trim(), template: "none"},
         });
         setCreated(project);
+        window.dispatchEvent(new Event("kionga:refresh"));
         chooseProject(project.id);
         setProjectName(null);
         onNotice("Created " + project.name + ". Save the agent when ready.");
@@ -269,6 +272,7 @@ export function DefinitionForm({
   }
   const disabled = !writable || busy;
   return (
+    <>
     <form className="action-form team-editor" id="agent-definition-form" onSubmit={save} noValidate aria-busy={busy}>
       <div className="toolbar">
         <button type="button" onClick={onBack}>Back to agents</button>
@@ -386,5 +390,39 @@ export function DefinitionForm({
         />
       )}
     </form>
+    {saved.id && writable && !copying && <AgentTrial key={saved.id + ":" + saved.revision} id={saved.id} revision={saved.revision} />}
+    </>
   );
+}
+
+function AgentTrial({id, revision}: {id:string; revision?:number}) {
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [reply, setReply] = useState<{answer:string; model:string}>();
+  return <form className="action-form panel" aria-label="Test agent" onSubmit={async event => {
+    event.preventDefault();
+    if (busy || !question.trim()) return;
+    setBusy(true);
+    setReply(undefined);
+    setError("");
+    try {
+      setReply(await request<{answer:string; model:string}>(`/api/v1/agent-definitions/${encodeURIComponent(id)}/trial`, {
+        method:"POST", body:{question:question.trim(), revision}
+      }));
+    } catch (failure) {
+      setError(failureText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }}>
+    <h2>Test agent</h2>
+    <small>Saved version {revision}. Each question starts a fresh conversation without tools or workspace access. Leave out secrets.</small>
+    <label htmlFor="trial-question">Test question</label>
+    <textarea id="trial-question" required maxLength={32000} value={question} disabled={busy}
+      onChange={event => {setQuestion(event.target.value); setReply(undefined); setError("");}} />
+    <button type="submit" disabled={busy || !question.trim()}>{busy ? "Waiting for agent…" : "Ask agent"}</button>
+    {error && <p role="alert">{error}</p>}
+    {reply && <div role="status"><strong>{reply.model}</strong><p style={{whiteSpace:"pre-wrap"}}>{reply.answer}</p></div>}
+  </form>;
 }

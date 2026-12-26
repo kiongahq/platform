@@ -1,4 +1,5 @@
 "use client";
+import { ReportBody } from "./ReportBody";
 import { useEffect, useRef, useState } from "react";
 import { Portrait, Speak } from "../persona/Persona";
 import type { Persona } from "../persona/profiles";
@@ -88,7 +89,9 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
             {/* Keeps the last good data on screen while a refresh is failing. */}
             <Feedback error={live.error} message={notice} />
             <RunSummary run={run} workers={workers} />
-            {checked && <CheckProgress status={run.status} events={events} />}
+            {ordinary && run.status === "succeeded" && workers.length === 1 && workers[0].id === run.coordinator_id &&
+              <p className="team-banner">Only the coordinator ran. No team member received a task. Check that your model and runner support delegation.</p>}
+            {checked && <CheckProgress judgments={run.judgments} status={run.status} events={events} />}
             {writable && (canCancel(run) || (ordinary && canResume(run, workers))) && (
               <div className="button-row" id="team-run-actions">
                 {canCancel(run) && <button type="button" className="danger" id="team-run-cancel" onClick={() => setDialog({ action: "cancel" })}>Cancel run</button>}
@@ -100,7 +103,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
               <section className="panel team-report" id="team-run-report" aria-labelledby="team-run-report-title">
                 <h2 id="team-run-report-title">Final report</h2>
                 {coordinator?.display_name && <span className="persona-identity"><Portrait shape={coordinator.avatar} />{coordinator.display_name}</span>}
-                <PlainText>{report}</PlainText>
+                <ReportBody text={report} />
                 <Speak text={report} voice={coordinator?.voice} avatar={coordinator?.avatar} label="Listen to final report" />
               </section>
             )}

@@ -1,4 +1,7 @@
 "use client";
+import { useQuery } from "@/hooks/useQuery";
+import { runsApi } from "@/features/teams/api";
+import type { List, TeamRun } from "@/features/teams/types";
 import {CodeBlock} from "@/components/ui/CodeBlock";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api";
@@ -24,23 +27,34 @@ import {
   type RecordData,
 } from "./shared";
 
-export function Overview({ project, onNavigate }: OperationsProps) {
+export function Overview({ identity, project, onNavigate, healthLabel }: OperationsProps) {
   const query = useResource(
     `/api/v1/dashboard${project ? `?project_id=${encode(project)}` : ""}`,
   );
   const data = query.data;
+  const showTeams = has(identity, "agents");
+  const runs = useQuery<List<TeamRun>>(showTeams ? runsApi.listPath() : null);
+  const recent = (runs.data?.items || []).filter(row => !project || row.project_id === project)
+    .sort((a,b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || "")).slice(0,5);
   return (
     <State {...query} retry={query.reload}>
+      {(data?.pipeline_status === "unhealthy" || data?.missing_connections?.includes("Pipeline Engine")) && <section className="panel" style={{marginBottom:"1rem"}} aria-label="Training prerequisites">
+        <h2>Pipeline training needs setup</h2>
+        <p>Connect Prefect or Kubernetes before starting a training pipeline. Agent trials and checked plans use a separate runner.</p>
+        {data.pipeline_status === "unhealthy" && <p>The pipeline connection has not been verified. Check its address and test it again.</p>}
+        {!!data.missing_connections?.length && <p>Missing platform connections · {data.missing_connections.join(", ")}</p>}
+        {has(identity, "platform") && <button onClick={() => onNavigate("platform")}>Review connections</button>}
+      </section>}
       <div className="stat-row">
         {[
           ["Projects", data?.projects, "projects"],
-          ["Active runs", data?.active_runs, "pipelines"],
+          ["Active pipeline runs", data?.active_runs, "pipelines"],
           [
-            "Healthy components",
-            `${data?.healthy_components ?? "—"} / ${data?.total_components ?? "—"}`,
+            "System health",
+            healthLabel ?? "Unavailable",
             "platform",
           ],
-        ].map(([label, value, view]) => (
+        ].filter(([, , view]) => view !== "platform" || has(identity, "platform")).map(([label, value, view]) => (
           <button
             key={label}
             className="stat"
@@ -51,9 +65,22 @@ export function Overview({ project, onNavigate }: OperationsProps) {
           </button>
         ))}
       </div>
+      {showTeams && <section className="panel">
+        <header className="page-header">
+          <h2>Recent team runs</h2>
+          <button onClick={() => onNavigate("team-runs")}>View team runs</button>
+        </header>
+        <State loading={runs.loading} error={runs.error} retry={runs.reload}>
+          <Table rows={recent} columns={[
+            {key:"team_id", label:"Team", render: row => row.snapshot?.team?.name || row.team_id},
+            {key:"status", label:"Status", render: row => <Status value={row.status}/>},
+            {key:"created_at", label:"Started", render: row => date(row.created_at)}
+          ]} actions={row => <button onClick={() => onNavigate("team-runs",row.id)}>Open team run</button>}/>
+        </State>
+      </section>}
       <section className="panel">
         <header className="page-header">
-          <h2>Recent runs</h2>
+          <h2>Recent pipeline runs</h2>
           <button onClick={() => onNavigate("pipelines")}>
             View pipelines
           </button>

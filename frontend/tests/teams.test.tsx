@@ -49,7 +49,7 @@ const resources: Route[] = [
   on("GET", "/api/v1/project-options", { items: [{ id: "p1", name: "Fraud" }, { id: "p2", name: "Support" }] }),
   on("GET", "/api/v1/tools", { items: [{ name: "lookup" }, { name: "other-project-tool", project_id: "p2" }] }),
   on("GET", "/api/v1/agent-api-connections", { items: [{ id: "api-1", name: "CRM", project_id: "p1" }, { id: "api-2", name: "Elsewhere", project_id: "p2" }] }),
-  on("GET", "/api/v1/knowledge-bases", { items: [{ id: "kb-1", name: "Runbooks", project_id: "p1" }] }),
+  on("GET", "/api/v1/knowledge-bases?for=agents", { items: [{ id: "kb-1", name: "Runbooks", project_id: "p1" }] }),
   on("GET", "/api/v1/datasets", { items: [{ id: "ds-1", name: "Claims", project_id: "p1" }] }),
 ];
 class FakeEventSource {
@@ -282,7 +282,7 @@ test("the picker lists nothing until a project is chosen, and respects missing c
   gateway(...resources);
   const noCatalog = { ...writer, services: ["agents"] };
   const view = render(<AgentDefinitionsView identity={noCatalog} view="agent-definitions" project="" resource="new" onNavigate={() => {}} />);
-  assert.equal(calls.some((call) => call.path === "/api/v1/knowledge-bases"), false);
+  assert.equal(calls.some((call) => call.path === "/api/v1/knowledge-bases?for=agents"), false);
   ok(view.getAllByText(/Select a project to list its resources/).length >= 1);
   await view.findByRole("option", { name: "Fraud" });
   fill(view, "Project", "p1");
@@ -1257,13 +1257,14 @@ test("a checked start disables side effects, validates criteria and sends a seal
 });
 
 test("report history distinguishes failed judge, repair and verified second attempt", () => {
-  const view = render(<CheckProgress status="succeeded" events={[
+  const view = render(<CheckProgress status="succeeded" judgments={[{step:"a",attempt:1,score:0.1,threshold:0.8,outcome:"check_failed",tokens:55}]} events={[
     { seq: 1, type: "step.check_passed", attempt: 1, step_id: "a", check_index: 0 },
     { seq: 2, type: "step.verify_failed", attempt: 1, step_id: "a", check_index: 1 },
     { seq: 3, type: "step.repairing", attempt: 1, step_id: "a" },
     { seq: 4, type: "step.check_passed", attempt: 2, step_id: "a", check_index: 1 },
     { seq: 5, type: "step.verified", attempt: 2, step_id: "a" },
   ]}/>);
+  ok(view.getByText(/Judge score 0.1 .*Threshold 0.8 .*55 judge tokens .*Below threshold/));
   ok(view.getByText("Schema passed → Judge failed → Repair requested"));
   ok(view.getByText("Judge passed → Verified"));
 });
@@ -1438,13 +1439,18 @@ for (const late of [false, true]) {
 }
 
 test("personal agents save without a project and copy into a new project without losing the goal", async () => {
-  gateway(...resources, on("POST", "/api/v1/projects", () => json({id:"p3", name:"Research"}, 201)),
+  gateway(...resources, on("POST","/api/v1/agent-definitions/adf-personal/trial", () => json({answer:"Action items",model:"fixture"})), on("POST", "/api/v1/projects", () => json({id:"p3", name:"Research"}, 201)),
     on("POST", "/api/v1/agent-definitions", (call: Call) => json({...call.body,id:"adf-"+call.body.project_id,revision:1},201)));
   const identity = {...writer,permissions:{agents_write:true,projects_write:true}};
   const view = render(<AgentDefinitionsView identity={identity} view="agent-definitions" project="" resource="start" onNavigate={() => {}} />);
   fill(view, "What should this agent do?", "Take notes");
   fireEvent.click(view.getByRole("button", {name:"Create agent"}));
-  fireEvent.click(await view.findByRole("button", {name:"Copy to project"}));
+  await view.findByRole("button", {name:"Copy to project"});
+  fill(view,"Test question","Take notes");
+  fireEvent.click(view.getByRole("button",{name:"Ask agent"}));
+  await view.findByText("Action items");
+  assert.equal(sent("POST","/api/v1/agent-definitions/adf-personal/trial")[0].body.revision,1);
+  fireEvent.click(view.getByRole("button", {name:"Copy to project"}));
   fill(view,"When to use","Take updated notes");
   fireEvent.click(view.getByRole("button",{name:"Cancel copy"}));
   assert.equal((view.getByLabelText("When to use") as HTMLTextAreaElement).value,"Take updated notes");
@@ -1455,6 +1461,7 @@ test("personal agents save without a project and copy into a new project without
   fill(view,"Project name","Research");
   fireEvent.click(view.getByRole("button",{name:"Create project"}));
   await view.findByRole("option",{name:"Research"});
+  assert.equal(sent("POST","/api/v1/projects")[0].body.template,"none");
   fireEvent.click(view.getByRole("button",{name:"Cancel copy"}));
   assert.equal((view.getByLabelText("Project") as HTMLSelectElement).value,"personal");
   assert.equal(view.queryByText(/Created Research/),null);
@@ -1467,4 +1474,52 @@ test("personal agents save without a project and copy into a new project without
   assert.equal(copy.project_id,"p3");
   assert.equal(copy.description,"Take updated notes");
   assert.equal(copy.revision,undefined);
+});
+
+test("the starter converts a creation request into an instruction without turning private text into an identifier", async () => {
+  const {starterFields} = await import("../features/teams/AgentStarter");
+  const draft = starterFields("Create an assistant that summarizes meeting notes for Violet", "");
+  assert.match(draft.name!,/^meeting-notes-[a-f0-9]{12}$/);
+  assert.match(draft.instructions!,/summarize meeting notes for Violet/);
+  assert.doesNotMatch(draft.instructions!,/Create an assistant/);
+});
+
+test("structured report fields and emphasis render as text without executing model markup", async () => {
+  const {ReportBody} = await import("../features/teams/ReportBody");
+  const view = render(<ReportBody text={JSON.stringify([{step_id:"review",report:{final_answer:"<img src='outside'>"}}])}/>);
+  assert.ok(view.getByText("final answer"));
+  assert.ok(view.getByText("<img src='outside'>"));
+  assert.equal(view.container.querySelector("img"),null);
+  view.rerender(<ReportBody text="**Decision** pending"/>);
+  assert.equal(view.getByText("Decision").tagName,"STRONG");
+});
+
+test("local knowledge grants display each authorized RAG separately and submit just the selected reference", async () => {
+  const first = "kb-" + "a".repeat(64);
+  const second = "kb-" + "b".repeat(64);
+  gateway(on("GET", "/api/v1/knowledge-bases?for=agents", { items: [
+    { id: first, name: "Returns · Retail", project_id: "p1" },
+    { id: second, name: "Returns · Wholesale", project_id: "p1" },
+    { id: "kb-x", name: "Foreign manual", project_id: "p2" },
+  ] }), ...resources, on("POST", "/api/v1/agent-definitions", (call: Call) => json({...call.body,id:"adf-1",revision:1},201)));
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="start" onNavigate={()=>{}} />);
+  fill(view,"What should this agent do?","Answer refund questions");
+  fireEvent.click(view.getByRole("button",{name:/Choose tools/}));
+  fireEvent.click(await view.findByRole("checkbox",{name:/Returns · Retail/}));
+  assert.equal(view.queryByText("Foreign manual"),null);
+  assert.equal((view.getByRole("checkbox",{name:/Returns · Wholesale/}) as HTMLInputElement).checked,false);
+  fireEvent.click(view.getByRole("button",{name:"Create agent"}));
+  await view.findByRole("button",{name:"Ask agent"});
+  assert.deepEqual(sent("POST","/api/v1/agent-definitions")[0].body.tools,[{kind:"knowledge",ref:first}]);
+});
+
+test("format checks never imply a judge decision and attempts have one heading", () => {
+  const view = render(<CheckProgress status="succeeded" judgments={[{step:"b",attempt:1,score:1,threshold:0.8,outcome:"passed",tokens:20}]} events={[
+    { seq: 1, type: "step.check_passed", attempt: 1, step_id: "a", check_index: 0 },
+    { seq: 2, type: "step.verified", attempt: 1, step_id: "a" },
+    { seq: 3, type: "step.verified", attempt: 1, step_id: "b" },
+  ]}/>);
+  view.getByText("Schema passed → Format checked");
+  assert.equal(view.getAllByText(/b · Attempt 1/).length,1);
+  view.getByText("Verified");
 });

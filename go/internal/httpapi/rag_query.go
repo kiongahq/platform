@@ -154,7 +154,7 @@ func (s *Server) answerRAG(w http.ResponseWriter, r *http.Request, d ragDocument
 				return
 			}
 		} else {
-			answer = rag.Extract(citations)
+			answer = rag.ExtractForQuestion(in.Question, citations)
 		}
 		if cfg.Check(answer) != nil {
 			writeError(w, 403, "guardrail", "The response matches a blocked term.")

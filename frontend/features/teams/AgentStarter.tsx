@@ -10,15 +10,19 @@ const examples = [
 ] as const;
 
 export function starterFields(goal: string, name: string): Partial<AgentDefinition> {
-  const card = examples.find(item => item.goal === goal);
+  const task = goal.trim().replace(/^(?:please +)?(?:create|build|make) +(?:me +)?(?:an? +)?(?:ai +)?(?:assistant|agent) +(?:that|to|which) +/i,"")
+    .replace(/^(summarize|review|plan|analyze|write|draft|extract|answer|check|compare)s\b/i,"$1");
+  const card = examples.find(item => item.goal === goal) ||
+    (/\b(meeting|minutes)\b/i.test(task) ? examples[0] : /\b(writing|draft|grammar)\b/i.test(task) ? examples[1] : /\b(milestones|dependencies)\b/i.test(task) ? examples[2] : undefined);
+  const label = card?.title.toLowerCase().replaceAll(" ","-") || "assistant";
   // Keep arbitrary goal text out of identifiers, URLs and audit labels.
-  const suffix = name || "assistant-" + Array.from(crypto.getRandomValues(new Uint8Array(6)),
+  const suffix = name.match(/^(?:assistant|meeting-notes|writing-coach|project-planner)-([a-f0-9]{12})$/)?.[1] || Array.from(crypto.getRandomValues(new Uint8Array(6)),
     byte => byte.toString(16).padStart(2, "0")).join("");
   return {
     description: goal,
-    name: suffix,
+    name: label + "-" + suffix,
     persona: { display_name: card?.title || "Project assistant", avatar: card?.avatar || "orbit" },
-    instructions: !goal.trim() ? "" : "Use only information supplied in the task or obtained through explicitly granted tools. Identify missing information explicitly. Report external actions only when confirmed by a tool result.\n\nYour goal:\n" + goal.trim(),
+    instructions: !goal.trim() ? "" : "Use only information supplied in the task or obtained through explicitly granted tools. Identify missing information explicitly. Report external actions only when confirmed by a tool result.\n\nYour task:\n" + task + "\n\nReturn the requested result directly. If essential input is missing, ask one specific question.",
     limits: { max_turns: 5, max_tokens: 16000, max_seconds: 300 },
   };
 }

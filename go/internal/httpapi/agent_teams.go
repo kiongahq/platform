@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -83,7 +84,7 @@ func (s *Server) teamRunFor(r *http.Request) (agentteam.Run, bool) {
 		return agentteam.Run{}, false
 	}
 	run, err := store.GetDoc[agentteam.Run](s.store, teamRunKind, id)
-	if err != nil || !projectAllowed(s.store, principal(r), run.ProjectID) {
+	if err != nil || !s.canReadRun(r, run) {
 		return agentteam.Run{}, false
 	}
 	return run, true
@@ -130,7 +131,16 @@ func (s *Server) buildSnapshot(team agentTeamDoc) (agentteam.Snapshot, []string)
 	return snapshot, issues
 }
 
+type judgeResult struct {
+	Step      string  `json:"step"`
+	Attempt   int     `json:"attempt"`
+	Score     float64 `json:"score"`
+	Threshold float64 `json:"threshold"`
+	Outcome   string  `json:"outcome"`
+	Tokens    int     `json:"tokens"`
+}
 type teamRunView struct {
+	Judgments []judgeResult `json:"judgments,omitempty"`
 	agentteam.Run
 	Sandbox *sandboxStatus `json:"sandbox,omitempty"`
 }
@@ -182,6 +192,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 409, "idempotency_conflict", "This idempotency key was used for a different request.")
 				return
 			}
+			if !s.canReadRun(r, prior) {
+				writeError(w, 404, "not_found", "run not found")
+				return
+			}
 			writeJSON(w, 200, s.teamRunDetail(r, prior))
 			return
 		}
@@ -189,6 +203,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	snapshot, issues := s.buildSnapshot(team)
 	if len(issues) > 0 {
 		writeTeamIssues(w, issues)
+		return
+	}
+	if !s.canReadRun(r, agentteam.Run{ProjectID: team.ProjectID, Snapshot: snapshot}) {
+		writeError(w, 403, "access_denied", "Check the team's project knowledge permissions and indexes.")
 		return
 	}
 	digest, err := agentteam.ContentSHA256(snapshot)
@@ -235,12 +253,17 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// Lock the run before materializing any workers. A retry must use
 	// the saved snapshot even if the team has since changed.
+	limited := os.Getenv("KIONGA_TEAM_RUNNER_FINISH_ONLY") == "true"
+	errNeedsDelegation := errors.New("runner cannot delegate")
 	replay := false
 	var saved agentteam.Run
 	err = s.store.WithTeamRun(r.Context(), runID, "team_run.started", actor(r), func(tx store.DocumentUpdater) error {
 		var saveErr error
 		saved, saveErr = store.UpdateDoc(tx, teamRunKind, runID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
 			if !exists {
+				if limited && req.Plan == nil {
+					return current, errNeedsDelegation
+				}
 				return run, nil
 			}
 			if current.ReportPlan != run.ReportPlan || current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.TeamID != run.TeamID || (current.Input != run.Input && redact.String(current.Input) != run.Input) || current.AllowSideEffects != run.AllowSideEffects {
@@ -266,6 +289,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return teamIndexSet(tx, runID, !saved.Terminal() || saved.SettledAt == nil)
 	})
+	if errors.Is(err, errNeedsDelegation) {
+		writeError(w, 409, "delegation_unavailable", "This runner only supports individual agent trials and checked plans. Enable Checked plan with automatic healing or configure a runner with delegation tools.")
+		return
+	}
 	if errors.Is(err, store.ErrTeamOutboxFull) {
 		writeError(w, 503, "team_outbox_full", "Team audit storage is full. Contact the operator.")
 		return
@@ -284,6 +311,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	status := 202
 	if replay {
+		if !s.canReadRun(r, saved) {
+			writeError(w, 404, "not_found", "run not found")
+			return
+		}
 		status = 200
 	}
 	kickTeamScheduler()
@@ -340,13 +371,34 @@ func prepareTeamWorkers(tx store.DocumentUpdater, run agentteam.Run) error {
 }
 
 func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
+	var judgments []judgeResult
+	for id, slot := range run.Verification {
+		if slot.ReportStep == nil || slot.ReportStep.Step.Judge == nil {
+			continue
+		}
+		for _, receipt := range slot.ReportStep.Receipts {
+			if receipt.Score != nil {
+				judgments = append(judgments, judgeResult{id, receipt.Attempt, *receipt.Score, slot.ReportStep.Step.Judge.Threshold, receipt.Outcome, receipt.JudgeUsage.Total()})
+			}
+		}
+	}
+	sort.SliceStable(judgments, func(i, j int) bool {
+		if judgments[i].Step == judgments[j].Step {
+			return judgments[i].Attempt < judgments[j].Attempt
+		}
+		left, right := run.Verification[judgments[i].Step].ReportStep.Order, run.Verification[judgments[j].Step].ReportStep.Order
+		if left != right {
+			return left < right
+		}
+		return judgments[i].Step < judgments[j].Step
+	})
 	run.Verification = nil
 	run.ReportPlan = ""
 	run.Input = redact.String(run.Input)
 	if !run.Terminal() {
 		run.Usage = sumUsage(teamWorkers(s.store, run))
 	}
-	view := teamRunView{Run: run}
+	view := teamRunView{Run: run, Judgments: judgments}
 	if run.Snapshot.UsesSandbox() {
 		status := s.teamHealth.status(r.Context(), s.teamSandbox())
 		view.Sandbox = &status
@@ -358,7 +410,7 @@ func (s *Server) teamRuns(w http.ResponseWriter, r *http.Request) {
 	teamID, projectID := r.URL.Query().Get("team_id"), r.URL.Query().Get("project_id")
 	items := []agentteam.Run{}
 	for _, run := range store.ListDocs[agentteam.Run](s.store, teamRunKind) {
-		if !projectAllowed(s.store, principal(r), run.ProjectID) || (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
+		if !s.canReadRun(r, run) || (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
 			continue
 		}
 		run.Verification = nil
@@ -576,6 +628,15 @@ func (s *Server) cancelTeamRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, ok := s.teamRunFor(r)
+	// The starter or an administrator may still stop a hidden run, but
+	// the response must not expose any fields derived from its content.
+	if !ok && teamRunID.MatchString(r.PathValue("id")) {
+		original, err := store.GetDoc[agentteam.Run](s.store, teamRunKind, r.PathValue("id"))
+		caller := principal(r)
+		if err == nil && projectAllowed(s.store, caller, original.ProjectID) && (privileged(caller) || caller.Subject == original.Subject) {
+			run, ok = original, true
+		}
+	}
 	if !ok {
 		writeError(w, 404, "not_found", "run not found")
 		return
@@ -597,6 +658,10 @@ func (s *Server) cancelTeamRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kickTeamScheduler()
+	if !s.canReadRun(r, saved) {
+		writeJSON(w, 202, map[string]string{"id": saved.ID, "status": saved.Status})
+		return
+	}
 	writeJSON(w, 202, s.teamRunDetail(r, saved))
 }
 
@@ -741,6 +806,7 @@ func init() {
 	})
 	summary := func(text string) map[string]any { return map[string]any{"summary": text} }
 	for route, ops := range map[string]map[string]any{
+		"/api/v1/agent-definitions/{id}/trial":     {"post": summary("Try one question against a saved revision without tools or workspace access")},
 		"/api/v1/agent-definitions":                {"get": summary("List assigned project definitions and your personal definitions"), "post": summary("Create a project agent or use project_id personal for an owner-only template")},
 		"/api/v1/agent-definitions/{id}":           {"get": summary("Read an agent definition"), "put": summary("Save an agent definition; a stale revision returns 409 with latest"), "delete": summary("Delete an agent definition no team uses")},
 		"/api/v1/agent-definitions/{id}/revisions": {"get": summary("List an agent definition's last 20 revisions")},

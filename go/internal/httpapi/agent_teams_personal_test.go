@@ -1,11 +1,17 @@
 package httpapi
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 func TestPersonalDefinition(t *testing.T) {
@@ -36,4 +42,67 @@ func TestPersonalDefinition(t *testing.T) {
 	}
 	h.starter.Subject = "bob"
 	h.api("POST", base, body, 201)
+}
+
+func TestPersonalTrial(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	const base = "/api/v1/agent-definitions"
+	d := decodeTeam[agentDefinitionDoc](t, h.api("POST", base, `{"project_id":"personal","name":"notes","description":"Summarize","instructions":"Summarize notes","workspace":"none"}`, 201))
+	path := base + "/" + d.ID + "/trial"
+	const body = `{"revision":1,"question":"Summarize apples"}`
+	reply := "Apples"
+	h.runner.script = func(_ context.Context, r turnRequest) (turnResponse, error) {
+		if len(r.Tools) != 1 || r.Tools[0].Name != "finish" || !strings.Contains(r.System, "Summarize notes") {
+			t.Fatal("trial grants or instructions")
+		}
+		return turnResponse{Model: "fixture", Content: reply}, nil
+	}
+	if res := h.callAs(auth.Principal{Subject: "bob", Roles: []string{auth.RoleAdmin}}, "POST", path, body); res.Code != 404 {
+		t.Fatal(res.Code)
+	}
+	h.api("POST", path, `{"revision":2,"question":"stale"}`, 409)
+	h.api("POST", path, `{"revision":1,"question":" "}`, 422)
+	if len(h.runner.calls) != 0 {
+		t.Fatal("premature execution")
+	}
+	h.api("POST", path, body, 200)
+	reply = "<kionga-data>private</kionga-data>"
+	h.api("POST", path, body, 422)
+	h.runner.script = func(_ context.Context, r turnRequest) (turnResponse, error) {
+		if _, err := h.repository.UpsertUserAccess(h.starter.Subject, api.UpsertUserAccessRequest{Role: auth.RoleViewer}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		return turnResponse{Model: "fixture", Content: "must not return"}, nil
+	}
+	h.api("POST", path, body, 422)
+}
+
+func TestSlowPersonalTrial(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	const base = "/api/v1/agent-definitions"
+	d := decodeTeam[agentDefinitionDoc](t, h.api("POST", base, `{"project_id":"personal","name":"notes","description":"Summarize","instructions":"Summarize notes","workspace":"none"}`, 201))
+	h.runner.script = func(context.Context, turnRequest) (turnResponse, error) {
+		time.Sleep(120 * time.Millisecond)
+		return turnResponse{Model: "fixture", Content: "Apples"}, nil
+	}
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.mux.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), h.starter)))
+	}))
+	ts.Config.WriteTimeout = 40 * time.Millisecond
+	ts.Start()
+	defer ts.Close()
+	res, err := ts.Client().Post(ts.URL+base+"/"+d.ID+"/trial", "application/json", strings.NewReader(`{"revision":1,"question":"Summarize apples"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != 200 || !strings.Contains(string(body), "Apples") {
+		t.Fatal(res.StatusCode, err)
+	}
+}
+func TestReportBoundaries(t *testing.T) {
+	if boundaryLeak("quoted &lt;kionga-data") || boundaryLeak("</kionga-data>") || !boundaryLeak("＜ KIONGA_DATA") || !boundaryLeak(`&lt;kionga-data nonce="secret"`) {
+		t.Fatal("frame check")
+	}
 }

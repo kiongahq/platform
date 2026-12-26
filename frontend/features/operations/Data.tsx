@@ -251,6 +251,9 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
             <Icon name="bucket" />
             {bucket ? "Objects" : "Buckets"}
           </h2>
+          {has(identity, "langflow") && (
+            <button onClick={() => onNavigate("langflow", "datasets")}>Project datasets</button>
+          )}
         </header>
         {bucket && (
           <nav className="storage-breadcrumbs" aria-label="S3 path">

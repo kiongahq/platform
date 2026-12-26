@@ -52,11 +52,14 @@ func TestTeamReportRuntime(t *testing.T) {
 			reply := turnResponse{Model: "fixture-v1", Usage: team.Usage{InputTokens: 50, OutputTokens: 5}}
 			if len(req.Tools) == 0 {
 				n := judges.Add(1)
-				if req.MaxOutputTokens != 16 || req.Turn != 1 || len(req.Messages) != 1 || strings.Contains(req.System, "fixture evidence") || !strings.Contains(req.Messages[0].Content, "fixture evidence") {
+				if mode.Load() == "repair" && ((n == 1 && !strings.Contains(req.System, "attempt 2 (repair")) || (n == 2 && !strings.Contains(req.System, "attempt 3 (repair"))) {
+					t.Error("missing repair context")
+				}
+				if !strings.Contains(req.Messages[0].Content, "Reply") || !strings.Contains(req.Messages[0].Content, "Answer with evidence") || req.MaxOutputTokens != 16 || req.Turn != 1 || len(req.Messages) != 1 || strings.Contains(req.System, "fixture evidence") || !strings.Contains(req.Messages[0].Content, "fixture evidence") {
 					t.Error("judge isolation")
 				}
 				reply.Content = "0.95"
-				if n == 1 && mode.Load() == "repair" {
+				if n == 1 && (mode.Load() == "repair" || mode.Load() == "repeat") {
 					reply.Content = "0.1"
 				}
 				if mode.Load() == "wrong" {
@@ -68,10 +71,16 @@ func TestTeamReportRuntime(t *testing.T) {
 				}
 			} else {
 				calls.Add(1)
+				if strings.Contains(mustJSON(t, req), "Answer with evidence") {
+					t.Error("private rubric sent to worker")
+				}
 				if len(req.Tools) != 1 || req.Tools[0].Name != team.ToolFinish || !strings.Contains(mustJSON(t, req.Messages), "user question") {
 					t.Error("unexpected tool access or missing input")
 				}
 				report := `{"answer":"fixture evidence"}`
+				if mode.Load() == "repair" && req.Turn == 2 {
+					report = `{"answer":"initial fixture evidence"}`
+				}
 				if mode.Load() == "oversize" {
 					report = `{"answer":"` + strings.Repeat("<", 30000) + `"}`
 				}
@@ -113,6 +122,8 @@ func TestTeamReportRuntime(t *testing.T) {
 			}
 			return result.ID
 		}
+		t.Setenv("KIONGA_TEAM_RUNNER_FINISH_ONLY", "true")
+		h.api("POST", path, mustJSON(t, map[string]any{"team_id": id, "input": "regular"}), 409)
 		run := start(body)
 		t.Setenv("KIONGA_TEAM_REPORTS", "false")
 		h.api("POST", path, body, 200)
@@ -138,12 +149,27 @@ func TestTeamReportRuntime(t *testing.T) {
 		h.step(h.engine)
 		h.engine = h.newEngine("restarted")
 		done := h.drive(run)
+		if done.Usage.Total() != 275 {
+			t.Fatalf("expected real worker and judge tokens, got %+v", done.Usage)
+		}
 		if done.Status != team.RunSucceeded || calls.Load() != 3 || judges.Load() != 2 || !strings.Contains(done.Report, "fixture evidence") || done.Verification["answer"].Attempt != 3 {
 			t.Fatalf("status=%s error=%s slot=%+v calls=%d judges=%d", done.Status, done.ErrorMessage, done.Verification["answer"], calls.Load(), judges.Load())
+		}
+		view := decodeTeam[teamRunView](t, h.api("GET", path+"/"+run, "", 200))
+		if len(view.Judgments) != 2 || view.Judgments[0].Score != 0.1 || view.Judgments[0].Tokens != 55 || view.Judgments[1].Threshold != 0.7 || view.Judgments[1].Outcome != "passed" {
+			t.Fatalf("judgments %+v", view.Judgments)
 		}
 		events := mustJSON(t, h.allEvents(run))
 		if strings.Count(events, "step.repairing") != 2 || !strings.Contains(events, "step.verified") || strings.Contains(events, "fixture evidence") {
 			t.Fatalf("events %s", events)
+		}
+		mode.Store("repeat")
+		calls.Store(0)
+		judges.Store(0)
+		request["idempotency_key"] = randomToken()
+		repeated := h.drive(start(mustJSON(t, request)))
+		if repeated.Status != team.RunFailed || repeated.Report != "" || judges.Load() != 3 {
+			t.Fatal("unchanged rejected evidence accepted")
 		}
 		// A receipt actually committed before losing its acknowledgement
 		// is safe to consume. An unresolved intent must never be sent again.

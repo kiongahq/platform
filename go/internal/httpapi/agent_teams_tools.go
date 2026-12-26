@@ -249,7 +249,7 @@ func (e *teamEngine) gateApproval(run agentteam.Run, worker agentteam.Worker, le
 func (e *teamEngine) grantHolds(starter auth.Principal, run agentteam.Run, tool agentteam.Tool) bool {
 	switch tool.Kind {
 	case "tool", "connection", "knowledge", "dataset":
-		return e.s.resourceCheckerFor(starter, run.ProjectID)(grantResourceKind(tool.Kind), tool.Ref)
+		return e.s.teamResourceAllowed(starter, run.ProjectID, tool.Kind, tool.Ref)
 	}
 	return true
 }
@@ -274,7 +274,7 @@ func (e *teamEngine) execute(ctx context.Context, run agentteam.Run, worker agen
 		}
 		return e.s.internalCall(ctx, starter, e.s.invokeAgentAPIConnection, http.MethodPost, "/api/v1/agent-api-connections/"+tool.Ref+"/invoke", map[string]string{"id": tool.Ref}, nil, raw)
 	case "knowledge":
-		return e.searchKnowledgeTool(ctx, starter, tool, arguments)
+		return e.searchKnowledgeTool(ctx, starter, run.ProjectID, tool, arguments)
 	case "dataset":
 		if key := stringArgument(arguments, "key"); key != "" {
 			return e.s.internalCall(ctx, starter, e.s.datasetObject, http.MethodGet, "/api/v1/datasets/"+tool.Ref+"/object", map[string]string{"id": tool.Ref}, url.Values{"key": {key}}, nil)
@@ -319,7 +319,7 @@ func (e *teamEngine) invokeRegisteredTool(ctx context.Context, starter auth.Prin
 // dimensions, then searches through the existing handler as the starter. An all-zero
 // vector means the text had nothing to embed, such as only punctuation, so there is
 // nothing to search for and the result is empty rather than an error.
-func (e *teamEngine) searchKnowledgeTool(ctx context.Context, starter auth.Principal, tool agentteam.Tool, arguments map[string]any) toolOutcome {
+func (e *teamEngine) searchKnowledgeTool(ctx context.Context, starter auth.Principal, project string, tool agentteam.Tool, arguments map[string]any) toolOutcome {
 	var allowed bool
 	starter, allowed = e.s.teamCallPrincipal(starter, http.MethodPost, "/api/v1/knowledge-bases/"+tool.Ref+"/search")
 	if !allowed {
@@ -332,6 +332,9 @@ func (e *teamEngine) searchKnowledgeTool(ctx context.Context, starter auth.Princ
 	limit := 5
 	if value, ok := arguments["limit"].(float64); ok {
 		limit = int(value)
+	}
+	if localGrant.MatchString(tool.Ref) {
+		return e.s.searchLocal(ctx, starter, project, tool.Ref, query, limit)
 	}
 	base, err := store.GetDoc[knowledgeBase](e.docs(), knowledgeKind, tool.Ref)
 	if err != nil {
@@ -609,6 +612,9 @@ func (e *teamEngine) finishTool(run agentteam.Run, worker agentteam.Worker, leas
 	report := agentteam.Cap(redact.String(stringArgument(arguments, "report")), agentteam.MaxToolOutput)
 	if strings.TrimSpace(report) == "" {
 		return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrInvalidArguments, "A report is required."))
+	}
+	if boundaryLeak(report) {
+		return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrInvalidArguments, "Return only the report body without message wrappers."))
 	}
 	saved, err := e.commitFinish(run, worker, lease, call.ID, report)
 	if errors.Is(err, errFinishBusy) || errors.Is(err, errFinishInbox) {

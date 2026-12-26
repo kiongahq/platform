@@ -17,7 +17,7 @@ const SOURCES: Array<{
 }> = [
   { kind: "tool", label: "Registered tools", path: "/api/v1/tools", hint: "Each call needs a person's approval. A tool registered without a function returns tool_no_function.", none: "No registered tools in this project.", service: "catalog" },
   { kind: "connection", label: "API connections", path: "/api/v1/agent-api-connections", hint: "Each call needs a person's approval.", none: "No API connections in this project." },
-  { kind: "knowledge", label: "Knowledge bases", path: "/api/v1/knowledge-bases", hint: "Read-only search with a text query.", none: "No knowledge bases in this project." },
+  { kind: "knowledge", label: "Knowledge bases", path: "/api/v1/knowledge-bases?for=agents", hint: "Read-only search with a text query. Local entries show the base and RAG together. Only included sources in that pair are searched. Retrieved passages are shared with the team model.", none: "No knowledge bases in this project." },
   { kind: "dataset", label: "Datasets", path: "/api/v1/datasets", hint: "Read-only access.", none: "No datasets in this project." },
 ];
 /** The grant reference: registered tools go by name, other resources by ID. */

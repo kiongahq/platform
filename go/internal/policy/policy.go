@@ -92,6 +92,9 @@ type Binding struct {
 
 // Context carries the request attributes conditions can test.
 type Context struct {
+	// Background operations have no reliable client IP. Never let the
+	// absence of that IP suppress a potentially applicable deny.
+	Background      bool              `json:"-"`
 	SourceIP        string            `json:"source_ip,omitempty"`
 	Time            time.Time         `json:"time,omitzero"`
 	ResourceTags    map[string]string `json:"resource_tags,omitempty"`
@@ -204,6 +207,11 @@ func statementMatches(statement Statement, req Request) bool {
 	}
 	if !slices.ContainsFunc(statement.Resources, func(pattern string) bool { return MatchResource(pattern, req.Resource) }) {
 		return false
+	}
+	if c := statement.Conditions; req.Context.Background && effect == Deny && c != nil && len(c.IPCIDR) > 0 {
+		other := *c
+		other.IPCIDR = nil
+		return conditionsHold(&other, req.Context)
 	}
 	return conditionsHold(statement.Conditions, req.Context)
 }

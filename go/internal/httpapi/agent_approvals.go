@@ -102,6 +102,17 @@ func (s *Server) createApproval(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, saved, err, 201)
 }
 
+func (s *Server) approvalVisible(r *http.Request, item agentApproval) bool {
+	if !projectAllowed(s.store, principal(r), item.ProjectID) {
+		return false
+	}
+	if item.Source != "team_run" {
+		return true
+	}
+	run, err := store.GetDoc[agentteam.Run](s.store, teamRunKind, item.RunID)
+	return err == nil && run.ID == item.RunID && run.ProjectID == item.ProjectID && s.canReadRun(r, run)
+}
+
 // approvalFor loads a request the caller may see: its own run, a deployed
 // agent's project identity, or a person with access to the project.
 func (s *Server) approvalFor(r *http.Request) (agentApproval, bool) {
@@ -110,7 +121,7 @@ func (s *Server) approvalFor(r *http.Request) (agentApproval, bool) {
 		return agentApproval{}, false
 	}
 	item, err := store.GetDoc[agentApproval](s.store, agentApprovalKind, id)
-	if err != nil || !projectAllowed(s.store, principal(r), item.ProjectID) {
+	if err != nil || !s.approvalVisible(r, item) {
 		return agentApproval{}, false
 	}
 	if principal(r).Credential == designRunCredential && item.RunID != verifiedRunID(r) {
@@ -137,7 +148,7 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 	items := []agentApproval{}
 	for _, item := range store.ListDocs[agentApproval](s.store, agentApprovalKind) {
 		item = item.view()
-		if !projectAllowed(s.store, principal(r), item.ProjectID) || (projectID != "" && item.ProjectID != projectID) ||
+		if !s.approvalVisible(r, item) || (projectID != "" && item.ProjectID != projectID) ||
 			(status != "" && item.Status != status) || (runID != "" && item.RunID != runID) {
 			continue
 		}

@@ -74,7 +74,7 @@ type teamRunner interface {
 	Embed(ctx context.Context, text string, dimensions int) ([]float64, error)
 }
 
-type httpTeamRunner struct{}
+type httpTeamRunner struct{ judge bool }
 
 // teamTurnTimeout derives from the runner's own limit plus a 30 s margin, so the
 // runner reports a slow provider as an error body instead of the gateway cutting the
@@ -87,8 +87,16 @@ func teamTurnTimeout() time.Duration {
 	return time.Duration(seconds+30) * time.Second
 }
 
-func (httpTeamRunner) Turn(ctx context.Context, request turnRequest) (turnResponse, error) {
+func (client httpTeamRunner) Turn(ctx context.Context, request turnRequest) (turnResponse, error) {
 	base := runnerURL()
+	token := os.Getenv("KIONGA_AGENT_DESIGNER_RUNNER_TOKEN")
+	if client.judge {
+		base = strings.TrimRight(strings.TrimSpace(os.Getenv("KIONGA_TEAM_JUDGE_RUNNER_URL")), "/")
+		token = os.Getenv("KIONGA_TEAM_JUDGE_RUNNER_TOKEN")
+		if token == "" {
+			return turnResponse{}, errors.New("judge credential missing")
+		}
+	}
 	if base == "" {
 		return turnResponse{}, errors.New("KIONGA_AGENT_DESIGNER_RUNNER_URL is not set")
 	}
@@ -103,7 +111,7 @@ func (httpTeamRunner) Turn(ctx context.Context, request turnRequest) (turnRespon
 		return turnResponse{}, err
 	}
 	call.Header.Set("Content-Type", "application/json")
-	call.Header.Set("Authorization", "Bearer "+os.Getenv("KIONGA_AGENT_DESIGNER_RUNNER_TOKEN"))
+	call.Header.Set("Authorization", "Bearer "+token)
 	response, err := runner.client.Do(call) // #nosec G704 -- fixed operator-configured runner, redirects disabled
 	if err != nil {
 		return turnResponse{}, err

@@ -169,3 +169,42 @@ func Extract(citations []Citation) string {
 	}
 	return result.String()
 }
+
+// ExtractForQuestion quotes the strongest matching line or sentence per
+// source passage. Keep the complete citation for context and provenance.
+func ExtractForQuestion(question string, citations []Citation) string {
+	terms := embedding(question)
+	quotes := slices.Clone(citations)
+	for i, c := range citations {
+		best := 0
+		bestHeading := false
+		start := 0
+		consider := func(end int) {
+			sentence := strings.TrimSpace(c.Text[start:end])
+			start = end
+			if sentence == "" {
+				return
+			}
+			score := 0
+			for word := range embedding(sentence) {
+				if terms[word] > 0 {
+					score++
+				}
+			}
+			// Break equal scores against short, non-numeric headings.
+			// Never demote compact numeric facts such as "Refund: 30 days."
+			heading := len(strings.Fields(sentence)) <= 2 && strings.IndexFunc(sentence, unicode.IsNumber) < 0
+			if score > best || (score == best && score > 0 && bestHeading && !heading) {
+				bestHeading = heading
+				best, quotes[i].Text = score, sentence
+			}
+		}
+		for j, r := range c.Text {
+			if r == '\n' || ((r == '.' || r == '!' || r == '?') && j+1 < len(c.Text) && strings.ContainsAny(c.Text[j+1:j+2], " \t\r\n")) {
+				consider(j + 1)
+			}
+		}
+		consider(len(c.Text))
+	}
+	return Extract(quotes)
+}

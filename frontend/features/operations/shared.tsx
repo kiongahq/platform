@@ -16,6 +16,7 @@ import { request } from "@/lib/api";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
 export type OperationsProps = {
+  healthLabel?: string;
   view: string;
   identity: Identity;
   project: string;
@@ -127,7 +128,7 @@ export function Status({ value }: { value: unknown }) {
     <span
       className={`status status-${String(value || "unknown").replace(/[^a-z-]/gi, "")}`}
     >
-      {String(value || "Unknown")}
+      {String(value || "Unknown").replaceAll("_", " ")}
     </span>
   );
 }

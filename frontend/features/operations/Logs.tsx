@@ -2,7 +2,10 @@
 import {Select} from "@/components/ui/Select";
 import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
-import { State, Table, type RecordData } from "./shared";
+import { useQuery } from "@/hooks/useQuery";
+import { RUNS_PATH } from "@/features/teams/api";
+import type { List, TeamRun, EventPage } from "@/features/teams/types";
+import { has, date, State, Table, type OperationsProps, type RecordData } from "./shared";
 export function Logs({
   project = "",
   run = "",
@@ -234,4 +237,48 @@ export function Logs({
       </div>
     </section>
   );
+}
+
+export function ConsoleLogs({ identity, project, onNavigate }: OperationsProps) {
+  const [teams, setTeams] = useState(false);
+  const [selected, setSelected] = useState("");
+  const permitted = has(identity, "agents");
+  const active = permitted && teams;
+  const runs = useQuery<List<TeamRun>>(active ? RUNS_PATH + (project ? "?project_id=" + encodeURIComponent(project) : "") : null);
+  const list = (runs.data?.items || []).filter(run => !project || run.project_id === project);
+  const id = list.find(run => run.id === selected)?.id || list[0]?.id;
+  const page = useQuery<EventPage>(active && id ? RUNS_PATH + "/" + encodeURIComponent(id) + "/events?after=-1" : null);
+  return <>
+    {permitted && <div className="tabs" aria-label="Log source">
+      <button aria-pressed={!teams} onClick={() => setTeams(false)}>Service logs</button>
+      <button aria-pressed={teams} onClick={() => setTeams(true)}>Agent team events</button>
+    </div>}
+    {!active ? <Logs project={project} /> :
+      <section className="panel">
+        <h2>Agent team events</h2>
+        <State loading={runs.loading} error={runs.error} retry={runs.reload}>
+          {!id ? <p>No team runs in this project.</p> : <>
+            <label>Team run
+              <Select value={id} onChange={event => setSelected(event.target.value)}>
+                {list.map(run => <option key={run.id} value={run.id}>
+                  {run.snapshot?.team?.name || run.team_id} · {date(run.created_at)} · {run.status} · {run.id}
+                </option>)}
+              </Select>
+            </label>
+            <p>First page of events. Open the run for the full timeline and worker transcripts.</p>
+            <button onClick={() => onNavigate("team-runs", id)}>Open team run</button>
+            <State loading={page.loading} error={page.error} retry={page.reload}>
+              <Table rows={page.data?.events || []} columns={[
+                { key: "seq", label: "Sequence" },
+                { key: "ts", label: "Time", render: row => date(row.ts) },
+                { key: "type", label: "Event" },
+                { key: "agent", label: "Agent" },
+                { key: "step_id", label: "Step" },
+                { key: "status", label: "Status" },
+              ]}/>
+            </State>
+          </>}
+        </State>
+      </section>}
+  </>;
 }

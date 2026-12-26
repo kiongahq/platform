@@ -18,7 +18,7 @@ const item: Rag = {
   project_id:"p", id:"a", knowledge_base_ids:["kb"], revision:1, name:"Help", chunks:0,
   settings: defaults, sources: [], status:"empty",
 };
-function setup({viewer = false, saved = false} = {}) {
+function setup({viewer = false, saved = false, resource = ""} = {}) {
   const data: Library = {
     defaults, embedding_available:false, model_available:false,
     items: saved ? [{...item}] : [], bases: [
@@ -69,7 +69,7 @@ function setup({viewer = false, saved = false} = {}) {
     if (url.endsWith("/reindex")) return json(r);
     return json({message:"Unknown route"},404);
   };
-  const view = render(<RagsView project="p" resource="" view="rags" identity={{subject:"user",roles:[viewer?"viewer":"user"],services:["langflow"],mode:"local",permissions:{}}} onNavigate={()=>{}}/>);
+  const view = render(<RagsView project="p" resource={resource} view="rags" identity={{subject:"user",roles:[viewer?"viewer":"user"],services:["langflow"],mode:"local",permissions:{}}} onNavigate={()=>{}}/>);
   const fill = (label:string,value:string) => fireEvent.change(view.getByLabelText(label),{target:{value}});
   const click = async(name:string) => {
     const button = await view.findByRole("button",{name}, {timeout:4000});
@@ -109,7 +109,11 @@ test("RAG editor scopes knowledge, previews draft roles and queries only the sav
   assert.deepEqual(calls.find(c => c.method === "PUT")?.body.settings.blocked_terms,["secret","forbidden"]);
   assert.deepEqual(calls.find(c => c.url.endsWith("/query"))?.body,{question:"When?"});
   await find("Monday [1]");
-  assert.ok(view.getByText("Open on Monday"),"citation");
+  await click("Show evidence [1]");
+  const passage = view.container.querySelector("blockquote");
+  assert.equal(passage?.textContent,"Open on Monday");
+  assert.equal(passage?.querySelector("mark")?.textContent,"Monday");
+  assert.equal(passage?.closest("details")?.open,true);
   fill("Question","unknown"); await click("Ask RAG");
   await find(/No matching evidence/);
   fill("Question","forbidden"); await click("Ask RAG");
@@ -190,3 +194,12 @@ for (const saved of [false, true]) {
     assert.equal((view.getByLabelText(field) as HTMLInputElement).value,"Unsaved example");
   });
 }
+
+test("saved RAG links reopen the editor and clear the resource on return", async () => {
+  const {click} = setup({saved:true, resource:"a"});
+  await click("All RAGs");
+  await click("Open Help");
+  assert.equal(new URL(window.location.href).searchParams.get("resource"),"a");
+  await click("All RAGs");
+  assert.equal(new URL(window.location.href).searchParams.has("resource"),false);
+});

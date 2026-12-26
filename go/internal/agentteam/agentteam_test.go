@@ -208,6 +208,14 @@ func TestSystemPromptOrderAndRules(t *testing.T) {
 func TestToolsForGrants(t *testing.T) {
 	snapshot := testSnapshot()
 	coordinator := ToolsFor(snapshot, RoleCoordinator, "coordinator")
+	spawn, ok := FindTool(coordinator, ToolSpawnWorker)
+	if !ok {
+		t.Fatal("missing spawn")
+	}
+	roster := spawn.InputSchema["properties"].(map[string]any)["agent"].(map[string]any)["enum"].([]string)
+	if len(roster) != len(snapshot.Members) || roster[0] != snapshot.Members[0].Name {
+		t.Fatal("wrong spawn roster")
+	}
 	worker := ToolsFor(snapshot, RoleWorker, "bug-fixer")
 	has := func(tools []Tool, name string) bool { _, ok := FindTool(tools, name); return ok }
 	for _, name := range []string{ToolSpawnWorker, ToolSendMessage, ToolListWorkers, ToolReadWorkerFile, ToolWorkerDiff, ToolFinish} {

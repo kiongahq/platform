@@ -847,6 +847,9 @@ func (e *teamEngine) endStep(run agentteam.Run, worker agentteam.Worker, lease *
 		lastSaid = worker.Transcript[n-1].Content
 	}
 	report := agentteam.Cap(redact.String(lastSaid), agentteam.MaxToolOutput)
+	if boundaryLeak(report) {
+		return e.failWorker(run, lease, worker, agentteam.ErrInvalidArguments, "The model returned internal message framing instead of a report. Check model compatibility.", false), false
+	}
 	saved, err := e.commitFinish(run, worker, lease, "", report)
 	if errors.Is(err, errFinishBusy) || errors.Is(err, errFinishInbox) {
 		// Re-read under the lease. A message may have arrived since the

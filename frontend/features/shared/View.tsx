@@ -14,6 +14,7 @@ import {
 import { APIError, errorMessage } from "@/lib/api";
 import type { Entity, Identity } from "@/lib/types";
 export type ViewProps = {
+  projectOptions?: Entity[];
   view: string;
   identity: Identity;
   project: string;
@@ -295,6 +296,7 @@ export function Modal({
     const dialog = ref.current;
     const previous = document.activeElement as HTMLElement;
     dialog?.showModal();
+    dialog?.querySelector<HTMLElement>("[data-initial-focus]")?.focus();
     return () => {
       dialog?.close();
       previous?.focus();

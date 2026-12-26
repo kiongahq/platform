@@ -225,7 +225,9 @@ func reportScenarios(t *testing.T, open verificationFactory) {
 					t.Fatal("rubric")
 				}
 			}
-			checkMask(req)
+			if strings.Contains(mustJSON(t, req), "Check facts") || strings.Contains(mustJSON(t, req), "fixture_marker") {
+				t.Fatal("worker received judge rubric")
+			}
 			if req.MaxOutputTokens != 1000 || len(req.Tools) != 1 || req.Tools[0].Name != team.ToolFinish || !strings.Contains(req.System, schema) || strings.Contains(req.System, team.ReportFormat) || strings.Contains(req.System, "send_message") {
 				t.Fatal("conflicting model instructions")
 			}
@@ -400,7 +402,7 @@ func reportScenarios(t *testing.T, open verificationFactory) {
 						raw = evidence + strings.Repeat(" ", 65536)
 					}
 					if mode == "repair" && attempt == 2 {
-						raw = evidence
+						raw = `{"answer":"initial attempt"}`
 					}
 					must(submit("a", attempt, raw))
 					reject(d.finish(ctx, "a", attempt))
@@ -499,7 +501,7 @@ func reportScenarios(t *testing.T, open verificationFactory) {
 			must(d.finalize(ctx))
 			reject(d.finalize(ctx))
 			result := read()
-			if result.Status != team.RunSucceeded || result.Report != worker("z").Report || !strings.HasPrefix(result.Report, `[{"step_id":"a"`) || !strings.Contains(result.Report, `"answer":"final"`) || len(worker("z").Inbox) != 0 || result.Usage.Total() != 15*(attempt+1)+500*calls {
+			if result.Status != team.RunSucceeded || result.Report != worker("z").Report || !strings.HasPrefix(result.Report, `[{"step_id":"a"`) || !strings.Contains(result.Report, `"answer":"final"`) || len(worker("z").Inbox) != 0 || result.Usage.Total() != 15*(attempt+1)+43*calls {
 				t.Fatalf("invalid final result or usage %v", result.Usage)
 			}
 

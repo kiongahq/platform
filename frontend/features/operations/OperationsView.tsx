@@ -14,7 +14,7 @@ import { Applications } from "./Applications";
 import { Features, Storage, Catalog, Realtime } from "./Data";
 import { Projects } from "./Projects";
 import { Pipelines } from "./Pipelines";
-import { Logs } from "./Logs";
+import { ConsoleLogs } from "./Logs";
 import { Platform } from "./Platform";
 import { Access } from "./Access";
 import { Settings, Profile } from "./Settings";
@@ -27,7 +27,7 @@ export function OperationsView(props: OperationsProps) {
     case "pipelines":
       return <Pipelines {...props} />;
     case "logs":
-      return <Logs project={props.project} />;
+      return <ConsoleLogs key={props.project} {...props} />;
     case "models":
       return <Models {...props} />;
     case "functions":

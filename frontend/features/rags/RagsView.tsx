@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { request, errorMessage } from "@/lib/api";
@@ -16,9 +16,17 @@ export function RagsView(props: ViewProps) {
   return <LibraryView key={JSON.stringify([props.identity.subject, props.project])} {...props}/>;
 }
 
-function LibraryView({project, identity}: ViewProps) {
+function LibraryView({project, identity, resource, projectOptions}: ViewProps) {
   const {data, error, loading, reload, status} = useQuery<Library>(path, { lockOnReload: true });
-  const [active, open] = useState("");
+  const [active, setActive] = useState(resource);
+  useEffect(() => setActive(resource), [resource]);
+  function open(id: string) {
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set("resource",id);
+    else url.searchParams.delete("resource");
+    window.history.replaceState(window.history.state, "", url);
+    setActive(id);
+  }
   const [snapshot, remember] = useState<Library>();
   const writable = identity.roles.some(role => ["admin", "operator", "engineer", "user"].includes(role));
   const visible = (library?: Library) => (library?.items || []).filter(r => !project || project === r.project_id);
@@ -52,12 +60,13 @@ function LibraryView({project, identity}: ViewProps) {
       <p>Build a retrieval-augmented generation (RAG) assistant that answers from selected passages.</p>
       {writable && <button className="primary" onClick={() => open("new")}><Icon name="plus"/>New RAG</button>}
     </div>
+    {active && !loading && !available && <p role="alert">This RAG is unavailable in the selected project. Check the link and your access.</p>}
     {!items.length && <div className="empty-state">
       <h2>Start with a knowledge base</h2>
       <p>{writable ? "Create a local base, add a text or Markdown source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
     </div>}
     {items.map(r => <section key={r.id} className="panel toolbar">
-      <div><h2>{r.name}</h2><p className="team-muted">{r.project_id} · {r.settings.mode} · {r.chunks} local chunks · {r.status}</p></div>
+      <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {r.chunks} local {r.chunks === 1 ? "chunk" : "chunks"} · {r.status}</p></div>
       <button aria-label={"Open " + r.name} onClick={() => open(r.id)}>Open</button>
     </section>)}
   </div>;
@@ -218,31 +227,50 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
       </select>
     </label>
     {s.mode === "model" ? <>
-      <p className="team-muted">{model ? "Prompts and retrieved passages go to the configured generation provider. Verify answers against the cited sources." : "Generation unavailable. Configure a model or choose Extractive."}</p>
+      <p className="team-muted">{model ? "Prompts and retrieved passages go to the configured generation provider. Verify answers against the cited sources." : "Generation unavailable. Ask an operator to enable KIONGA_RAG_MODEL_ENABLED and configure the gateway model, or choose Extractive."}</p>
       <div className="form-grid">
         {numeric("temperature", "Temperature (0–1)", 0, 1, 0.01)}
         {numeric("max_tokens", "Maximum tokens", 32, 2048)}
       </div>
-    </> : <p className="team-muted">Extractive mode quotes evidence directly. Prompt edits apply to model generation and previews only.</p>}
+    </> : <p className="team-muted">Extractive mode quotes evidence directly. {!model && "Model answers require KIONGA_RAG_MODEL_ENABLED and a compatible gateway endpoint."} Prompt edits apply to model generation and previews only.</p>}
+    <details key={s.mode} open={s.mode === "model"}>
+    <summary>{s.mode === "model" ? "Generation prompts" : "Preview prompts · unused for extractive answers"}</summary>
     <label className="field">System prompt<textarea value={s.system_prompt} maxLength={4000} rows={4} onChange={e => tune({system_prompt: e.target.value})}/></label>
     <label className="field">User prompt<textarea value={s.user_prompt} maxLength={4000} rows={5} onChange={e => tune({user_prompt: e.target.value})}/></label>
     <small>Use {"{{question}}"} and {"{{context}}"} exactly once each in the user prompt. Context contains untrusted evidence. Keep secrets out of prompts.</small>
-    <button onClick={() => tune({system_prompt: defaults.system_prompt, user_prompt: defaults.user_prompt})}>Restore default prompts</button>
+    <button style={{display:"block",marginBlock:"0.75rem"}} onClick={() => tune({system_prompt: defaults.system_prompt, user_prompt: defaults.user_prompt})}>Restore default prompts</button>
+    </details>
     <label className="field">Blocked terms<textarea rows={3} value={(s.blocked_terms || []).join("\n")} onChange={e => tune({blocked_terms: e.target.value.split("\n")})}/></label>
     <small>One per line, up to 32. Blocks case-insensitive matches in the question, evidence and answer. Paraphrases can evade this check.</small>
   </fieldset>;
 }
 
 function Answer({result, bases}: {result: Result; bases: Base[]}) {
+  const prefix = useId();
+  const quotes = new Map<number,string>();
+  for (const part of result.answer?.split(/\n\n(?=[^\n])/g) || []) {
+    const match = part.match(/^([\s\S]+) \[(\d+)\]$/);
+    if (match) quotes.set(Number(match[2]), match[1]);
+  }
+  function highlight(text:string, n:number) {
+    const quote = quotes.get(n);
+    if (!quote || !text.includes(quote)) return text;
+    const start = text.indexOf(quote);
+    return <>{text.slice(0,start)}<mark>{quote}</mark>{text.slice(start+quote.length)}</>;
+  }
   return <div className="action-form" aria-live="polite">
     {result.status === "no_evidence" && <p>No matching evidence. Try a different question or check your sources and minimum score.</p>}
     {result.system && <div><h4>System</h4><pre>{result.system}</pre></div>}
     {result.user && <div><h4>User</h4><pre>{result.user}</pre></div>}
     {result.answer && <div><h4>Answer</h4><p className="rag-answer">{result.answer}</p></div>}
-    {result.citations?.map((c, i) => <details key={i}>
+    {result.citations?.map((c,i) => quotes.has(i+1) && <button key={i} type="button" aria-controls={prefix+i} onClick={() => {
+      const target = document.getElementById(prefix+i) as HTMLDetailsElement | null;
+      if (target) { target.open = true; target.querySelector("summary")?.focus(); }
+    }}>Show evidence [{i+1}]</button>)}
+    {result.citations?.map((c, i) => <details id={prefix+i} key={i}>
       <summary>[{i + 1}] {c.source_name || c.source_id} · {c.score.toFixed(3)}</summary>
       <p className="team-muted">{bases.find(b => b.id === c.knowledge_base_id)?.name || c.knowledge_base_id} · {c.source_id}{c.revision ? " · revision " + c.revision + " · chunk " + c.chunk : " · external point"}</p>
-      <blockquote>{c.text}</blockquote>
+      <blockquote>{highlight(c.text,i+1)}</blockquote>
     </details>)}
   </div>;
 }

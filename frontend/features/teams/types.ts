@@ -79,6 +79,7 @@ export type SandboxState = {
   reason?: string;
 };
 export type TeamRun = {
+  judgments?: {step:string; attempt:number; score:number; threshold:number; outcome:string; tokens:number}[];
   id: string;
   project_id?: string;
   team_id: string;

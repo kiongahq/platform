@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 func TestServiceHealth(t *testing.T) {
 	const path = "/api/v1/components/health"
 	t.Setenv("KIONGA_FEATURE_GATEWAY_URL", "")
+	t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_URL", "")
 	if newIAMFixture(t).user("GET", path, "").Code != 403 {
 		t.Fatal("unassigned user saw system health")
 	}
@@ -87,4 +90,27 @@ func TestServiceHealth(t *testing.T) {
 			t.Fatalf("missing %v", want)
 		}
 	})
+}
+
+func TestRunnerProbe(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("credential sent")
+		}
+		switch r.URL.Path {
+		case "/healthz":
+			w.Write([]byte(`{"status":"ok","private":"hidden"}`))
+		case "/redirect/healthz":
+			http.Redirect(w, r, "/healthz", 302)
+		default:
+			w.Write([]byte("failed"))
+		}
+	}))
+	defer server.Close()
+	for path, want := range map[string]string{"": "healthy", "/redirect": "unavailable", "/bad": "unavailable"} {
+		row := runnerHealth(context.Background(), server.URL+path)
+		if row.Status != want || row.CheckedAt == nil || strings.Contains(mustJSON(t, row), "hidden") {
+			t.Fatal(row)
+		}
+	}
 }

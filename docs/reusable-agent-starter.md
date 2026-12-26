@@ -26,22 +26,62 @@ unselected project candidates by overlap, then name. Review their limits
 and grants. Add candidates individually and save the team to keep changes.
 This search uses no model and makes no suitability guarantees.
 
-**Create agent** saves a definition. To run it, add it to a team.
-This form provides no solo chat, deployment or server-generated draft.
+**Create agent** saves a definition. Open **Test agent**, enter a short
+question without secrets and choose **Ask agent**. The configured runner
+receives the saved instructions, persona and framed question. Save edits
+first. A trial accepts text or one finish call. For tools, workspaces or
+multi-turn work, add the agent to a project team.
 
-## Internal trial policy
+## Single-question trials
 
-The Go package has a tested text-only solo worker policy. A trial strips
-workspace and resource tools, accepts only text or a single finish call,
-and uses the shared inbox, framing, turn accounting and completion helpers.
-Access must be rechecked before the turn and before releasing the answer.
-Run `go test -C go -race -run TestSolo ./internal/agentteam`.
+Send `POST /api/v1/agent-definitions/{id}/trial` with
+`{"revision":1,"question":"Summarize these notes."}` using the current
+revision. Requires agent execution access and visibility of the saved
+definition. Personal agents remain owner-only. The synchronous response
+includes answer, model and usage. Reload after a revision conflict.
+Check the configured agent runner and model if the gateway returns 503.
 
-This policy is not exposed through the API or console. Integration still
-needs fenced storage, retention disclosure, a live permission resolver,
-redaction before accepting messages, reserved model budgets, timeout and
-retry handling, and cancellation through the gateway lease path.
+Each request starts from scratch. The gateway keeps no trial transcript
+or durable run. Provider retention policies still apply. The gateway
+checks the saved revision again before releasing a reply and enforces
+single-turn time and reported usage limits. There is no shared session
+budget, automatic retry or recovery. Retrying can incur another charge.
 
-Trial sessions expire 24 hours from creation. Only active model turns
-consume the worker time limit. Valid usage on a refused turn still counts
-toward the token budget. The answer is withheld.
+## Delegate a project knowledge search
+
+1. Create a project RAG. Add a local base and index a source such as
+   `The standard refund period is 30 days.` Check retrieval in the workbench.
+2. In **Reusable agents**, select the same project. Choose tools and select
+   the entry labelled with the base and RAG names. Save a worker with
+   instructions to search for relevant facts and cite the source. Repeat for
+   a second worker to compare independent reports.
+3. Add both workers to an adaptive team or a swarm. Use an ordinary run.
+   Ask about the refund period. Adaptive coordinators can call
+   `spawn_worker` using a name from the admitted roster. Swarms dispatch all
+   members. The runner must support tool calling and the worker must have
+   enough turns for search and a final report.
+4. Open the worker transcripts. Check the knowledge tool results for source,
+   revision, chunk and score. Inspect the final report separately. A model
+   can omit a citation or get the answer wrong.
+
+A grant covers one RAG and one base. It follows included sources in the current
+revision, including future updates. Other RAGs using the same base stay out
+of scope. Removing a source from retrieval takes effect on subsequent
+searches. Earlier run transcripts can still contain previously retrieved text.
+All readers of a local knowledge run must still have access to every granted
+local index. Losing access or removing an index hides that run, including its
+report and transcript. A background worker has no client IP. IP-based allows
+cannot authorize it, and potentially applicable IP-based denies block it.
+UTC-hour limits are checked at execution time. Review the configured model
+provider before granting access.
+
+For the API, use `GET /api/v1/knowledge-bases?for=agents` and submit the
+returned opaque ID as a `knowledge` tool's `ref`. The ordinary base list and
+external vector search are unchanged. Local grants require project access,
+agent and knowledge service permissions and the RAG read, query, generate and
+knowledge-use permissions. Access is checked again during execution. The
+local search uses the saved retrieval settings, included sources and blocked
+terms. It returns passages to the team model without running the RAG prompt
+templates or the workbench's quote validator. A blocked or stale result is
+withheld. Agent output still needs review. Trials and checked plans remain
+tool-free.

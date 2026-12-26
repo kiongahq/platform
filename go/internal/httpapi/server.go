@@ -412,13 +412,21 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	if auth.Allowed(value, http.MethodGet, "/api/v1/components") {
 		components = platform.Components(s.store.Connections())
 	}
+	var missing []string
 	active, healthy := 0, 0
 	for _, run := range runs {
 		if run.Status == "running" || run.Status == "queued" {
 			active++
 		}
 	}
+	pipelineStatus := ""
 	for _, component := range components {
+		if component.Name == "Pipeline Engine" {
+			pipelineStatus = component.Status
+		}
+		if component.Status == "not_configured" {
+			missing = append(missing, component.Name)
+		}
 		if component.Status == "healthy" {
 			healthy++
 		}
@@ -428,7 +436,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	runs = s.ownerLabelsFor(r).present(runs)
 	writeJSON(w, http.StatusOK, api.Dashboard{
-		Projects: len(projects), ActiveRuns: active, Healthy: healthy, Total: len(components),
+		PipelineStatus: pipelineStatus, MissingConnections: missing, Projects: len(projects), ActiveRuns: active, Healthy: healthy, Total: len(components),
 		RecentRuns: runs, OnboardingPct: readinessFor(s.store).Percent,
 	})
 }
@@ -742,6 +750,32 @@ func firstFailure(result PreflightResult) string {
 	return "The run did not pass preflight checks."
 }
 
+// The runner is operator-configured. Probe only its unauthenticated health
+// route. Never follow redirects, forward credentials or expose the endpoint.
+func runnerHealth(ctx context.Context, base string) store.ServiceHealth {
+	now := time.Now().UTC()
+	row := store.ServiceHealth{Name: "Agent runner", Type: "Designer and agent turns", Status: "unavailable", CheckedAt: &now}
+	probe, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probe, http.MethodGet, base+"/healthz", nil)
+	if err != nil || req.URL.User != nil || req.URL.RawQuery != "" || req.URL.Fragment != "" {
+		return row
+	}
+	res, err := runner.client.Do(req) // #nosec G704 -- operator configured address, no redirects
+	if err != nil {
+		return row
+	}
+	defer res.Body.Close()
+	var result struct {
+		Status string `json:"status"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 4097))
+	if res.StatusCode == 200 && err == nil && len(raw) <= 4096 && json.Unmarshal(raw, &result) == nil && result.Status == "ok" {
+		row.Status = "healthy"
+	}
+	return row
+}
+
 func (s *Server) serviceHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	p := principal(r)
@@ -770,6 +804,9 @@ func (s *Server) serviceHealth(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, store.ServiceHealth{Name: "kionga-internal", Type: "feature store", Status: health.State, CheckedAt: health.CheckedAt})
 	}
 	now := time.Now().UTC()
+	if base := runnerURL(); base != "" && auth.Allowed(p, http.MethodGet, "/api/v1/agent-designs") {
+		rows = append(rows, runnerHealth(ctx, base))
+	}
 	rows = append(rows, store.ServiceHealth{Name: "API Gateway", Type: "control plane", Status: "healthy", CheckedAt: &now})
 	for i, c := range rows {
 		switch c.Status {

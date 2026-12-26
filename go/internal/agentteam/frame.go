@@ -14,6 +14,16 @@ const MaxToolOutput = 64 << 10
 // full-width angle brackets between the parts.
 var frameTag = regexp.MustCompile(`(?i)[<＜﹤][\s\p{Cf}]*/?[\s\p{Cf}]*kionga[\s\p{Cf}]*[-_‐‑–—]?[\s\p{Cf}]*data`)
 
+// HasFrameOpening uses the same spelling rules as Neutralize.
+func HasFrameOpening(text string) bool {
+	for _, tag := range frameTag.FindAllString(text, -1) {
+		if !strings.Contains(tag, "/") {
+			return true
+		}
+	}
+	return false
+}
+
 var attributeSafe = regexp.MustCompile(`[^A-Za-z0-9:_.\-]`)
 
 // Neutralize makes body unable to close its frame or to open a forged one.

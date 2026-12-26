@@ -127,8 +127,17 @@ func ToolsFor(snapshot Snapshot, role, agent string) []Tool {
 	if role == RoleCoordinator {
 		tools := make([]Tool, 0, len(coordinatorTools))
 		for _, tool := range coordinatorTools {
-			if tool.Name == ToolSpawnWorker && snapshot.Team.Orchestration == OrchestrationSwarm {
-				continue
+			if tool.Name == ToolSpawnWorker {
+				if snapshot.Team.Orchestration == OrchestrationSwarm || len(snapshot.Members) == 0 {
+					continue
+				}
+				// Supply the admitted roster as structured data. Never ask a runner to
+				// infer agent identifiers from free-form member descriptions.
+				names := make([]string, 0, len(snapshot.Members))
+				for _, member := range snapshot.Members {
+					names = append(names, member.Name)
+				}
+				tool.InputSchema = object([]string{"agent", "task"}, map[string]any{"agent": map[string]any{"type": "string", "enum": names}, "task": text()})
 			}
 			tools = append(tools, tool)
 		}

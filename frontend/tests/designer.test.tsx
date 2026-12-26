@@ -22,3 +22,59 @@ test('saving a graph preserves edits made while the request is pending and handl
  assert.equal((view.getByLabelText('Name') as HTMLInputElement).value,'New edit');
  assert.match(view.container.querySelector('#design-revision')?.textContent||'',/unsaved/i);
 });
+
+import {DesignStudio, validExtraction} from "../features/designer/DesignStudio";
+test("structured extraction distinguishes plain text, incomplete objects and valid JSON",()=>{
+ assert.equal(validExtraction("Amina"),false);
+ assert.equal(validExtraction('{"name":"Amina"}'),false);
+ assert.equal(validExtraction('{"name":"Amina","order_number":12,"action":null}'),true);
+});
+
+test("first save keeps the graph selected while its list reloads with an empty route prop", async () => {
+  let saved = false;
+  let refreshed = false;
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    if (path === "/api/v1/agent-designs" && init?.method === "POST") {
+      saved = true;
+      return Response.json(design);
+    }
+    if (path === "/api/v1/agent-designs") {
+      refreshed = saved;
+      return Response.json({items: saved ? [design] : []});
+    }
+    if (path.endsWith("/templates")) return Response.json({items:[{id:"sample", name:design.name,graph:design}]});
+    if (path.endsWith("/project-options")) return Response.json({items:[{id:"p1",name:"Project"}]});
+    if (path.endsWith("/components")) return Response.json({components:[]});
+    return Response.json({items:[]});
+  };
+  const view = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="" onNavigate={()=>{}}/>);
+  await view.findByRole("option", {name:"Original"});
+  fireEvent.change(view.container.querySelector("#design-template")!,{target:{value:"sample"}});
+  fireEvent.click(view.getByRole("button",{name:"Save revision"}));
+  await view.findByText("Saved revision 1.");
+  await waitFor(()=>assert.ok(refreshed));
+  assert.equal((view.getByLabelText("Name") as HTMLInputElement).value,design.name);
+  assert.ok(view.container.querySelector('[data-design-select="prompt"]'));
+});
+
+test("deploy confirmation can be dismissed without sending a deployment request", async () => {
+  const writes: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (init?.method === "POST") writes.push(String(input));
+    return Response.json({items: String(input).endsWith("/versions")
+      ? [{id:"v1",version:1,evaluation:{passed:true},created_at:"2026-12-26T00:00:00Z"}] : []});
+  };
+  Object.assign(window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true; },
+    close(this: HTMLDialogElement) { this.open = false; },
+  });
+  const view = render(<DesignStudio draft={design} dirty={false} writable validation={null}
+    onValidate={async()=>{}} onIssueNode={()=>{}} onSettingsChange={()=>{}} onNodeStatus={()=>{}}/>);
+  fireEvent.click(view.getByRole("tab",{name:"Versions"}));
+  fireEvent.click(await view.findByRole("button",{name:"Deploy"}));
+  await view.findByRole("dialog",{name:"Deploy version 1?"});
+  fireEvent.click(view.getByRole("button",{name:"Cancel"}));
+  assert.equal(view.queryByRole("dialog"),null);
+  assert.deepEqual(writes,[]);
+});
