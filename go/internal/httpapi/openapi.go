@@ -87,6 +87,7 @@ func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/pipelines/runs/{id}/cancel":                    map[string]any{"post": map[string]any{"summary": "Cancel a pipeline run"}},
 			"/api/v1/pipelines/runs/{id}/retry":                     map[string]any{"post": map[string]any{"summary": "Retry a pipeline run"}},
 			"/api/v1/pipelines/runs/{id}/steps":                     map[string]any{"post": map[string]any{"summary": "Report pipeline step state"}},
+			"/api/v1/components/health":                             map[string]any{"get": map[string]any{"summary": "Last recorded checks for the gateway and each visible configured service"}},
 			"/api/v1/components":                                    map[string]any{"get": map[string]any{"summary": "List platform component health"}},
 			"/api/v1/catalog":                                       map[string]any{"get": map[string]any{"summary": "Browse models, features, agents and tools"}},
 			"/api/v1/features":                                      map[string]any{"get": map[string]any{"summary": "List feature views"}, "post": map[string]any{"summary": "Apply a feature view"}},

@@ -89,6 +89,17 @@ type storedDocument struct {
 	CreatedAt time.Time       `json:"created_at"`
 }
 
+func (s *Store) GetDocumentContext(ctx context.Context, kind, id string) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := s.GetDocument(kind, id)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return raw, err
+}
+
 func (s *Store) GetDocument(kind, id string) (json.RawMessage, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -224,8 +235,12 @@ func (s *Store) DeleteDocument(kind, id, action, actor string) error {
 // --- PostgreSQL backend ---
 
 func (p *Postgres) GetDocument(kind, resourceID string) (json.RawMessage, error) {
+	return p.GetDocumentContext(context.Background(), kind, resourceID)
+}
+
+func (p *Postgres) GetDocumentContext(ctx context.Context, kind, resourceID string) (json.RawMessage, error) {
 	var raw []byte
-	err := p.pool.QueryRow(context.Background(), `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3`, p.tenant, kind, resourceID).Scan(&raw)
+	err := p.pool.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3`, p.tenant, kind, resourceID).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
