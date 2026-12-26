@@ -14,6 +14,7 @@ const reasons: Record<string, string> = {
   finish_only: "This runner cannot start team members on its own.",
   reports_disabled: "Checked plans are turned off here. An administrator can turn them on.",
   profile_required: "Checked plans need an access profile for your account. Ask an administrator to add one under Access.",
+  judge_credential_missing: "The judge's runner has no credential. An administrator must add it. Reports are still checked for their required fields.",
   judge_missing: "No judge model is set up. Reports are still checked for their required fields.",
 };
 

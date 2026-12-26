@@ -324,7 +324,7 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 			request.Messages[0].Content = team.Frame("platform", "message", nonce, string(data))
 			if len(request.System)+len(request.Messages[0].Content)+1024 > judge.TokenReserve {
 				request = nil
-				return l.settle(id, s, "", "judge_unavailable", reasonNoBudget)
+				return l.settle(id, s, "", "judge_unavailable", reasonJudgeInput)
 			}
 		}
 		s.State, s.Intent = string(checkOpen), intent

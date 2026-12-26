@@ -50,6 +50,8 @@ func seedRestart(t *testing.T, path string, sandbox bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The gateway under test has a runner, and admission requires one.
+	t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_URL", "http://127.0.0.1:1")
 	handler := httpapi.New(db, nil)
 	post := func(route, body string, want int) string {
 		t.Helper()

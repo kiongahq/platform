@@ -89,6 +89,8 @@ const failureText: Record<string, string> = {
   judge_timeout: "The judge did not answer in time.",
   judge_unreachable: "The judge could not be reached.",
   judge_busy: "The judge was busy.",
+  judge_input_too_large: "The task, criteria and report were too long for the judge. Shorten them and start another run.",
+  judge_bad_response: "The judge's runner answered with an error or an unreadable reply.",
   judge_error: "The judge's model reported an error.",
   judge_model_mismatch: "A different model answered than the configured judge.",
   judge_no_score: "The judge replied without a usable score.",

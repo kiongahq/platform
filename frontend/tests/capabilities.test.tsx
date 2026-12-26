@@ -85,6 +85,25 @@ test("a missing judge turns off judging and the judged example, not the format c
   assert.equal(start(view).disabled, false);
 });
 
+test("judging chosen before the answer arrives blocks the start until it is turned off", async () => {
+  let answer: (value: Response) => void = () => {};
+  gateway(everything);
+  const routed = globalThis.fetch;
+  globalThis.fetch = ((input: any, init: any) => String(input) === "/api/v1/team-runs/capabilities"
+    ? new Promise<Response>(resolve => { answer = resolve; }) : routed(input, init)) as any;
+  const view = dialog();
+  fireEvent.click(plan(view));
+  const judge = await view.findByLabelText("Judge this report") as HTMLInputElement;
+  fireEvent.click(judge);
+  await waitFor(() => assert.equal(start(view).disabled, false));
+  answer(json({ ...everything, judge: off("judge_credential_missing") }));
+  await view.findByText(/runner has no credential.*Turn off judging in each step to start/);
+  assert.equal(start(view).disabled, true);
+  assert.equal(judge.disabled, false);
+  fireEvent.click(judge);
+  await waitFor(() => assert.equal(start(view).disabled, false));
+});
+
 test("the team editor warns before saving and the trial box explains a missing runner", async () => {
   gateway({ trials: off("runner_missing"), delegation: off("runner_missing"), checked_plans: off("runner_missing"), judge: off("judge_missing") });
   const editor = render(<TeamForm initial={team} writable notice="" onNotice={() => {}} onBack={() => {}} onStarted={() => {}} />);

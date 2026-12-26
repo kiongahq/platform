@@ -238,7 +238,11 @@ export function StartRunDialog({
   const definitions = useQuery<List<AgentDefinition>>(checked ? DEFINITIONS_PATH : null);
   const capabilities = useCapabilities();
   const planBlocked = blocked(capabilities?.checked_plans);
-  const startBlocked = checked ? planBlocked : delegationBlocked(capabilities);
+  // The answer can arrive after someone already chose judging.
+  const judgeBlocked = steps.some(step => step.judge) ? blocked(capabilities?.judge) : "";
+  const startBlocked = checked
+    ? planBlocked || (judgeBlocked && judgeBlocked + " Turn off judging in each step to start.")
+    : delegationBlocked(capabilities);
   const drafts = useRef(new Map<string, { input: string; checked: boolean; steps: DraftStep[] }>());
   // A retry after a lost response must keep the same key, even after switching teams.
   const key = useRef(`ui-${crypto.randomUUID()}`);

@@ -19,6 +19,8 @@ const (
 	reasonRepeatedReport   = "repeated_report"
 	reasonNoBudget         = "no_budget"
 	reasonNoTime           = "no_time"
+	reasonJudgeInput       = "judge_input_too_large"
+	reasonJudgeResponse    = "judge_bad_response"
 	reasonJudgeTimeout     = "judge_timeout"
 	reasonJudgeUnreachable = "judge_unreachable"
 	reasonJudgeBusy        = "judge_busy"
@@ -36,6 +38,9 @@ func judgeOutcome(j team.ReportJudge, res turnResponse, err error) (outcome, rea
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return string(checkUnknown), reasonJudgeTimeout
+		}
+		if errors.Is(err, errRunnerResponse) {
+			return string(checkUnknown), reasonJudgeResponse
 		}
 		return string(checkUnknown), reasonJudgeUnreachable
 	}

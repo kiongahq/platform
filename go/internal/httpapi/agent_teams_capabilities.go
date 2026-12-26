@@ -34,6 +34,7 @@ const (
 	reasonReportsDisabled = "reports_disabled"
 	reasonProfileRequired = "profile_required"
 	reasonJudgeMissing    = "judge_missing"
+	reasonJudgeCredential = "judge_credential_missing"
 )
 
 func (s *Server) teamRunnerConfigured() bool { return s.teamRunnerClient != nil || runnerURL() != "" }
@@ -50,9 +51,17 @@ func (s *Server) delegationBlocked() string {
 	return ""
 }
 
-func judgeConfigured() bool {
+// judgeBlocked is the one rule for refusing a judged plan. A dedicated judge
+// runner without its credential refuses every call, so it counts as missing.
+func judgeBlocked() string {
 	model := os.Getenv("KIONGA_TEAM_JUDGE_MODEL")
-	return strings.TrimSpace(model) != "" && !strings.EqualFold(model, "mock")
+	switch {
+	case strings.TrimSpace(model) == "" || strings.EqualFold(model, "mock"):
+		return reasonJudgeMissing
+	case strings.TrimSpace(os.Getenv("KIONGA_TEAM_JUDGE_RUNNER_URL")) != "" && os.Getenv("KIONGA_TEAM_JUDGE_RUNNER_TOKEN") == "":
+		return reasonJudgeCredential
+	}
+	return ""
 }
 
 // teamCapabilities reports configuration only. It returns no address, model
@@ -70,8 +79,8 @@ func (s *Server) teamCapabilities(w http.ResponseWriter, r *http.Request) {
 	if reason := s.delegationBlocked(); reason != "" {
 		out.Delegation = capability{capabilityUnavailable, reason}
 	}
-	if !judgeConfigured() {
-		out.Judge = capability{capabilityUnavailable, reasonJudgeMissing}
+	if reason := judgeBlocked(); reason != "" {
+		out.Judge = capability{capabilityUnavailable, reason}
 	}
 	_, err := s.store.AccessFor(principal(r).Subject)
 	switch {

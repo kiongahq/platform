@@ -31,7 +31,7 @@ func TestTeamCapabilitiesMatchAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name                                     string
 		runner, finishOnly, reports              string
-		judge                                    string
+		judge, judgeURL, judgeToken              string
 		profile                                  bool
 		trials, delegation, checked, judgeStatus capability
 		ordinary, plan                           int
@@ -44,6 +44,10 @@ func TestTeamCapabilitiesMatchAdmission(t *testing.T) {
 			trials: capability{Status: "configured"}, delegation: capability{"unavailable", "finish_only"}, checked: capability{Status: "configured"}, judgeStatus: capability{Status: "configured"}, ordinary: 409, plan: 202},
 		{name: "no access profile", runner: "http://127.0.0.1:1", reports: "true", judge: "MOCK",
 			trials: capability{Status: "configured"}, delegation: capability{Status: "unknown"}, checked: capability{"unavailable", "profile_required"}, judgeStatus: capability{"unavailable", "judge_missing"}, ordinary: 202, plan: 403},
+		{name: "dedicated judge without credential", runner: "http://127.0.0.1:1", reports: "true", judge: "fixture", judgeURL: "http://127.0.0.1:2", profile: true,
+			trials: capability{Status: "configured"}, delegation: capability{Status: "unknown"}, checked: capability{Status: "configured"}, judgeStatus: capability{"unavailable", "judge_credential_missing"}, ordinary: 202, plan: 202},
+		{name: "dedicated judge", runner: "http://127.0.0.1:1", reports: "true", judge: "fixture", judgeURL: "http://127.0.0.1:2", judgeToken: "private-token", profile: true,
+			trials: capability{Status: "configured"}, delegation: capability{Status: "unknown"}, checked: capability{Status: "configured"}, judgeStatus: capability{Status: "configured"}, ordinary: 202, plan: 202},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := store.New(t.TempDir() + "/state.json")
@@ -54,6 +58,8 @@ func TestTeamCapabilitiesMatchAdmission(t *testing.T) {
 			t.Setenv("KIONGA_TEAM_RUNNER_FINISH_ONLY", tc.finishOnly)
 			t.Setenv("KIONGA_TEAM_REPORTS", tc.reports)
 			t.Setenv("KIONGA_TEAM_JUDGE_MODEL", tc.judge)
+			t.Setenv("KIONGA_TEAM_JUDGE_RUNNER_URL", tc.judgeURL)
+			t.Setenv("KIONGA_TEAM_JUDGE_RUNNER_TOKEN", tc.judgeToken)
 			member := h.definition("writer", nil)
 			teamID := h.team([]string{member}, func(m map[string]any) { m["orchestration"] = "adaptive" })
 			if tc.profile {
@@ -71,8 +77,12 @@ func TestTeamCapabilitiesMatchAdmission(t *testing.T) {
 			}
 			h.api("POST", "/api/v1/team-runs", mustJSON(t, map[string]any{"team_id": teamID, "input": "regular"}), tc.ordinary)
 			h.api("POST", "/api/v1/team-runs", mustJSON(t, checkedRequest(teamID, member, "plan", "Reply", "")), tc.plan)
-			if tc.plan == 202 && tc.judgeStatus.Status == "configured" {
-				h.api("POST", "/api/v1/team-runs", mustJSON(t, checkedRequest(teamID, member, "judged", "Reply", "Any answer")), 202)
+			if tc.plan == 202 {
+				judged := 202
+				if tc.judgeStatus.Status == "unavailable" {
+					judged = 422
+				}
+				h.api("POST", "/api/v1/team-runs", mustJSON(t, checkedRequest(teamID, member, "judged", "Reply", "Any answer")), judged)
 			}
 		})
 	}
@@ -194,6 +204,32 @@ func TestCheckFailuresExplainStopsWithoutReceipts(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("got %+v want %+v", got[i], want[i])
 		}
+	}
+}
+
+// A judge that answered badly is a different problem from one nobody can reach.
+func TestJudgeFailureTellsAnswerFromSilence(t *testing.T) {
+	status, body := http.StatusOK, "not json"
+	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_URL", runner.URL)
+	ask := func() string {
+		res, err := httpTeamRunner{}.Turn(t.Context(), turnRequest{})
+		_, reason := judgeOutcome(team.ReportJudge{Model: "fixture"}, res, err)
+		return reason
+	}
+	if got := ask(); got != reasonJudgeResponse {
+		t.Fatal("malformed reply:", got)
+	}
+	status, body = http.StatusBadGateway, "{}"
+	if got := ask(); got != reasonJudgeResponse {
+		t.Fatal("HTTP failure:", got)
+	}
+	runner.Close()
+	if got := ask(); got != reasonJudgeUnreachable {
+		t.Fatal("closed runner:", got)
 	}
 }
 

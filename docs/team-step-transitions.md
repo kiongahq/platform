@@ -384,7 +384,7 @@ editor, the start dialog and the agent test box.
 | `trials` | A runner address is set. | `runner_missing` |
 | `delegation` | Never reported. | `runner_missing`, `finish_only` |
 | `checked_plans` | Reports are on and the caller has an access profile. | `runner_missing`, `reports_disabled`, `profile_required` |
-| `judge` | A judge model other than `mock` is set. | `judge_missing` |
+| `judge` | A judge model other than `mock` is set, with a credential if it has its own runner. | `judge_missing`, `judge_credential_missing` |
 
 `unknown` means that only a run can show whether the runner supports the
 feature. `delegation` is `unknown` unless the gateway would refuse the run.

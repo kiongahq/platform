@@ -87,6 +87,9 @@ func teamTurnTimeout() time.Duration {
 	return time.Duration(seconds+30) * time.Second
 }
 
+// errRunnerResponse marks a runner that answered, but not with a usable turn.
+var errRunnerResponse = errors.New("runner response not usable")
+
 func (client httpTeamRunner) Turn(ctx context.Context, request turnRequest) (turnResponse, error) {
 	base := runnerURL()
 	token := os.Getenv("KIONGA_AGENT_DESIGNER_RUNNER_TOKEN")
@@ -122,11 +125,11 @@ func (client httpTeamRunner) Turn(ctx context.Context, request turnRequest) (tur
 		return turnResponse{}, err
 	}
 	if response.StatusCode != http.StatusOK {
-		return turnResponse{}, fmt.Errorf("runner returned %d", response.StatusCode)
+		return turnResponse{}, fmt.Errorf("runner returned %d: %w", response.StatusCode, errRunnerResponse)
 	}
 	var parsed turnResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return turnResponse{}, errors.New("runner returned an invalid response")
+		return turnResponse{}, fmt.Errorf("runner returned an invalid response: %w", errRunnerResponse)
 	}
 	return parsed, nil
 }

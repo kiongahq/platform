@@ -82,7 +82,7 @@ func sealReports(r *team.Run, p auth.Principal, raw json.RawMessage) error {
 		}
 		if len(s.Checks) == 2 {
 			j := s.Checks[1]
-			if j.Kind != "judge" || j.Threshold == nil || j.Rubric == nil || j.Schema != nil {
+			if j.Kind != "judge" || j.Threshold == nil || j.Rubric == nil || j.Schema != nil || judgeBlocked() != "" {
 				return errVerificationFence
 			}
 			d.Judge = &team.ReportJudge{Model: os.Getenv("KIONGA_TEAM_JUDGE_MODEL"), Rubric: redact.String(*j.Rubric), Threshold: *j.Threshold, TokenReserve: 72000}
