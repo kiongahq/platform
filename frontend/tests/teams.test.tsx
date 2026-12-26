@@ -1362,7 +1362,9 @@ test("stream evidence unlocks ordinary messaging but a missing log never unlocks
   const view = openRun();
   const source = await stream();
   act(() => source.emit("end", { status: "missing" }));
-  await waitFor(() => assert.match(view.container.querySelector("#team-run-connection")?.textContent || "", /every few seconds/));
+  await view.findByText("Run no longer available. Retry to check access.");
+  assert.equal(source.closed, true);
+  assert.equal(view.queryByRole("button", { name: "Cancel run" }), null);
   assert.equal(view.queryByLabelText("Message"), null);
   view.unmount();
   FakeEventSource.last = null;

@@ -149,6 +149,24 @@ export function useTeamRun(id: string, pollMs = 2000) {
         if (stopped) return;
         try {
           const { status } = JSON.parse((event as MessageEvent).data);
+          if (status === "missing") {
+            // The gateway lost access to the run. Drop stale data and let the
+            // user retry explicitly instead of polling an unavailable log.
+            stopped = true;
+            controller.abort();
+            source?.close();
+            clearInterval(safety);
+            clearTimeout(debounce);
+            latestRefresh.current++;
+            after.current = -1;
+            setPlanMode("unknown");
+            setEvents([]);
+            setWorkers([]);
+            setApprovals([]);
+            setRun(null);
+            setError("Run no longer available. Retry to check access.");
+            return;
+          }
           if (["succeeded", "failed", "cancelled"].includes(status)) return finish();
         } catch {
           // Missing or malformed status cannot confirm the log was complete.

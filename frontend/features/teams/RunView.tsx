@@ -127,7 +127,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
           </>
         )}
       </DataState>
-      {dialog === "cancel" && (
+      {run && dialog === "cancel" && (
         <ConfirmDialog
           title="Cancel this run"
           confirm="Cancel run"
