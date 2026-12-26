@@ -16,6 +16,7 @@ import (
 // Internal only. The host supplies a transaction, current grants and a
 // reservation policy. No coordinator or runner can supply these bindings.
 type reportDriver struct {
+	drain                                       context.Context
 	tx                                          verificationTx
 	run, project, subject, owner, lease, worker string
 	permit                                      func(auth.Principal, team.Run, team.ReportDefinition) bool
@@ -40,7 +41,7 @@ func (l *lockedReports) validate(defs []team.ReportDefinition, initial bool) (st
 		return "", errVerificationFence
 	}
 	swarm := r.Snapshot.Team.Orchestration == team.OrchestrationSwarm
-	if swarm && len(defs) != len(r.Snapshot.Members) || !swarm && r.Snapshot.Team.Orchestration != team.OrchestrationAdaptive {
+	if swarm && len(defs) != len(r.Snapshot.Members) || !swarm && r.Snapshot.Team.Orchestration != "" && r.Snapshot.Team.Orchestration != team.OrchestrationAdaptive {
 		return "", errVerificationFence
 	}
 	specs := make([]team.StepSpec, 0, len(defs))
@@ -83,7 +84,7 @@ func (l *lockedReports) validate(defs []team.ReportDefinition, initial bool) (st
 	if _, err := team.NewPlan(specs, true); err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal([]any{r.ID, r.ProjectID, r.Subject, r.CoordinatorID, r.CreatedAt, sha, defs})
+	raw, err := json.Marshal([]any{r.ID, r.ProjectID, r.Subject, r.CoordinatorID, r.CreatedAt, sha, defs, r.Input, r.ReportPlan})
 	if err != nil {
 		return "", err
 	}
@@ -97,6 +98,8 @@ func (d reportDriver) change(ctx context.Context, action string, initial []team.
 	if d.tx == nil || d.permit == nil || d.run == "" || d.project == "" || d.subject == "" || d.owner == "" || d.lease == "" {
 		return errVerificationFence
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	return d.tx(ctx, d.run, "team_run.verification_"+action, d.subject, func(rows verificationRows) error {
 		read := func(kind, id string, dst any) error {
 			_, err := rows.UpdateDocument(kind, id, func(raw json.RawMessage) (any, error) {
@@ -168,7 +171,7 @@ func (d reportDriver) change(ctx context.Context, action string, initial []team.
 				}
 				defs[b.Order] = b.Step
 			}
-		} else if w != coord || coord.Status != team.WorkerRunning {
+		} else if w != coord || coord.Status != team.WorkerRunning || coord.Turns != 0 || len(coord.Inbox)+len(coord.Transcript)+len(coord.InboxSeen) > 0 {
 			return errVerificationFence
 		}
 		digest, err := l.validate(defs, initial != nil)
@@ -225,12 +228,22 @@ func (d reportDriver) change(ctx context.Context, action string, initial []team.
 		if initial == nil {
 			for _, v := range slices.Compact([]*team.Worker{w, coord}) {
 				v.UpdatedAt = l.now
-				if err := save(teamWorkerKind, v.ID, v, "usage", "status", "report", "completion_generation", "notify_pending", "inbox", "inbox_seen", "transcript", "updated_at", "next_attempt_at", "last_error", "last_error_message", "last_error_resumable"); err != nil {
+				if err := save(teamWorkerKind, v.ID, v, "turns", "last_input_tokens", "usage", "status", "report", "completion_generation", "notify_pending", "inbox", "inbox_seen", "transcript", "updated_at", "next_attempt_at", "last_error", "last_error_message", "last_error_resumable"); err != nil {
 					return err
 				}
 			}
 		}
-		return save(teamRunKind, r.ID, r, "verification_slots", "updated_at", "usage", "status", "report", "finished_at")
+		r.Usage = team.Usage{}
+		for _, worker := range l.workers {
+			r.Usage = r.Usage.Add(worker.Usage)
+		}
+		if err := save(teamRunKind, r.ID, r, "verification_slots", "updated_at", "usage", "status", "report", "finished_at"); err != nil {
+			return err
+		}
+		if r.ReportPlan != "" {
+			return reportEvents(rows, *r, w.ID, action)
+		}
+		return nil
 	})
 }
 

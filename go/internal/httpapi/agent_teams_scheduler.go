@@ -239,13 +239,21 @@ func (e *teamEngine) driveRun(ctx context.Context, run agentteam.Run, workers []
 		e.failRun(run.ID, agentteam.ErrBudgetExceeded, reason)
 		return false
 	}
+	if run.ReportPlan != "" && run.Verification == nil {
+		e.failRun(run.ID, "verification_failed", "Missing sealed report plan.")
+		return false
+	}
 	if run.Verification != nil {
-		if accessErr != nil || e.verification == nil {
+		if accessErr != nil || (e.verification == nil && run.ReportPlan == "") {
 			return true
 		}
 		if !verificationStarter(starter, run) {
 			e.failRun(run.ID, agentteam.ErrOwnerAccessLost, "Verification requires a current starter profile and project access.")
 			return false
+		}
+		if run.ReportPlan != "" {
+			e.scheduleReports(ctx, run, workers, starter)
+			return true
 		}
 		e.scheduleChecks(ctx, run, workers)
 		return true
@@ -621,6 +629,10 @@ func (e *teamEngine) loop(ctx context.Context, runID string, worker agentteam.Wo
 			return
 		}
 		if run.Verification != nil {
+			if run.ReportPlan != "" {
+				e.executeReport(ctx, run, worker, lease)
+				return
+			}
 			e.verifyLeased(ctx, run, worker, lease, starter)
 			return
 		}
