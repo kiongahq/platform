@@ -1205,6 +1205,12 @@ test("personal agents save without a project and copy into a new project without
   fill(view,"Project name","Research");
   fireEvent.click(view.getByRole("button",{name:"Create project"}));
   await view.findByRole("option",{name:"Research"});
+  fireEvent.click(view.getByRole("button",{name:"Cancel copy"}));
+  assert.equal((view.getByLabelText("Project") as HTMLSelectElement).value,"personal");
+  assert.equal(view.queryByText(/Created Research/),null);
+  assert.equal(sent("POST","/api/v1/agent-definitions").length,1);
+  fireEvent.click(view.getByRole("button",{name:"Copy to project"}));
+  fill(view,"Project","p3");
   fireEvent.click(view.getByRole("button",{name:"Create project copy"}));
   await waitFor(() => assert.equal(sent("POST","/api/v1/agent-definitions").length,2));
   const copy = sent("POST","/api/v1/agent-definitions")[1].body;

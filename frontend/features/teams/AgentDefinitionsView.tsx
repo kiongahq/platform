@@ -305,6 +305,7 @@ export function DefinitionForm({
           <small>The project’s readers will be able to see this copy. Review the instructions before saving.</small>
           <button type="button" disabled={busy} onClick={() => {
             setCopying(false);
+            onNotice("");
             setProjectName(null);
             setError("");
             chooseProject("personal");
