@@ -78,7 +78,9 @@ export type SandboxState = {
   unsafe_runtime?: boolean;
   reason?: string;
 };
+export type CheckFailure = {step:string; attempt:number; check:"format" | "judge" | "worker"; outcome:string; reason?:string};
 export type TeamRun = {
+  check_failures?: CheckFailure[];
   judgments?: {step:string; attempt:number; score:number; threshold:number; outcome:string; tokens:number}[];
   id: string;
   project_id?: string;

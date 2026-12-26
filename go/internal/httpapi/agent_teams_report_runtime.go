@@ -150,7 +150,8 @@ func (e *teamEngine) scheduleReports(ctx context.Context, r team.Run, workers []
 			}
 			ready[s.Worker] = eligible
 		default:
-			e.failRun(r.ID, "verification_failed", "Report verification stopped ("+s.State+"). Inspect the run before starting another.")
+			code, message := reportStop(s.State)
+			e.failRun(r.ID, code, message)
 			return
 		}
 	}
@@ -343,6 +344,9 @@ func reportEvents(rows verificationRows, r team.Run, worker, action string) erro
 			ev := teamEvent{RunID: r.ID, Type: "step." + kind, PlanRevision: 1, StepID: id, WorkerID: worker, Attempt: s.Attempt, CheckIndex: idx}
 			if failed {
 				ev.Error = eventError("verification_failed", "Report verification did not pass.")
+			}
+			if kind == "failed" {
+				ev.Error = eventError(reportStop(s.State))
 			}
 			_, err := appendEventTail(rows, ev, false)
 			return err

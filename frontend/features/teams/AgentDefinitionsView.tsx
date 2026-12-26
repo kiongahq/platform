@@ -22,6 +22,7 @@ import { AgentStarter, starterFields } from "./AgentStarter";
 import { PersonaEditor } from "./PersonaEditor";
 import { Portrait } from "../persona/Persona";
 import { AuthoritySummary } from "./AgentCapabilities";
+import { blocked, useCapabilities } from "./capabilities";
 import { ToolPicker } from "./ToolPicker";
 import type { AgentDefinition, List } from "./types";
 import {
@@ -396,13 +397,14 @@ export function DefinitionForm({
 }
 
 function AgentTrial({id, revision}: {id:string; revision?:number}) {
+  const unavailable = blocked(useCapabilities()?.trials);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [reply, setReply] = useState<{answer:string; model:string}>();
   return <form className="action-form panel" aria-label="Test agent" onSubmit={async event => {
     event.preventDefault();
-    if (busy || !question.trim()) return;
+    if (busy || unavailable || !question.trim()) return;
     setBusy(true);
     setReply(undefined);
     setError("");
@@ -421,7 +423,8 @@ function AgentTrial({id, revision}: {id:string; revision?:number}) {
     <label htmlFor="trial-question">Test question</label>
     <textarea id="trial-question" required maxLength={32000} value={question} disabled={busy}
       onChange={event => {setQuestion(event.target.value); setReply(undefined); setError("");}} />
-    <button type="submit" disabled={busy || !question.trim()}>{busy ? "Waiting for agent…" : "Ask agent"}</button>
+    {unavailable && <p className="team-banner" id="trial-unavailable">{unavailable}</p>}
+    <button type="submit" aria-describedby={unavailable ? "trial-unavailable" : undefined} disabled={busy || !!unavailable || !question.trim()}>{busy ? "Waiting for agent…" : "Ask agent"}</button>
     {error && <p role="alert">{error}</p>}
     {reply && <div role="status"><strong>{reply.model}</strong><p style={{whiteSpace:"pre-wrap"}}>{reply.answer}</p></div>}
   </form>;

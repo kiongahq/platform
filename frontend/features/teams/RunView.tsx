@@ -91,7 +91,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
             <RunSummary run={run} workers={workers} />
             {ordinary && run.status === "succeeded" && workers.length === 1 && workers[0].id === run.coordinator_id &&
               <p className="team-banner">Only the coordinator ran. No team member received a task. Check that your model and runner support delegation.</p>}
-            {checked && <CheckProgress judgments={run.judgments} status={run.status} events={events} />}
+            {checked && <CheckProgress failures={run.check_failures} judgments={run.judgments} status={run.status} events={events} />}
             {writable && (canCancel(run) || (ordinary && canResume(run, workers))) && (
               <div className="button-row" id="team-run-actions">
                 {canCancel(run) && <button type="button" className="danger" id="team-run-cancel" onClick={() => setDialog({ action: "cancel" })}>Cancel run</button>}

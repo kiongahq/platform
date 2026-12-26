@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -140,7 +139,8 @@ type judgeResult struct {
 	Tokens    int     `json:"tokens"`
 }
 type teamRunView struct {
-	Judgments []judgeResult `json:"judgments,omitempty"`
+	Judgments     []judgeResult  `json:"judgments,omitempty"`
+	CheckFailures []checkFailure `json:"check_failures,omitempty"`
 	agentteam.Run
 	Sandbox *sandboxStatus `json:"sandbox,omitempty"`
 }
@@ -253,7 +253,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// Lock the run before materializing any workers. A retry must use
 	// the saved snapshot even if the team has since changed.
-	limited := os.Getenv("KIONGA_TEAM_RUNNER_FINISH_ONLY") == "true"
+	blocked := s.delegationBlocked()
 	errNeedsDelegation := errors.New("runner cannot delegate")
 	replay := false
 	var saved agentteam.Run
@@ -261,7 +261,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		var saveErr error
 		saved, saveErr = store.UpdateDoc(tx, teamRunKind, runID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
 			if !exists {
-				if limited && req.Plan == nil {
+				if blocked != "" && req.Plan == nil {
 					return current, errNeedsDelegation
 				}
 				return run, nil
@@ -290,6 +290,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		return teamIndexSet(tx, runID, !saved.Terminal() || saved.SettledAt == nil)
 	})
 	if errors.Is(err, errNeedsDelegation) {
+		if blocked == reasonRunnerMissing {
+			writeError(w, 503, "runner_unavailable", "No agent runner is configured. An operator must connect one before teams can run.")
+			return
+		}
 		writeError(w, 409, "delegation_unavailable", "This runner only supports individual agent trials and checked plans. Enable Checked plan with automatic healing or configure a runner with delegation tools.")
 		return
 	}
@@ -392,13 +396,14 @@ func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
 		}
 		return judgments[i].Step < judgments[j].Step
 	})
+	failures := checkFailures(run)
 	run.Verification = nil
 	run.ReportPlan = ""
 	run.Input = redact.String(run.Input)
 	if !run.Terminal() {
 		run.Usage = sumUsage(teamWorkers(s.store, run))
 	}
-	view := teamRunView{Run: run, Judgments: judgments}
+	view := teamRunView{Run: run, Judgments: judgments, CheckFailures: failures}
 	if run.Snapshot.UsesSandbox() {
 		status := s.teamHealth.status(r.Context(), s.teamSandbox())
 		view.Sandbox = &status
