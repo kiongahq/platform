@@ -118,3 +118,76 @@ test('Applications on a Compose install explain how to enable them', async ({pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
   expect(errors).toEqual([]);
 });
+
+test('console drawer resizes and closes from either control', async ({page}) => {
+  await page.setViewportSize({width:957, height:1262});
+  await signIn(page, admin);
+  const toggle = page.locator('#sidebar-toggle');
+  const drawer = page.locator('#sidebar');
+  await toggle.click();
+  await expect(drawer).toBeVisible();
+  await expect(page.locator('#main')).toHaveAttribute('inert', '');
+  await toggle.click();
+  await expect(drawer).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await toggle.click();
+  const grip = drawer.getByRole('separator', {name:'Navigation width'});
+  const first = drawer.locator('.wordmark');
+  await first.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(first).toBeFocused();
+  const box = await grip.boundingBox();
+  await page.mouse.move(box.x + box.width/2, box.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width/2 - 50, box.y + 100);
+  await page.mouse.up();
+  await expect(drawer).toHaveCSS('width', '270px');
+  await grip.press('ArrowRight');
+  await expect(drawer).toHaveCSS('width', '280px');
+  await page.reload();
+  await toggle.click();
+  await expect(drawer).toHaveCSS('width', '280px');
+  await page.setViewportSize({width:300, height:740});
+  await expect(grip).toHaveAttribute('aria-valuenow', '268');
+  await drawer.getByRole('button', {name:'Close navigation'}).click();
+  await expect(drawer).toBeHidden();
+  await toggle.click();
+  await page.keyboard.press('Escape');
+  await expect(toggle).toBeFocused();
+  await expect(page.locator('#main')).not.toHaveAttribute('inert', '');
+});
+
+test('profile avatar opens the signed-in account from the top bar', async ({page}) => {
+  await signIn(page, admin, '/console/platform');
+  const avatar = page.locator('.app-topbar').getByRole('button', {name:/My access for .*admin/i});
+  await expect(avatar).toBeVisible();
+  await expect(page.locator('.console-page-header')).not.toContainText('admin');
+  await avatar.click();
+  await expect(page).toHaveURL(/\/console\/profile/);
+});
+
+test('system health uses recorded service checks independently of the event stream', async ({page}) => {
+  await signIn(page, admin, '/console/langflow');
+  const status = page.locator('#live-indicator');
+  await expect(status).toContainText('1/1 healthy');
+  await status.getByRole('button').click();
+  const details = page.locator('#service-health');
+  await expect(details).toContainText('API Gateway');
+  await page.route('**/api/v1/components/health', route => route.fulfill({json:[
+    {name:'API Gateway',type:'control plane',status:'healthy',checked_at:'2026-10-01T12:00:00Z'},
+    {name:'Main store',type:'storage',status:'unhealthy'},
+    {name:'Tracking',type:'mlflow',status:'pending'},
+  ]}));
+  await details.getByRole('button').click();
+  await expect(status).toContainText('1/3 healthy');
+  await expect(details).toContainText('Main store');
+  await expect(details).toContainText('Not checked');
+  await page.route('**/api/v1/components/health', route => route.fulfill({status:503,json:{}}));
+  await details.getByRole('button').click();
+  await expect(status).toContainText('Unavailable');
+  await expect(details).not.toContainText('Main store');
+  await page.keyboard.press('Escape');
+  await expect(details).toBeHidden();
+});

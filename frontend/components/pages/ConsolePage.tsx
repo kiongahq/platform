@@ -2,6 +2,7 @@
 import { createPortal } from "react-dom";
 import { readConsolePreferences } from "@/lib/preferences";
 import { Select } from "@/components/ui/Select";
+import { ServiceHealth } from "@/components/layout/ServiceHealth";
 import { SessionNotice } from "@/components/layout/SessionNotice";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -128,11 +129,15 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     : { subject: "", roles: [], services: [], permissions: {}, mode: "" };
   const [navOpen, setNavOpen] = useState(false),
     [dirty, setDirty] = useState(false),
-    [live, setLive] = useState("Connecting"),
     [prefs, setPrefs] = useState<Entity>({ theme: "light", live: true }),
     [searchOpen, setSearchOpen] = useState(false),
     [sidebarWidth, setSidebarWidth] = useState(224);
+  const [drawerWidth, setDrawerWidth] = useState(320);
+  const [drawerMax, setDrawerMax] = useState(360);
   const [isMobile, setIsMobile] = useState(false);
+  const minWidth = isMobile ? Math.min(224, drawerMax) : 64;
+  const maxWidth = isMobile ? drawerMax : 360;
+  const panelWidth = isMobile ? Math.min(drawerWidth, drawerMax) : sidebarWidth;
   const [navigationHint, setNavigationHint] = useState<{label:string;left:number;top:number} | null>(null);
   // With a mouse, the sidebar shows icons until the pointer or focus is on it, then
   // expands over the page. A width already narrowed to icons stays as chosen.
@@ -160,12 +165,13 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   useEffect(() => {
     const media = window.matchMedia("(max-width: 960px)");
     const change = () => {
+      setDrawerMax(Math.max(1, Math.min(360, document.documentElement.clientWidth - 32)));
       setIsMobile(media.matches);
       if (!media.matches) setNavOpen(false);
     };
     change();
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
+    window.addEventListener("resize", change);
+    return () => window.removeEventListener("resize", change);
   }, []);
   useEffect(() => {
     if (!isMobile) return;
@@ -191,6 +197,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
             "a[href],button:not(:disabled),select",
           ) || [],
         ).filter((node) => node.offsetParent !== null);
+        if (toggleRef.current) controls.push(toggleRef.current);
         const first = controls[0],
           last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) {
@@ -210,6 +217,8 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const readPreferences = useCallback(() => {
     try {
       setPrefs(readConsolePreferences());
+      const drawer = Number(localStorage.getItem("kionga.drawer.width"));
+      if (drawer >= 224 && drawer <= 360) setDrawerWidth(drawer);
       const width = Number(localStorage.getItem("kionga.sidebar.width"));
       if (width >= 64 && width <= 360) setSidebarWidth(width);
     } catch {
@@ -233,18 +242,15 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   useEffect(() => {
     if (!me.data) return;
     if (!prefs.live || !hasService(identity, "overview")) {
-      setLive("Live updates off");
       return;
     }
     const source = new EventSource("/api/v1/events");
     let digest = "";
     source.onmessage = (event) => {
-      setLive("Live");
       if (digest && digest !== event.data && !dirty)
         window.dispatchEvent(new Event("kionga:refresh"));
       digest = event.data;
     };
-    source.onerror = () => setLive("Reconnecting");
     return () => source.close();
   }, [me.data, prefs.live, dirty]);
   useEffect(() => {
@@ -300,12 +306,14 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const allowed = (target: string) =>
     consoleViewAllowed(target, identity, site.blogAuthoring);
   const props = { view, identity, project, resource, onNavigate: navigate };
+  const account = identity.email || identity.subject;
   const title =
     view === "pipeline-editor" ? "Pipeline editor" : titles[view] || "Console";
   function resize(width: number) {
-    const value = Math.max(64, Math.min(360, Math.round(width)));
-    setSidebarWidth(value);
-    try { localStorage.setItem("kionga.sidebar.width", String(value)); } catch { /* resizing remains available without storage */ }
+    const value = Math.max(minWidth, Math.min(maxWidth, Math.round(width)));
+    if (isMobile) setDrawerWidth(value);
+    else setSidebarWidth(value);
+    try { localStorage.setItem(isMobile ? "kionga.drawer.width" : "kionga.sidebar.width", String(value)); } catch { /* resizing remains available without storage */ }
   }
   return (
     <UnsavedContext.Provider value={setDirty}>
@@ -314,7 +322,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
         style={{
           // Auto-collapse reserves only the icon column, so expanding never moves the page.
           "--sidebar-width": `${autoCollapse ? 64 : sidebarWidth}px`,
-          "--sidebar-panel": `${sidebarWidth}px`,
+          "--sidebar-panel": `${panelWidth}px`,
         } as CSSProperties}
       >
         <a className="skip-link" href="#main">
@@ -335,6 +343,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           onScroll={() => setNavigationHint(null)}
           onKeyDown={(event) => { if (event.key === "Escape") setNavigationHint(null); }}
         >
+          <div className="drawer-scroll">
           <Link
             className="wordmark"
             aria-label="Kionga overview"
@@ -425,28 +434,29 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               </a>
             )}
           </div>
+          </div>
           <button
             className="sidebar-resizer"
             aria-label="Navigation width"
             role="separator"
             aria-orientation="vertical"
-            aria-valuemin={64}
-            aria-valuetext={iconNavigation ? `${sidebarWidth} pixels, icons only` : `${sidebarWidth} pixels`}
-            aria-valuemax={360}
-            aria-valuenow={sidebarWidth}
-            onDoubleClick={() => resize(224)}
+            aria-valuemin={minWidth}
+            aria-valuetext={iconNavigation ? `${panelWidth} pixels, icons only` : `${panelWidth} pixels`}
+            aria-valuemax={maxWidth}
+            aria-valuenow={panelWidth}
+            onDoubleClick={() => resize(isMobile ? 320 : 224)}
             onKeyDown={(event) => {
               if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
               event.preventDefault();
-              if (event.key === "ArrowRight") resize(sidebarWidth + 10);
-              if (event.key === "ArrowLeft") resize(sidebarWidth - 10);
-              if (event.key === "Home") resize(64);
-              if (event.key === "End") resize(360);
+              if (event.key === "ArrowRight") resize(panelWidth + 10);
+              if (event.key === "ArrowLeft") resize(panelWidth - 10);
+              if (event.key === "Home") resize(minWidth);
+              if (event.key === "End") resize(maxWidth);
             }}
             onPointerDown={(event) => {
               event.preventDefault();
               const element = event.currentTarget;
-              const startX = event.clientX, startWidth = sidebarWidth;
+              const startX = event.clientX, startWidth = panelWidth;
               element.setPointerCapture(event.pointerId);
               sidebarPeek.hold(true);
               const move = (e: PointerEvent) => resize(startWidth + e.clientX - startX);
@@ -465,7 +475,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           />
         </aside>
         {navigationHint && createPortal(<div className="sidebar-tooltip" role="tooltip" style={{left:navigationHint.left,top:navigationHint.top}}>{navigationHint.label}</div>,document.body)}
-        <div className="app-content" inert={isMobile && navOpen}>
+        <div className="app-content">
           <header className="app-topbar">
             <button
               className="mobile-menu"
@@ -479,7 +489,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               <span>{navOpen ? "Close navigation" : "Navigation"}</span>
             </button>
             <button
-              className="resource-search-trigger"
+              className="resource-search-trigger" inert={isMobile && navOpen}
               aria-label="Search resources"
               onClick={() => setSearchOpen(true)}
               aria-keyshortcuts="Control+k Meta+k"
@@ -488,21 +498,28 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               <span className="search-label-long">Search resources</span><span className="search-label-short">Search</span>
               <kbd>⌘ K</kbd>
             </button>
-            <span id="live-indicator" role="status">
-              {live}
-            </span>
-            <a className="topbar-logout" href="/auth/logout">
-              <Icon name="logout" />
-              <span>Log out</span>
-            </a>
+            {me.data && hasService(identity, "platform") && (
+              <ServiceHealth inactive={isMobile && navOpen} />
+            )}
+            <div className="topbar-account" inert={isMobile && navOpen}>
+              <a className="topbar-logout" href="/auth/logout">
+                <Icon name="logout" />
+                <span>Log out</span>
+              </a>
+              <button type="button" className="profile-avatar"
+                title={account || "My access"}
+                aria-label={account ? `My access for ${account}` : "My access"}
+                onClick={() => navigate("profile")}>
+                {Array.from(account.trim())[0]?.toUpperCase() || <Icon name="profile" />}
+              </button>
+            </div>
           </header>
-          <main className="app-main" id="main">
+          <main className="app-main" inert={isMobile && navOpen} id="main">
             <SessionNotice />
             <header className="page-header console-page-header">
               <div>
                 <h1 id="page-title">{title}</h1>
-                <span>{identity.email || identity.subject}</span>
-              </div>
+                </div>
               <div className="toolbar">
                 {[
                   "overview",

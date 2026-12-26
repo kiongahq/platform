@@ -1,10 +1,16 @@
 package store
 
-import "github.com/kiongahq/platform/pkg/api"
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/kiongahq/platform/pkg/api"
+)
 
 type Repository interface {
 	TeamRunTransactions
 	Documents
+	GetDocumentContext(context.Context, string, string) (json.RawMessage, error)
 	SignInState
 	HubAccount(string) (HubAccount, error)
 	SaveHubAccount(string, HubAccount) error
@@ -41,6 +47,7 @@ type Repository interface {
 	Models() []api.Model
 	Agents() []api.Agent
 	Tools() []api.Tool
+	ServiceHealth(context.Context, bool) ([]ServiceHealth, error)
 	Connections() []api.Connection
 	Audit() []api.AuditEvent
 	Run(string) (api.PipelineRun, error)
