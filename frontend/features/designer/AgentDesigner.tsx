@@ -171,6 +171,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       },
     });
     setBaseline(changed ? "" : JSON.stringify(graphPayload(next)));
+    const url = new URL(window.location.href);
+    if (next.id) url.searchParams.set("resource",next.id);
+    else url.searchParams.delete("resource");
+    historyReplace(url);
     setSelected([]);
     setValidation(null);
     setConflict(null);
@@ -1298,5 +1302,5 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   );
 }
 function historyReplace(url: URL) {
-  window.history.replaceState(null, "", url);
+  window.history.replaceState(window.history.state, "", url);
 }

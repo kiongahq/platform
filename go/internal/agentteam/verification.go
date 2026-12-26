@@ -53,6 +53,9 @@ type ReportJudge struct {
 }
 
 type ReportReceipt struct {
+	Score      *float64 `json:"score,omitempty"`
+	JudgeUsage Usage    `json:"judge_usage,omitempty"`
+
 	Attempt, Index             int
 	Candidate, Outcome, Intent string
 }

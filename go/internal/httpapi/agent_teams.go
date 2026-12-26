@@ -130,7 +130,16 @@ func (s *Server) buildSnapshot(team agentTeamDoc) (agentteam.Snapshot, []string)
 	return snapshot, issues
 }
 
+type judgeResult struct {
+	Step      string  `json:"step"`
+	Attempt   int     `json:"attempt"`
+	Score     float64 `json:"score"`
+	Threshold float64 `json:"threshold"`
+	Outcome   string  `json:"outcome"`
+	Tokens    int     `json:"tokens"`
+}
 type teamRunView struct {
+	Judgments []judgeResult `json:"judgments,omitempty"`
 	agentteam.Run
 	Sandbox *sandboxStatus `json:"sandbox,omitempty"`
 }
@@ -340,13 +349,24 @@ func prepareTeamWorkers(tx store.DocumentUpdater, run agentteam.Run) error {
 }
 
 func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
+	var judgments []judgeResult
+	for id, slot := range run.Verification {
+		if slot.ReportStep == nil || slot.ReportStep.Step.Judge == nil {
+			continue
+		}
+		for _, receipt := range slot.ReportStep.Receipts {
+			if receipt.Score != nil {
+				judgments = append(judgments, judgeResult{id, receipt.Attempt, *receipt.Score, slot.ReportStep.Step.Judge.Threshold, receipt.Outcome, receipt.JudgeUsage.Total()})
+			}
+		}
+	}
 	run.Verification = nil
 	run.ReportPlan = ""
 	run.Input = redact.String(run.Input)
 	if !run.Terminal() {
 		run.Usage = sumUsage(teamWorkers(s.store, run))
 	}
-	view := teamRunView{Run: run}
+	view := teamRunView{Run: run, Judgments: judgments}
 	if run.Snapshot.UsesSandbox() {
 		status := s.teamHealth.status(r.Context(), s.teamSandbox())
 		view.Sandbox = &status

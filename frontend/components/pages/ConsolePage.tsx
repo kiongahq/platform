@@ -2,7 +2,7 @@
 import { createPortal } from "react-dom";
 import { readConsolePreferences } from "@/lib/preferences";
 import { Select } from "@/components/ui/Select";
-import { ServiceHealth } from "@/components/layout/ServiceHealth";
+import { ServiceHealth, useServiceHealth } from "@/components/layout/ServiceHealth";
 import { SessionNotice } from "@/components/layout/SessionNotice";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -49,9 +49,8 @@ const groups = [
     ],
   },
   {
-    label: "Models and data",
+    label: "Agents",
     views: [
-      ["models", "Models"],
       ["agent-definitions", "Reusable agents"],
       ["agents", "Container agents"],
       ["agent-designer", "Agent designer"],
@@ -59,6 +58,12 @@ const groups = [
       ["agent-teams", "Agent teams"],
       ["team-runs", "Team runs"],
       ["langflow", "Langflow"],
+    ],
+  },
+  {
+    label: "Models and data",
+    views: [
+      ["models", "Models"],
       ["features", "Feature stores"],
       ["storage", "Storage"],
       ["realtime", "Realtime"],
@@ -127,6 +132,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
         permissions: me.data.permissions || {},
       }
     : { subject: "", roles: [], services: [], permissions: {}, mode: "" };
+  const health = useServiceHealth(!!me.data);
   const [navOpen, setNavOpen] = useState(false),
     [dirty, setDirty] = useState(false),
     [prefs, setPrefs] = useState<Entity>({ theme: "light", live: true }),
@@ -305,7 +311,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   }
   const allowed = (target: string) =>
     consoleViewAllowed(target, identity, site.blogAuthoring);
-  const props = { view, identity, project, resource, onNavigate: navigate };
+  const props = { view, identity, project, resource, onNavigate: navigate, projectOptions: items(projects.data) };
   const account = identity.email || identity.subject;
   const title =
     view === "pipeline-editor" ? "Pipeline editor" : titles[view] || "Console";
@@ -417,16 +423,6 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                   </span>
                 </a>
               ))}
-            {hasService(identity, "langflow") && (
-              <Link id="langflow-link" aria-label="Langflow canvas" href={url("langflow")} onClick={(event) => {
-                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                navigate("langflow");
-              }}>
-                <Icon name="langflow" />
-                <span>Langflow canvas</span>
-              </Link>
-            )}
             {website && (
               <a id="website-link" aria-label="Kionga website" href={website} target="_blank" rel="noopener noreferrer">
                 <Icon name="website" />
@@ -499,7 +495,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               <kbd>⌘ K</kbd>
             </button>
             {me.data && hasService(identity, "platform") && (
-              <ServiceHealth inactive={isMobile && navOpen} />
+              <ServiceHealth health={health} inactive={isMobile && navOpen} />
             )}
             <div className="topbar-account" inert={isMobile && navOpen}>
               <a className="topbar-logout" href="/auth/logout">
@@ -601,7 +597,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               ) : view === "pipeline-editor" ? (
                 <PipelineEditor {...props} />
               ) : (
-                <OperationsView {...props} />
+                <OperationsView {...props} healthLabel={health.label} />
               )}
             </DataState>
           </main>

@@ -935,7 +935,7 @@ function RunConfiguration({
               {(checked.checks || []).map(
                 (check: RecordData, index: number) => (
                   <li key={index}>
-                    <Status value={check.status} />
+                    <Status value={check.status} />{" "}
                     {check.node && <strong>{check.node}: </strong>}
                     {check.message}
                   </li>

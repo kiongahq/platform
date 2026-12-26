@@ -5,8 +5,8 @@ import { useQuery } from "@/hooks/useQuery";
 
 type Service = {name: string; type: string; status: string; checked_at?: string};
 
-export function ServiceHealth({inactive}: {inactive: boolean}) {
-  const {data, error, reload, loading} = useQuery<Service[]>("/api/v1/components/health");
+export function useServiceHealth(enabled: boolean) {
+  const {data, error, reload, loading} = useQuery<Service[]>(enabled ? "/api/v1/components/health" : null);
   useEffect(() => {
     const refresh = () => { if (!document.hidden) reload(); };
     const timer = window.setInterval(refresh, 60000);
@@ -17,7 +17,7 @@ export function ServiceHealth({inactive}: {inactive: boolean}) {
     };
   }, [reload]);
 
-  const services = Array.isArray(data) ? data : [];
+  const services = !error && Array.isArray(data) ? data : [];
   const healthy = services.filter(item => item.status === "healthy").length;
   const problem = services.some(item => ["unhealthy", "unavailable", "degraded"].includes(item.status));
   const state = error || !services.length ? "unknown" : problem ? "problem" :
@@ -25,6 +25,11 @@ export function ServiceHealth({inactive}: {inactive: boolean}) {
   const label = services.length ? `${healthy}/${services.length} healthy` :
     loading ? "Checking…" : "Unavailable";
 
+  return {label, state, services, error, reload, loading};
+}
+
+export function ServiceHealth({inactive, health}: {inactive: boolean; health: ReturnType<typeof useServiceHealth>}) {
+  const {label, state, services, error, reload, loading} = health;
   return (
     <div id="live-indicator" inert={inactive}>
       <button type="button" className="health-trigger" aria-label={`System health, ${label}`} popoverTarget="service-health">

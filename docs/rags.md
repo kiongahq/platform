@@ -41,7 +41,9 @@ Scripts without spaces between words, including many Chinese and Japanese
 texts, can produce long single tokens with poor recall. Use segmented
 input or evaluate a configured external index for those languages.
 An unbroken token over 16 KiB cannot fit in a passage and fails indexing.
-Extractive mode does not run a language model or interpret prompt edits.
+Extractive mode quotes the first sentence or line with the most distinct
+query terms in each matched passage. Read the full citations for exceptions
+and neighboring context. Extractive mode does not run a language model or interpret prompt edits.
 
 | Setting | Default | Range |
 | --- | --- | --- |

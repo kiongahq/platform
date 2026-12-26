@@ -44,7 +44,7 @@ export function CheckedSteps({team, members, steps, change, sample, busy}: {
           <div className="field">
             <label htmlFor={step.id+"-rubric"}>Judge criteria</label>
             <textarea id={step.id+"-rubric"} rows={3} value={step.rubric} onChange={e => patch({rubric:e.target.value})}/>
-            <small>Requires a configured judge model. It sees only the report and criteria. It cannot independently check external facts.</small>
+            <small>Requires a configured judge model. It sees the task, report and criteria. Put all worker requirements in the task. Review criteria stay with the judge. It cannot independently check external facts.</small>
           </div>
           <div className="field">
             <label htmlFor={step.id+"-threshold"}>Passing score (above 0 to 1)</label>
@@ -73,7 +73,7 @@ function describe(event: RunEvent) {
   }
 }
 
-export function CheckProgress({events, status}: {events: RunEvent[]; status: TeamRun["status"]}) {
+export function CheckProgress({events, status, judgments}: {judgments?: TeamRun["judgments"]; events: RunEvent[]; status: TeamRun["status"]}) {
   const ended = isTerminalRun({ status });
   const rows = new Map<string, RunEvent[]>();
   for (const event of events) {
@@ -84,6 +84,10 @@ export function CheckProgress({events, status}: {events: RunEvent[]; status: Tea
   }
   return <section className="panel" aria-label="Report checks">
     <h2>Report checks</h2>
+    <small>Passing checks does not guarantee factual accuracy. Pending or interrupted judge calls can include a token reservation.</small>
+    {judgments?.map(j => <p key={j.step + ":" + j.attempt}>
+      {j.step} · Attempt {j.attempt} · Judge score {j.score} / 1 · Threshold {j.threshold} · {j.tokens} judge tokens · {j.outcome === "passed" ? "Passed" : j.score >= j.threshold ? "Previously rejected identical report" : "Below threshold"}
+    </p>)}
     <div aria-live="polite">
       {!rows.size && <p>{ended ? "Run " + status + ". No step events recorded." : "Waiting for step events…"}</p>}
       {Array.from(rows, ([key, history]) => <div key={key}>

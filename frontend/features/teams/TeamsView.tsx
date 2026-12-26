@@ -244,6 +244,7 @@ export function StartRunDialog({
       <form
         className="action-form"
         id="start-team-run"
+        onChange={() => setError("")}
         noValidate
         onSubmit={async (event) => {
           event.preventDefault();
@@ -421,6 +422,7 @@ export function TeamForm({
   }
   const disabled = !writable || busy;
   return (
+    <>
     <form className="action-form team-editor" id="agent-team-form" onSubmit={save} noValidate aria-busy={busy}>
       <div className="toolbar">
         <button type="button" onClick={onBack}>Back to teams</button>
@@ -557,7 +559,8 @@ export function TeamForm({
           }}
         />
       )}
-      {starting && <StartRunDialog team={saved} onClose={() => setStarting(false)} onStarted={onStarted} />}
     </form>
+    {starting && <StartRunDialog team={saved} onClose={() => setStarting(false)} onStarted={onStarted} />}
+    </>
   );
 }

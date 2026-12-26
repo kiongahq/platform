@@ -259,7 +259,11 @@ Set `KIONGA_TEAM_REPORTS=true` and configure the trusted designer runner
 through `KIONGA_AGENT_DESIGNER_RUNNER_URL` and its normal authentication.
 For a judge, also set `KIONGA_TEAM_JUDGE_MODEL` to the **exact model name
 returned by the runner**. Both turns request the platform alias `llm`.
-The judge uses the same provider with a fresh context and no tools. A
+By default the judge uses the same provider with a fresh context and no tools.
+For a dedicated runner, configure both `KIONGA_TEAM_JUDGE_RUNNER_URL`
+and `KIONGA_TEAM_JUDGE_RUNNER_TOKEN`. The runner must implement the same
+agent-turn API and report the configured judge model. A separate endpoint
+alone does not prove model independence. A
 different model name, mock judge, invalid score, refusal or missing usage
 cannot pass. Use synthetic inputs when validating a runner. Real calls can
 send project data to the configured provider and incur charges.
@@ -328,8 +332,13 @@ match member order with no dependencies. Up to 50 steps each get a dedicated
 tool-free, workspace-free worker. The gateway seals the plan and roster
 before scheduling. Each specialist receives framed input, task, schema and
 verified dependencies and can only submit a finish report. The judge sees
-only framed rubric and report, so it cannot independently verify external
+the framed step task, rubric and report. It cannot independently verify external
 facts. Framing cannot guarantee immunity to misleading evidence.
+
+Put required behavior in the task. The worker never needs the private
+judge rubric. An identical report rejected by the judge remains rejected
+on retry even if its later score improves. View per-attempt scores, thresholds,
+outcomes and reported tokens in the run detail response under `judgments`.
 
 A failed schema or sub-threshold score queues up to two in-place repairs.
 Inspect `GET /api/v1/team-runs/{id}/events` for plan.set, step.started,
@@ -342,8 +351,8 @@ sandbox checks or dynamic plan tools are enabled on this path.
 Budget for every worker's token ceiling plus 72,000 tokens per possible
 judge invocation (three per judged step) and remaining team headroom.
 A worker reserves serialized request bytes plus 1,024 and bounded output,
-then replaces the charge with valid reported usage. Judge calls retain the
-full allowance. These are conservative accounting limits, not an invoice
+then replaces the charge with valid reported usage. Valid judge receipts also replace the
+reservation with reported usage. Missing or invalid receipts retain the full allowance. These are conservative accounting limits, not an invoice
 or a provider tokenization guarantee. Time, lease and profile checks fence
 dispatch and receipt. A lost acknowledgement keeps its charge and ends the
 run without repeating the uncertain call. Inspect provider records before

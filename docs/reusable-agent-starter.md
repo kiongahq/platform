@@ -26,22 +26,23 @@ unselected project candidates by overlap, then name. Review their limits
 and grants. Add candidates individually and save the team to keep changes.
 This search uses no model and makes no suitability guarantees.
 
-**Create agent** saves a definition. To run it, add it to a team.
-This form provides no solo chat, deployment or server-generated draft.
+**Create agent** saves a definition. Open **Test agent**, enter a short
+question without secrets and choose **Ask agent**. The configured runner
+receives the saved instructions, persona and framed question. Save edits
+first. A trial accepts text or one finish call. For tools, workspaces or
+multi-turn work, add the agent to a project team.
 
-## Internal trial policy
+## Single-question trials
 
-The Go package has a tested text-only solo worker policy. A trial strips
-workspace and resource tools, accepts only text or a single finish call,
-and uses the shared inbox, framing, turn accounting and completion helpers.
-Access must be rechecked before the turn and before releasing the answer.
-Run `go test -C go -race -run TestSolo ./internal/agentteam`.
+Send `POST /api/v1/agent-definitions/{id}/trial` with
+`{"revision":1,"question":"Summarize these notes."}` using the current
+revision. Requires agent execution access and visibility of the saved
+definition. Personal agents remain owner-only. The synchronous response
+includes answer, model and usage. Reload after a revision conflict.
+Check the configured agent runner and model if the gateway returns 503.
 
-This policy is not exposed through the API or console. Integration still
-needs fenced storage, retention disclosure, a live permission resolver,
-redaction before accepting messages, reserved model budgets, timeout and
-retry handling, and cancellation through the gateway lease path.
-
-Trial sessions expire 24 hours from creation. Only active model turns
-consume the worker time limit. Valid usage on a refused turn still counts
-toward the token budget. The answer is withheld.
+Each request starts from scratch. The gateway keeps no trial transcript
+or durable run. Provider retention policies still apply. The gateway
+checks the saved revision again before releasing a reply and enforces
+single-turn time and reported usage limits. There is no shared session
+budget, automatic retry or recovery. Retrying can incur another charge.

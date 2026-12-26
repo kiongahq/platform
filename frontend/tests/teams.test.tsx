@@ -1257,13 +1257,14 @@ test("a checked start disables side effects, validates criteria and sends a seal
 });
 
 test("report history distinguishes failed judge, repair and verified second attempt", () => {
-  const view = render(<CheckProgress status="succeeded" events={[
+  const view = render(<CheckProgress status="succeeded" judgments={[{step:"a",attempt:1,score:0.1,threshold:0.8,outcome:"check_failed",tokens:55}]} events={[
     { seq: 1, type: "step.check_passed", attempt: 1, step_id: "a", check_index: 0 },
     { seq: 2, type: "step.verify_failed", attempt: 1, step_id: "a", check_index: 1 },
     { seq: 3, type: "step.repairing", attempt: 1, step_id: "a" },
     { seq: 4, type: "step.check_passed", attempt: 2, step_id: "a", check_index: 1 },
     { seq: 5, type: "step.verified", attempt: 2, step_id: "a" },
   ]}/>);
+  ok(view.getByText(/Judge score 0.1 .*Threshold 0.8 .*55 judge tokens .*Below threshold/));
   ok(view.getByText("Schema passed → Judge failed → Repair requested"));
   ok(view.getByText("Judge passed → Verified"));
 });
@@ -1438,13 +1439,18 @@ for (const late of [false, true]) {
 }
 
 test("personal agents save without a project and copy into a new project without losing the goal", async () => {
-  gateway(...resources, on("POST", "/api/v1/projects", () => json({id:"p3", name:"Research"}, 201)),
+  gateway(...resources, on("POST","/api/v1/agent-definitions/adf-personal/trial", () => json({answer:"Action items",model:"fixture"})), on("POST", "/api/v1/projects", () => json({id:"p3", name:"Research"}, 201)),
     on("POST", "/api/v1/agent-definitions", (call: Call) => json({...call.body,id:"adf-"+call.body.project_id,revision:1},201)));
   const identity = {...writer,permissions:{agents_write:true,projects_write:true}};
   const view = render(<AgentDefinitionsView identity={identity} view="agent-definitions" project="" resource="start" onNavigate={() => {}} />);
   fill(view, "What should this agent do?", "Take notes");
   fireEvent.click(view.getByRole("button", {name:"Create agent"}));
-  fireEvent.click(await view.findByRole("button", {name:"Copy to project"}));
+  await view.findByRole("button", {name:"Copy to project"});
+  fill(view,"Test question","Take notes");
+  fireEvent.click(view.getByRole("button",{name:"Ask agent"}));
+  await view.findByText("Action items");
+  assert.equal(sent("POST","/api/v1/agent-definitions/adf-personal/trial")[0].body.revision,1);
+  fireEvent.click(view.getByRole("button", {name:"Copy to project"}));
   fill(view,"When to use","Take updated notes");
   fireEvent.click(view.getByRole("button",{name:"Cancel copy"}));
   assert.equal((view.getByLabelText("When to use") as HTMLTextAreaElement).value,"Take updated notes");
@@ -1455,6 +1461,7 @@ test("personal agents save without a project and copy into a new project without
   fill(view,"Project name","Research");
   fireEvent.click(view.getByRole("button",{name:"Create project"}));
   await view.findByRole("option",{name:"Research"});
+  assert.equal(sent("POST","/api/v1/projects")[0].body.template,"none");
   fireEvent.click(view.getByRole("button",{name:"Cancel copy"}));
   assert.equal((view.getByLabelText("Project") as HTMLSelectElement).value,"personal");
   assert.equal(view.queryByText(/Created Research/),null);
@@ -1467,4 +1474,22 @@ test("personal agents save without a project and copy into a new project without
   assert.equal(copy.project_id,"p3");
   assert.equal(copy.description,"Take updated notes");
   assert.equal(copy.revision,undefined);
+});
+
+test("the starter converts a creation request into an instruction without turning private text into an identifier", async () => {
+  const {starterFields} = await import("../features/teams/AgentStarter");
+  const draft = starterFields("Create an assistant that summarizes meeting notes for Violet", "");
+  assert.match(draft.name!,/^meeting-notes-[a-f0-9]{12}$/);
+  assert.match(draft.instructions!,/summarize meeting notes for Violet/);
+  assert.doesNotMatch(draft.instructions!,/Create an assistant/);
+});
+
+test("structured report fields and emphasis render as text without executing model markup", async () => {
+  const {ReportBody} = await import("../features/teams/ReportBody");
+  const view = render(<ReportBody text={JSON.stringify([{step_id:"review",report:{final_answer:"<img src='outside'>"}}])}/>);
+  assert.ok(view.getByText("final answer"));
+  assert.ok(view.getByText("<img src='outside'>"));
+  assert.equal(view.container.querySelector("img"),null);
+  view.rerender(<ReportBody text="**Decision** pending"/>);
+  assert.equal(view.getByText("Decision").tagName,"STRONG");
 });

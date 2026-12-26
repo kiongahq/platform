@@ -610,6 +610,9 @@ func (e *teamEngine) finishTool(run agentteam.Run, worker agentteam.Worker, leas
 	if strings.TrimSpace(report) == "" {
 		return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrInvalidArguments, "A report is required."))
 	}
+	if boundaryLeak(report) {
+		return e.failWorker(run, lease, worker, agentteam.ErrInvalidArguments, "The model returned internal message framing instead of a report. Check model compatibility.", false), false
+	}
 	saved, err := e.commitFinish(run, worker, lease, call.ID, report)
 	if errors.Is(err, errFinishBusy) || errors.Is(err, errFinishInbox) {
 		return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrWorkersLive, err.Error()))

@@ -151,3 +151,11 @@ func TestSettingsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestFocusedExtractPreservesEvidence(t *testing.T) {
+	const full = "Opening hours vary. The ferry costs 3.50 credits.\nKeep tickets."
+	citations := []Citation{{Text: full}, {Text: "Office closed. Ferry boarding starts early."}}
+	if got := ExtractForQuestion("What does the ferry cost?", citations); got != "The ferry costs 3.50 credits. [1]\n\nFerry boarding starts early. [2]" || citations[0].Text != full {
+		t.Fatal(got)
+	}
+}

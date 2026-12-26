@@ -1006,7 +1006,7 @@ func approvalRun(t *testing.T, h *teamHarness, connection string) (string, agent
 		if request.Turn == 1 {
 			return reply("", toolCall("connection_"+connection, map[string]any{"amount": 5})), nil
 		}
-		return reply("", finishCall("result: "+lastMessage(request))), nil
+		return reply("", finishCall("result: "+toolReplyBody(request))), nil
 	}))
 	runID := h.start(team, true)
 	h.step(h.engine)
@@ -1093,7 +1093,7 @@ func TestTeamSideEffectsOffNothingRuns(t *testing.T) {
 		if request.Turn == 1 {
 			return reply("", toolCall("connection_"+connection, map[string]any{})), nil
 		}
-		return reply("", finishCall(lastMessage(request))), nil
+		return reply("", finishCall(toolReplyBody(request))), nil
 	}))
 	runID := h.start(team, false)
 	h.drive(runID)
@@ -1247,7 +1247,7 @@ func TestTeamToolAccessFilteredAtCallTime(t *testing.T) {
 			}
 			return reply("", toolCall("connection_"+connection, map[string]any{})), nil
 		}
-		return reply("", finishCall(lastMessage(request))), nil
+		return reply("", finishCall(toolReplyBody(request))), nil
 	}))
 	runID := h.start(team, true)
 	h.drive(runID)
@@ -1685,7 +1685,7 @@ func TestTeamSandboxUnavailableReachesTheModel(t *testing.T) {
 		if request.Turn == 1 {
 			return reply("", toolCall(agentteam.ToolExec, map[string]string{"command": "ls"})), nil
 		}
-		return reply("", finishCall(lastMessage(request))), nil
+		return reply("", finishCall(toolReplyBody(request))), nil
 	}))
 	runID := h.start(team, false)
 	if run := h.drive(runID); run.Status != agentteam.RunSucceeded {
@@ -2408,7 +2408,7 @@ func (h *teamHarness) registeredToolRun(name string, arguments any, allowSideEff
 		if request.Turn == 1 {
 			return reply("", toolCall("tool_"+name, arguments)), nil
 		}
-		return reply("", finishCall(lastMessage(request))), nil
+		return reply("", finishCall(toolReplyBody(request))), nil
 	}))
 	runID := h.start(team, allowSideEffects)
 	h.step(h.engine)
@@ -2697,4 +2697,14 @@ func TestTeamHostileBranchNameNeverReachesTheSandbox(t *testing.T) {
 			t.Errorf("%q reached the sandbox: %q", name, h.sandbox.ops)
 		}
 	}
+}
+
+// Model fixtures report the tool result, without copying gateway delimiters.
+func toolReplyBody(request turnRequest) string {
+	raw := lastMessage(request)
+	if strings.HasPrefix(raw, "<kionga-data ") {
+		_, body, _ := strings.Cut(raw, ">")
+		return strings.TrimSuffix(body, "</kionga-data>")
+	}
+	return raw
 }
