@@ -1203,6 +1203,9 @@ test("checked plans preserve dependency order and reject unsafe members, budgets
   for (const fields of ["", "bad name", "a,a", "A", "a,"]) {
     assert.throws(() => checkedPlan(team, [{ ...first, fields }], members), /unique field/);
   }
+  for (const fields of ["token_count", "secret_rotation", "credential_type", "api_key_status", "access-key", "privatekey", "password", "passwd"]) {
+    assert.throws(() => checkedPlan(team, [{ ...first, fields }], members), /Step 1 .*Rename fields/);
+  }
   assert.throws(() => checkedPlan(team, [second, first], members), /earlier/);
   assert.throws(() => checkedPlan(team, [first], [{ ...members[0], project_id: "other" }]), /member/);
   assert.throws(() => checkedPlan(team, [first], [{ ...members[0], workspace: "sandbox" }]), /member/);
@@ -1268,8 +1271,9 @@ test("switching teams isolates drafts and restores checked steps without restori
   const teams = ["one", "two"].map(id => ({ ...blankTeam(id), id, name: id, members: ["writer"] }));
   gateway(on("GET", "/api/v1/agent-definitions", { items: [{ ...blankDefinition("one"), id: "writer", name: "writer" }] }));
   const view = render(<StartRunDialog teams={teams} onClose={() => {}} onStarted={() => {}} />);
-  fill(view, "Team", "one");
   fill(view, "Task", "Private draft");
+  fill(view, "Team", "one");
+  assert.equal((view.getByLabelText("Task") as HTMLTextAreaElement).value, "Private draft");
   fireEvent.click(view.getByLabelText("Checked plan with automatic healing"));
   await view.findByLabelText("Step instructions");
   fill(view, "Step instructions", "First project only");

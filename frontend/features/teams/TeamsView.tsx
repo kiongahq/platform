@@ -274,12 +274,12 @@ export function StartRunDialog({
           <div className="field">
             <label htmlFor="team-run-team">Team</label>
             <Select id="team-run-team" value={teamId} disabled={busy} onChange={(event) => {
-              drafts.current.set(teamId, { input, checked, steps });
+              if (teamId) drafts.current.set(teamId, { input, checked, steps });
               const next = drafts.current.get(event.target.value);
               setTeamId(event.target.value);
               setChecked(next?.checked ?? false);
               setSteps(next?.steps ?? []);
-              setInput(next?.input ?? "");
+              setInput(next?.input ?? (teamId ? "" : input));
               setSideEffects(false);
               setError("");
             }}>

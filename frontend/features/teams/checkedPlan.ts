@@ -35,6 +35,9 @@ export function checkedPlan(team: Team, steps: DraftStep[], members: AgentDefini
     if (required.length > 32) throw Error(prefix + "Use at most 32 fields.");
     if (new Set(required).size !== required.length || required.some(name => !/^[a-z][a-z0-9_-]{0,63}$/.test(name)))
       throw Error(prefix + "Use unique field names starting with a lowercase letter, up to 64 lowercase letters, numbers, underscores or hyphens.");
+    // The gateway rejects schemas changed by the keyValue rule in internal/redact.
+    if (required.some(name => /password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential/.test(name)))
+      throw Error(prefix + "Rename fields that resemble secret or credential keys. The gateway redacts those names.");
     const schema = { type: "object", properties: Object.fromEntries(required.map(name => [name, { type: "string" }])), required, additionalProperties: false };
     if (bytes(JSON.stringify(schema)) > 16384) throw Error(prefix + "Reduce the number of fields to fit 16 KiB.");
     reserved += member.limits.max_tokens;

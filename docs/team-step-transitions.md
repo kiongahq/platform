@@ -274,7 +274,10 @@ access profile with project and agent access. The gateway checks configuration
 and permissions at submission. Enabling the checkbox does not enable the runner.
 
 Enter a task, assign each step and specify up to 32 required text fields.
-Use lowercase names separated by commas. The editor builds a closed schema.
+Use lowercase names separated by commas. Avoid names containing password,
+passwd, secret, token, credential, API key, access key or private key, including
+joined, hyphenated and underscored spellings. The gateway rejects schemas
+altered by redaction. The editor builds a closed schema.
 Adaptive steps can depend on earlier verified reports. Swarms run one step
 per member independently. Enable **Judge this report** for a step to add
 criteria and a passing score above zero and at most one (default 0.8).
