@@ -30,7 +30,7 @@ func main() {
 		}
 		buckets, err := browser.ListBuckets()
 		if err != nil {
-			write(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			write(w, http.StatusBadGateway, map[string]string{"error": err.Error(), "code": storage.Problem(err)})
 			return
 		}
 		write(w, http.StatusOK, map[string]any{"buckets": buckets})
@@ -42,7 +42,7 @@ func main() {
 		}
 		listing, err := browser.ListObjects(r.URL.Query().Get("bucket"), r.URL.Query().Get("prefix"))
 		if err != nil {
-			write(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			write(w, http.StatusBadGateway, map[string]string{"error": err.Error(), "code": storage.Problem(err)})
 			return
 		}
 		write(w, http.StatusOK, listing)
@@ -54,7 +54,7 @@ func main() {
 		}
 		preview, err := browser.PreviewObject(r.URL.Query().Get("bucket"), r.URL.Query().Get("key"))
 		if err != nil {
-			write(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			write(w, http.StatusBadGateway, map[string]string{"error": err.Error(), "code": storage.Problem(err)})
 			return
 		}
 		write(w, http.StatusOK, preview)

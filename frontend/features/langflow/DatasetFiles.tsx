@@ -1,0 +1,103 @@
+"use client";
+import { useRef, useState } from "react";
+import { request, errorMessage } from "@/lib/api";
+import { useQuery } from "@/hooks/useQuery";
+import { type Entity } from "@/lib/types";
+import { DataState, Modal, ResourceTable } from "@/features/shared/View";
+
+const locations: Record<string, string> = {
+  readable: "Files are listed and one was opened.",
+  listed: "Something is listed, but no file was opened. Browse files to look inside.",
+  empty: "The bucket exists, but nothing is under this prefix.",
+  missing_bucket: "The object store has no bucket with this name.",
+  access_denied: "The object store refused access. Its credentials may lack permission for this bucket.",
+  unverified: "The object store could not be asked. Check storage setup, then try again.",
+};
+
+/** Checks one dataset's location on request, and browses its files. */
+export function DatasetActions({ dataset }: { dataset: Entity }) {
+  const [status, setStatus] = useState(""), [busy, setBusy] = useState(false), [open, setOpen] = useState(false);
+  async function check() {
+    setBusy(true);
+    setStatus("Checking storage…");
+    try {
+      const location = await request<Entity>(`/api/v1/datasets/${encodeURIComponent(dataset.id)}/location`);
+      setStatus(locations[location?.state] || locations.unverified);
+    } catch (failure) {
+      setStatus(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    <button disabled={busy} onClick={check}>Check location</button>
+    <button aria-label={`Browse files in ${dataset.name}`} onClick={() => setOpen(true)}>Browse files</button>
+    <span role="status">{status}</span>
+    {open && <Modal title={`Files in ${dataset.name}`} onClose={() => setOpen(false)}><DatasetFiles dataset={dataset} /></Modal>}
+  </>;
+}
+
+function DatasetFiles({ dataset }: { dataset: Entity }) {
+  const root: string = dataset.prefix || "";
+  const [folder, setFolder] = useState(""), [file, setFile] = useState(""), [table, setTable] = useState<Entity | null>(null), [error, setError] = useState("");
+  const latest = useRef("");
+  const base = `/api/v1/datasets/${encodeURIComponent(dataset.id)}`;
+  const listing = useQuery<Entity>(`${base}/objects?prefix=${encodeURIComponent(folder)}`);
+  const inside = (key: string) => key.startsWith(root) ? key.slice(root.length) : key;
+  const files = (listing.data?.objects || []).filter((item: Entity) => !item.key.endsWith("/"));
+  const folders: string[] = listing.data?.prefixes || [];
+  function openFolder(next: string) {
+    latest.current = "";
+    setFolder(next);
+    setFile("");
+    setTable(null);
+    setError("");
+  }
+  async function preview(key: string) {
+    latest.current = key;
+    setFile(key);
+    setTable(null);
+    setError("");
+    try {
+      const next = await request<Entity>(`${base}/preview?key=${encodeURIComponent(key)}`);
+      if (latest.current === key) setTable(next);
+    } catch (failure) {
+      if (latest.current === key) setError(errorMessage(failure));
+    }
+  }
+  return <div className="stack">
+    {folder && <p><button onClick={() => openFolder(folder.replace(/[^/]*\/$/, ""))}>Up one folder</button> {folder}</p>}
+    <DataState loading={listing.loading} error={listing.error} onRetry={listing.reload}>
+      {folders.map(prefix => <button key={prefix} onClick={() => openFolder(inside(prefix))}>{inside(prefix)}</button>)}
+      {files.length ? <ResourceTable
+        rows={files.map((item: Entity) => ({ ...item, id: item.key, name: inside(item.key) }))}
+        columns={[{ key: "name", label: "File" }, { key: "size", label: "Bytes" }]}
+        actions={(item) => item.key.toLowerCase().endsWith(".csv")
+          ? <button aria-label={`Preview ${item.name}`} onClick={() => preview(item.key)}>Preview</button>
+          : <small>No table preview</small>}
+      /> : !folders.length && <p>No files here.</p>}
+    </DataState>
+    {file && <section aria-label="File preview" aria-busy={!table && !error}>
+      <h3>{inside(file)}</h3>
+      {error ? <p role="alert">{error}</p> : !table ? <p>Reading file…</p> : <>
+        <p>{table.partial
+          ? `First ${table.rows.length} rows. Types are inferred from the first ${table.rows_read} rows, so later rows may differ.`
+          : `All ${table.rows.length} rows. Types are inferred from the values.`}</p>
+        <div className="table-wrap"><table>
+          <thead><tr>{table.columns.map((column: Entity) => <th key={column.name} scope="col">{column.name}<br /><small>{column.type}{column.empty > 0 && column.type !== "empty" ? `, ${column.empty} empty` : ""}</small></th>)}</tr></thead>
+          <tbody>{table.rows.map((row: string[], index: number) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
+        </table></div>
+      </>}
+    </section>}
+  </div>;
+}
+
+/** Says that a project has datasets this person cannot open, without naming them. */
+export function WithheldDatasets({ data, project }: { data: Entity | null | undefined; project: string }) {
+  const counts: Record<string, number> = data?.withheld?.by_project || {};
+  const count = project ? counts[project] || 0 : Object.values(counts).reduce((sum, value) => sum + value, 0);
+  if (!count) return null;
+  return <p role="note">{count === 1 ? "1 more dataset is" : `${count} more datasets are`} registered here, but {data?.withheld?.reason === "no_storage_allocation"
+    ? "your account has no storage allocation. Ask an administrator for storage and access to the dataset bucket."
+    : "in a bucket you were not given. Ask an administrator for access to the dataset bucket."}</p>;
+}

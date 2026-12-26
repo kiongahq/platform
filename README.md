@@ -95,6 +95,13 @@ system and user prompts, and test answers with source citations. The
 [setup and API guide](docs/rags.md) explains local extraction, optional
 model-assisted quotation, existing vector stores and IAM controls.
 
+### Project datasets
+
+Open **Langflow → Project datasets** to register a bucket and prefix for a
+project, check that its files can be read, and preview CSV files with inferred
+column types. See the [dataset guide](docs/datasets.md) for the access each
+person needs.
+
 ### Native agent designer
 
 Open **Agents → Agent designer** (or `/console/agent-designer`) to build,

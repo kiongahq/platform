@@ -1,13 +1,21 @@
 package httpapi
 
 import (
+	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/policy"
+	"github.com/kiongahq/platform/internal/storage"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/internal/tabular"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 // A dataset is a project-scoped reference to a prefix in an already governed
@@ -32,6 +40,8 @@ func init() {
 		mux.HandleFunc("GET /api/v1/datasets", s.projectDatasets)
 		mux.HandleFunc("GET /api/v1/datasets/{id}/objects", s.datasetObjects)
 		mux.HandleFunc("GET /api/v1/datasets/{id}/object", s.datasetObject)
+		mux.HandleFunc("GET /api/v1/datasets/{id}/location", s.datasetLocation)
+		mux.HandleFunc("GET /api/v1/datasets/{id}/preview", s.datasetPreview)
 	})
 }
 
@@ -68,6 +78,15 @@ func (s *Server) createProjectDataset(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Refuse only a location the store says is wrong. When the store cannot be
+	// asked, the dataset is saved and the response says it was not checked.
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	location, _ := findDataset(ctx, dataset)
+	if location.State == "missing_bucket" {
+		writeError(w, 422, "bucket_not_found", "The object store has no bucket named "+dataset.Bucket+". Create it first, or check the name.")
+		return
+	}
 	dataset.ID = "ds-" + knowledgeID()
 	dataset.CreatedAt = time.Now().UTC()
 	saved, err := store.UpdateDoc(s.store, datasetKind, dataset.ID, func(_ projectDataset, exists bool) (projectDataset, error) {
@@ -76,17 +95,58 @@ func (s *Server) createProjectDataset(w http.ResponseWriter, r *http.Request) {
 		}
 		return dataset, nil
 	}, "dataset.created", actor(r))
-	writeMutation(w, saved, err, http.StatusCreated)
+	writeMutation(w, struct {
+		projectDataset
+		Location datasetLocation `json:"location"`
+	}{saved, location}, err, http.StatusCreated)
 }
 
 func (s *Server) projectDatasets(w http.ResponseWriter, r *http.Request) {
-	items := []projectDataset{}
+	items, withheld := s.visibleDatasets(principal(r))
+	response := map[string]any{"items": items, "total": len(items)}
+	if len(withheld) > 0 {
+		reason := "bucket_not_assigned"
+		if !storageAllowed(s.store, principal(r), "") {
+			reason = "no_storage_allocation"
+		}
+		// Counts only. The names and buckets stay hidden until access is given.
+		response["withheld"] = map[string]any{"by_project": withheld, "reason": reason}
+	}
+	writeJSON(w, 200, response)
+}
+
+// visibleDatasets returns the datasets the caller can open, and how many more
+// each of their projects has in buckets they were not given.
+func (s *Server) visibleDatasets(p auth.Principal) (items []projectDataset, withheld map[string]int) {
+	items, withheld = []projectDataset{}, map[string]int{}
 	for _, dataset := range store.ListDocs[projectDataset](s.store, datasetKind) {
-		if projectAllowed(s.store, principal(r), dataset.ProjectID) && storageAllowed(s.store, principal(r), dataset.Bucket) {
+		switch {
+		case !projectAllowed(s.store, p, dataset.ProjectID):
+		case storageAllowed(s.store, p, dataset.Bucket):
 			items = append(items, dataset)
+		default:
+			withheld[dataset.ProjectID]++
 		}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+	return items, withheld
+}
+
+// datasetCatalog lists the same datasets in the Catalog, for people who can
+// open the dataset API.
+func (s *Server) datasetCatalog(p auth.Principal) []api.CatalogItem {
+	if !auth.Allowed(p, http.MethodGet, "/api/v1/datasets") {
+		return nil
+	}
+	datasets, _ := s.visibleDatasets(p)
+	items := make([]api.CatalogItem, 0, len(datasets))
+	for _, dataset := range datasets {
+		metadata := []string{"project " + dataset.ProjectID}
+		if dataset.Description != "" {
+			metadata = append(metadata, dataset.Description)
+		}
+		items = append(items, api.CatalogItem{Name: dataset.Name, Status: "registered", Kind: "dataset", Metadata: metadata})
+	}
+	return items
 }
 
 func (s *Server) authorizedDataset(w http.ResponseWriter, r *http.Request) (projectDataset, bool) {
@@ -119,11 +179,140 @@ func (s *Server) datasetObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.URL.Query().Get("key")
-	if len(key) == 0 || len(key) > 1024 || !strings.HasPrefix(key, dataset.Prefix) {
+	if !dataset.holds(key) {
 		writeError(w, 422, "invalid_request", "Object key is outside this dataset")
 		return
 	}
 	query := url.Values{"bucket": {dataset.Bucket}, "key": {key}}
 	r.URL.RawQuery = query.Encode()
 	s.storageProxy("/object")(w, r)
+}
+
+// datasetLocation is what the object store says about a dataset's prefix.
+// State is one of:
+//   - readable: a file was opened
+//   - listed: something is there, but no file was opened
+//   - empty: the bucket exists and nothing is under the prefix
+//   - missing_bucket, access_denied: the store refused
+//   - unverified: the store could not be asked
+type datasetLocation struct {
+	State   string `json:"state"`
+	Objects int    `json:"objects"`
+	Folders int    `json:"folders"`
+}
+
+// findDataset lists the dataset's prefix. It also returns the first file with
+// content, which the caller may open to prove that reading works.
+func findDataset(ctx context.Context, dataset projectDataset) (datasetLocation, string) {
+	var listing storage.Listing
+	switch problem := storageJSON(ctx, "/objects", url.Values{"bucket": {dataset.Bucket}, "prefix": {dataset.Prefix}}, &listing); problem {
+	case "":
+	case "missing_bucket", "access_denied":
+		return datasetLocation{State: problem}, ""
+	default:
+		return datasetLocation{State: "unverified"}, ""
+	}
+	location, first := datasetLocation{State: "empty", Folders: len(listing.Prefixes)}, ""
+	for _, object := range listing.Objects {
+		if strings.HasSuffix(object.Key, "/") {
+			continue // A folder marker, not a file.
+		}
+		location.Objects++
+		if first == "" && object.Size > 0 {
+			first = object.Key
+		}
+	}
+	if location.Objects+location.Folders > 0 {
+		location.State = "listed"
+	}
+	return location, first
+}
+
+// storageJSON reads one storage proxy answer. A non-empty result names the
+// problem; "unreachable" covers everything the proxy did not explain.
+func storageJSON(ctx context.Context, path string, query url.Values, out any) string {
+	response, err := storageGet(ctx, path, query.Encode())
+	if err != nil {
+		return "unreachable"
+	}
+	defer func() { _ = response.Body.Close() }()
+	decoder := json.NewDecoder(io.LimitReader(response.Body, 4<<20))
+	if response.StatusCode != http.StatusOK {
+		var refused struct {
+			Code string `json:"code"`
+		}
+		if decoder.Decode(&refused) != nil || refused.Code == "" {
+			return "unreachable"
+		}
+		return refused.Code
+	}
+	if decoder.Decode(out) != nil {
+		return "unreachable"
+	}
+	return ""
+}
+
+func (s *Server) datasetLocation(w http.ResponseWriter, r *http.Request) {
+	dataset, ok := s.authorizedDataset(w, r)
+	if !ok {
+		return
+	}
+	a := s.authorizerFor(r)
+	if decision := a.gate(r, policy.StorageList, policy.BucketResource(dataset.Bucket)); !decision.Allowed {
+		writeDenied(w, decision)
+		return
+	}
+	location, first := findDataset(r.Context(), dataset)
+	if first != "" && a.allowed(policy.StorageRead, policy.BucketResource(dataset.Bucket)) {
+		var preview storage.Preview
+		if storageJSON(r.Context(), "/object", url.Values{"bucket": {dataset.Bucket}, "key": {first}}, &preview) == "" {
+			location.State = "readable"
+		}
+	}
+	writeJSON(w, http.StatusOK, location)
+}
+
+const datasetPreviewRows = 20
+
+// datasetPreview shows the first rows of one CSV file and the types they fit.
+// The storage proxy bounds how much of the file is read.
+func (s *Server) datasetPreview(w http.ResponseWriter, r *http.Request) {
+	dataset, ok := s.authorizedDataset(w, r)
+	if !ok {
+		return
+	}
+	key := r.URL.Query().Get("key")
+	if !dataset.holds(key) {
+		writeError(w, 422, "invalid_request", "Object key is outside this dataset")
+		return
+	}
+	if !strings.HasSuffix(strings.ToLower(key), ".csv") {
+		writeError(w, 422, "unsupported_file", "Only CSV files have a table preview")
+		return
+	}
+	if decision := s.authorizerFor(r).gate(r, policy.StorageRead, policy.BucketResource(dataset.Bucket)); !decision.Allowed {
+		writeDenied(w, decision)
+		return
+	}
+	var object storage.Preview
+	switch storageJSON(r.Context(), "/object", url.Values{"bucket": {dataset.Bucket}, "key": {key}}, &object) {
+	case "":
+	case "not_found", "missing_bucket":
+		writeError(w, 404, "not_found", "This file is no longer in the dataset")
+		return
+	default:
+		writeError(w, 502, "storage_unreachable", "The file could not be read from storage. Check storage setup and bucket access.")
+		return
+	}
+	table, err := tabular.ParseCSV([]byte(object.Content), object.Truncated, datasetPreviewRows)
+	if err != nil {
+		writeError(w, 422, "invalid_csv", "Cannot preview this file: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, table)
+}
+
+// holds reports whether key is an object under the dataset's prefix.
+func (d projectDataset) holds(key string) bool {
+	return key != "" && len(key) <= 1024 && strings.HasPrefix(key, d.Prefix) && !strings.Contains(key, "..")
 }

@@ -69,7 +69,7 @@ type Preview struct {
 // with the same key-derivation helpers.
 func (b *Browser) signedURL(method, rawPath string, query url.Values, now time.Time) (string, error) {
 	if b.Config.Endpoint == "" || b.Config.AccessKey == "" || b.Config.SecretKey == "" {
-		return "", errors.New("storage endpoint and credentials must be configured")
+		return "", errNotConfigured
 	}
 	endpoint, err := url.Parse(b.Config.Endpoint)
 	if err != nil {
@@ -116,9 +116,43 @@ func (b *Browser) get(rawPath string, query url.Values) (*http.Response, error) 
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
 		defer func() { _ = response.Body.Close() }()
 		raw, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		return nil, fmt.Errorf("object store returned %s: %s", response.Status, strings.TrimSpace(string(raw)))
+		var body struct {
+			Code string `xml:"Code"`
+		}
+		_ = xml.Unmarshal(raw, &body)
+		return nil, &StoreError{Status: response.StatusCode, Code: body.Code, text: fmt.Sprintf("object store returned %s: %s", response.Status, strings.TrimSpace(string(raw)))}
 	}
 	return response, nil
+}
+
+var errNotConfigured = errors.New("storage endpoint and credentials must be configured")
+
+// StoreError is a refusal from the object store.
+type StoreError struct {
+	Status int
+	Code   string // The store's own code, such as NoSuchBucket.
+	text   string
+}
+
+func (e *StoreError) Error() string { return e.text }
+
+// Problem names the cause of a failed read, for callers that must tell a wrong
+// location from a store they could not ask.
+func Problem(err error) string {
+	var refused *StoreError
+	switch {
+	case errors.Is(err, errNotConfigured):
+		return "not_configured"
+	case !errors.As(err, &refused):
+		return "unreachable"
+	case refused.Code == "NoSuchBucket":
+		return "missing_bucket"
+	case refused.Status == http.StatusNotFound:
+		return "not_found"
+	case refused.Status == http.StatusUnauthorized || refused.Status == http.StatusForbidden:
+		return "access_denied"
+	}
+	return "unreachable"
 }
 
 type listBucketsXML struct {

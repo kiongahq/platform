@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/storage"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/internal/tabular"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -67,6 +69,7 @@ func TestDatasetCatalogScopesProjectBucketAndPrefix(t *testing.T) {
 	if listed.Code != 200 || !strings.Contains(listed.Body.String(), allowed.ID) || strings.Contains(listed.Body.String(), "restricted-bucket") || strings.Contains(listed.Body.String(), "other-project") {
 		t.Fatalf("catalog leaked inaccessible dataset: %d %s", listed.Code, listed.Body.String())
 	}
+	seen = nil // Registration checked each location.
 	objects := call(t, alice, "GET", "/api/v1/datasets/"+allowed.ID+"/objects?prefix=part", "")
 	if objects.Code != 200 || len(seen) != 1 || seen[0].Get("bucket") != "team-data" || seen[0].Get("prefix") != "training/churn/part" {
 		t.Fatalf("object listing escaped assigned prefix: %d, upstream=%v", objects.Code, seen)
@@ -83,6 +86,175 @@ func TestDatasetCatalogScopesProjectBucketAndPrefix(t *testing.T) {
 		response := call(t, alice, "GET", path, "")
 		if response.Code != 422 || len(seen) != 2 {
 			t.Fatalf("out-of-prefix read reached proxy: %d, upstream=%v", response.Code, seen)
+		}
+	}
+}
+
+// datasetStore stands in for the storage proxy, with one real bucket.
+func datasetStore(t *testing.T, files map[string]string) {
+	t.Helper()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query, refuse := r.URL.Query(), func(code string) {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "raw store text", "code": code})
+		}
+		switch bucket := query.Get("bucket"); {
+		case bucket == "locked-data":
+			refuse("access_denied")
+		case bucket == "offline-data":
+			refuse("unreachable")
+		case bucket != "team-data":
+			refuse("missing_bucket")
+		case r.URL.Path == "/objects":
+			listing := storage.Listing{Objects: []storage.Object{}, Prefixes: []string{}}
+			for key, content := range files {
+				if rest, ok := strings.CutPrefix(key, query.Get("prefix")); ok && !strings.Contains(rest, "/") {
+					listing.Objects = append(listing.Objects, storage.Object{Key: key, Size: int64(len(content))})
+				} else if ok {
+					folder, _, _ := strings.Cut(rest, "/")
+					listing.Prefixes = append(listing.Prefixes, query.Get("prefix")+folder+"/")
+				}
+			}
+			_ = json.NewEncoder(w).Encode(listing)
+		default:
+			content, ok := files[query.Get("key")]
+			if !ok {
+				refuse("not_found")
+				return
+			}
+			_ = json.NewEncoder(w).Encode(storage.Preview{Content: content, Truncated: strings.Contains(query.Get("key"), "large")})
+		}
+	}))
+	t.Cleanup(proxy.Close)
+	t.Setenv("STORAGE_PROXY_URL", proxy.URL)
+}
+
+func registerDataset(t *testing.T, f *iamFixture, project, name, bucket, prefix string) (string, *httptest.ResponseRecorder) {
+	t.Helper()
+	response := f.admin("POST", "/api/v1/admin/datasets", mustJSON(t, map[string]string{"project_id": project, "name": name, "bucket": bucket, "prefix": prefix}))
+	if response.Code != http.StatusCreated {
+		return "", response
+	}
+	return decodeBody[projectDataset](t, response).ID, response
+}
+
+func TestDatasetRegistrationChecksTheLocation(t *testing.T) {
+	datasetStore(t, map[string]string{"orders/a.csv": "id\n1\n"})
+	f := newIAMFixture(t)
+	if _, refused := registerDataset(t, f, f.p1, "missing", "no-such-bucket", ""); refused.Code != 422 || !strings.Contains(refused.Body.String(), "bucket_not_found") {
+		t.Fatalf("missing bucket: %d %s", refused.Code, refused.Body)
+	}
+	if listed := f.admin("GET", "/api/v1/datasets", ""); !strings.Contains(listed.Body.String(), `"total":0`) {
+		t.Fatal("a refused dataset was saved: ", listed.Body)
+	}
+	for name, test := range map[string]struct{ bucket, prefix, state string }{
+		"listed":  {"team-data", "orders", "listed"},
+		"empty":   {"team-data", "nothing-here", "empty"},
+		"locked":  {"locked-data", "", "access_denied"},
+		"offline": {"offline-data", "", "unverified"},
+	} {
+		if _, saved := registerDataset(t, f, f.p1, name, test.bucket, test.prefix); saved.Code != 201 || !strings.Contains(saved.Body.String(), `"state":"`+test.state+`"`) {
+			t.Errorf("%s: %d %s", name, saved.Code, saved.Body)
+		}
+	}
+	t.Setenv("STORAGE_PROXY_URL", "http://127.0.0.1:1")
+	if _, saved := registerDataset(t, f, f.p1, "no-proxy", "team-data", ""); saved.Code != 201 || !strings.Contains(saved.Body.String(), `"state":"unverified"`) {
+		t.Errorf("without a storage proxy: %d %s", saved.Code, saved.Body)
+	}
+}
+
+func TestDatasetLocationStates(t *testing.T) {
+	datasetStore(t, map[string]string{"orders/a.csv": "id\n1\n", "blank/a.csv": "", "nested/deep/a.csv": "id\n"})
+	f := newIAMFixture(t)
+	for prefix, want := range map[string]string{"orders": "readable", "blank": "listed", "nested": "listed", "nothing": "empty"} {
+		id, _ := registerDataset(t, f, f.p1, "at-"+prefix, "team-data", prefix)
+		if got := f.admin("GET", "/api/v1/datasets/"+id+"/location", ""); got.Code != 200 || !strings.Contains(got.Body.String(), `"state":"`+want+`"`) {
+			t.Errorf("%s: %d %s, want %s", prefix, got.Code, got.Body, want)
+		}
+	}
+}
+
+func TestDatasetAccessByReader(t *testing.T) {
+	datasetStore(t, map[string]string{"orders/a.csv": "id,name\n1,Ada\n"})
+	f := newIAMFixture(t)
+	id, _ := registerDataset(t, f, f.p1, "orders-secret-name", "team-data", "orders")
+	grant := func(projects []string, storage api.StorageGrant) {
+		t.Helper()
+		if _, err := f.repo.UpsertUserAccess(f.userName, api.UpsertUserAccessRequest{Role: "user", Services: []string{"langflow", "catalog"}, ProjectIDs: projects, Storage: storage}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := []string{"/objects", "/object?key=orders/a.csv", "/location", "/preview?key=orders/a.csv"}
+	for name, test := range map[string]struct {
+		projects []string
+		storage  api.StorageGrant
+		withheld string
+		open     bool
+	}{
+		"assigned":         {[]string{f.p1}, api.StorageGrant{SizeGB: 1, Buckets: []string{"team-data"}}, "", true},
+		"no allocation":    {[]string{f.p1}, api.StorageGrant{}, "no_storage_allocation", false},
+		"no bucket":        {[]string{f.p1}, api.StorageGrant{SizeGB: 1, Buckets: []string{"other"}}, "bucket_not_assigned", false},
+		"another project":  {[]string{f.p2}, api.StorageGrant{SizeGB: 1, Buckets: []string{"team-data"}}, "", false},
+		"access withdrawn": {nil, api.StorageGrant{SizeGB: 1, Buckets: []string{"team-data"}}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			grant(test.projects, test.storage)
+			for _, path := range []string{"/api/v1/datasets", "/api/v1/catalog?kind=dataset"} {
+				body := f.user("GET", path, "").Body.String()
+				if strings.Contains(body, "orders-secret-name") != test.open {
+					t.Errorf("%s: %s", path, body)
+				}
+				if !test.open && strings.Contains(body, "team-data") {
+					t.Errorf("%s names a bucket: %s", path, body)
+				}
+			}
+			listed := f.user("GET", "/api/v1/datasets", "").Body.String()
+			if strings.Contains(listed, "withheld") != (test.withheld != "") || !strings.Contains(listed, test.withheld) {
+				t.Errorf("withheld: %s", listed)
+			}
+			for _, read := range reads {
+				want := 404
+				if test.open {
+					want = 200
+				}
+				if got := f.user("GET", "/api/v1/datasets/"+id+read, ""); got.Code != want {
+					t.Errorf("%s: %d %s, want %d", read, got.Code, got.Body, want)
+				}
+			}
+			if got := f.user("POST", "/api/v1/admin/datasets", `{}`); got.Code != 403 {
+				t.Errorf("registration by a project user: %d", got.Code)
+			}
+		})
+	}
+	// A deny on reading contents stops the preview and is not called readable.
+	grant([]string{f.p1}, api.StorageGrant{SizeGB: 1, Buckets: []string{"team-data"}})
+	denied := createPolicy(t, f, `{"name":"No contents","statements":[{"effect":"deny","actions":["storage:Read"],"resources":["*"]}]}`)
+	expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", mustJSON(t, map[string]string{"policy_id": denied.ID, "principal_type": "user", "principal_id": f.userName})), 201, "attach")
+	expectStatus(t, f.user("GET", "/api/v1/datasets/"+id+"/preview?key=orders/a.csv", ""), 403, "preview without storage:Read")
+	if got := f.user("GET", "/api/v1/datasets/"+id+"/location", ""); !strings.Contains(got.Body.String(), `"state":"listed"`) {
+		t.Errorf("location without storage:Read: %d %s", got.Code, got.Body)
+	}
+}
+
+func TestDatasetPreview(t *testing.T) {
+	datasetStore(t, map[string]string{
+		"orders/a.csv": "id,name\n1,\"Ada, L\"\n2,Bo\n", "orders/large.csv": "id\n1\n2\n3",
+		"orders/twice.csv": "id,id\n1,2\n", "orders/readme.txt": "hi", "orders-private/a.csv": "id\n1\n",
+	})
+	f := newIAMFixture(t)
+	id, _ := registerDataset(t, f, f.p1, "orders", "team-data", "orders")
+	get := func(key string) *httptest.ResponseRecorder {
+		return f.admin("GET", "/api/v1/datasets/"+id+"/preview?key="+url.QueryEscape(key), "")
+	}
+	if table := decodeBody[tabular.Table](t, get("orders/a.csv")); len(table.Rows) != 2 || table.Rows[0][1] != "Ada, L" || table.Columns[0].Type != "integer" || table.Partial {
+		t.Fatalf("%+v", table)
+	}
+	if table := decodeBody[tabular.Table](t, get("orders/large.csv")); len(table.Rows) != 2 || !table.Partial {
+		t.Fatalf("cut file: %+v", table)
+	}
+	for key, want := range map[string]int{"orders/twice.csv": 422, "orders/readme.txt": 422, "orders/gone.csv": 404, "orders-private/a.csv": 422, "orders/../orders-private/a.csv": 422, "": 422} {
+		if got := get(key); got.Code != want || strings.Contains(got.Body.String(), "raw store text") {
+			t.Errorf("%q: %d %s, want %d", key, got.Code, got.Body, want)
 		}
 	}
 }

@@ -136,3 +136,36 @@ func TestPreviewRejectsTraversal(t *testing.T) {
 		t.Fatal("expected traversal rejection")
 	}
 }
+
+func TestProblemNamesTheCause(t *testing.T) {
+	answer := func(status int, body string) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+		_, err := testBrowser(server.URL).ListObjects("team-data", "")
+		return Problem(err)
+	}
+	for _, test := range []struct {
+		status     int
+		body, want string
+	}{
+		{404, `<?xml version="1.0"?><Error><Code>NoSuchBucket</Code><Message>gone</Message></Error>`, "missing_bucket"},
+		{404, `<Error><Code>NoSuchKey</Code></Error>`, "not_found"},
+		// A proxy or a wrong endpoint also answers 404. It is not proof.
+		{404, `<html>Not found</html>`, "not_found"},
+		{403, `<Error><Code>AccessDenied</Code></Error>`, "access_denied"},
+		{503, `busy`, "unreachable"},
+	} {
+		if got := answer(test.status, test.body); got != test.want {
+			t.Errorf("%d %s: %s, want %s", test.status, test.body, got, test.want)
+		}
+	}
+	if _, err := NewBrowser(Config{}).ListObjects("team-data", ""); Problem(err) != "not_configured" {
+		t.Error("missing configuration:", err)
+	}
+	if _, err := testBrowser("http://127.0.0.1:1").ListObjects("team-data", ""); Problem(err) != "unreachable" {
+		t.Error("refused connection:", err)
+	}
+}

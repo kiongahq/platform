@@ -1,0 +1,60 @@
+# Project datasets
+
+A dataset is a named bucket and prefix that belongs to one project. Kionga
+stores the name and location. The files stay in the object store.
+
+Registering a dataset does not upload files. There is no import in the console
+yet: put files in the bucket with your own storage tools first.
+
+## Register
+
+An administrator opens **Langflow**, then **Project datasets**, and selects
+**Register**. Kionga asks the object store about the location before it saves:
+
+- If the store says the bucket does not exist, nothing is saved.
+- If the store cannot be asked, the dataset is saved and marked `unverified`.
+
+## See and open
+
+A person needs all of these to open a dataset:
+
+1. The Langflow service.
+2. The project.
+3. A storage allocation that includes the dataset's bucket.
+
+Attached policies can narrow this further. `storage:List` covers listing and
+`storage:Read` covers file contents.
+
+If a project has datasets in buckets a person was not given, the console shows
+how many and what to ask for. It does not show their names or buckets. Datasets
+a person can open are also in the **Catalog**.
+
+## Check a location
+
+**Check location** asks the store each time. The answer is one of:
+
+| State | Meaning |
+| --- | --- |
+| `readable` | Files are listed and one was opened. |
+| `listed` | Something is there, but no file was opened. The files may be in subfolders or empty, or a policy may deny reading. |
+| `empty` | The bucket exists and nothing is under the prefix. |
+| `missing_bucket` | The store has no bucket with this name. |
+| `access_denied` | The store refused Kionga's own credentials. |
+| `unverified` | The store could not be asked. |
+
+`readable` is about one file at one moment. It does not check the other files.
+
+## Preview a CSV file
+
+**Browse files** lists the dataset's files, up to 500 for each folder. A CSV
+file has a preview of its first 20 rows. Kionga reads at most the first 64 KiB
+and drops a row that the limit cuts in half.
+
+Column types are inferred from the rows that were read: `integer`, `number`,
+`boolean`, `date`, `text` or `empty`. Later rows can differ. A number with a
+leading zero, such as a postcode, is `text`.
+
+A preview is refused when the file is empty, is not UTF-8, has an unnamed or
+repeated column, has more than 500 columns, or has a row with a different number
+of columns. The message gives the line or column and never repeats the file's
+contents. A preview changes nothing and keeps no copy.
