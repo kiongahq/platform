@@ -51,9 +51,9 @@ const groups = [
     label: "Models and data",
     views: [
       ["models", "Models"],
-      ["agents", "Agents"],
+      ["agent-definitions", "Reusable agents"],
+      ["agents", "Container agents"],
       ["agent-designer", "Agent designer"],
-      ["agent-definitions", "Agent definitions"],
       ["rags", "RAGs"],
       ["agent-teams", "Agent teams"],
       ["team-runs", "Team runs"],

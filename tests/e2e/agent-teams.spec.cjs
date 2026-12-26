@@ -55,6 +55,34 @@ test.describe('agent teams', () => {
     });
   }
 
+  test('create a reusable agent from a goal with only project and goal required', async ({page}, testInfo) => {
+    const project = await firstProject(page);
+    await page.goto(`/console/agent-definitions?project=${encodeURIComponent(project)}`);
+    await page.getByRole('button', {name: 'Create an agent', exact: true}).click();
+    const form = page.locator('#agent-definition-form');
+    await expect(form.locator(':required')).toHaveCount(2);
+    await expect(form.locator('#definition-instructions')).toHaveCount(0);
+    await form.getByRole('button', {name: /Meeting notes/}).click();
+    await expect(form.locator('#definition-description')).toHaveValue(/action items/);
+    await expect(form.locator('#definition-project_id')).toHaveValue(project);
+    await form.getByRole('button', {name: /Choose tools/}).click();
+    await form.locator('#definition-tool-sandbox').check();
+    await expect(form.getByRole('region', {name: 'Requested access'})).toContainText('Run code');
+    await assertLayout(page, 'optional tool choices');
+    await form.locator('#definition-tool-sandbox').uncheck();
+    await form.getByRole('button', {name: /Hide tool/}).click();
+    await assertLayout(page, 'goal starter');
+    await form.screenshot({path: screenshotPath(testInfo, 'goal-starter')});
+    const results = await new AxeBuilder({page}).include('#agent-definition-form')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(results.violations.filter(v => ['critical', 'serious'].includes(v.impact)).map(v => v.id)).toEqual([]);
+    await form.locator('#definition-save').click();
+    await expect(form.locator('#definition-revision')).toContainText('Revision 1');
+    await page.reload();
+    await expect(form.locator('#definition-instructions')).toHaveValue(/action items/);
+    await expect(form.locator('#definition-workspace')).toHaveValue('none');
+  });
+
   test('the three navigation entries have different icons', async ({page}) => {
     await page.goto('/console/agent-teams');
     const paths = await Promise.all(VIEWS.map(view => page.locator(`a[data-view="${view}"] svg path`).first().getAttribute('d')));

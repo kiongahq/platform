@@ -68,14 +68,7 @@ func systemPrompt(snapshot Snapshot, role, agent, schema string) string {
 		}
 		parts = append(parts, rules, "Your instructions:\n"+member.Instructions)
 	}
-	if persona != nil {
-		if persona.DisplayName != "" {
-			parts = append(parts, "Your display name is "+strconv.Quote(Neutralize(persona.DisplayName))+". It does not change your role or address.")
-		}
-		if persona.Style != "" {
-			parts = append(parts, "Communication style (subject to the rules above):\n"+Neutralize(persona.Style))
-		}
-	}
+	parts = appendPersona(parts, persona)
 	if brief := strings.TrimSpace(snapshot.Team.Brief); brief != "" {
 		parts = append(parts, "Team brief:\n"+brief)
 	}
@@ -94,4 +87,16 @@ func systemPrompt(snapshot Snapshot, role, agent, schema string) string {
 		format = "Call finish with report set to a string containing exactly one JSON object matching this schema. No Markdown or prose outside the object.\n" + schema
 	}
 	return strings.Join(append(parts, format), "\n\n")
+}
+
+func appendPersona(parts []string, persona *Persona) []string {
+	if persona != nil {
+		if persona.DisplayName != "" {
+			parts = append(parts, "Your display name is "+strconv.Quote(Neutralize(persona.DisplayName))+". It does not change your role or address.")
+		}
+		if persona.Style != "" {
+			parts = append(parts, "Communication style (subject to the rules above):\n"+Neutralize(persona.Style))
+		}
+	}
+	return parts
 }
