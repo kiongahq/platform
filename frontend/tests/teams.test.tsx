@@ -845,9 +845,15 @@ test("resume appears only with failed workers, and reconnects the live stream wh
   const state = liveRun({ run: { status: "failed", error: "owner_access_lost", error_message: "Access was restored" }, workers: [coordinator, { ...fixer, status: "failed", last_error: "provider_unavailable", last_error_message: "30 minutes of failure", last_error_resumable: true }] });
   const original = globalThis.fetch;
   let resumes = 0;
+  const cursors: string[] = [];
   globalThis.fetch = (async (input: any, init: any) => {
+    if (resumes && String(input).startsWith(`${RUN}/events?`)) {
+      cursors.push(String(input).split("after=")[1]);
+      if (cursors.length > 4) return json({ message: "Too many requests" }, 429);
+    }
     if (String(input) === `${RUN}/resume`) {
       resumes++;
+      state.events.push({ seq: 1, type: "run.resumed" });
       state.run = { ...state.run, status: "running", resume_count: 1, error: undefined, error_message: undefined };
       state.workers = [coordinator, { ...fixer, status: "queued", last_error: undefined, last_error_message: undefined }];
       return json(state.run);
@@ -859,11 +865,14 @@ test("resume appears only with failed workers, and reconnects the live stream wh
   view.getByText(/owner_access_lost: Access was restored/);
   assert.equal(FakeEventSource.opened.length, 0, "a finished run opens no stream");
   assert.equal(view.queryByRole("button", { name: "Cancel run" }), null);
-  fireEvent.click(view.getByRole("button", { name: "Resume failed workers" }));
+  fireEvent.click(await view.findByRole("button", { name: "Resume failed workers" }));
   fireEvent.click(within(view.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Resume", hidden: true }));
   await waitFor(() => assert.match(statusOf(view) || "", /running/));
   assert.equal(resumes, 1);
   await waitFor(() => assert.equal(FakeEventSource.opened.length, 1));
+  assert.deepEqual(cursors.slice(0, 2), ["-1", "1"]);
+  ok(cursors.length <= 4, "catch-up must not loop on the same event page");
+  assert.match(FakeEventSource.opened[0], /after=1$/);
   assert.equal(view.queryByRole("button", { name: "Resume failed workers" }), null);
   view.getByRole("button", { name: "Cancel run" });
 });

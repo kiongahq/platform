@@ -79,7 +79,8 @@ export function useTeamRun(id: string, pollMs = 2000) {
       safety: ReturnType<typeof setInterval> | undefined,
       stopped = false;
     const ingest = (incoming: RunEvent[]) => {
-      if (stopped || controller.signal.aborted) return;
+      // An explicit resume still needs to consume events after the stream finished.
+      if (controller.signal.aborted) return;
       // Keep the plan marker even when the rolling event window evicts it.
       if (incoming.some(e => e.type === "plan.set" || !!e.step_id)) setPlanMode("checked");
       if (!incoming.length) return;
@@ -99,12 +100,13 @@ export function useTeamRun(id: string, pollMs = 2000) {
     /** Reads pages until none is left. Returns true when the log says it is complete. */
     const readPages = async () => {
       for (;;) {
-        const page = await runsApi.events(id, after.current, controller.signal);
+        const cursor = after.current;
+        const page = await runsApi.events(id, cursor, controller.signal);
         if (controller.signal.aborted) return false;
         ingest(page.events || []);
         setPlanMode(mode => mode === "unknown" ? "ordinary" : mode);
         if (page.done) return true;
-        if (!page.events?.length) return false;
+        if (!page.events?.length || after.current <= cursor) return false;
       }
     };
     const poll = async () => {
