@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -52,6 +53,29 @@ func TestServiceHealth(t *testing.T) {
 			}
 			delete(want, row.Name)
 		}
+		t.Setenv("KIONGA_FEATURE_GATEWAY_URL", "https://fixture.invalid")
+		checkBuiltin := func(want string) {
+			t.Helper()
+			for _, row := range decodeTeam[[]store.ServiceHealth](t, h.api("GET", path, "", 200)) {
+				if row.Name == "kionga-internal" && row.Status == want {
+					return
+				}
+			}
+			t.Fatalf("expected built-in health %s", want)
+		}
+		checkBuiltin("configured")
+		save := func(value any) {
+			_, err := db.UpdateDocument(featureStoreHealthKind, builtinStoreID, func(json.RawMessage) (any, error) { return value, nil }, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		save(api.ConnectionHealth{State: "healthy"})
+		checkBuiltin("unknown")
+		save(api.ConnectionHealth{State: "unavailable"})
+		checkBuiltin("unavailable")
+		save("invalid")
+		h.api("GET", path, "", 503)
 		if len(want) > 0 {
 			t.Fatalf("missing %v", want)
 		}

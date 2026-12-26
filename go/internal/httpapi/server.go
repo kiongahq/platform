@@ -758,15 +758,22 @@ func (s *Server) serviceHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if admin && os.Getenv("KIONGA_FEATURE_GATEWAY_URL") != "" {
-		c := s.builtinStore()
-		rows = append(rows, store.ServiceHealth{Name: c.Name, Type: "feature store", Status: c.Health.State, CheckedAt: c.Health.CheckedAt})
+		health, readErr := store.GetDoc[api.ConnectionHealth](s.store, featureStoreHealthKind, builtinStoreID)
+		switch {
+		case errors.Is(readErr, store.ErrNotFound):
+			health.State = "configured"
+		case readErr != nil:
+			writeError(w, 503, "health_unavailable", "Could not read service health.")
+			return
+		}
+		rows = append(rows, store.ServiceHealth{Name: "kionga-internal", Type: "feature store", Status: health.State, CheckedAt: health.CheckedAt})
 	}
 	now := time.Now().UTC()
 	rows = append(rows, store.ServiceHealth{Name: "API Gateway", Type: "control plane", Status: "healthy", CheckedAt: &now})
 	for i, c := range rows {
 		switch c.Status {
 		case "healthy":
-			if c.CheckedAt == nil {
+			if c.CheckedAt == nil || c.CheckedAt.IsZero() {
 				rows[i].Status = "unknown"
 			}
 		case "degraded", "unhealthy", "unavailable", "pending", "configured":
