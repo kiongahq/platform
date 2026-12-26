@@ -115,6 +115,12 @@ test('console drawer resizes and closes from either control', async ({page}) => 
   await expect(toggle).toBeFocused();
   await toggle.click();
   const grip = drawer.getByRole('separator', {name:'Navigation width'});
+  const first = drawer.locator('.wordmark');
+  await first.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(first).toBeFocused();
   const box = await grip.boundingBox();
   await page.mouse.move(box.x + box.width/2, box.y + 100);
   await page.mouse.down();

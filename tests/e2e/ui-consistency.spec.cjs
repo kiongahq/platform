@@ -123,13 +123,16 @@ test('mobile navigation hides its controls from keyboard access and closes with 
   await page.locator('#sidebar-toggle').click();
   await expect(page.locator('#sidebar')).toHaveJSProperty('inert', false);
   await expect(page.locator('#sidebar a[aria-current="page"]')).toBeFocused();
-  await expect(page.locator('.app-content')).toHaveJSProperty('inert', true);
+  for (const selector of ['#main', '.resource-search-trigger', '#live-indicator', '.topbar-logout']) {
+    await expect(page.locator(selector)).toHaveJSProperty('inert', true);
+  }
+  await expect(page.locator('#sidebar-toggle')).toHaveJSProperty('inert', false);
   await page.keyboard.press('Escape');
   await expect(page.locator('#sidebar-toggle')).toBeFocused();
   await expect(page.locator('#sidebar')).toHaveJSProperty('inert', true);
   await page.setViewportSize({width: 1440, height: 900});
   await expect(page.locator('#sidebar')).toHaveJSProperty('inert', false);
-  await expect(page.locator('.app-content')).toHaveJSProperty('inert', false);
+  await expect(page.locator('#main')).toHaveJSProperty('inert', false);
   await expect(page.locator('#sidebar')).toBeInViewport();
 });
 
@@ -169,7 +172,7 @@ test('navigation resizes to an icon rail with hover and focus names', async ({pa
     await page.locator('#sidebar-toggle').click();
     await expect(overview.locator('span')).toBeVisible();
     await expect(page.locator('.app-shell')).not.toHaveClass(/nav-icons/);
-    await expect(page.getByRole('separator',{name:'Navigation width'})).toBeHidden();
+    await expect(page.getByRole('separator',{name:'Navigation width'})).toBeVisible();
   } else {
     const resizer=page.getByRole('separator',{name:'Navigation width'});
     await expect(resizer).toHaveAttribute('aria-valuenow','64');

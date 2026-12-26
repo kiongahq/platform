@@ -165,7 +165,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   useEffect(() => {
     const media = window.matchMedia("(max-width: 960px)");
     const change = () => {
-      setDrawerMax(Math.max(1, Math.min(360, window.innerWidth - 32)));
+      setDrawerMax(Math.max(1, Math.min(360, document.documentElement.clientWidth - 32)));
       setIsMobile(media.matches);
       if (!media.matches) setNavOpen(false);
     };
@@ -345,6 +345,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           onScroll={() => setNavigationHint(null)}
           onKeyDown={(event) => { if (event.key === "Escape") setNavigationHint(null); }}
         >
+          <div className="drawer-scroll">
           <Link
             className="wordmark"
             aria-label="Kionga overview"
@@ -434,6 +435,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 <span>Kionga website</span>
               </a>
             )}
+          </div>
           </div>
           <button
             className="sidebar-resizer"
