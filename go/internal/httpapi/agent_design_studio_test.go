@@ -483,9 +483,20 @@ func TestEvaluationScoresCasesAndGatesPublishing(t *testing.T) {
 	if evaluation.FailureReasons["not_equal"] != 1 || evaluation.FailureReasons["run_failed"] != 1 || !evaluation.Passed || evaluation.PassRate < 0.33 || evaluation.PassRate > 0.34 {
 		t.Fatalf("aggregate: %+v", evaluation)
 	}
+	path := "/api/v1/agent-designs/" + design.ID
+	t.Setenv("KIONGA_WORKSPACE_NAMESPACE", "")
+	if !strings.Contains(s.do("GET", path+"/versions", "").Body.String(), "Kubernetes managed agent runtime") {
+		t.Fatal("missing deployment preflight")
+	}
+	ungated := decodeInto[agentVersion](t, s.do("POST", path+"/publish", `{"revision":1}`))
 	published := s.do("POST", "/api/v1/agent-designs/"+design.ID+"/publish", fmt.Sprintf(`{"revision":1,"evaluation_id":%q}`, id))
 	if published.Code != 201 || decodeInto[agentVersion](t, published).Evaluation == nil {
 		t.Fatalf("publish with evaluation: %d %s", published.Code, published.Body.String())
+	}
+	retry := s.do("POST", path+"/publish", fmt.Sprintf(`{"revision":1,"evaluation_id":%q}`, id))
+	gated := decodeInto[agentVersion](t, retry)
+	if retry.Code != 200 || gated.Version != ungated.Version+1 || gated.Evaluation == nil || gated.Evaluation.ID != id || gated.ID == ungated.ID {
+		t.Fatal("evaluation not versioned idempotently")
 	}
 	// An evaluation of different behavior cannot vouch for this graph.
 	changed := strings.Replace(strings.Replace(runnableDesign, `"revision":0`, `"revision":1`, 1), "Answer: {input}", "Other: {input}", 1)

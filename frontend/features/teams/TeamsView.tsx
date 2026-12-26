@@ -312,7 +312,7 @@ export function StartRunDialog({
               sample={() => {
                 if (!input.trim()) setInput("Write the draft label. If you receive feedback that it failed verification, submit the revised label.");
                 setSteps([{...steps[0], fields: "answer", judge: true, threshold: "0.8",
-                  task: "Set answer to DRAFT on your initial submission. Set answer to REVISED only after receiving feedback that your last submission failed.",
+                  task: "First submission: set answer to DRAFT. If you receive the platform message “Report failed review” or “Report failed the closed schema”, your last submission failed. On that repair attempt set answer to REVISED.",
                   rubric: "Give 1.0 if the answer is REVISED. Give 0.0 for DRAFT or any other answer."}]);
                 setError("");
               }}/>

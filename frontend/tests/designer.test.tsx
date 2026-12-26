@@ -22,3 +22,10 @@ test('saving a graph preserves edits made while the request is pending and handl
  assert.equal((view.getByLabelText('Name') as HTMLInputElement).value,'New edit');
  assert.match(view.container.querySelector('#design-revision')?.textContent||'',/unsaved/i);
 });
+
+import {validExtraction} from "../features/designer/DesignStudio";
+test("structured extraction distinguishes plain text, incomplete objects and valid JSON",()=>{
+ assert.equal(validExtraction("Amina"),false);
+ assert.equal(validExtraction('{"name":"Amina"}'),false);
+ assert.equal(validExtraction('{"name":"Amina","order_number":12,"action":null}'),true);
+});

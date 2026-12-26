@@ -214,7 +214,7 @@ func (s *Server) designVersions(w http.ResponseWriter, r *http.Request) {
 		item.Graph = agentgraph.Graph{} // the list carries metadata; GET a version for its graph
 		views = append(views, versionView{agentVersion: item, Deployments: append([]api.Agent{}, deployments[item.ID]...)})
 	}
-	writeJSON(w, 200, map[string]any{"items": views, "total": len(views)})
+	writeJSON(w, 200, map[string]any{"items": views, "total": len(views), "deployment_blocker": designDeploymentBlocker()})
 }
 
 // projectVersions lists published versions the caller can use as flows,
@@ -342,7 +342,9 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 		evaluation = &versionEvaluation{ID: result.ID, PassRate: result.PassRate, Cases: len(result.Cases), Gate: result.Gate, Passed: true}
 	}
 	for _, existing := range versionsOf(s.store, design.ID) {
-		if existing.ContentSHA256 == hash {
+		// The same graph can be published later with a passing evaluation.
+		// Preserve immutable artifacts and deduplicate retries of the same gate.
+		if existing.ContentSHA256 == hash && (evaluation == nil || (existing.Evaluation != nil && existing.Evaluation.ID == evaluation.ID)) {
 			writeJSON(w, 200, existing)
 			return
 		}
@@ -369,6 +371,16 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 		return item, nil
 	}, "agent_version.published", actor(r))
 	writeMutation(w, saved, err, 201)
+}
+
+func designDeploymentBlocker() string {
+	if os.Getenv("AGENT_RUNTIME_URL") != "" || strings.TrimSpace(os.Getenv("KIONGA_WORKSPACE_NAMESPACE")) == "" {
+		return "Deployment requires a Kubernetes managed agent runtime. Use Run version in the designer to test locally."
+	}
+	if nativeAgentImage() == "" {
+		return "Configure KIONGA_NATIVE_AGENT_IMAGE before deploying a design."
+	}
+	return ""
 }
 
 func nativeAgentImage() string {
@@ -407,15 +419,11 @@ func (s *Server) deployVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 422, "quality_gate_failed", "This version has no passing evaluation; publish it with an evaluation that meets the gate.")
 		return
 	}
-	if os.Getenv("AGENT_RUNTIME_URL") != "" || strings.TrimSpace(os.Getenv("KIONGA_WORKSPACE_NAMESPACE")) == "" {
-		writeError(w, 503, "managed_runtime_unavailable", "Deploying native agents requires a Kubernetes managed agent runtime. Run the published version from the designer instead.")
+	if reason := designDeploymentBlocker(); reason != "" {
+		writeError(w, 503, "managed_runtime_unavailable", reason)
 		return
 	}
 	image := nativeAgentImage()
-	if image == "" {
-		writeError(w, 503, "managed_runtime_unavailable", "KIONGA_NATIVE_AGENT_IMAGE is not configured")
-		return
-	}
 	checker := s.designResourceChecker(r, version.ProjectID)
 	issues := agentgraph.Default().Validate(version.Graph, checker)
 	for id, flow := range version.Subflows {

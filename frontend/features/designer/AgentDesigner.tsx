@@ -134,6 +134,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }, []);
   const [nodeStatus, setNodeStatus] = useState<NodeActivity>({});
   const generation = useRef(0);
+  // History changes from inside the designer can precede a new resource prop.
+  const selection = useRef({resource, project, id: resource});
   const current = useRef(state.draft);
   current.current = state.draft;
   const copied = useRef<{ nodes: GraphNode[]; edges: GraphEdge[] } | null>(
@@ -172,6 +174,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     });
     setBaseline(changed ? "" : JSON.stringify(graphPayload(next)));
     const url = new URL(window.location.href);
+    selection.current = {resource,project,id:next.id || ""};
     if (next.id) url.searchParams.set("resource",next.id);
     else url.searchParams.delete("resource");
     historyReplace(url);
@@ -180,10 +183,12 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     setConflict(null);
   }
   useEffect(() => {
+    if (selection.current.resource !== resource || selection.current.project !== project)
+      selection.current = {resource, project, id: resource};
     if (!designs.data) return;
     const next = items(designs.data).find(
       (item) =>
-        item.id === resource && (!project || item.project_id === project),
+        item.id === selection.current.id && (!project || item.project_id === project),
     );
     if (!dirty) {
       const value =
@@ -327,6 +332,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           : saved,
       });
       setBaseline(JSON.stringify(graphPayload(saved)));
+      selection.current = {resource,project,id:saved.id!};
       designs.reload();
       const url = new URL(location.href);
       url.searchParams.set("resource", saved.id!);

@@ -1512,3 +1512,14 @@ test("local knowledge grants display each authorized RAG separately and submit j
   await view.findByRole("button",{name:"Ask agent"});
   assert.deepEqual(sent("POST","/api/v1/agent-definitions")[0].body.tools,[{kind:"knowledge",ref:first}]);
 });
+
+test("format checks never imply a judge decision and attempts have one heading", () => {
+  const view = render(<CheckProgress status="succeeded" judgments={[{step:"b",attempt:1,score:1,threshold:0.8,outcome:"passed",tokens:20}]} events={[
+    { seq: 1, type: "step.check_passed", attempt: 1, step_id: "a", check_index: 0 },
+    { seq: 2, type: "step.verified", attempt: 1, step_id: "a" },
+    { seq: 3, type: "step.verified", attempt: 1, step_id: "b" },
+  ]}/>);
+  view.getByText("Schema passed → Format checked");
+  assert.equal(view.getAllByText(/b · Attempt 1/).length,1);
+  view.getByText("Verified");
+});

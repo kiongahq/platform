@@ -159,3 +159,10 @@ func TestFocusedExtractPreservesEvidence(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestExtractRefundHeading(t *testing.T) {
+	got := ExtractForQuestion("What is the standard refund period?", []Citation{{Text: "Refund policy.\nRefunds have a standard period of 21 days."}})
+	if got != "Refunds have a standard period of 21 days. [1]" {
+		t.Fatal(got)
+	}
+}

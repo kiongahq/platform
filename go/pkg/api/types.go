@@ -734,6 +734,7 @@ type CatalogItem struct {
 }
 
 type Dashboard struct {
+	PipelineStatus     string        `json:"pipeline_status,omitempty"`
 	MissingConnections []string      `json:"missing_connections,omitempty"`
 	Projects           int           `json:"projects"`
 	ActiveRuns         int           `json:"active_runs"`

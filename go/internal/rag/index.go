@@ -190,6 +190,11 @@ func ExtractForQuestion(question string, citations []Citation) string {
 					score++
 				}
 			}
+			// Prefer a full matching sentence over a short section heading,
+			// but retain short, self-contained facts and the original citations.
+			if score > 0 && len(strings.Fields(sentence)) >= 4 {
+				score++
+			}
 			if score > best {
 				best, quotes[i].Text = score, sentence
 			}

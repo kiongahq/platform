@@ -419,7 +419,11 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			active++
 		}
 	}
+	pipelineStatus := ""
 	for _, component := range components {
+		if component.Name == "Pipeline Engine" {
+			pipelineStatus = component.Status
+		}
 		if component.Status == "not_configured" {
 			missing = append(missing, component.Name)
 		}
@@ -432,7 +436,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	runs = s.ownerLabelsFor(r).present(runs)
 	writeJSON(w, http.StatusOK, api.Dashboard{
-		MissingConnections: missing, Projects: len(projects), ActiveRuns: active, Healthy: healthy, Total: len(components),
+		PipelineStatus: pipelineStatus, MissingConnections: missing, Projects: len(projects), ActiveRuns: active, Healthy: healthy, Total: len(components),
 		RecentRuns: runs, OnboardingPct: readinessFor(s.store).Percent,
 	})
 }

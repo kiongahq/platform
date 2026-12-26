@@ -238,7 +238,7 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
     <label className="field">System prompt<textarea value={s.system_prompt} maxLength={4000} rows={4} onChange={e => tune({system_prompt: e.target.value})}/></label>
     <label className="field">User prompt<textarea value={s.user_prompt} maxLength={4000} rows={5} onChange={e => tune({user_prompt: e.target.value})}/></label>
     <small>Use {"{{question}}"} and {"{{context}}"} exactly once each in the user prompt. Context contains untrusted evidence. Keep secrets out of prompts.</small>
-    <button onClick={() => tune({system_prompt: defaults.system_prompt, user_prompt: defaults.user_prompt})}>Restore default prompts</button>
+    <button style={{display:"block",marginBlock:"0.75rem"}} onClick={() => tune({system_prompt: defaults.system_prompt, user_prompt: defaults.user_prompt})}>Restore default prompts</button>
     </details>
     <label className="field">Blocked terms<textarea rows={3} value={(s.blocked_terms || []).join("\n")} onChange={e => tune({blocked_terms: e.target.value.split("\n")})}/></label>
     <small>One per line, up to 32. Blocks case-insensitive matches in the question, evidence and answer. Paraphrases can evade this check.</small>

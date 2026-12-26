@@ -10,6 +10,7 @@ import {
   DataState,
   Detail,
   Feedback,
+  Modal,
   ResourceTable,
   Status,
   type Field,
@@ -18,6 +19,14 @@ import { Speak } from "@/features/persona/Persona";
 import { PROFILES, type Voice } from "@/features/persona/profiles";
 import { AgentOperations } from "@/features/agents/AgentsView";
 import type { GraphDraft } from "./graph";
+export function validExtraction(output: string) {
+  try {
+    const data = JSON.parse(output);
+    return !!data && !Array.isArray(data) && ["name", "order_number", "action"].every(key =>
+      Object.hasOwn(data, key) && (data[key] === null || typeof data[key] === "string" || (key === "order_number" && typeof data[key] === "number")));
+  } catch { return false; }
+}
+
 export function DesignStudio({
   draft,
   dirty,
@@ -65,6 +74,9 @@ export function DesignStudio({
   const overview = useQuery<Entity>(
     `/api/v1/agent-designs/overview${draft.project_id ? `?project_id=${encodeURIComponent(draft.project_id)}` : ""}`,
   );
+  const [pendingDeploy, setPendingDeploy] = useState<Entity | null>(null);
+  const blocker = versions.data?.deployment_blocker;
+  const expectsExtraction = useRef(false);
   const ready = !!draft.id && !dirty,
     abort = useRef<AbortController | null>(null),
     lastInput = useRef("");
@@ -73,6 +85,7 @@ export function DesignStudio({
     setDelta("");
     setEvents([]);
     setTurns([]);
+    setPendingDeploy(null);
     setRun(null);
     setHistory([]);
     setSession("");
@@ -102,7 +115,8 @@ export function DesignStudio({
       onNodeStatus("", "end");
       source?.close();
       clearTimeout(timer);
-      setRun(null);
+      setPendingDeploy(null);
+    setRun(null);
       evaluations.reload();
     };
     const handle = (event: Entity) => {
@@ -130,8 +144,9 @@ export function DesignStudio({
       }
       if (["run.completed", "run.failed", "run.cancelled"].includes(event.type)) onNodeStatus("", "end");
       if (event.type === "run.completed") {
-        setMessage(
-          `Succeeded${event.duration_ms !== undefined ? ` in ${event.duration_ms} ms` : ""}.`,
+        setMessage(expectsExtraction.current && !validExtraction(event.output || "")
+          ? "Run completed with a format warning. Expected a JSON object containing name, order_number and action."
+          : `Succeeded${event.duration_ms !== undefined ? ` in ${event.duration_ms} ms` : ""}.`,
         );
         const output = event.output || "";
         setDelta("");
@@ -230,6 +245,7 @@ export function DesignStudio({
   }, [evaluation?.id, evaluation?.status]);
   async function execute(task: () => Promise<any>) {
     setError("");
+    setMessage("");
     try {
       return await task();
     } catch (e) {
@@ -260,6 +276,8 @@ export function DesignStudio({
       },
     );
     setTurns((old) => [...old, { role: "You", text: values.input }]);
+    expectsExtraction.current = !version_id && draft.nodes.some(node =>
+      node.kind === "prompt" && String(node.config?.template).includes("Reply with only a JSON object with keys name, order_number and action"));
     setRun(value);
   }
   const tabs = [
@@ -322,7 +340,22 @@ export function DesignStudio({
           </button>
         ))}
       </div>
+      {blocker && <p role="note">{blocker}</p>}
       <Feedback error={error} message={message} />
+      {pendingDeploy && <Modal title={`Deploy version ${pendingDeploy.version}?`} onClose={() => setPendingDeploy(null)}>
+        <p>Start this published version in the managed Kubernetes runtime.</p>
+        <button onClick={() => setPendingDeploy(null)}>Cancel</button>
+        <button disabled={!writable || !!blocker} onClick={() => {
+          setPendingDeploy(null);
+          void execute(async () => {
+            await request(`/api/v1/agent-versions/${pendingDeploy.id}/deploy`, {
+              method: "POST", body: { require_evaluation: requireEvaluation },
+            });
+            setMessage("Deployment requested. Follow its status in Agents.");
+            agents.reload();
+          });
+        }}>Confirm deployment</button>
+      </Modal>}
       {!ready && tab !== "validation" && tab !== "settings" && (
         <p className="feedback">
           Save the design to run, evaluate or publish its current revision.
@@ -902,6 +935,8 @@ export function DesignStudio({
               }
               submit="Publish version"
               onSubmit={async (body) => {
+                setError("");
+                setMessage("");
                 const published = await request<Entity>(`${path}/publish`, {
                   method: "POST",
                   body: { ...body, revision: draft.revision },
@@ -922,8 +957,9 @@ export function DesignStudio({
                   { key: "version", label: "Version" },
                   { key: "source_revision", label: "Source revision" },
                   { key: "notes", label: "Notes" },
-                  { key: "created_at", label: "Published" },
-                  { key: "content_sha256", label: "Behavior hash" },
+                  { key: "created_at", label: "Published", render: item => new Date(item.created_at).toLocaleString() },
+                  { key: "content_sha256", label: "Behavior hash", render: item => <code title={item.content_sha256}>{item.content_sha256?.slice(0,12)}</code> },
+                  { key: "evaluation", label: "Evaluation", render: item => item.evaluation?.passed ? "Passed" : "None" },
                 ]}
                 actions={(item) => (
                   <>
@@ -938,29 +974,9 @@ export function DesignStudio({
                     >
                       Run version
                     </button>
-                    <button
-                      disabled={!writable}
-                      onClick={() =>
-                        void execute(async () => {
-                          if (!window.confirm(`Deploy version ${item.version}?`)) return;
-                          await request(
-                            `/api/v1/agent-versions/${item.id}/deploy`,
-                            {
-                              method: "POST",
-                              body: {
-                                require_evaluation: requireEvaluation,
-                              },
-                            },
-                          );
-                          setMessage(
-                            "Deployment requested. Follow its status in Agents.",
-                          );
-                          agents.reload();
-                        })
-                      }
-                    >
-                      Deploy
-                    </button>
+                    <button disabled={!writable || !!blocker || (requireEvaluation && !item.evaluation?.passed)}
+                      onClick={() => setPendingDeploy(item)}>Deploy</button>
+                    {requireEvaluation && !item.evaluation?.passed && <small>Publish with a passing evaluation to deploy with this gate.</small>}
                     <Detail value={item} />
                   </>
                 )}

@@ -956,3 +956,22 @@ test("overview omits system health and platform actions for a restricted project
   assert.equal(view.queryByText("Review connections"), null);
   assert.equal(calls.some(c => c.path.includes("/components/health")), false);
 });
+
+test("failed pipeline connections retain actionable setup guidance", async () => {
+  setup({ "/api/v1/dashboard?project_id=p1": { projects: 1, pipeline_status: "unhealthy" } });
+  const view = app("overview", { identity: { ...identity, roles: ["user"], services: ["overview", "platform"] } });
+  await view.findByText(/pipeline connection failed/);
+  view.getByRole("button", {name:"Review connections"});
+});
+
+test("agent log source uses authorized project runs and shows metadata only", async () => {
+  setup({
+    "/api/v1/team-runs?project_id=p1": {items:[{id:"a",project_id:"p2"},{id:"b",project_id:"p1",team_id:"test-team",created_at:"2026-01-01T00:00:00Z"}]},
+    "/api/v1/team-runs/b/events?after=-1": {events:[{seq:1,type:"step.started",input_preview:"private input"}]},
+  });
+  const view = app("logs");
+  fireEvent.click(view.getByText("Agent team events"));
+  await view.findByText("step.started");
+  assert.equal(view.queryByText("private input"), null);
+  assert.equal(calls.some(c=>c.path.includes("/a/events")),false);
+});
