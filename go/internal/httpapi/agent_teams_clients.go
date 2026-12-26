@@ -268,8 +268,11 @@ func (c *httpTeamSandbox) do(ctx context.Context, method, path string, query url
 		return &sandboxError{Code: agentteam.ErrSandboxUnavailable, Message: "the sandbox manager is unreachable"}
 	}
 	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
-	if err != nil {
+	raw, err := io.ReadAll(io.LimitReader(response.Body, (4<<20)+1))
+	if strings.HasSuffix(path, "/exec-once") && response.StatusCode != http.StatusOK {
+		return errCheckReceipt
+	}
+	if err != nil || len(raw) > 4<<20 {
 		return &sandboxError{Code: agentteam.ErrSandboxUnavailable, Message: "the sandbox manager response was cut off"}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {

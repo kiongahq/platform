@@ -646,6 +646,9 @@ func TestTeamRateLimitDoesNotConsumeTurns(t *testing.T) {
 		for _, event := range h.allEvents(runID) {
 			if event.Type == "worker.retrying" {
 				retrying++
+				if event.Role != agentteam.RoleWorker {
+					t.Fatalf("retry role %q", event.Role)
+				}
 				validateContract(t, "event", event)
 			}
 		}

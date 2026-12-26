@@ -26,7 +26,7 @@ final report. Repeated opinions can still share the same faulty assumption.
 
 ## Customize a specialist
 
-Open **Agent definitions** and create or edit an agent. Under **Personality**,
+Open **Reusable agents** and create or edit an agent. In the full editor under **Personality**,
 pick a starting point or choose **Custom**. Choosing a preset fills in the
 personality fields. Edit the display name, communication style, avatar and
 voice before saving. **Remove personality** clears the customization.

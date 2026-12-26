@@ -42,6 +42,7 @@ type Server struct {
 
 	// Agent Teams dependencies. Nil means the HTTP clients configured from the
 	// environment; tests set fakes.
+	teamDrain         <-chan struct{}
 	teamRunnerClient  teamRunner
 	teamSandboxClient teamSandbox
 	teamHealth        sandboxHealthCache
@@ -51,10 +52,16 @@ type Server struct {
 }
 
 func New(data store.Repository, static fs.FS) http.Handler {
+	return NewWithTeamDrain(data, static, nil)
+}
+
+// NewWithTeamDrain lets long-lived team event streams leave during
+// shutdown. Ordinary requests keep their own HTTP request lifetimes.
+func NewWithTeamDrain(data store.Repository, static fs.FS, drain <-chan struct{}) http.Handler {
 	if blogAuthoringEnabled() {
 		ensureSeedBlog(data)
 	}
-	server := &Server{store: data, static: static, realtime: map[string]map[string]any{}}
+	server := &Server{store: data, static: static, teamDrain: drain, realtime: map[string]map[string]any{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", server.health)
 	mux.HandleFunc("GET /api/v1/ready", server.ready)
