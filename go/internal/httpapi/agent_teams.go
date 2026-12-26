@@ -436,6 +436,12 @@ func (s *Server) teamRunWorker(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, workerView(worker, true))
 }
 
+var errVerificationLocked = errors.New("verification_locked")
+
+func writeVerificationLocked(w http.ResponseWriter) {
+	writeError(w, 409, "verification_locked", "This run has frozen verification inputs. Messages and manual resume are unavailable.")
+}
+
 // teamRunMessage takes a person's message. The audit event is written in the
 // same transaction as the inbox change.
 func (s *Server) teamRunMessage(w http.ResponseWriter, r *http.Request) {
@@ -450,7 +456,7 @@ func (s *Server) teamRunMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if run.Verification != nil {
-		writeError(w, 409, "verification_locked", "This run has frozen verification inputs. Messages and manual resume are unavailable.")
+		writeVerificationLocked(w)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
@@ -486,6 +492,9 @@ func (s *Server) teamRunMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	text := redact.String(req.Text)
 	err = s.changeTeam(r.Context(), run.ID, "team_run.message", actor(r), []string{target.ID}, func(c *teamChange) error {
+		if c.run.Verification != nil {
+			return errVerificationLocked
+		}
 		if c.run.Status != agentteam.RunRunning || c.run.ResumeCount != run.ResumeCount {
 			return agentteam.ErrWorkerClosed
 		}
@@ -498,6 +507,10 @@ func (s *Server) teamRunMessage(w http.ResponseWriter, r *http.Request) {
 		c.events = []teamEvent{{Type: "worker.message", RunID: run.ID, From: "person", To: target.ID, WorkerID: target.ID, Agent: target.Agent, MessagePreview: preview(text)}}
 		return nil
 	})
+	if errors.Is(err, errVerificationLocked) {
+		writeVerificationLocked(w)
+		return
+	}
 	if errors.Is(err, agentteam.ErrWorkerClosed) {
 		writeError(w, 409, "worker_closed", "This worker cannot receive messages.")
 		return
@@ -564,7 +577,7 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if run.Verification != nil {
-		writeError(w, 409, "verification_locked", "This run has frozen verification inputs. Messages and manual resume are unavailable.")
+		writeVerificationLocked(w)
 		return
 	}
 	switch {
@@ -588,6 +601,9 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	var saved agentteam.Run
 	err = s.changeTeam(r.Context(), run.ID, "team_run.resumed", actor(r), nil, func(c *teamChange) error {
+		if c.run.Verification != nil {
+			return errVerificationLocked
+		}
 		now := time.Now().UTC()
 		if c.run.Status != run.Status || c.run.ResumeCount != run.ResumeCount || c.run.Error == agentteam.ErrBudgetExceeded || !now.Before(c.run.Deadline()) || (c.run.Status == agentteam.RunFailed && c.run.SettledAt == nil) {
 			return store.ErrConflict
@@ -630,6 +646,10 @@ func (s *Server) resumeTeamRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if errors.Is(err, errVerificationLocked) {
+		writeVerificationLocked(w)
+		return
+	}
 	if errors.Is(err, store.ErrConflict) {
 		writeError(w, 409, "not_resumable", "No worker can resume now. Wait for settlement and cleanup to finish.")
 		return

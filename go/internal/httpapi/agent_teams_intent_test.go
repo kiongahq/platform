@@ -583,3 +583,51 @@ func TestTeamVerificationPrivacy(t *testing.T) {
 		}
 	}
 }
+
+type freezeAtWrite struct{ store.Repository }
+
+func (s freezeAtWrite) WithTeamRun(ctx context.Context, id, action, actor string, apply func(store.DocumentUpdater) error) error {
+	_, err := store.UpdateDoc(s.Repository, teamRunKind, id, func(r agentteam.Run, exists bool) (agentteam.Run, error) {
+		r.Verification = map[string]agentteam.VerificationSlot{"step": {State: "working"}}
+		return r, nil
+	}, "", "")
+	if err != nil {
+		return err
+	}
+	return s.Repository.WithTeamRun(ctx, id, action, actor, apply)
+}
+func TestTeamVerificationConcurrentFreeze(t *testing.T) {
+	for _, mode := range []string{"messages", "resume", "finish"} {
+		t.Run(mode, func(t *testing.T) {
+			db := store.New()
+			h := newTeamHarness(t, db)
+			id := h.start(h.team([]string{h.definition("one", nil)}, nil), false)
+			run := h.run(id)
+			w, lease, _, _ := h.engine.acquireLease(run, run.CoordinatorID, false)
+			if lease == nil {
+				t.Fatal("missing lease")
+			}
+			w.Inbox = nil
+			w.Transcript = nil
+			_, err := store.UpdateDoc(db, teamWorkerKind, w.ID, func(agentteam.Worker, bool) (agentteam.Worker, error) { return w, nil }, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.server.store = freezeAtWrite{db}
+			if mode == "finish" {
+				if _, err := h.engine.commitFinish(run, w, lease, "", "unchecked"); !errors.Is(err, errLeaseLost) {
+					t.Fatal(err)
+				}
+			} else {
+				raw := h.api("POST", "/api/v1/team-runs/"+id+"/"+mode, `{"to":"coordinator","text":"late"}`, 409)
+				if !strings.Contains(string(raw), "verification_locked") {
+					t.Fatal(string(raw))
+				}
+			}
+			saved, worker := h.run(id), h.worker(w.ID)
+			if saved.Verification == nil || saved.Status != agentteam.RunRunning || saved.ResumeCount != run.ResumeCount || worker.Status != w.Status || worker.CompletionGeneration != 0 || len(worker.Inbox) != 0 {
+				t.Fatal("unexpected write after verification freeze")
+			}
+		})
+	}
+}
