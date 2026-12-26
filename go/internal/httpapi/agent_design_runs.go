@@ -734,14 +734,11 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"status": view.Status, "events": events, "next": last, "done": view.terminal()})
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeError(w, 501, "streaming_unavailable", "Event streaming is not available.")
 		return
 	}
-	if controller := http.NewResponseController(w); controller != nil {
-		_ = controller.SetWriteDeadline(time.Time{})
-	}
+	send := streamSender(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -753,37 +750,47 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer unsubscribe()
 	for {
 		// Reads the design and its run again, so lost access ends the stream.
-		live, ok := s.liveRequest(r)
 		checked := time.Now()
+		live, ok := s.liveRequest(r)
 		var current designRun
 		if ok {
 			current, ok = s.designRunFor(live)
 		}
 		if !ok {
-			fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
-			flusher.Flush()
+			send("event: end\ndata: {\"status\":\"missing\"}\n\n")
 			return
 		}
 		events, last := page(current)
-		for _, raw := range events {
+		paused := false
+		for i, raw := range events {
+			// A slow reader can hold up a batch. Check access before the rest.
+			if paused = i > 0 && time.Since(checked) >= streamAccessCheck; paused {
+				break
+			}
 			var head runEventHead
 			_ = json.Unmarshal(raw, &head)
-			fmt.Fprintf(w, "id: %d\nevent: run\ndata: %s\n\n", head.Seq, raw) // #nosec G705 -- stored JSON event
+			if !send(fmt.Sprintf("id: %d\nevent: run\ndata: %s\n\n", head.Seq, raw)) {
+				return
+			}
+			after = head.Seq
 			heartbeat = time.Now()
+		}
+		if paused {
+			continue
 		}
 		after = last
 		view := current.view()
 		if view.terminal() {
 			status, _ := json.Marshal(map[string]string{"status": view.Status})
-			fmt.Fprintf(w, "event: end\ndata: %s\n\n", status) // #nosec G705 -- JSON-encoded status
-			flusher.Flush()
+			send(fmt.Sprintf("event: end\ndata: %s\n\n", status))
 			return
 		}
 		if time.Since(heartbeat) > 15*time.Second {
-			fmt.Fprint(w, ": keep-alive\n\n")
+			if !send(": keep-alive\n\n") {
+				return
+			}
 			heartbeat = time.Now()
 		}
-		flusher.Flush()
 		if time.Now().After(deadline) {
 			return
 		}
@@ -803,8 +810,9 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 				}
 				checked = time.Now()
 			}
-			fmt.Fprintf(w, "event: delta\ndata: %s\n\n", raw) // #nosec G705 -- JSON event from the runner
-			flusher.Flush()
+			if !send(fmt.Sprintf("event: delta\ndata: %s\n\n", raw)) {
+				return
+			}
 			heartbeat = time.Now()
 			goto wait
 		case <-ticker.C:

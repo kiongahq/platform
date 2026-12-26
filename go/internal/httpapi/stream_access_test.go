@@ -298,18 +298,172 @@ func TestUnfilteredLogStreamFollowsProjectChanges(t *testing.T) {
 	// The reader still has the other project, so the stream carries on.
 	write(f.p2, "still-visible")
 	next("still-visible")
+	// Losing the last project leaves an open stream with nothing in it.
+	f.provision(f.userName, "user", nil, "pipelines")
+	write(f.p1, afterLoss)
+	time.Sleep(1200 * time.Millisecond)
+	f.provision(f.userName, "user", []string{f.p2}, "pipelines")
+	write(f.p2, "visible-again")
+	next("visible-again")
 }
 
-func TestDigestCountsOnlyCurrentProjects(t *testing.T) {
+// PostgreSQL refuses text with a NUL byte, so the filter for a person without
+// projects must be ordinary text that no project can have.
+func TestLogFilterWithoutProjectsMatchesNothing(t *testing.T) {
+	f := newIAMFixture(t)
+	f.provision(f.userName, "user", nil, "pipelines")
+	reader := auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Services: []string{"pipelines"}, Provisioned: true}
+	request := newTestRequest("GET", "/api/v1/logs", nil)
+	filter, status, _ := f.server.logFilterFor(request.WithContext(auth.WithPrincipal(request.Context(), reader)))
+	if status != 0 || len(filter.ProjectIDs) != 1 || strings.ContainsRune(filter.ProjectIDs[0], 0) {
+		t.Fatalf("%d %q", status, filter.ProjectIDs)
+	}
+	if _, err := f.repo.Project(filter.ProjectIDs[0]); err == nil {
+		t.Fatal("the filter names a real project")
+	}
+	forEachTeamStore(t, func(t *testing.T, repository store.Repository) {
+		logs := repository.(store.LogStore)
+		if err := logs.AppendLogs([]api.LogEntry{{ProjectID: "prj-demo", Source: "runner", Severity: "info", Message: "hidden", Timestamp: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := logs.QueryLogs(filter); err != nil || len(entries) != 0 {
+			t.Fatalf("%v %v", entries, err)
+		}
+	})
+}
+
+func TestOpenDigestFollowsProjectChanges(t *testing.T) {
+	previous := digestInterval
+	digestInterval = 50 * time.Millisecond
+	t.Cleanup(func() { digestInterval = previous })
 	f := newIAMFixture(t)
 	allowEverywhere(t, f, policy.PipelineRead)
-	f.provision(f.userName, "user", []string{f.p1}, "overview", "pipelines")
-	p, ok := f.server.teamCallPrincipal(auth.Principal{Subject: f.userName}, "GET", "/api/v1/events")
-	if !ok {
-		t.Fatal("reader refused")
+	f.provision(f.userName, "user", []string{f.p1, f.p2}, "overview", "pipelines")
+	reader := auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Services: []string{"overview", "pipelines"}, ProjectIDs: []string{f.p1, f.p2}, Provisioned: true}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.server.events(w, r.WithContext(auth.WithPrincipal(r.Context(), reader)))
+	}))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 5 * time.Second
+	response, err := client.Get(server.URL + "/api/v1/events")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if runs := f.server.digestFor(newAuthorizer(f.repo, p, policy.Context{Time: time.Now()}))["runs"]; runs != 1 {
-		t.Fatalf("digest counted %v runs, want only the assigned project's", runs)
+	defer response.Body.Close()
+	lines := bufio.NewReader(response.Body)
+	runs := func() float64 {
+		t.Helper()
+		for {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatal("the digest closed: ", err)
+			}
+			if raw, ok := strings.CutPrefix(line, "data: "); ok {
+				var digest map[string]any
+				if err := json.Unmarshal([]byte(raw), &digest); err != nil {
+					t.Fatal(err)
+				}
+				return digest["runs"].(float64)
+			}
+		}
+	}
+	// The fixture also has a seeded project's run, which must never count.
+	if got := runs(); got != 2 {
+		t.Fatalf("two assigned projects: %v runs, want 2", got)
+	}
+	f.provision(f.userName, "user", []string{f.p2}, "overview", "pipelines")
+	runs() // May have been built before the change.
+	runs()
+	if got := runs(); got != 1 {
+		t.Fatalf("after removing a project: %v runs, want 1", got)
+	}
+}
+
+// stallingWriter runs stall after the first item is written, and
+// blocks for as long as stall does, as a slow reader would.
+type stallingWriter struct {
+	*httptest.ResponseRecorder
+	stall func()
+}
+
+func (w *stallingWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	if w.stall != nil && strings.Contains(string(p), beforeLoss) {
+		stall := w.stall
+		w.stall = nil
+		stall()
+	}
+	return n, err
+}
+
+func (w *stallingWriter) WriteString(text string) (int, error) { return w.Write([]byte(text)) }
+
+func TestStoredEventsAreCheckedInsideABatch(t *testing.T) {
+	previous := streamAccessCheck
+	streamAccessCheck = 50 * time.Millisecond
+	t.Cleanup(func() { streamAccessCheck = previous })
+	for _, kind := range []string{"team run", "designer run"} {
+		t.Run(kind, func(t *testing.T) {
+			data := store.New()
+			stream := streamKinds(t, data)[kind]()
+			profile := api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: []string{"agents"}, ProjectIDs: []string{stream.project}}
+			grant := func() {
+				if _, err := data.UpsertUserAccess("carol", profile, "admin"); err != nil {
+					t.Error(err)
+				}
+			}
+			grant()
+			// Both items are stored first, so one batch holds them.
+			stream.emit(beforeLoss)
+			stream.emit(afterLoss)
+			writer := &stallingWriter{httptest.NewRecorder(), func() {
+				profile.Disabled = true
+				grant()
+				time.Sleep(2 * streamAccessCheck)
+			}}
+			reader := auth.Principal{Subject: "carol", Roles: []string{auth.RoleUser}, Services: profile.Services, ProjectIDs: profile.ProjectIDs, Provisioned: true}
+			request := newTestRequest("GET", stream.path, nil)
+			request.Header.Set("Accept", "text/event-stream")
+			stream.handler.ServeHTTP(writer, request.WithContext(auth.WithPrincipal(request.Context(), reader)))
+			body := writer.Body.String()
+			if !strings.Contains(body, beforeLoss) || strings.Contains(body, afterLoss) || !strings.Contains(body, `"status":"missing"`) {
+				t.Fatalf("%d %s", writer.Code, body)
+			}
+		})
+	}
+}
+
+// A pause inside a batch must not skip or repeat what comes after it.
+func TestStoredEventsContinueAfterACheckInsideABatch(t *testing.T) {
+	previous := streamAccessCheck
+	streamAccessCheck = time.Nanosecond // Every event after the first is due a check.
+	t.Cleanup(func() { streamAccessCheck = previous })
+	for _, kind := range []string{"team run", "designer run"} {
+		t.Run(kind, func(t *testing.T) {
+			stream := streamKinds(t, store.New())[kind]()
+			names := []string{"event-a", "event-b", "event-c", "event-d"}
+			for _, name := range names {
+				stream.emit(name)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			request := newTestRequest("GET", stream.path, nil).WithContext(auth.WithPrincipal(ctx, auth.Principal{Subject: "admin", Roles: []string{auth.RoleAdmin}}))
+			request.Header.Set("Accept", "text/event-stream")
+			recorder := httptest.NewRecorder()
+			stream.handler.ServeHTTP(recorder, request)
+			last := -1
+			for _, name := range names {
+				if count := strings.Count(recorder.Body.String(), name); count != 1 {
+					t.Errorf("%s was sent %d times", name, count)
+				}
+				at := strings.Index(recorder.Body.String(), name)
+				if at < last {
+					t.Errorf("%s is out of order", name)
+				}
+				last = at
+			}
+		})
 	}
 }
 
@@ -422,6 +576,24 @@ func TestLivePrincipalKeepsTokenScope(t *testing.T) {
 	if _, ok := live(second); !ok {
 		t.Fatal("revoking one token stopped another")
 	}
+	// The visible prefix is short, so two tokens can share one.
+	s.store = samePrefix{data}
+	if _, ok := live(first); ok {
+		t.Fatal("a revoked token was mistaken for one with the same prefix")
+	}
+	if _, ok := live(second); !ok {
+		t.Fatal("a valid token was mistaken for a revoked one with the same prefix")
+	}
+}
+
+type samePrefix struct{ store.Repository }
+
+func (r samePrefix) APITokensFor(subject string) []api.APIToken {
+	tokens := r.Repository.APITokensFor(subject)
+	for i := range tokens {
+		tokens[i].Prefix = "nxs_same"
+	}
+	return tokens
 }
 
 // Checking access between chunks of a reply must not lose any of its text.
@@ -431,9 +603,16 @@ func TestDesignerStreamKeepsTextAcrossAccessChecks(t *testing.T) {
 	t.Cleanup(func() { streamAccessCheck = previous })
 	data := store.New()
 	stream := streamKinds(t, data)["designer run"]()
-	admin := auth.Principal{Subject: "admin", Roles: []string{auth.RoleAdmin}}
+	profile := api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: []string{"agents"}, ProjectIDs: []string{stream.project}}
+	grant := func() {
+		if _, err := data.UpsertUserAccess("carol", profile, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant()
+	reader := auth.Principal{Subject: "carol", Roles: []string{auth.RoleUser}, Services: profile.Services, ProjectIDs: profile.ProjectIDs, Provisioned: true}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		stream.handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), admin)))
+		stream.handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), reader)))
 	}))
 	defer server.Close()
 	stream.emit(beforeLoss)
@@ -470,4 +649,29 @@ func TestDesignerStreamKeepsTextAcrossAccessChecks(t *testing.T) {
 	for _, chunk := range chunks {
 		next(chunk)
 	}
+	// The next chunk after access is lost is held back at once.
+	profile.Disabled = true
+	grant()
+	deltas.publish("agr-"+strings.Repeat("b", 24), []byte(`{"text":"chunk-lost"}`))
+	if rest, err := io.ReadAll(lines); err != nil || strings.Contains(string(rest), "chunk-") {
+		t.Fatalf("after losing access: %s %v", rest, err)
+	}
+}
+
+// An application's name can be used again. A stream shows one application.
+func TestApplicationLogsEndWhenTheNameIsReused(t *testing.T) {
+	previous := streamAccessCheck
+	streamAccessCheck = 50 * time.Millisecond
+	t.Cleanup(func() { streamAccessCheck = previous })
+	data := store.New()
+	stream := streamKinds(t, data)["application logs"]()
+	admin := auth.Principal{Subject: "admin", Roles: []string{auth.RoleAdmin}}
+	readUntilLoss(t, stream, admin, "", func() {
+		if err := data.DeleteDocument(store.ApplicationKind, "billing", "application.deleted", "admin"); err != nil {
+			t.Fatal(err)
+		}
+		if created := as(admin, "POST", "/api/v1/applications", createAppBody(stream.project, ""), stream.handler); created.Code != http.StatusCreated {
+			t.Fatal(created.Code, created.Body)
+		}
+	})
 }

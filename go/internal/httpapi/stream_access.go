@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"time"
@@ -14,6 +15,28 @@ import (
 // streamAccessCheck is the longest an open stream sends without looking at the
 // caller's access again. Tests shorten it.
 var streamAccessCheck = 2 * time.Second
+
+// streamSender returns a function that writes and flushes one piece of an open
+// stream. A client that stops reading fails the write after
+// streamWriteTimeout, so it cannot hold the handler or resume a stalled batch
+// much later. The deadline is cleared again, because a stream may stay quiet
+// for longer than that.
+func streamSender(w http.ResponseWriter) func(text string) bool {
+	controller := http.NewResponseController(w)
+	deadline := func(at time.Time) bool {
+		err := controller.SetWriteDeadline(at)
+		return err == nil || errors.Is(err, http.ErrNotSupported)
+	}
+	return func(text string) bool {
+		if !deadline(time.Now().Add(streamWriteTimeout)) {
+			return false
+		}
+		if _, err := io.WriteString(w, text); err != nil {
+			return false
+		}
+		return controller.Flush() == nil && deadline(time.Time{})
+	}
+}
 
 type credentialCheckKey struct{}
 

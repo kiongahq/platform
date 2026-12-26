@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -171,6 +170,12 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 		}
 		seconds = value
 	}
+	// Names can be reused, so remember which application this stream shows.
+	shown, err := store.GetApplication(s.store, name)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "application not found")
+		return
+	}
 	pods, err := applicationPods(r.Context(), access, name)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "kubernetes_unavailable", "listing pods failed: "+err.Error())
@@ -179,7 +184,6 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 	if len(pods) > maxLogPods {
 		pods = pods[:maxLogPods]
 	}
-	controller := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -266,18 +270,9 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 		close(lines)
 	}()
 
-	// send bounds every write: a client that stops reading cannot hold the
-	// handler (and its pod streams) past streamWriteTimeout. Any write error
-	// ends the stream; the deferred cancel stops the pod readers.
-	send := func(text string) bool {
-		if err := controller.SetWriteDeadline(time.Now().Add(streamWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			return false
-		}
-		if _, err := io.WriteString(w, text); err != nil {
-			return false
-		}
-		return controller.Flush() == nil
-	}
+	// Any write error ends the stream; the deferred cancel stops the pod
+	// readers.
+	send := streamSender(w)
 	end := func(reason string) {
 		payload, _ := json.Marshal(map[string]string{"reason": reason})
 		send("event: end\ndata: " + string(payload) + "\n\n")
@@ -300,7 +295,8 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 		live, ok := s.liveRequest(r)
 		if ok {
 			app, err := store.GetApplication(s.store, name)
-			ok = err == nil && projectAllowed(s.store, principal(live), app.ProjectID)
+			ok = err == nil && app.ProjectID == shown.ProjectID && app.CreatedAt.Equal(shown.CreatedAt) &&
+				projectAllowed(s.store, principal(live), app.ProjectID)
 		}
 		if ok {
 			checked = time.Now()

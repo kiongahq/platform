@@ -1009,19 +1009,22 @@ func (s *Server) prompts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "items": payload.Data})
 }
 
+// digestInterval is how often an open activity stream sends. Tests shorten it.
+var digestInterval = 3 * time.Second
+
 // events streams a live state digest as Server-Sent Events so the console
 // updates without polling storms. The digest carries enough for the client to
 // know *what* changed; panels re-fetch their own data when it does.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeError(w, http.StatusInternalServerError, "streaming_unsupported", "response writer cannot stream")
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	ticker := time.NewTicker(3 * time.Second)
+	write := streamSender(w)
+	ticker := time.NewTicker(digestInterval)
 	defer ticker.Stop()
 	send := func() bool {
 		// Rebuilt every tick so policy and access changes apply to open streams.
@@ -1034,11 +1037,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false
 		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
+		return write(fmt.Sprintf("data: %s\n\n", raw))
 	}
 	if !send() {
 		return
