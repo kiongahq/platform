@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -51,6 +52,11 @@ func reportWorkers(r team.Run) map[string]*team.Worker {
 	return out
 }
 
+func reportRequestDigest(raw json.RawMessage) string {
+	data, _ := json.Marshal(raw)
+	return verificationDigest(data)
+}
+
 func sealReports(r *team.Run, p auth.Principal, raw json.RawMessage) error {
 	var steps []requestedReport
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -88,8 +94,7 @@ func sealReports(r *team.Run, p auth.Principal, raw json.RawMessage) error {
 		r.WorkerIDs = append(r.WorkerIDs, d.Worker)
 		r.Verification[d.ID] = team.VerificationSlot{VerificationPin: team.VerificationPin{Worker: d.Worker, Revision: 1}, ReportStep: &team.ReportStepRecord{Order: i, Step: d}, State: "awaiting_worker"}
 	}
-	data, _ := json.Marshal(steps)
-	r.ReportPlan = verificationDigest(data)
+	r.ReportPlan = reportRequestDigest(raw)
 	l := lockedReports{run: *r, workers: reportWorkers(*r)}
 	digest, err := l.validate(defs, true)
 	if err != nil {
@@ -166,9 +171,16 @@ func (e *teamEngine) scheduleReports(ctx context.Context, r team.Run, workers []
 }
 
 func (e *teamEngine) executeReport(ctx context.Context, r team.Run, w team.Worker, lease *teamLease) {
-	d := reportDriver{tx: bindVerification(e.s.store.WithTeamRun), run: r.ID, project: r.ProjectID, subject: r.Subject, owner: e.owner, worker: w.ID, lease: lease.token, permit: reportPermit, runner: e.s.teamRunnerFor()}
+	d := reportDriver{drain: lease.turnCtx, tx: bindVerification(e.s.store.WithTeamRun), run: r.ID, project: r.ProjectID, subject: r.Subject, owner: e.owner, worker: w.ID, lease: lease.token, permit: reportPermit, runner: e.s.teamRunnerFor()}
+	failed := func(action string, err error) bool {
+		if err == nil {
+			return false
+		}
+		log.Printf("team run %s report worker %s action=%s failed (%T)", r.ID, w.ID, action, err)
+		return true
+	}
 	if w.ID == r.CoordinatorID {
-		if err := d.finalize(ctx); err == errReportAggregate {
+		if err := d.finalize(ctx); failed("finalize", err) && err == errReportAggregate {
 			e.failRun(r.ID, "verification_failed", "Combined report exceeds 64 KiB.")
 		}
 		return
@@ -181,7 +193,7 @@ func (e *teamEngine) executeReport(ctx context.Context, r team.Run, w team.Worke
 		switch s.State {
 		case string(checkOpen):
 			// Only a new lease can reach this branch. Never replay a lost acknowledgement.
-			_ = d.change(ctx, "interrupted", nil, func(l *lockedReports) error {
+			failed("interrupted", d.change(ctx, "interrupted", nil, func(l *lockedReports) error {
 				v := l.run.Verification[id]
 				if v.State != string(checkOpen) || v.LeaseDigest == verificationDigest([]byte(d.lease)) {
 					return errVerificationFence
@@ -189,15 +201,15 @@ func (e *teamEngine) executeReport(ctx context.Context, r team.Run, w team.Worke
 				v.State = string(checkUnknown)
 				l.run.Verification[id] = v
 				return nil
-			})
+			}))
 			return
 		case "working":
-			if d.rebind(ctx, id, attempt) != nil {
+			if failed("rebind", d.rebind(ctx, id, attempt)) {
 				return
 			}
 		case "awaiting_worker", "repairing":
 			attempt++
-			if d.start(ctx, id, attempt) != nil {
+			if failed("start", d.start(ctx, id, attempt)) {
 				return
 			}
 		default:
@@ -205,16 +217,27 @@ func (e *teamEngine) executeReport(ctx context.Context, r team.Run, w team.Worke
 		}
 		if w.Turns == s.ReportStep.StartTurn || s.State == "repairing" {
 			req, err := d.prepare(ctx, id, attempt)
-			if err != nil {
+			if failed("prepare", err) {
 				return
 			}
-			if d.submit(ctx, id, attempt, req) != nil {
+			if failed("submit", d.submit(ctx, id, attempt, req)) {
 				return
 			}
 		}
-		_ = d.finish(ctx, id, attempt)
+		if ctx.Err() == nil {
+			failed("finish", d.finish(ctx, id, attempt))
+		}
 		return
 	}
+}
+
+// The lease monitor cancels this grace period on loss of ownership.
+// Only a call already admitted before shutdown and its receipt may use it.
+func (d reportDriver) inFlight(ctx context.Context) context.Context {
+	if d.drain != nil {
+		return d.drain
+	}
+	return ctx
 }
 
 // Reserve before dispatch. A lost response or acknowledgement leaves an open
@@ -261,6 +284,7 @@ func (d reportDriver) submit(ctx context.Context, id string, attempt int, req tu
 	if reserve == 0 || !time.Now().Before(before) || ctx.Err() != nil {
 		return errVerificationFence
 	}
+	ctx = d.inFlight(ctx)
 	call, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	res, callErr := d.runner.Turn(call, req)
@@ -272,6 +296,12 @@ func (d reportDriver) submit(ctx context.Context, id string, attempt int, req tu
 		u := res.Usage
 		if callErr != nil || !l.now.Before(deadline) || res.Error != nil || (s.ReportStep.Step.Judge != nil && strings.EqualFold(res.Model, "mock")) || strings.TrimSpace(res.Model) == "" || u.InputTokens < 1 || u.InputTokens > input || u.OutputTokens < 1 || u.OutputTokens > req.MaxOutputTokens {
 			s.State = "worker_unavailable"
+			if res.Error != nil {
+				switch res.Error.Code {
+				case "rate_limited", "provider_unavailable", "invalid_request", "model_error":
+					s.State = res.Error.Code
+				}
+			}
 			if callErr != nil {
 				s.State = string(checkUnknown)
 			}

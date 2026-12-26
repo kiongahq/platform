@@ -328,9 +328,10 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 	if err != nil || request == nil {
 		return err
 	}
-	if !time.Now().Before(dispatchBefore) {
+	if ctx.Err() != nil || !time.Now().Before(dispatchBefore) {
 		return errVerificationFence
 	}
+	ctx = d.inFlight(ctx)
 	call, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if err := call.Err(); err != nil {

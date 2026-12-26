@@ -16,6 +16,7 @@ import (
 // Internal only. The host supplies a transaction, current grants and a
 // reservation policy. No coordinator or runner can supply these bindings.
 type reportDriver struct {
+	drain                                       context.Context
 	tx                                          verificationTx
 	run, project, subject, owner, lease, worker string
 	permit                                      func(auth.Principal, team.Run, team.ReportDefinition) bool

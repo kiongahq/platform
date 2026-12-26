@@ -322,6 +322,14 @@ func TestVerificationReadConfirmsRename(t *testing.T) {
 	if err := transition(false); !errors.Is(err, ErrCommitUncertain) || read(path) != changed || read(path+".bak") != initial {
 		t.Fatal("confirmed or replaced changed state", err)
 	}
+	for _, action := range []string{"team_run.verification_worker_receipt", "team_run.verification_judge_receipt"} {
+		if teamOutboxLimit(action) != maxTeamOutbox {
+			t.Fatalf("%s cannot settle during shutdown", action)
+		}
+	}
+	if teamOutboxLimit("team_run.verification_worker_intent") >= maxTeamOutbox || teamOutboxLimit("team_run.verification_finish_report") >= maxTeamOutbox {
+		t.Fatal("report dispatch used stop reserve")
+	}
 	if teamOutboxLimit("team_run.verification_receipt") != maxTeamOutbox || teamOutboxLimit("team_run.verification_intent") >= maxTeamOutbox {
 		t.Fatal("wrong reserve")
 	}

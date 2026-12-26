@@ -169,6 +169,23 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 422, "validation_error", "Send input of at most 64000 characters and an idempotency key of at most 200.")
 		return
 	}
+	if req.Recovery != nil && req.Plan == nil || req.Plan != nil && (req.Recovery == nil || req.Recovery.OnExhausted != "fail") {
+		writeError(w, 422, "invalid_recovery", "A report plan requires recovery.on_exhausted set to fail.")
+		return
+	}
+	// Resolve saved plans before checking mutable team definitions or flags.
+	// A retry only returns the original document and cannot restart a worker.
+	if req.Plan != nil && req.IdempotencyKey != "" {
+		id := hashedID("atr-", caller.Subject, team.ID, req.IdempotencyKey)
+		if prior, getErr := store.GetDoc[agentteam.Run](s.store, teamRunKind, id); getErr == nil {
+			if prior.ID != id || prior.Subject != caller.Subject || prior.ProjectID != team.ProjectID || prior.TeamID != team.ID || prior.Input != redact.String(req.Input) || prior.ReportPlan != reportRequestDigest(req.Plan) || prior.AllowSideEffects != req.AllowSideEffects {
+				writeError(w, 409, "idempotency_conflict", "This idempotency key was used for a different request.")
+				return
+			}
+			writeJSON(w, 200, s.teamRunDetail(r, prior))
+			return
+		}
+	}
 	snapshot, issues := s.buildSnapshot(team)
 	if len(issues) > 0 {
 		writeTeamIssues(w, issues)
@@ -197,10 +214,6 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reserve every swarm slot in the same write as the immutable snapshot.
 	// Replays use that saved roster even if someone has since edited the team.
-	if req.Recovery != nil && req.Plan == nil || req.Plan != nil && (req.Recovery == nil || req.Recovery.OnExhausted != "fail") {
-		writeError(w, 422, "invalid_recovery", "A report plan requires recovery.on_exhausted set to fail.")
-		return
-	}
 	if req.Plan != nil {
 		if !reportsEnabled() {
 			writeError(w, 503, "reports_disabled", "Configure the team runner and enable KIONGA_TEAM_REPORTS first.")

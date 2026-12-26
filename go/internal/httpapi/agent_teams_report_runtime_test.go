@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,24 @@ import (
 	"github.com/kiongahq/platform/pkg/api"
 )
 
+type reportLostAck struct {
+	store.Repository
+	action string
+	commit bool
+}
+
+func (s reportLostAck) WithTeamRun(ctx context.Context, id, action, actor string, fn func(store.DocumentUpdater) error) error {
+	if action != "team_run.verification_"+s.action {
+		return s.Repository.WithTeamRun(ctx, id, action, actor, fn)
+	}
+	if s.commit {
+		if err := s.Repository.WithTeamRun(ctx, id, action, actor, fn); err != nil {
+			return err
+		}
+	}
+	return store.ErrCommitUncertain
+}
+
 func TestTeamReportRuntime(t *testing.T) {
 	forEachTeamStore(t, func(t *testing.T, db store.Repository) {
 		h := newTeamHarness(t, db)
@@ -21,6 +40,8 @@ func TestTeamReportRuntime(t *testing.T) {
 		var calls, judges atomic.Int32
 		var mode atomic.Value
 		mode.Store("repair")
+		drain, shutdown := context.WithCancel(context.Background())
+		defer shutdown()
 		runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req turnRequest
 			if r.URL.Path != "/agent-turns" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "llm" {
@@ -35,7 +56,7 @@ func TestTeamReportRuntime(t *testing.T) {
 					t.Error("judge isolation")
 				}
 				reply.Content = "0.95"
-				if n == 1 {
+				if n == 1 && mode.Load() == "repair" {
 					reply.Content = "0.1"
 				}
 				if mode.Load() == "wrong" {
@@ -62,6 +83,9 @@ func TestTeamReportRuntime(t *testing.T) {
 				if mode.Load() == "unexpected" {
 					reply.ToolCalls[0].Name = "execute"
 				}
+			}
+			if mode.Load() == "drain" && len(req.Tools) > 0 {
+				shutdown()
 			}
 			_ = json.NewEncoder(w).Encode(reply)
 		}))
@@ -90,8 +114,27 @@ func TestTeamReportRuntime(t *testing.T) {
 			return result.ID
 		}
 		run := start(body)
+		t.Setenv("KIONGA_TEAM_REPORTS", "false")
 		h.api("POST", path, body, 200)
+		t.Setenv("KIONGA_TEAM_REPORTS", "true")
 		h.api("POST", path, strings.Replace(body, "Reply", "Changed", 1), 409)
+		// A later team edit must not invalidate retries of an admitted plan.
+		other := h.definition("editor", nil)
+		edit := func(memberID string) {
+			_, err := store.UpdateDoc(db, agentTeamKind, id, func(item agentTeamDoc, exists bool) (agentTeamDoc, error) {
+				item.Content.Members = []string{memberID}
+				item.Revision++
+				return item, nil
+			}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		edit(other)
+		if replay := decodeTeam[team.Run](t, h.api("POST", path, body, 200)); replay.ID != run {
+			t.Fatal("lost idempotent run")
+		}
+		edit(member)
 		h.step(h.engine)
 		h.engine = h.newEngine("restarted")
 		done := h.drive(run)
@@ -101,6 +144,57 @@ func TestTeamReportRuntime(t *testing.T) {
 		events := mustJSON(t, h.allEvents(run))
 		if strings.Count(events, "step.repairing") != 2 || !strings.Contains(events, "step.verified") || strings.Contains(events, "fixture evidence") {
 			t.Fatalf("events %s", events)
+		}
+		// A receipt actually committed before losing its acknowledgement
+		// is safe to consume. An unresolved intent must never be sent again.
+		for _, tc := range []struct {
+			action          string
+			commit          bool
+			workers, judges int32
+			success         bool
+		}{
+			{"worker_intent", true, 0, 0, false},
+			{"worker_receipt", false, 1, 0, false},
+			{"worker_receipt", true, 1, 1, true},
+			{"finish_report", true, 1, 0, false},
+			{"judge_receipt", false, 1, 1, false},
+			{"judge_receipt", true, 1, 1, true},
+		} {
+			mode.Store("interruption")
+			calls.Store(0)
+			judges.Store(0)
+			request["idempotency_key"] = randomToken()
+			run = start(mustJSON(t, request))
+			h.server.store = reportLostAck{db, tc.action, tc.commit}
+			h.step(h.engine)
+			h.server.store = db
+			checkpoint := h.run(run)
+			charge := checkpoint.Usage.Total()
+			if charge == 0 || !tc.success && checkpoint.Verification["answer"].State != string(checkOpen) {
+				t.Fatalf("missing charge or open intent %+v", tc)
+			}
+			h.engine = h.newEngine(randomToken())
+			done = h.drive(run)
+			if calls.Load() != tc.workers || judges.Load() != tc.judges || done.Usage.Total() < charge || tc.success != (done.Status == team.RunSucceeded) {
+				t.Fatalf("takeover %+v status %s workers %d judges %d charge %d -> %d", tc, done.Status, calls.Load(), judges.Load(), charge, done.Usage.Total())
+			}
+			if !tc.success && (done.Status != team.RunFailed || done.Verification["answer"].State != string(checkUnknown) || !strings.Contains(mustJSON(t, h.allEvents(run)), "step.failed")) {
+				t.Fatalf("unresolved intent not stopped %+v", tc)
+			}
+		}
+		mode.Store("drain")
+		calls.Store(0)
+		judges.Store(0)
+		request["idempotency_key"] = "drain"
+		run = start(mustJSON(t, request))
+		h.engine.scan(context.WithValue(drain, drainContextKey{}, context.Background()))
+		h.engine.wg.Wait()
+		if calls.Load() != 1 || judges.Load() != 0 || h.run(run).Verification["answer"].State != "working" {
+			t.Fatal("shutdown did not record exactly the worker receipt")
+		}
+		h.engine = h.newEngine("after-drain")
+		if h.drive(run).Status != team.RunSucceeded || calls.Load() != 1 || judges.Load() != 1 {
+			t.Fatal("drained turn was repeated or not verified")
 		}
 		for _, m := range []string{"wrong", "lost", "unexpected", "oversize", "bad", "revoked"} {
 			mode.Store(m)
