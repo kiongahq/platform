@@ -119,6 +119,8 @@ export function SelectField({
   );
 }
 export function ProjectField({
+  personal = false,
+  created,
   id,
   value,
   onChange,
@@ -130,6 +132,8 @@ export function ProjectField({
   onChange: (value: string) => void;
   error?: string;
   disabled?: boolean;
+  personal?: boolean;
+  created?: {id:string; name:string};
 }) {
   const projects = useQuery<Entity>("/api/v1/project-options");
   return (
@@ -142,7 +146,8 @@ export function ProjectField({
       disabled={disabled}
       onChange={onChange}
       options={[
-        { value: "", label: projects.loading ? "Loading projects…" : "Select a project" },
+        personal ? { value: "personal", label: "Personal · No project" } : { value: "", label: projects.loading ? "Loading projects…" : "Select a project" },
+        ...(created && !items(projects.data).some(item => item.id === created.id) ? [{value:created.id,label:created.name}] : []),
         ...items(projects.data).map((item) => ({ value: item.id, label: item.name })),
       ]}
     />
