@@ -1362,7 +1362,7 @@ test("stream evidence unlocks ordinary messaging but a missing log never unlocks
   const view = openRun();
   const source = await stream();
   act(() => source.emit("end", { status: "missing" }));
-  await view.findByText("Run no longer available. Retry to check access.");
+  await view.findByText("Run unavailable. Retry to reload it.");
   assert.equal(source.closed, true);
   assert.equal(view.queryByRole("button", { name: "Cancel run" }), null);
   assert.equal(view.queryByLabelText("Message"), null);
@@ -1373,3 +1373,34 @@ test("stream evidence unlocks ordinary messaging but a missing log never unlocks
   act(() => live.emit("run", { seq: 1, type: "run.started", input_preview: "Test task" }));
   await ordinary.findByLabelText("Message");
 });
+
+for (const missing of ["stream", "poll"]) {
+  test("an unavailable run stops " + missing + " updates and retry clears old confirmations", async () => {
+    liveRun();
+    let gone = false;
+    let requests = 0;
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      if (gone && String(input).startsWith(RUN)) {
+        requests++;
+        return json({ message: "Unavailable" }, 404);
+      }
+      return original(input, init);
+    };
+    const view = openRun(writer, { pollMs: 10 });
+    const source = await stream();
+    fireEvent.click(await view.findByRole("button", { name: "Cancel run" }));
+    ok(view.getByRole("dialog", { hidden: true }));
+    gone = true;
+    act(() => missing === "stream" ? source.emit("end", { status: "missing" }) : source.onerror!());
+    await view.findByText("Run unavailable. Retry to reload it.");
+    const count = requests;
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    assert.equal(requests, count);
+    gone = false;
+    fireEvent.click(view.getByRole("button", { name: "Retry" }));
+    await view.findByRole("button", { name: "Cancel run" });
+    assert.equal(view.queryByRole("dialog", { hidden: true }), null);
+    await waitFor(() => assert.equal(FakeEventSource.opened.length, 2));
+  });
+}

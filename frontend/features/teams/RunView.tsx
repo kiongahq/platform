@@ -47,6 +47,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
   const [dialog, setDialog] = useState<"cancel" | "resume" | null>(null),
     [notice, setNotice] = useState(""),
     [selected, setSelected] = useState(() => searchParam("worker"));
+  useEffect(() => { if (!run) setDialog(null); }, [run]);
   const chosen = workers.find((worker) => worker.id === selected) || workers.find((worker) => worker.role === "coordinator") || workers[0];
   const checked = live.planMode === "checked";
   const ordinary = live.planMode === "ordinary";

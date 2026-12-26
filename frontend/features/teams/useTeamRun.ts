@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage } from "@/lib/api";
+import { APIError, errorMessage } from "@/lib/api";
 import { approvalsApi, runEventsStreamUrl, runsApi } from "./api";
 import { lastSeq, mergeEvents } from "./runState";
 import type { Approval, RunEvent, TeamRun, TeamWorker } from "./types";
@@ -78,6 +78,23 @@ export function useTeamRun(id: string, pollMs = 2000) {
       debounce: ReturnType<typeof setTimeout> | undefined,
       safety: ReturnType<typeof setInterval> | undefined,
       stopped = false;
+    const unavailable = () => {
+      if (controller.signal.aborted) return;
+      stopped = true;
+      controller.abort();
+      source?.close();
+      clearInterval(safety);
+      clearTimeout(debounce);
+      clearTimeout(pollTimer);
+      latestRefresh.current++;
+      after.current = -1;
+      setPlanMode("unknown");
+      setEvents([]);
+      setWorkers([]);
+      setApprovals([]);
+      setRun(null);
+      setError("Run unavailable. Retry to reload it.");
+    };
     const ingest = (incoming: RunEvent[]) => {
       // An explicit resume still needs to consume events after the stream finished.
       if (controller.signal.aborted) return;
@@ -107,7 +124,10 @@ export function useTeamRun(id: string, pollMs = 2000) {
     const readPages = async () => {
       for (;;) {
         const cursor = after.current;
-        const page = await runsApi.events(id, cursor, controller.signal);
+        const page = await runsApi.events(id, cursor, controller.signal).catch(error => {
+          if (error instanceof APIError && error.status === 404) unavailable();
+          throw error;
+        });
         if (controller.signal.aborted) return false;
         ingest(page.events || []);
         setPlanMode(mode => mode === "unknown" ? "ordinary" : mode);
@@ -149,24 +169,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
         if (stopped) return;
         try {
           const { status } = JSON.parse((event as MessageEvent).data);
-          if (status === "missing") {
-            // The gateway lost access to the run. Drop stale data and let the
-            // user retry explicitly instead of polling an unavailable log.
-            stopped = true;
-            controller.abort();
-            source?.close();
-            clearInterval(safety);
-            clearTimeout(debounce);
-            latestRefresh.current++;
-            after.current = -1;
-            setPlanMode("unknown");
-            setEvents([]);
-            setWorkers([]);
-            setApprovals([]);
-            setRun(null);
-            setError("Run no longer available. Retry to check access.");
-            return;
-          }
+          if (status === "missing") return unavailable();
           if (["succeeded", "failed", "cancelled"].includes(status)) return finish();
         } catch {
           // Missing or malformed status cannot confirm the log was complete.
