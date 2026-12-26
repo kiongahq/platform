@@ -144,6 +144,13 @@ func knowledgePointID() string {
 }
 func (s *Server) knowledgeBases(w http.ResponseWriter, r *http.Request) {
 	items := []knowledgeSummary{}
+	if r.URL.Query().Get("for") == "agents" {
+		a := s.authorizerFor(r)
+		for _, d := range store.ListDocs[ragDocument](s.store, store.RAGSummaryKind) {
+			items = append(items, s.localGrants(a, d)...)
+		}
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	for _, base := range store.ListDocs[knowledgeBase](s.store, knowledgeKind) {
 		if projectAllowed(s.store, principal(r), base.ProjectID) {
 			items = append(items, base.summary())

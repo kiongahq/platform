@@ -46,3 +46,37 @@ or durable run. Provider retention policies still apply. The gateway
 checks the saved revision again before releasing a reply and enforces
 single-turn time and reported usage limits. There is no shared session
 budget, automatic retry or recovery. Retrying can incur another charge.
+
+## Delegate a project knowledge search
+
+1. Create a project RAG. Add a local base and index a source such as
+   `The standard refund period is 30 days.` Check retrieval in the workbench.
+2. In **Reusable agents**, select the same project. Choose tools and select
+   the entry labelled with the base and RAG names. Save a worker with
+   instructions to search for relevant facts and cite the source. Repeat for
+   a second worker to compare independent reports.
+3. Add both workers to an adaptive team or a swarm. Use an ordinary run.
+   Ask about the refund period. Adaptive coordinators can call
+   `spawn_worker` using a name from the admitted roster. Swarms dispatch all
+   members. The runner must support tool calling and the worker must have
+   enough turns for search and a final report.
+4. Open the worker transcripts. Check the knowledge tool results for source,
+   revision, chunk and score. Inspect the final report separately. A model
+   can omit a citation or get the answer wrong.
+
+A grant covers one RAG and one base. It follows included sources in the current
+revision, including future updates. Other RAGs using the same base stay out
+of scope. Removing a source from retrieval takes effect on subsequent
+searches. Earlier run transcripts can still contain previously retrieved text.
+Review team visibility and the configured model provider before granting access.
+
+For the API, use `GET /api/v1/knowledge-bases?for=agents` and submit the
+returned opaque ID as a `knowledge` tool's `ref`. The ordinary base list and
+external vector search are unchanged. Local grants require project access,
+agent and knowledge service permissions and the RAG read, query, generate and
+knowledge-use permissions. Access is checked again during execution. The
+local search uses the saved retrieval settings, included sources and blocked
+terms. It returns passages to the team model without running the RAG prompt
+templates or the workbench's quote validator. A blocked or stale result is
+withheld. Agent output still needs review. Trials and checked plans remain
+tool-free.

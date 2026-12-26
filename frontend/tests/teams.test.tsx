@@ -49,7 +49,7 @@ const resources: Route[] = [
   on("GET", "/api/v1/project-options", { items: [{ id: "p1", name: "Fraud" }, { id: "p2", name: "Support" }] }),
   on("GET", "/api/v1/tools", { items: [{ name: "lookup" }, { name: "other-project-tool", project_id: "p2" }] }),
   on("GET", "/api/v1/agent-api-connections", { items: [{ id: "api-1", name: "CRM", project_id: "p1" }, { id: "api-2", name: "Elsewhere", project_id: "p2" }] }),
-  on("GET", "/api/v1/knowledge-bases", { items: [{ id: "kb-1", name: "Runbooks", project_id: "p1" }] }),
+  on("GET", "/api/v1/knowledge-bases?for=agents", { items: [{ id: "kb-1", name: "Runbooks", project_id: "p1" }] }),
   on("GET", "/api/v1/datasets", { items: [{ id: "ds-1", name: "Claims", project_id: "p1" }] }),
 ];
 class FakeEventSource {
@@ -282,7 +282,7 @@ test("the picker lists nothing until a project is chosen, and respects missing c
   gateway(...resources);
   const noCatalog = { ...writer, services: ["agents"] };
   const view = render(<AgentDefinitionsView identity={noCatalog} view="agent-definitions" project="" resource="new" onNavigate={() => {}} />);
-  assert.equal(calls.some((call) => call.path === "/api/v1/knowledge-bases"), false);
+  assert.equal(calls.some((call) => call.path === "/api/v1/knowledge-bases?for=agents"), false);
   ok(view.getAllByText(/Select a project to list its resources/).length >= 1);
   await view.findByRole("option", { name: "Fraud" });
   fill(view, "Project", "p1");
@@ -1492,4 +1492,23 @@ test("structured report fields and emphasis render as text without executing mod
   assert.equal(view.container.querySelector("img"),null);
   view.rerender(<ReportBody text="**Decision** pending"/>);
   assert.equal(view.getByText("Decision").tagName,"STRONG");
+});
+
+test("local knowledge grants display each authorized RAG separately and submit just the selected reference", async () => {
+  const first = "kb-" + "a".repeat(64);
+  const second = "kb-" + "b".repeat(64);
+  gateway(on("GET", "/api/v1/knowledge-bases?for=agents", { items: [
+    { id: first, name: "Returns · Retail", project_id: "p1" },
+    { id: second, name: "Returns · Wholesale", project_id: "p1" },
+    { id: "kb-x", name: "Foreign manual", project_id: "p2" },
+  ] }), ...resources, on("POST", "/api/v1/agent-definitions", (call: Call) => json({...call.body,id:"adf-1",revision:1},201)));
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="start" onNavigate={()=>{}} />);
+  fill(view,"What should this agent do?","Answer refund questions");
+  fireEvent.click(view.getByRole("button",{name:/Choose tools/}));
+  fireEvent.click(await view.findByRole("checkbox",{name:/Returns · Retail/}));
+  assert.equal(view.queryByText("Foreign manual"),null);
+  assert.equal((view.getByRole("checkbox",{name:/Returns · Wholesale/}) as HTMLInputElement).checked,false);
+  fireEvent.click(view.getByRole("button",{name:"Create agent"}));
+  await view.findByRole("button",{name:"Ask agent"});
+  assert.deepEqual(sent("POST","/api/v1/agent-definitions")[0].body.tools,[{kind:"knowledge",ref:first}]);
 });

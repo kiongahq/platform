@@ -444,7 +444,7 @@ var definitionSpec = resourceSpec[agentteam.DefinitionContent]{
 		for i, grant := range content.Tools {
 			switch grant.Kind {
 			case "tool", "connection", "knowledge", "dataset":
-				if !check(grantResourceKind(grant.Kind), grant.Ref) {
+				if !s.teamResourceAllowed(caller, projectID, grant.Kind, grant.Ref) {
 					issues = append(issues, fmt.Sprintf("tools[%d]: %s %s is not available in this project", i, grant.Kind, grant.Ref))
 				}
 			case "git":
