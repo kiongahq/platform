@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,9 +13,15 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/kiongahq/platform/internal/agentteam"
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -148,7 +155,7 @@ func TestOpenStreamsEndWhenAccessIsLost(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader := auth.Principal{Subject: "carol", Roles: []string{auth.RoleUser}, Services: []string{"pipelines"}, ProjectIDs: []string{stream.project}, Provisioned: true, Credential: "api_token"}
+		reader := auth.Principal{Subject: "carol", Roles: []string{auth.RoleUser}, Services: []string{"pipelines"}, ProjectIDs: []string{stream.project}, Provisioned: true, Credential: "api_token", TokenID: token.Token.ID}
 		readUntilLoss(t, stream, reader, token.Secret, func() {
 			if err := data.RevokeAPIToken("carol", token.Token.ID); err != nil {
 				t.Fatal(err)
@@ -234,5 +241,233 @@ func TestActivityDigestEndsWhenAccountIsSuspended(t *testing.T) {
 	rest, err := io.ReadAll(lines)
 	if err != nil || strings.Contains(string(rest), "data: ") {
 		t.Fatalf("digest after suspension: %q %v", rest, err)
+	}
+}
+
+// allowEverywhere attaches a policy that allows actions on every resource. It
+// must not reach past the reader's current projects.
+func allowEverywhere(t *testing.T, f *iamFixture, actions ...string) {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"name": "Wide reader", "statements": []map[string]any{{"effect": "allow", "actions": actions, "resources": []string{"*"}}}})
+	created := createPolicy(t, f, string(raw))
+	attach, _ := json.Marshal(map[string]string{"policy_id": created.ID, "principal_type": "user", "principal_id": f.userName})
+	expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", string(attach)), 201, "attach")
+}
+
+func TestUnfilteredLogStreamFollowsProjectChanges(t *testing.T) {
+	f := newIAMFixture(t)
+	allowEverywhere(t, f, policy.LogsRead)
+	f.provision(f.userName, "user", []string{f.p1, f.p2}, "pipelines")
+	reader := auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Services: []string{"pipelines"}, ProjectIDs: []string{f.p1, f.p2}, Provisioned: true}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.server.streamLogs(w, r.WithContext(auth.WithPrincipal(r.Context(), reader)))
+	}))
+	defer server.Close()
+	write := func(project, text string) {
+		if err := f.repo.AppendLogs([]api.LogEntry{{ProjectID: project, Source: "runner", Severity: "info", Message: text, Timestamp: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(f.p1, beforeLoss)
+	client := server.Client()
+	client.Timeout = 8 * time.Second
+	response, err := client.Get(server.URL + "/api/v1/logs/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	lines := bufio.NewReader(response.Body)
+	next := func(want string) {
+		t.Helper()
+		for {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatalf("waiting for %q: %v", want, err)
+			}
+			if strings.Contains(line, afterLoss) {
+				t.Fatal("a removed project's log was sent")
+			}
+			if strings.Contains(line, want) {
+				return
+			}
+		}
+	}
+	next(beforeLoss)
+	f.provision(f.userName, "user", []string{f.p2}, "pipelines")
+	write(f.p1, afterLoss)
+	// The reader still has the other project, so the stream carries on.
+	write(f.p2, "still-visible")
+	next("still-visible")
+}
+
+func TestDigestCountsOnlyCurrentProjects(t *testing.T) {
+	f := newIAMFixture(t)
+	allowEverywhere(t, f, policy.PipelineRead)
+	f.provision(f.userName, "user", []string{f.p1}, "overview", "pipelines")
+	p, ok := f.server.teamCallPrincipal(auth.Principal{Subject: f.userName}, "GET", "/api/v1/events")
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	if runs := f.server.digestFor(newAuthorizer(f.repo, p, policy.Context{Time: time.Now()}))["runs"]; runs != 1 {
+		t.Fatalf("digest counted %v runs, want only the assigned project's", runs)
+	}
+}
+
+func TestWorkspaceStreamEndsWhenItsCredentialIsRevoked(t *testing.T) {
+	previous := streamAccessCheck
+	streamAccessCheck = 100 * time.Millisecond
+	t.Cleanup(func() { streamAccessCheck = previous })
+	const token = "a-long-independent-workspace-api-token"
+	for _, change := range []string{"disabled", "rotated"} {
+		t.Run(change, func(t *testing.T) {
+			data := store.New()
+			stream := streamKinds(t, data)["logs"]()
+			if _, err := data.UpsertUserAccess("carol", api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: []string{"pipelines", "workbench"}, ProjectIDs: []string{stream.project}}, "admin"); err != nil {
+				t.Fatal(err)
+			}
+			meta := func(name string) map[string]any {
+				return map[string]any{"name": name, "namespace": "workspaces", "annotations": map[string]any{"kionga.dev/subject": "carol"}}
+			}
+			workspace := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kionga.dev/v1alpha1", "kind": "KiongaWorkspace", "metadata": meta("carol-ws"), "spec": map[string]any{"subject": "carol", "projectID": stream.project, "services": []any{"workbench"}}}}
+			secret := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": meta("carol-ws-auth"), "data": map[string]any{"api-token": base64.StdEncoding.EncodeToString([]byte(token))}}}
+			client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{workspaceResource: "KiongaWorkspaceList", secretResource: "SecretList"}, workspace, secret)
+			inner := stream.handler
+			// The profile resolver runs between the two layers in the gateway.
+			identity := WorkspaceIdentity(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p, _ := auth.PrincipalFrom(r.Context())
+				p.Services, p.ProjectIDs, p.Provisioned = []string{"pipelines", "workbench"}, []string{stream.project}, true
+				inner.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+			}), client, "workspaces", "", "")
+			stream.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Set("X-Kionga-Workspace-Name", "carol-ws")
+				r.Header.Set("X-Kionga-Workspace-Token", token)
+				identity.ServeHTTP(w, r)
+			})
+			readUntilLoss(t, stream, auth.Principal{}, "", func() {
+				resource, item := workspaceResource, workspace
+				if change == "disabled" {
+					_ = unstructured.SetNestedField(workspace.Object, true, "spec", "disabled")
+				} else {
+					resource, item = secretResource, secret
+					_ = unstructured.SetNestedField(secret.Object, base64.StdEncoding.EncodeToString([]byte("another-long-workspace-api-token-value")), "data", "api-token")
+				}
+				if _, err := client.Resource(resource).Namespace("workspaces").Update(t.Context(), item, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+// A reader who loses access while the pods are still being found gets nothing.
+func TestApplicationLogsCheckAccessBeforeTheFirstLine(t *testing.T) {
+	data := store.New()
+	stream := streamKinds(t, data)["application logs"]()
+	access := api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: []string{"applications"}, ProjectIDs: []string{stream.project}}
+	grant := func() {
+		if _, err := data.UpsertUserAccess("carol", access, "admin"); err != nil {
+			t.Error(err)
+		}
+	}
+	grant()
+	follow := openPodLog
+	openPodLog = func(ctx context.Context, k *kubeAccess, pod string, options *corev1.PodLogOptions) (io.ReadCloser, error) {
+		if !options.Follow {
+			access.Disabled = true
+			grant()
+		}
+		return follow(ctx, k, pod, options)
+	}
+	stream.emit(afterLoss)
+	reader := auth.Principal{Subject: "carol", Roles: []string{auth.RoleUser}, Services: access.Services, ProjectIDs: access.ProjectIDs, Provisioned: true}
+	response := as(reader, "GET", stream.path+"&max_seconds=4", "", stream.handler)
+	if body := response.Body.String(); strings.Contains(body, afterLoss) || !strings.Contains(body, "access to this application ended") {
+		t.Fatalf("%d %s", response.Code, body)
+	}
+}
+
+func TestLivePrincipalKeepsTokenScope(t *testing.T) {
+	data := store.New()
+	s := &Server{store: data}
+	token := func(subject string) auth.Principal {
+		created, err := data.CreateAPIToken(subject, api.CreateAPITokenRequest{Name: "scoped", Services: []string{"agents"}, ExpiresInDays: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return auth.Principal{Subject: subject, Roles: []string{auth.RoleUser}, Services: []string{"agents"}, Provisioned: true, Credential: "api_token", TokenID: created.Token.ID}
+	}
+	live := func(p auth.Principal) (auth.Principal, bool) {
+		r := newTestRequest("GET", "/api/v1/team-runs", nil)
+		return s.livePrincipal(r.WithContext(auth.WithPrincipal(r.Context(), p)), "GET", "/api/v1/team-runs")
+	}
+	if _, err := data.UpsertUserAccess("carol", api.UpsertUserAccessRequest{Role: auth.RoleEngineer, Services: []string{"agents", "langflow", "pipelines"}}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := live(token("carol"))
+	if !ok || strings.Join(p.Services, ",") != "agents" || strings.Join(p.Roles, ",") != auth.RoleUser {
+		t.Fatalf("the owner's profile widened a token: %v %+v", ok, p)
+	}
+	// An identity-provider administrator has no stored profile.
+	if _, ok := live(token("provider-admin")); !ok {
+		t.Fatal("a valid token without a stored owner profile was refused")
+	}
+	// Two live tokens: revoking one leaves the other working.
+	first, second := token("carol"), token("carol")
+	if err := data.RevokeAPIToken("carol", first.TokenID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := live(first); ok {
+		t.Fatal("a revoked token is still accepted")
+	}
+	if _, ok := live(second); !ok {
+		t.Fatal("revoking one token stopped another")
+	}
+}
+
+// Checking access between chunks of a reply must not lose any of its text.
+func TestDesignerStreamKeepsTextAcrossAccessChecks(t *testing.T) {
+	previous := streamAccessCheck
+	streamAccessCheck = time.Nanosecond // Every chunk is due a check.
+	t.Cleanup(func() { streamAccessCheck = previous })
+	data := store.New()
+	stream := streamKinds(t, data)["designer run"]()
+	admin := auth.Principal{Subject: "admin", Roles: []string{auth.RoleAdmin}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stream.handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), admin)))
+	}))
+	defer server.Close()
+	stream.emit(beforeLoss)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+stream.path, nil)
+	request.Header.Set("Accept", "text/event-stream")
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	lines := bufio.NewReader(response.Body)
+	next := func(want string) {
+		t.Helper()
+		for {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", want, err)
+			}
+			if strings.Contains(line, "chunk-") && !strings.Contains(line, want) {
+				t.Fatalf("got %s, want %s", line, want)
+			}
+			if strings.Contains(line, want) {
+				return
+			}
+		}
+	}
+	next(beforeLoss)
+	chunks := []string{"chunk-1", "chunk-2", "chunk-3", "chunk-4", "chunk-5"}
+	for _, chunk := range chunks {
+		deltas.publish("agr-"+strings.Repeat("b", 24), []byte(`{"text":"`+chunk+`"}`))
+	}
+	for _, chunk := range chunks {
+		next(chunk)
 	}
 }

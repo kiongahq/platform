@@ -55,13 +55,17 @@ provisioned profile; identity-provider-only roles may be absent from that previe
 so compare the actual user's effective-policy view when investigating a decision.
 
 Responses that stay open apply changes too. Event streams for team runs,
-designer runs, logs and the activity digest check the caller again before each
-batch. They stop when the account is suspended, its profile, service or project
-is removed, or its API token is revoked or expires. The digest covers every
-visible project, so it drops a removed project and stays open. Application logs
-and the live text of a designer run arrive between checks, so lines sent in the
-last two seconds before the stream stops can still appear. A stream also ends if
-current access cannot be read. Signing out does not close a stream that is already open.
+designer runs, logs, application logs and the activity digest check the caller
+again at least every two seconds while they send. A stream ends when the account
+is suspended, its profile, service or project is removed, its API token is
+revoked or expires, or its workspace credential is disabled or replaced. Data
+sent just before a check can still arrive, for up to about three seconds. The digest and an
+unfiltered log stream cover every assigned project, so they drop a removed
+project and stay open. A stream also ends if current access cannot be read.
+Signing out does not close a stream that is already open.
+
+An API token never gains access from its owner's profile. Reading a team run
+that searched a RAG needs a token with the services for both.
 
 ## Retrieval-augmented assistants
 

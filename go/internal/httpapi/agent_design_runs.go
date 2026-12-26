@@ -754,6 +754,7 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		// Reads the design and its run again, so lost access ends the stream.
 		live, ok := s.liveRequest(r)
+		checked := time.Now()
 		var current designRun
 		if ok {
 			current, ok = s.designRunFor(live)
@@ -791,6 +792,17 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case raw := <-tokens:
+			// Steady text can keep this loop away from the check above.
+			if time.Since(checked) >= streamAccessCheck {
+				live, ok := s.liveRequest(r)
+				if ok {
+					_, ok = s.designRunFor(live)
+				}
+				if !ok {
+					continue // The check above ends the stream.
+				}
+				checked = time.Now()
+			}
 			fmt.Fprintf(w, "event: delta\ndata: %s\n\n", raw) // #nosec G705 -- JSON event from the runner
 			flusher.Flush()
 			heartbeat = time.Now()

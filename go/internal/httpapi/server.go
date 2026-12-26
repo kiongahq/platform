@@ -1062,7 +1062,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 func (s *Server) digestFor(a *authorizer) map[string]any {
 	value := a.principal
 	allowed := allowedProjectIDs(s.store, value)
-	runs := a.visibleRuns(s.store.Runs())
+	runs := a.visibleRuns(filterRuns(s.store.Runs(), allowed))
 	latestRun := ""
 	active := 0
 	for _, run := range runs {

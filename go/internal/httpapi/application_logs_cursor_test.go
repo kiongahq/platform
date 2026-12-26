@@ -95,7 +95,7 @@ func follow(t *testing.T, resumeID, query string) []followedLine {
 	if _, value, found := strings.Cut(query, "tail="); found {
 		_, _ = fmt.Sscanf(value, "%d", &tail)
 	}
-	(&Server{}).streamApplicationLogs(recorder, request, access, "billing", "", tail)
+	billingLogServer(t).streamApplicationLogs(recorder, request, access, "billing", "", tail)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("follow: %d %s", recorder.Code, recorder.Body.String())
 	}

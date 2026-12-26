@@ -290,11 +290,33 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 	defer heartbeat.Stop()
 	recheck := time.NewTicker(streamAccessCheck)
 	defer recheck.Stop()
+	// Finding the pods can take a while, and so can a slow write, so the time
+	// since the last check decides, not only the ticker.
+	var checked time.Time
+	readable := func() bool {
+		if time.Since(checked) < streamAccessCheck {
+			return true
+		}
+		live, ok := s.liveRequest(r)
+		if ok {
+			app, err := store.GetApplication(s.store, name)
+			ok = err == nil && projectAllowed(s.store, principal(live), app.ProjectID)
+		}
+		if ok {
+			checked = time.Now()
+		} else {
+			end("access to this application ended")
+		}
+		return ok
+	}
 	for {
 		select {
 		case entry, open := <-lines:
 			if !open {
 				end("all pod log streams closed")
+				return
+			}
+			if !readable() {
 				return
 			}
 			payload, _ := json.Marshal(entry.logLine)
@@ -309,13 +331,8 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 				return
 			}
 		case <-recheck.C:
-			live, ok := s.liveRequest(r)
-			if ok {
-				app, err := store.GetApplication(s.store, name)
-				ok = err == nil && projectAllowed(s.store, principal(live), app.ProjectID)
-			}
-			if !ok {
-				end("access to this application ended")
+			checked = time.Time{} // Always check here, so an idle stream ends too.
+			if !readable() {
 				return
 			}
 		case <-heartbeat.C:

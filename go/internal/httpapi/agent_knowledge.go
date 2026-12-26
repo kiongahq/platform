@@ -144,7 +144,7 @@ func (s *Server) canReadRun(r *http.Request, run agentteam.Run) bool {
 				continue
 			}
 			if a == nil {
-				live, ok := s.teamCallPrincipal(p, http.MethodGet, "/api/v1/team-runs")
+				live, ok := s.livePrincipal(r, http.MethodGet, "/api/v1/team-runs")
 				if !ok {
 					return false
 				}

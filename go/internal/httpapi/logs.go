@@ -292,14 +292,16 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	heartbeat := time.Now()
 	for {
-		// The filter names a run or project, so check it again as well.
+		// The filter holds the reader's projects, so build that part again.
 		live, ok := s.liveRequest(r)
 		if !ok {
 			return
 		}
-		if _, status, _ := s.logFilterFor(live); status != 0 {
+		current, status, _ := s.logFilterFor(live)
+		if status != 0 {
 			return
 		}
+		filter.ProjectIDs = current.ProjectIDs
 		entries, err := logs.QueryLogs(filter)
 		if err != nil {
 			fmt.Fprintf(w, "event: error\ndata: %q\n\n", "log query failed")

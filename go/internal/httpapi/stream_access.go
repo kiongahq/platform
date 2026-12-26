@@ -1,64 +1,89 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
 )
 
-// streamAccessCheck is how often a stream that is driven by its source, not by
-// a polling loop, looks at the caller's access again. Tests shorten it.
+// streamAccessCheck is the longest an open stream sends without looking at the
+// caller's access again. Tests shorten it.
 var streamAccessCheck = 2 * time.Second
 
-// liveRequest returns r with the caller's current role, services and projects.
-// Sign-in middleware resolves them once, when a request starts, so a response
-// that stays open must ask again before it sends more. ok is false when the
-// same request would now be refused, or when current access cannot be read.
-func (s *Server) liveRequest(r *http.Request) (live *http.Request, ok bool) {
-	p := principal(r)
+type credentialCheckKey struct{}
+
+// withCredentialCheck lets an open stream verify a credential that only the
+// sign-in layer can check. Each check reads the cluster, so calls closer than
+// half of streamAccessCheck share a result. One request's handler calls it from
+// one goroutine.
+func withCredentialCheck(ctx context.Context, valid func() bool) context.Context {
+	last, ok := time.Now(), true
+	return context.WithValue(ctx, credentialCheckKey{}, func() bool {
+		if ok && time.Since(last) >= streamAccessCheck/2 {
+			ok, last = valid(), time.Now()
+		}
+		return ok
+	})
+}
+
+// livePrincipal returns the caller with their current role, services and
+// projects. Sign-in middleware resolves these once, when a request starts, so
+// a response that stays open must ask again before it sends more. ok is false
+// when the caller could no longer make a request for method and path, or when
+// current access cannot be read. It never widens an API token's own scopes.
+func (s *Server) livePrincipal(r *http.Request, method, path string) (p auth.Principal, ok bool) {
+	p = principal(r)
+	if valid, found := r.Context().Value(credentialCheckKey{}).(func() bool); found && !valid() {
+		return p, false
+	}
 	if p.Subject == "" || slices.Contains(p.Roles, auth.RoleService) {
-		return r, true
+		return p, auth.Allowed(p, method, path)
 	}
 	access, err := s.store.AccessFor(p.Subject)
 	found := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return r, false
+		return p, false
 	}
-	if p.Credential == "api_token" {
-		if !s.tokenActive(r, p.Subject) || (found && access.Disabled) {
-			return r, false
+	switch {
+	case p.Credential == "api_token":
+		if !s.tokenActive(p) || (found && access.Disabled) {
+			return p, false
 		}
-		// A token keeps its own scopes. The owner's profile only narrows them,
-		// as in the sign-in middleware. Projects are narrowed on each lookup.
+		// The owner's profile only narrows a token, as in the sign-in
+		// middleware. Projects are narrowed on each lookup.
 		if found && access.Role != auth.RoleAdmin && access.Role != auth.RoleOperator {
 			p.Services = slices.DeleteFunc(slices.Clone(p.Services), func(name string) bool {
 				return !slices.Contains(access.Services, name)
 			})
 		}
-	} else if found {
+	case found:
 		p.Roles, p.Services, p.ProjectIDs = []string{access.Role}, access.Services, access.ProjectIDs
 		p.Disabled, p.Provisioned = access.Disabled, true
-	} else if p.Provisioned {
-		return r, false // The profile was removed after the request started.
+	case p.Provisioned:
+		return p, false // The profile was removed after the request started.
 	}
-	if !auth.Allowed(p, r.Method, r.URL.Path) {
-		return r, false
-	}
-	return r.WithContext(auth.WithPrincipal(r.Context(), p)), true
+	return p, auth.Allowed(p, method, path)
 }
 
-// tokenActive reports whether the request's API token is still valid. The token
-// was verified when the request started, so its public prefix identifies it.
-// Resolving it again would write its last use on every check.
-func (s *Server) tokenActive(r *http.Request, subject string) bool {
-	secret := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	for _, token := range s.store.APITokensFor(subject) {
-		if strings.HasPrefix(secret, token.Prefix+"_") {
+// liveRequest returns r with the caller from livePrincipal.
+func (s *Server) liveRequest(r *http.Request) (*http.Request, bool) {
+	if principal(r).Subject == "" {
+		return r, true // No signed-in caller, so there is nothing to refresh.
+	}
+	p, ok := s.livePrincipal(r, r.Method, r.URL.Path)
+	return r.WithContext(auth.WithPrincipal(r.Context(), p)), ok
+}
+
+// tokenActive looks the verified token up by its record. Resolving the secret
+// again would write its last use on every check.
+func (s *Server) tokenActive(p auth.Principal) bool {
+	for _, token := range s.store.APITokensFor(p.Subject) {
+		if token.ID == p.TokenID {
 			return token.RevokedAt == nil && time.Now().Before(token.ExpiresAt)
 		}
 	}
