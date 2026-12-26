@@ -309,6 +309,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const allowed = (target: string) =>
     consoleViewAllowed(target, identity, site.blogAuthoring);
   const props = { view, identity, project, resource, onNavigate: navigate };
+  const account = identity.email || identity.subject;
   const title =
     view === "pipeline-editor" ? "Pipeline editor" : titles[view] || "Console";
   function resize(width: number) {
@@ -503,18 +504,25 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
             <span id="live-indicator" inert={isMobile && navOpen} role="status">
               {live}
             </span>
-            <a className="topbar-logout" inert={isMobile && navOpen} href="/auth/logout">
-              <Icon name="logout" />
-              <span>Log out</span>
-            </a>
+            <div className="topbar-account" inert={isMobile && navOpen}>
+              <a className="topbar-logout" href="/auth/logout">
+                <Icon name="logout" />
+                <span>Log out</span>
+              </a>
+              <button type="button" className="profile-avatar"
+                title={account || "My access"}
+                aria-label={account ? `My access for ${account}` : "My access"}
+                onClick={() => navigate("profile")}>
+                {Array.from(account.trim())[0]?.toUpperCase() || <Icon name="profile" />}
+              </button>
+            </div>
           </header>
           <main className="app-main" inert={isMobile && navOpen} id="main">
             <SessionNotice />
             <header className="page-header console-page-header">
               <div>
                 <h1 id="page-title">{title}</h1>
-                <span>{identity.email || identity.subject}</span>
-              </div>
+                </div>
               <div className="toolbar">
                 {[
                   "overview",

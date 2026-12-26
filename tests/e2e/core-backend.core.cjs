@@ -141,3 +141,12 @@ test('console drawer resizes and closes from either control', async ({page}) => 
   await expect(toggle).toBeFocused();
   await expect(page.locator('#main')).not.toHaveAttribute('inert', '');
 });
+
+test('profile avatar opens the signed-in account from the top bar', async ({page}) => {
+  await signIn(page, admin, '/console/platform');
+  const avatar = page.locator('.app-topbar').getByRole('button', {name:/My access for .*admin/i});
+  await expect(avatar).toBeVisible();
+  await expect(page.locator('.console-page-header')).not.toContainText('admin');
+  await avatar.click();
+  await expect(page).toHaveURL(/\/console\/profile/);
+});

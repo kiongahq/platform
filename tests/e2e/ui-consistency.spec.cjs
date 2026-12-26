@@ -123,7 +123,7 @@ test('mobile navigation hides its controls from keyboard access and closes with 
   await page.locator('#sidebar-toggle').click();
   await expect(page.locator('#sidebar')).toHaveJSProperty('inert', false);
   await expect(page.locator('#sidebar a[aria-current="page"]')).toBeFocused();
-  for (const selector of ['#main', '.resource-search-trigger', '#live-indicator', '.topbar-logout']) {
+  for (const selector of ['#main', '.resource-search-trigger', '#live-indicator', '.topbar-account']) {
     await expect(page.locator(selector)).toHaveJSProperty('inert', true);
   }
   await expect(page.locator('#sidebar-toggle')).toHaveJSProperty('inert', false);
@@ -183,6 +183,7 @@ test('navigation resizes to an icon rail with hover and focus names', async ({pa
     await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);
     await resizer.focus();await page.keyboard.press('End');await expect(resizer).toHaveAttribute('aria-valuenow','360');
     await expect(overview.locator('span')).toBeVisible();
+    await expect(sidebar).toHaveCSS("width", "360px");
     const handle=await resizer.boundingBox();
     await page.mouse.move(handle.x+handle.width/2,handle.y+80);await page.mouse.down();await page.mouse.move(65,handle.y+80,{steps:15});await page.mouse.up();
     await expect(page.locator('.app-shell')).toHaveClass(/nav-icons/);

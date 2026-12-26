@@ -212,7 +212,7 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
   .app-shell.nav-open .app-sidebar { display: flex; }
   .app-shell:not(.studio-shell) .app-sidebar nav { display: grid; }
   .app-topbar { position: relative; z-index: 40; }
-  .app-shell.nav-open .drawer-scroll { display: flex; flex-direction: column; gap: var(--space-6); overflow-y: auto; padding-right: 6px; }
+  .app-shell.nav-open .drawer-scroll { display: flex; flex-direction: column; gap: var(--space-6); overflow-y: auto; margin-right: 6px; }
   .drawer-scroll > * { flex-shrink: 0; }
   .app-shell.nav-open .sidebar-resizer { right: 0; width: 16px; touch-action: none; }
   .app-shell.nav-open .sidebar-resizer::after { content: ""; display: block; width: 4px; height: 44px; margin: auto; border-radius: 4px; background: var(--color-muted); }
@@ -314,6 +314,8 @@ button, .button, .button-link { white-space: nowrap; }
 .workspace-links .material-icon { width: 18px; height: 18px; flex-basis: 18px; color: var(--color-muted); }
 .resource-search-trigger { width: min(380px,50%); justify-content: flex-start; font-weight: 400; color: var(--color-muted); box-shadow: none; background: var(--color-key-face); }
 .resource-search-trigger kbd { margin-left: auto; font-size: 12px; }
+.topbar-account { display: flex; align-items: center; gap: var(--space-3); }
+.profile-avatar { width: 36px; height: 36px; min-height: 36px; padding: 0; border-radius: 50%; border: 1px solid var(--color-rule); background: var(--color-accent-wash); color: var(--color-accent); font-weight: 600; }
 .topbar-logout { display: inline-flex; gap: var(--space-2); align-items: center; font-size: 14px; text-decoration: none; }
 .app-main { min-width: 0; }
 .app-main > .console-page-header { align-items: flex-end; margin-bottom: var(--space-8); padding-bottom: var(--space-5); border-bottom: 1px solid var(--color-rule); }
@@ -392,8 +394,8 @@ button, .button, .button-link { white-space: nowrap; }
   .console-page-header .project-filter { flex: 1; width: auto; }
   .search-label-long { display: none; }.search-label-short { display: inline; }
   .app-topbar #sidebar-toggle { order: 1; }.app-topbar .resource-search-trigger { order: 2; }
-  .app-topbar #live-indicator { order: 3; flex-basis: calc(100% - 64px); font-size: 12px; }
-  .app-topbar .topbar-logout { order: 4; }
+  .app-topbar #live-indicator { order: 3; flex-basis: calc(100% - 128px); font-size: 12px; }
+  .app-topbar .topbar-account { order: 4; }
 }
 /* Landing composition: a full-field hero, a registry, a workbench and a cobalt access band. */
 
