@@ -9,6 +9,7 @@ import { Logs } from "./Logs";
 import { ExecutionGraph } from "./ExecutionGraph";
 import {
   can,
+  has,
   date,
   Detail,
   encode,
@@ -122,6 +123,9 @@ export function Pipelines({
       <header className="page-header">
         <p>Reusable flows, execution history and schedules.</p>
         <div className="button-row">
+          {has(identity, "langflow") && (
+            <button onClick={() => onNavigate("langflow", "datasets")}>Project datasets</button>
+          )}
           <button
             disabled={!can(identity, "pipelines_write")}
             onClick={() => onNavigate("pipeline-editor")}

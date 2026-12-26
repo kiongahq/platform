@@ -1,6 +1,6 @@
 "use client";
 import {Select} from "@/components/ui/Select";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { items, isAdministrator, hasService, type Entity } from "@/lib/types";
@@ -16,7 +16,10 @@ import {
   type Field,
 } from "@/features/shared/View";
 import { StorageConnectionDialog } from "@/features/operations/StorageConnectionDialog";
-export function LangflowView({ identity, project, onNavigate }: ViewProps) {
+export function LangflowView({ identity, project, resource, onNavigate }: ViewProps) {
+  useEffect(() => {
+    if (resource === "datasets") document.getElementById("project-datasets")?.focus();
+  }, [resource]);
   const workspaces = useQuery<Entity>("/api/v1/langflow-workspaces"),
     snapshots = useQuery<Entity>("/api/v1/langflow-snapshots"),
     agents = useQuery<Entity>(
@@ -480,6 +483,26 @@ function LangflowResources({
     </>
   );
 }
+function DatasetCheck({ id }: { id: string }) {
+  const [status, setStatus] = useState("");
+  async function check() {
+    setStatus("Checking storage…");
+    try {
+      const listing = await request<Entity>(`/api/v1/datasets/${encodeURIComponent(id)}/objects`);
+      if (listing?.objects?.length) setStatus("Objects listed. File contents have not been checked.");
+      else if (listing?.prefixes?.length) setStatus("Subfolders listed. Files have not been checked.");
+      else if (Array.isArray(listing?.objects) || Array.isArray(listing?.prefixes)) setStatus("No objects listed. Check the bucket and prefix.");
+      else throw new Error();
+    } catch {
+      setStatus("Could not verify this location. Check storage setup, bucket access and prefix.");
+    }
+  }
+  return <>
+    <button disabled={status === "Checking storage…"} onClick={check}>Check location</button>
+    <span role="status">{status}</span>
+  </>;
+}
+
 function ResourceSection({
   spec,
   project,
@@ -497,7 +520,7 @@ function ResourceSection({
   return (
     <section>
       <header className="toolbar">
-        <h2>{spec.title}</h2>
+        <h2 id={spec.key === "datasets" ? "project-datasets" : undefined} tabIndex={-1}>{spec.title}</h2>
         {admin && spec.admin && (
           <button aria-label={`Register ${spec.title.toLowerCase()}`} onClick={() => setOpen(!open)}>Register</button>
         )}
@@ -505,6 +528,11 @@ function ResourceSection({
           <button onClick={() => setStorageOpen(true)}>Register storage</button>
         )}
       </header>
+      {spec.key === "datasets" && (
+        <p>{admin
+          ? "Registration saves a bucket and prefix without uploading or verifying files. Use Check location to list what is there."
+          : "An administrator registers datasets. Project users also need a storage allocation and access to the dataset bucket."}</p>
+      )}
       <DataState
         loading={query.loading}
         error={query.error}
@@ -525,7 +553,10 @@ function ResourceSection({
             { key: "id", label: "ID" },
             { key: "description", label: "Description" },
           ]}
-          actions={(item) => <Detail value={item} />}
+          actions={(item) => <>
+            {spec.key === "datasets" && <DatasetCheck key={item.id} id={item.id} />}
+            <Detail value={item} />
+          </>}
         />
       </DataState>
       {storageOpen && (
