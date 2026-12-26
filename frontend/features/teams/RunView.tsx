@@ -47,8 +47,10 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
   const [dialog, setDialog] = useState<"cancel" | "resume" | null>(null),
     [notice, setNotice] = useState(""),
     [selected, setSelected] = useState(() => searchParam("worker"));
+  const actionEpoch = useRef(0);
   useEffect(() => {
     if (!run) {
+      actionEpoch.current++;
       setDialog(null);
       setNotice("");
     }
@@ -140,7 +142,9 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
           danger
           onClose={() => setDialog(null)}
           onConfirm={async () => {
+            const epoch = actionEpoch.current;
             await runsApi.cancel(id);
+            if (epoch !== actionEpoch.current) return;
             setNotice("Cancelling. Live workers stop after their current step.");
             await live.refresh();
           }}
@@ -154,7 +158,9 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
           confirm="Resume"
           onClose={() => setDialog(null)}
           onConfirm={async () => {
+            const epoch = actionEpoch.current;
             await runsApi.resume(id);
+            if (epoch !== actionEpoch.current) return;
             setNotice("Failed workers were requeued.");
             await live.refresh();
           }}

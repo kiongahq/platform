@@ -1408,3 +1408,26 @@ for (const missing of ["stream", "poll"]) {
     await waitFor(() => assert.equal(FakeEventSource.opened.length, 2));
   });
 }
+
+for (const late of [false, true]) {
+  test("retry does not restore " + (late ? "an in-flight" : "a completed") + " cancellation notice", async () => {
+    liveRun();
+    const original = globalThis.fetch;
+    let resolve!: (response: Response) => void;
+    const response = new Promise<Response>(done => { resolve = done; });
+    globalThis.fetch = async (input, init) => String(input) === RUN + "/cancel" ? response : original(input, init);
+    const view = openRun();
+    const source = await stream();
+    fireEvent.click(await view.findByRole("button", { name: "Cancel run" }));
+    fireEvent.click(within(view.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Cancel run", hidden: true }));
+    if (!late) {
+      resolve(json({}));
+      await view.findByText(/Cancelling\. Live workers/);
+    }
+    act(() => source.emit("end", { status: "missing" }));
+    fireEvent.click(await view.findByRole("button", { name: "Retry" }));
+    await view.findByRole("button", { name: "Cancel run" });
+    if (late) await act(async () => { resolve(json({})); });
+    assert.equal(view.queryByText(/Cancelling\. Live workers/), null);
+  });
+}
