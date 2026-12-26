@@ -1375,7 +1375,9 @@ test("stream evidence unlocks ordinary messaging but a missing log never unlocks
 });
 
 for (const missing of ["stream", "poll"]) {
-  test("an unavailable run stops " + missing + " updates and retry clears old confirmations", async () => {
+  test("an unavailable run stops " + missing + " updates and retry clears old confirmations", async t => {
+    const intervals = t.mock.method(globalThis, "setInterval");
+    const cleared = t.mock.method(globalThis, "clearInterval");
     liveRun();
     let gone = false;
     let requests = 0;
@@ -1394,6 +1396,8 @@ for (const missing of ["stream", "poll"]) {
     gone = true;
     act(() => missing === "stream" ? source.emit("end", { status: "missing" }) : source.onerror!());
     await view.findByText("Run unavailable. Retry to reload it.");
+    const safety = intervals.mock.calls.find(call => call.arguments[1] === 10000);
+    ok(safety && cleared.mock.calls.some(call => call.arguments[0] === safety.result), "safety refresh timer cleared");
     const count = requests;
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
     assert.equal(requests, count);
