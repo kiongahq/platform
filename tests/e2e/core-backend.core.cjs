@@ -150,3 +150,27 @@ test('profile avatar opens the signed-in account from the top bar', async ({page
   await avatar.click();
   await expect(page).toHaveURL(/\/console\/profile/);
 });
+
+test('system health uses recorded service checks independently of the event stream', async ({page}) => {
+  await signIn(page, admin, '/console/langflow');
+  const status = page.locator('#live-indicator');
+  await expect(status).toContainText('1/1 healthy');
+  await status.getByRole('button').click();
+  const details = page.locator('#service-health');
+  await expect(details).toContainText('API Gateway');
+  await page.route('**/api/v1/components/health', route => route.fulfill({json:[
+    {name:'API Gateway',type:'control plane',status:'healthy',checked_at:'2026-10-01T12:00:00Z'},
+    {name:'Main store',type:'storage',status:'unhealthy'},
+    {name:'Tracking',type:'mlflow',status:'pending'},
+  ]}));
+  await details.getByRole('button').click();
+  await expect(status).toContainText('1/3 healthy');
+  await expect(details).toContainText('Main store');
+  await expect(details).toContainText('Not checked');
+  await page.route('**/api/v1/components/health', route => route.fulfill({status:503,json:{}}));
+  await details.getByRole('button').click();
+  await expect(status).toContainText('Unavailable');
+  await expect(details).not.toContainText('Main store');
+  await page.keyboard.press('Escape');
+  await expect(details).toBeHidden();
+});

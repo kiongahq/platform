@@ -1,6 +1,10 @@
 package store
 
-import "github.com/kiongahq/platform/pkg/api"
+import (
+	"context"
+
+	"github.com/kiongahq/platform/pkg/api"
+)
 
 type Repository interface {
 	TeamRunTransactions
@@ -41,6 +45,7 @@ type Repository interface {
 	Models() []api.Model
 	Agents() []api.Agent
 	Tools() []api.Tool
+	ServiceHealth(context.Context, bool) ([]ServiceHealth, error)
 	Connections() []api.Connection
 	Audit() []api.AuditEvent
 	Run(string) (api.PipelineRun, error)

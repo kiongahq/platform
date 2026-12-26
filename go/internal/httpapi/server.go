@@ -128,6 +128,7 @@ func NewWithTeamDrain(data store.Repository, static fs.FS, drain <-chan struct{}
 	mux.HandleFunc("POST /api/v1/pipelines/runs/{id}/retry", server.retryRun)
 	mux.HandleFunc("POST /api/v1/pipelines/runs/{id}/steps", server.updateRunStep)
 	mux.HandleFunc("GET /api/v1/components", server.components)
+	mux.HandleFunc("GET /api/v1/components/health", server.serviceHealth)
 	mux.HandleFunc("GET /api/v1/catalog", server.catalog)
 	mux.HandleFunc("GET /api/v1/features", server.features)
 	mux.HandleFunc("POST /api/v1/features", server.applyFeatureView)
@@ -739,6 +740,42 @@ func firstFailure(result PreflightResult) string {
 		}
 	}
 	return "The run did not pass preflight checks."
+}
+
+func (s *Server) serviceHealth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	p := principal(r)
+	if !auth.Allowed(p, http.MethodGet, "/api/v1/connections") {
+		writeError(w, 403, "access_denied", "Platform access required.")
+		return
+	}
+	admin := auth.Allowed(p, http.MethodGet, "/api/v1/admin/storage-connections") && auth.Allowed(p, http.MethodGet, "/api/v1/admin/feature-stores")
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	rows, err := s.store.ServiceHealth(ctx, admin)
+	if err != nil {
+		writeError(w, 503, "health_unavailable", "Could not read service health.")
+		return
+	}
+	if admin && os.Getenv("KIONGA_FEATURE_GATEWAY_URL") != "" {
+		c := s.builtinStore()
+		rows = append(rows, store.ServiceHealth{Name: c.Name, Type: "feature store", Status: c.Health.State, CheckedAt: c.Health.CheckedAt})
+	}
+	now := time.Now().UTC()
+	rows = append(rows, store.ServiceHealth{Name: "API Gateway", Type: "control plane", Status: "healthy", CheckedAt: &now})
+	for i, c := range rows {
+		switch c.Status {
+		case "healthy":
+			if c.CheckedAt == nil {
+				rows[i].Status = "unknown"
+			}
+		case "degraded", "unhealthy", "unavailable", "pending", "configured":
+		default:
+			rows[i].Status = "unknown"
+		}
+	}
+	slices.SortFunc(rows, func(a, b store.ServiceHealth) int { return strings.Compare(a.Name, b.Name) })
+	writeJSON(w, 200, rows)
 }
 
 func (s *Server) components(w http.ResponseWriter, _ *http.Request) {

@@ -2,6 +2,7 @@
 import { createPortal } from "react-dom";
 import { readConsolePreferences } from "@/lib/preferences";
 import { Select } from "@/components/ui/Select";
+import { ServiceHealth } from "@/components/layout/ServiceHealth";
 import { SessionNotice } from "@/components/layout/SessionNotice";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -128,7 +129,6 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     : { subject: "", roles: [], services: [], permissions: {}, mode: "" };
   const [navOpen, setNavOpen] = useState(false),
     [dirty, setDirty] = useState(false),
-    [live, setLive] = useState("Connecting"),
     [prefs, setPrefs] = useState<Entity>({ theme: "light", live: true }),
     [searchOpen, setSearchOpen] = useState(false),
     [sidebarWidth, setSidebarWidth] = useState(224);
@@ -242,18 +242,15 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   useEffect(() => {
     if (!me.data) return;
     if (!prefs.live || !hasService(identity, "overview")) {
-      setLive("Live updates off");
       return;
     }
     const source = new EventSource("/api/v1/events");
     let digest = "";
     source.onmessage = (event) => {
-      setLive("Live");
       if (digest && digest !== event.data && !dirty)
         window.dispatchEvent(new Event("kionga:refresh"));
       digest = event.data;
     };
-    source.onerror = () => setLive("Reconnecting");
     return () => source.close();
   }, [me.data, prefs.live, dirty]);
   useEffect(() => {
@@ -501,9 +498,9 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               <span className="search-label-long">Search resources</span><span className="search-label-short">Search</span>
               <kbd>⌘ K</kbd>
             </button>
-            <span id="live-indicator" inert={isMobile && navOpen} role="status">
-              {live}
-            </span>
+            {me.data && hasService(identity, "platform") && (
+              <ServiceHealth inactive={isMobile && navOpen} />
+            )}
             <div className="topbar-account" inert={isMobile && navOpen}>
               <a className="topbar-logout" href="/auth/logout">
                 <Icon name="logout" />

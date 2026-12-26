@@ -110,3 +110,25 @@ in supporting browsers, retaining platform form and keyboard behavior.
 See [Access rules](../docs/access-control.md) for policy evaluation and propagation
 and [GitHub connections](../docs/github-integration.md) for account encryption,
 App setup, repository import and its boundaries.
+
+### System health in the console
+
+Open **System health** in the top bar for the latest recorded check of
+each service visible to your account. The console reads
+`GET /api/v1/components/health` when opened, on console refresh, when the
+tab becomes visible and every minute while visible. It keeps working with
+live event updates off. Accounts without Platform access do not see the
+indicator.
+
+The denominator includes the responding gateway and each registered
+infrastructure connection once, even when multiple connections serve
+the same purpose. Administrators and operators also see registered
+storage and feature store connections, including the internal feature
+store when its gateway URL is set. Unconfigured component placeholders,
+individual workloads and services outside these registries are excluded.
+
+Refresh reads saved checks. It does not probe downstream services.
+Check timestamps before relying on an older result. Pending and unknown
+services do not count as healthy. A failed inventory request replaces
+the count with Unavailable. The response excludes endpoints, raw probe
+messages and credential references.
