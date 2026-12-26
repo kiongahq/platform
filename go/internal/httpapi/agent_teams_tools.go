@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -53,20 +56,26 @@ func toolJSON(value any) toolOutcome {
 
 // settleCall stores a result that never executed anything.
 func (e *teamEngine) settleCall(run agentteam.Run, worker agentteam.Worker, lease *teamLease, call agentteam.ToolCall, outcome toolOutcome) (agentteam.Worker, bool) {
+	return e.commitToolResult(run, worker, lease, call, outcome, nil)
+}
+
+func (e *teamEngine) commitToolResult(run agentteam.Run, worker agentteam.Worker, lease *teamLease, call agentteam.ToolCall, outcome toolOutcome, duration *int64) (agentteam.Worker, bool) {
 	content := agentteam.Cap(redact.String(outcome.content), agentteam.MaxToolOutput)
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-		agentteam.ApplyResult(current, call.ID, content, randomToken(), outcome.failed)
-		return nil
-	})
-	if err != nil {
-		return worker, false
-	}
-	event := teamEvent{Type: "worker.tool_result", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Tool: eventToolName(call.Name), ToolCallID: call.ID, OutputPreview: preview(content)}
+	event := teamEvent{Type: "worker.tool_result", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: eventToolName(call.Name), ToolCallID: call.ID, DurationMS: duration, OutputPreview: preview(content)}
 	if outcome.failed {
 		event.Error = eventError(outcome.code, outcome.message)
 	}
-	appendTeamEvent(e.docs(), event)
-	return saved, true
+	saved, err := e.commitWorkerEvent(run, worker, lease, "team_run.tool_result", event, "", func(current *agentteam.Worker) error {
+		pending, ok := agentteam.PendingCall(*current)
+		if !ok || pending.ID != call.ID || pending.Name != call.Name || (duration != nil) != (pending.StartedAt != nil) {
+			return errLeaseLost
+		}
+		if !agentteam.ApplyResult(current, call.ID, content, randomToken(), outcome.failed) {
+			return errLeaseLost
+		}
+		return nil
+	})
+	return saved, err == nil
 }
 
 var eventToolNameUnsafe = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
@@ -82,6 +91,30 @@ func eventToolName(name string) string {
 		return name[:64]
 	}
 	return name
+}
+
+// JSONB reorders object keys and changes whitespace. Never compare
+// through float64, which would conflate adjacent large integer IDs.
+func sameCallArguments(a, b json.RawMessage) bool {
+	if !json.Valid(a) || !json.Valid(b) {
+		return false
+	}
+	if bytes.Equal(a, b) {
+		return true
+	}
+	decode := func(raw []byte) (any, error) {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var v any
+		err := dec.Decode(&v)
+		return normalizedNumbers(v), err
+	}
+	left, err := decode(a)
+	if err != nil {
+		return false
+	}
+	right, err := decode(b)
+	return err == nil && reflect.DeepEqual(left, right)
 }
 
 func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker agentteam.Worker, lease *teamLease, starter auth.Principal) (agentteam.Worker, bool) {
@@ -112,7 +145,12 @@ func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker age
 		}
 	}
 	started := e.now()
-	marked, err := e.apply(lease, func(current *agentteam.Worker) error {
+	event := teamEvent{Type: "worker.tool_call", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: call.Name, ToolCallID: call.ID, InputPreview: preview(string(redactArguments(call.Arguments)))}
+	marked, err := e.commitWorkerEvent(run, worker, lease, "team_run.tool_started", event, "", func(current *agentteam.Worker) error {
+		pending, ok := agentteam.PendingCall(*current)
+		if !ok || pending.ID != call.ID || pending.Name != call.Name || pending.StartedAt != nil || pending.ApprovalID != call.ApprovalID || !sameCallArguments(pending.Arguments, call.Arguments) {
+			return errLeaseLost
+		}
 		if !agentteam.MarkStarted(current, call.ID, started) {
 			return store.ErrNotFound
 		}
@@ -123,31 +161,17 @@ func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker age
 		return worker, false
 	}
 	worker = marked
-	appendTeamEvent(e.docs(), teamEvent{Type: "worker.tool_call", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: call.Name, ToolCallID: call.ID, InputPreview: preview(string(redactArguments(call.Arguments)))})
 	outcome := e.execute(ctx, run, worker, lease, call, tool, arguments, starter)
 	// A cancelled context leaves the call pending with started_at set, and the next
 	// holder applies the crash rule. Nothing can claim it finished.
 	if ctx.Err() != nil {
 		return worker, false
 	}
-	content := agentteam.Cap(redact.String(outcome.content), agentteam.MaxToolOutput)
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-		agentteam.ApplyResult(current, call.ID, content, randomToken(), outcome.failed)
-		return nil
-	})
-	if err != nil {
-		return worker, false
-	}
 	duration := e.now().Sub(started).Milliseconds()
 	if duration < 0 {
 		duration = 0
 	}
-	event := teamEvent{Type: "worker.tool_result", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Tool: call.Name, ToolCallID: call.ID, DurationMS: &duration, OutputPreview: preview(content)}
-	if outcome.failed {
-		event.Error = eventError(outcome.code, outcome.message)
-	}
-	appendTeamEvent(e.docs(), event)
-	return saved, true
+	return e.commitToolResult(run, worker, lease, call, outcome, &duration)
 }
 
 // gateApproval holds a side-effect call until a person decides. wait parks the
@@ -160,12 +184,47 @@ func (e *teamEngine) gateApproval(run agentteam.Run, worker agentteam.Worker, le
 	item := agentApproval{ID: id, ProjectID: run.ProjectID, RunID: run.ID, NodeID: call.ID, WorkerID: worker.ID, ToolName: call.Name,
 		Message: previewText(fmt.Sprintf("%s wants to run %s with %s", worker.Agent, call.Name, redactArguments(call.Arguments)), 2000),
 		Source:  "team_run", RequestedBy: "team-run:" + run.ID, Status: "pending", CreatedAt: now, ExpiresAt: run.Deadline()}
-	approval, err := store.UpdateDoc(e.docs(), agentApprovalKind, id, func(current agentApproval, exists bool) (agentApproval, error) {
-		if exists {
-			return current, store.ErrSkipWrite
+	var approval agentApproval
+	err := e.transition(run.ID, "team_run.approval_requested", []string{worker.ID}, func(c *teamChange) error {
+		w, err := c.leased(lease, e.owner, e.now())
+		if err != nil || c.run.Status != agentteam.RunRunning || !c.run.AllowSideEffects {
+			return errLeaseLost
 		}
-		return item, nil
-	}, "agent_approval.requested", "team-run:"+run.ID)
+		pending, ok := agentteam.PendingCall(*w)
+		if !ok || pending.ID != call.ID || pending.Name != call.Name || pending.StartedAt != nil || !sameCallArguments(pending.Arguments, call.Arguments) {
+			return errLeaseLost
+		}
+		approval, err = store.UpdateDoc(c.tx, agentApprovalKind, id, func(current agentApproval, exists bool) (agentApproval, error) {
+			if !exists {
+				if pending.ApprovalID != "" {
+					return current, store.ErrConflict
+				}
+				return item, nil
+			}
+			if current.ID != id || current.ProjectID != run.ProjectID || current.RunID != run.ID || current.Source != "team_run" || current.WorkerID != worker.ID || current.NodeID != call.ID || current.ToolName != call.Name {
+				return current, store.ErrConflict
+			}
+			return current, store.ErrSkipWrite
+		}, "agent_approval.requested", "")
+		if err != nil {
+			return err
+		}
+		if approval.view().Status != "pending" {
+			if pending.ApprovalID != id {
+				return store.ErrConflict
+			}
+			return nil
+		}
+		if !agentteam.WaitForApproval(w, call.ID, id) {
+			return errLeaseLost
+		}
+		c.save(w, e.now())
+		saved = *w
+		if pending.ApprovalID == "" {
+			c.events = []teamEvent{{Type: "worker.waiting_approval", RunID: run.ID, WorkerID: w.ID, Agent: w.Agent, Status: w.Status, Tool: call.Name, ToolCallID: call.ID, ApprovalID: id, InputPreview: preview(string(redactArguments(call.Arguments)))}}
+		}
+		return nil
+	})
 	if err != nil {
 		return worker, true, false
 	}
@@ -182,17 +241,6 @@ func (e *teamEngine) gateApproval(run agentteam.Run, worker agentteam.Worker, le
 	case "expired":
 		saved, proceed := e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrApprovalExpired, "The approval request expired; the call did not run."))
 		return saved, !proceed, proceed
-	}
-	first := call.ApprovalID == ""
-	saved, err = e.apply(lease, func(current *agentteam.Worker) error {
-		agentteam.WaitForApproval(current, call.ID, id)
-		return nil
-	})
-	if err != nil {
-		return worker, true, false
-	}
-	if first {
-		appendTeamEvent(e.docs(), teamEvent{Type: "worker.waiting_approval", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Status: agentteam.WorkerWaitingApproval, Tool: call.Name, ToolCallID: call.ID, ApprovalID: id, InputPreview: preview(string(redactArguments(call.Arguments)))})
 	}
 	return saved, true, false
 }
@@ -214,7 +262,7 @@ func stringArgument(arguments map[string]any, name string) string {
 func (e *teamEngine) execute(ctx context.Context, run agentteam.Run, worker agentteam.Worker, lease *teamLease, call agentteam.ToolCall, tool agentteam.Tool, arguments map[string]any, starter auth.Principal) toolOutcome {
 	switch tool.Kind {
 	case "builtin":
-		return e.executeBuiltin(ctx, run, worker, call, arguments)
+		return e.executeBuiltin(ctx, run, worker, lease, call, arguments)
 	case "sandbox":
 		return e.executeSandbox(ctx, run, worker, lease, call, arguments)
 	case "git":
@@ -381,12 +429,12 @@ func (s *Server) internalCall(ctx context.Context, starter auth.Principal, handl
 	return toolOutcome{content: response.body.String()}
 }
 
-func (e *teamEngine) executeBuiltin(ctx context.Context, run agentteam.Run, worker agentteam.Worker, call agentteam.ToolCall, arguments map[string]any) toolOutcome {
+func (e *teamEngine) executeBuiltin(ctx context.Context, run agentteam.Run, worker agentteam.Worker, lease *teamLease, call agentteam.ToolCall, arguments map[string]any) toolOutcome {
 	switch call.Name {
 	case agentteam.ToolSpawnWorker:
-		return e.spawnWorker(run, stringArgument(arguments, "agent"), stringArgument(arguments, "task"))
+		return e.spawnWorker(run, lease, stringArgument(arguments, "agent"), stringArgument(arguments, "task"))
 	case agentteam.ToolSendMessage:
-		return e.sendMessage(run, worker, call, stringArgument(arguments, "to"), stringArgument(arguments, "text"))
+		return e.sendMessage(run, worker, lease, call, stringArgument(arguments, "to"), stringArgument(arguments, "text"))
 	case agentteam.ToolListWorkers:
 		current, err := store.GetDoc[agentteam.Run](e.docs(), teamRunKind, run.ID)
 		if err != nil {
@@ -423,9 +471,8 @@ func (e *teamEngine) executeBuiltin(ctx context.Context, run agentteam.Run, work
 	return toolFailure(agentteam.ErrUnknownTool, "You do not have this tool.")
 }
 
-// spawnWorker reserves the worker on the run under its row lock, so
-// max_workers_total holds across replicas, then writes the worker document.
-func (e *teamEngine) spawnWorker(run agentteam.Run, agent, task string) toolOutcome {
+// spawnWorker commits the reservation, worker and event together.
+func (e *teamEngine) spawnWorker(run agentteam.Run, lease *teamLease, agent, task string) toolOutcome {
 	member, ok := run.Snapshot.Member(agent)
 	if !ok {
 		return toolFailure(agentteam.ErrUnknownWorker, "This agent is not a member of the team.")
@@ -437,42 +484,68 @@ func (e *teamEngine) spawnWorker(run agentteam.Run, agent, task string) toolOutc
 	if err != nil {
 		return toolFailure("internal_error", "A worker ID could not be created.")
 	}
-	limit := run.Snapshot.Team.Limits.MaxWorkersTotal
-	refused := false
-	_, err = store.UpdateDoc(e.docs(), teamRunKind, run.ID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
-		if !exists || current.Status != agentteam.RunRunning {
-			refused = true
-			return current, store.ErrSkipWrite
-		}
-		if len(current.WorkerIDs)-1 >= limit {
-			refused = true
-			return current, store.ErrSkipWrite
-		}
-		current.WorkerIDs = append(current.WorkerIDs, id)
-		current.UpdatedAt = e.now()
-		return current, nil
-	}, "", "")
-	if err != nil {
-		return toolFailure("unavailable", "The worker could not be started.")
-	}
-	if refused {
-		return toolFailure(agentteam.ErrMaxWorkers, fmt.Sprintf("This team may start at most %d workers.", limit))
-	}
 	now := e.now()
 	text := redact.String(task)
 	worker := agentteam.Worker{ID: id, RunID: run.ID, ProjectID: run.ProjectID, Role: agentteam.RoleWorker, Agent: member.Name, Task: text, Status: agentteam.WorkerQueued, Transcript: []agentteam.Message{}, CreatedAt: now, UpdatedAt: now}
 	if err := agentteam.AddInbox(&worker, agentteam.InboxMessage{ID: id + ":task", Source: "coordinator", Kind: "task", Body: text}); err != nil {
 		return toolFailure("internal_error", "The task could not be queued.")
 	}
-	if _, err := store.UpdateDoc(e.docs(), teamWorkerKind, id, func(_ agentteam.Worker, _ bool) (agentteam.Worker, error) { return worker, nil }, "", ""); err != nil {
+	limit := run.Snapshot.Team.Limits.MaxWorkersTotal
+	var tail teamEventTail
+	ctx, cancel := context.WithTimeout(context.Background(), e.leaseTTL)
+	defer cancel()
+	err = e.s.store.WithTeamRun(ctx, run.ID, "team_run.worker_spawned", teamSchedulerSystem, func(tx store.DocumentUpdater) error {
+		_, err := store.UpdateDoc(tx, teamRunKind, run.ID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
+			if !exists || current.ID != run.ID || current.ProjectID != run.ProjectID || current.ContentSHA256 != run.ContentSHA256 || current.Status != agentteam.RunRunning {
+				return current, errLeaseLost
+			}
+			if len(current.WorkerIDs)-1 >= limit {
+				return current, store.ErrConflict
+			}
+			current.WorkerIDs = append(current.WorkerIDs, id)
+			current.UpdatedAt = now
+			return current, nil
+		}, "", "")
+		if err != nil {
+			return err
+		}
+		ids := []string{id, run.CoordinatorID}
+		slices.Sort(ids)
+		for _, key := range ids {
+			_, err = store.UpdateDoc(tx, teamWorkerKind, key, func(current agentteam.Worker, exists bool) (agentteam.Worker, error) {
+				if key == run.CoordinatorID {
+					if !exists || lease == nil || lease.workerID != key || lease.token == "" || current.ID != key || current.ProjectID != run.ProjectID || current.RunID != run.ID || current.Role != agentteam.RoleCoordinator || current.Status != agentteam.WorkerRunning || current.LeaseToken != lease.token || current.LeaseOwner != e.owner || current.LeaseExpiresAt == nil || !e.now().Before(*current.LeaseExpiresAt) {
+						return current, errLeaseLost
+					}
+					return current, store.ErrSkipWrite
+				}
+				if exists {
+					return current, errLeaseLost
+				}
+				return worker, nil
+			}, "", "")
+			if err != nil {
+				return err
+			}
+		}
+		tail, err = appendEventTail(tx, teamEvent{Type: "worker.spawned", RunID: run.ID, WorkerID: id, Agent: member.Name, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, InputPreview: preview(text)}, false)
+		return err
+	})
+	if errors.Is(err, store.ErrConflict) {
+		return toolFailure(agentteam.ErrMaxWorkers, fmt.Sprintf("This team may start at most %d workers.", limit))
+	}
+	if errors.Is(err, store.ErrCommitUncertain) {
+		return toolFailure(agentteam.ErrOutcomeUnknown, "Check the worker list before retrying.")
+	}
+	if err != nil {
 		return toolFailure("unavailable", "The worker could not be started.")
 	}
-	appendTeamEvent(e.docs(), teamEvent{Type: "worker.spawned", RunID: run.ID, WorkerID: id, Agent: member.Name, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued, InputPreview: preview(text)})
+	e.pageCommittedEvents(run.ID, tail)
 	kickTeamScheduler()
 	return toolJSON(map[string]string{"id": id, "name": member.Name, "status": agentteam.WorkerQueued})
 }
 
-func (e *teamEngine) sendMessage(run agentteam.Run, from agentteam.Worker, call agentteam.ToolCall, to, text string) toolOutcome {
+func (e *teamEngine) sendMessage(run agentteam.Run, from agentteam.Worker, lease *teamLease, call agentteam.ToolCall, to, text string) toolOutcome {
 	if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 32000 {
 		return toolFailure(agentteam.ErrInvalidArguments, "Text is required, at most 32000 characters.")
 	}
@@ -495,23 +568,37 @@ func (e *teamEngine) sendMessage(run agentteam.Run, from agentteam.Worker, call 
 		source = "worker:" + from.Agent
 	}
 	body := redact.String(text)
-	_, err = store.UpdateDoc(e.docs(), teamWorkerKind, target.ID, func(item agentteam.Worker, exists bool) (agentteam.Worker, error) {
-		if !exists {
-			return item, store.ErrNotFound
+	err = e.transition(run.ID, "team_run.message", []string{from.ID, target.ID}, func(c *teamChange) error {
+		sender, err := c.leased(lease, e.owner, e.now())
+		if err != nil || sender.ID != from.ID || c.run.Status != agentteam.RunRunning {
+			return errLeaseLost
 		}
-		if err := agentteam.AddInbox(&item, agentteam.InboxMessage{ID: from.ID + ":" + call.ID, Source: source, Kind: "message", Body: body}); err != nil {
-			return item, err
+		pending, ok := agentteam.PendingCall(*sender)
+		if !ok || pending.StartedAt == nil || pending.ID != call.ID || pending.Name != agentteam.ToolSendMessage {
+			return errLeaseLost
 		}
-		item.UpdatedAt = e.now()
-		return item, nil
-	}, "", "")
+		w := c.workers[target.ID]
+		msg := agentteam.InboxMessage{ID: from.ID + ":" + call.ID, Source: source, Kind: "message", Body: body}
+		if slices.Contains(w.InboxSeen, msg.ID) {
+			return nil
+		}
+		if err := agentteam.AddInbox(w, msg); err != nil {
+			return err
+		}
+		w.UpdatedAt = e.now()
+		c.changed[target.ID] = true
+		c.events = []teamEvent{{Type: "worker.message", RunID: run.ID, From: from.ID, To: target.ID, WorkerID: from.ID, Agent: from.Agent, MessagePreview: preview(body)}}
+		return nil
+	})
 	if errors.Is(err, agentteam.ErrWorkerClosed) {
 		return toolFailure("worker_closed", "This worker cannot receive messages.")
+	}
+	if errors.Is(err, store.ErrCommitUncertain) {
+		return toolFailure(agentteam.ErrOutcomeUnknown, "Delivery is uncertain. Inspect the run before sending another message.")
 	}
 	if err != nil {
 		return toolFailure("unavailable", "The message could not be delivered.")
 	}
-	appendTeamEvent(e.docs(), teamEvent{Type: "worker.message", RunID: run.ID, From: from.ID, To: target.ID, WorkerID: from.ID, Agent: from.Agent, MessagePreview: preview(body)})
 	kickTeamScheduler()
 	return toolJSON(map[string]string{"delivered_to": target.ID, "status": "delivered"})
 }
@@ -523,36 +610,12 @@ func (e *teamEngine) finishTool(run agentteam.Run, worker agentteam.Worker, leas
 	if strings.TrimSpace(report) == "" {
 		return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrInvalidArguments, "A report is required."))
 	}
-	if worker.Role == agentteam.RoleCoordinator {
-		current, err := store.GetDoc[agentteam.Run](e.docs(), teamRunKind, run.ID)
-		if err != nil {
-			return worker, false
-		}
-		if live := agentteam.LiveWorkers(teamWorkers(e.docs(), current)); live > 0 {
-			return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrWorkersLive, fmt.Sprintf("%d workers are still live; the run cannot finish yet.", live)))
-		}
+	saved, err := e.commitFinish(run, worker, lease, call.ID, report)
+	if errors.Is(err, errFinishBusy) || errors.Is(err, errFinishInbox) {
+		return e.settleCall(run, worker, lease, call, toolFailure(agentteam.ErrWorkersLive, err.Error()))
 	}
-	refused := false
-	saved, err := e.apply(lease, func(current *agentteam.Worker) error {
-		if len(current.Inbox) > 0 {
-			refused = true
-			return nil
-		}
-		agentteam.ApplyResult(current, call.ID, `{"status":"finished"}`, randomToken(), false)
-		agentteam.Complete(current, report)
-		return nil
-	})
 	if err != nil {
 		return worker, false
-	}
-	if refused {
-		return e.settleCall(run, saved, lease, call, toolFailure(agentteam.ErrWorkersLive, "New messages arrived; read them before you finish."))
-	}
-	appendTeamEvent(e.docs(), teamEvent{Type: "worker.finished", RunID: run.ID, WorkerID: saved.ID, Agent: saved.Agent, Role: saved.Role, Status: agentteam.WorkerCompleted, OutputPreview: preview(report)})
-	if saved.Role == agentteam.RoleCoordinator {
-		e.finishRun(run.ID, report)
-	} else {
-		e.notifyCoordinator(run, saved)
 	}
 	return saved, false
 }
@@ -577,10 +640,21 @@ func (e *teamEngine) ensureSandbox(ctx context.Context, run agentteam.Run, worke
 	if err != nil {
 		return "", err
 	}
-	if _, err := e.apply(lease, func(current *agentteam.Worker) error {
+	// A stop can race manager creation. Keep the receipt under the
+	// still-live lease for cleanup, but withhold the ID from dispatch.
+	running := false
+	err = e.transition(run.ID, "team_run.sandbox_recorded", []string{worker.ID}, func(c *teamChange) error {
+		now := e.now()
+		current, err := c.leased(lease, e.owner, now)
+		if err != nil || current.ID != worker.ID || c.run.SettledAt != nil || id == "" || (current.SandboxID != "" && current.SandboxID != id) {
+			return errLeaseLost
+		}
 		current.SandboxID = id
+		c.save(current, now)
+		running = c.run.Status == agentteam.RunRunning
 		return nil
-	}); err != nil {
+	})
+	if err != nil || !running || ctx.Err() != nil {
 		return "", &sandboxError{Code: agentteam.ErrSandboxUnavailable, Message: "The sandbox could not be recorded."}
 	}
 	return id, nil
@@ -850,4 +924,51 @@ func redactSettledArguments(worker *agentteam.Worker) {
 			}
 		}
 	}
+}
+
+// Compare JSONB decimals exactly without expanding model-provided exponents.
+type callDecimal struct {
+	digits string
+	scale  int64
+}
+
+func normalizedNumbers(v any) any {
+	switch n := v.(type) {
+	case []any:
+		for i, x := range n {
+			n[i] = normalizedNumbers(x)
+		}
+	case map[string]any:
+		for k, x := range n {
+			n[k] = normalizedNumbers(x)
+		}
+	case json.Number:
+		text := string(n)
+		neg := strings.HasPrefix(text, "-")
+		text = strings.TrimPrefix(text, "-")
+		var scale int64
+		if i := strings.IndexAny(text, "eE"); i >= 0 {
+			exp, err := strconv.ParseInt(text[i+1:], 10, 32)
+			if err != nil {
+				return n
+			}
+			scale = exp
+			text = text[:i]
+		}
+		if i := strings.IndexByte(text, '.'); i >= 0 {
+			scale -= int64(len(text) - i - 1)
+			text = text[:i] + text[i+1:]
+		}
+		text = strings.TrimLeft(text, "0")
+		if text == "" {
+			return callDecimal{}
+		}
+		digits := strings.TrimRight(text, "0")
+		scale += int64(len(text) - len(digits))
+		if neg {
+			digits = "-" + digits
+		}
+		return callDecimal{digits, scale}
+	}
+	return v
 }

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/internal/store/storetest"
@@ -394,4 +396,275 @@ func TestPostgresSealedCredentials(t *testing.T) {
 	}
 	defer repository.Close()
 	storetest.SealedCredentials(t, repository, fmt.Sprint(time.Now().UnixNano()))
+}
+
+func TestPostgresAuditRetry(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx := context.Background()
+	db, err := store.OpenPostgres(ctx, url, fmt.Sprintf("retry-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, id := range []string{"first", "second"} {
+		if _, err := store.UpdateDoc(db, "agent_team", id, func(string, bool) (string, error) { return id, nil }, "agent_team.created", "fixture"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch, err := db.PendingOutbox(ctx, 2)
+	if err != nil || len(batch) != 2 || batch[0].Topic != "kionga.audit.operations" {
+		t.Fatal("expected audit pair", err)
+	}
+	if err := db.MarkFailed(ctx, batch[0].Sequence, fmt.Errorf("record_rejected")); err != nil {
+		t.Fatal(err)
+	}
+	next, err := db.PendingOutbox(ctx, 1)
+	if err != nil || len(next) != 1 || next[0].ID != batch[1].ID {
+		t.Fatal("later record blocked", err)
+	}
+	time.Sleep(2200 * time.Millisecond)
+	next, err = db.PendingOutbox(ctx, 1)
+	if err != nil || len(next) != 1 || next[0].ID != batch[0].ID || next[0].Attempts != 1 {
+		t.Fatal("retry not retained", err)
+	}
+}
+
+// Use database timestamps on both sides of MarkFailed. This checks the
+// exponential schedule and cap without sleeping through every delay.
+func TestPostgresCommandBackoff(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx := context.Background()
+	tenant := fmt.Sprintf("command-retry-%d", time.Now().UnixNano())
+	db, err := store.OpenPostgres(ctx, url, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	observer, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close(ctx)
+	if _, err := observer.Exec(ctx, `SELECT set_config('app.tenant_id',$1,false)`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	project, err := db.CreateProject(api.CreateProjectRequest{Name: "Retry fixture"}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: project.ID, Name: "example"}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateProject(api.CreateProjectRequest{Name: "Later audit"}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := db.PendingOutbox(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command int64
+	for _, event := range batch {
+		if event.Topic == "kionga.pipeline.commands" {
+			command = event.Sequence
+			break
+		}
+		if err := db.MarkPublished(ctx, event.Sequence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if command == 0 {
+		t.Fatal("no command")
+	}
+	for _, delay := range []int{2, 4, 8, 16, 32, 60, 60} {
+		var before, after, due time.Time
+		if err := observer.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.MarkFailed(ctx, command, fmt.Errorf("fixture failure")); err != nil {
+			t.Fatal(err)
+		}
+		if err := observer.QueryRow(ctx, `SELECT clock_timestamp(),retry_after FROM outbox_events WHERE tenant_id=$1 AND sequence=$2`, tenant, command).Scan(&after, &due); err != nil {
+			t.Fatal(err)
+		}
+		d := time.Duration(delay) * time.Second
+		if due.Before(before.Add(d)) || due.After(after.Add(d)) {
+			t.Fatalf("expected %d second retry", delay)
+		}
+	}
+	next, err := db.PendingOutbox(ctx, 1)
+	if err != nil || len(next) != 1 || next[0].Sequence <= command || next[0].Topic != "kionga.audit.operations" {
+		t.Fatal("audit blocked by failed command", err)
+	}
+}
+
+type orderingSink struct {
+	onAudit func()
+	actions []string
+	actors  []string
+	during  func()
+}
+
+func (p *orderingSink) PublishConfirmed(_ context.Context, topic string, raw json.RawMessage) error {
+	if topic == "kionga.audit.operations" {
+		if p.onAudit != nil {
+			f := p.onAudit
+			p.onAudit = nil
+			f()
+		}
+		return nil
+	}
+	var row map[string]any
+	if err := json.Unmarshal(raw, &row); err != nil {
+		return err
+	}
+	p.actors = append(p.actors, fmt.Sprint(row["actor"]))
+	p.actions = append(p.actions, fmt.Sprint(row["id"], "/", row["action"]))
+	if p.during != nil {
+		check := p.during
+		p.during = nil
+		check()
+		return fmt.Errorf("broker unavailable")
+	}
+	return nil
+}
+
+func TestPostgresAccessOrder(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tenant := fmt.Sprintf("ordered-%d", time.Now().UnixNano())
+	db, err := store.OpenPostgres(ctx, url, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	grant := api.UpsertUserAccessRequest{Email: "a@example.com", Role: "user", Services: []string{"projects"}}
+	if _, err := db.UpsertUserAccess("a", grant, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteUserAccess("a", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	sink := &orderingSink{}
+	worker := store.NewOutboxWorker(db, sink, time.Second)
+	flush := func() {
+		t.Helper()
+		if err := worker.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate another publisher inspecting the queue during delivery.
+	sink.during = func() {
+		events, err := db.PendingOutbox(ctx, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range events {
+			if event.Topic == "kionga.workspace.commands" {
+				t.Fatal("locked command or successor visible")
+			}
+		}
+	}
+	flush()
+	grant.Email = "b@example.com"
+	if _, err := db.UpsertUserAccess("b", grant, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	flush()
+	if strings.Join(sink.actions, ",") != "a/access.upserted,b/access.upserted" {
+		t.Fatal(sink.actions)
+	}
+	time.Sleep(2200 * time.Millisecond)
+	flush()
+	if strings.Join(sink.actions, ",") != "a/access.upserted,b/access.upserted,a/access.upserted,a/access.deleted" {
+		t.Fatal(sink.actions)
+	}
+}
+
+func TestPostgresStaleCommandSnapshot(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	db, err := store.OpenPostgres(ctx, url, fmt.Sprintf("overlap-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	grant := api.UpsertUserAccessRequest{Email: "a@example.com", Role: "user", Services: []string{"projects"}}
+	if _, err := db.UpsertUserAccess("a", grant, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	first, second := &orderingSink{}, &orderingSink{during: func() {}}
+	// First holds an old batch while second fails the command. Even after
+	// retry_after passes, the first snapshot has the wrong attempt count.
+	first.onAudit = func() {
+		if err := store.NewOutboxWorker(db, second, time.Second).Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2200 * time.Millisecond)
+	}
+	w := store.NewOutboxWorker(db, first, time.Second)
+	if err := w.Flush(ctx); err != nil || len(first.actions) != 0 || len(second.actions) != 1 {
+		t.Fatal(first.actions, second.actions, err)
+	}
+	if err := w.Flush(ctx); err != nil || len(first.actions) != 1 {
+		t.Fatal(first.actions, err)
+	}
+}
+
+func TestPostgresCommandBudget(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx := context.Background()
+	db, err := store.OpenPostgres(ctx, url, fmt.Sprintf("budget-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := 0; i < 101; i++ {
+		if _, err := db.UpsertUserAccess("same", api.UpsertUserAccessRequest{Email: "same@example.com", Role: "user", Services: []string{"projects"}}, fmt.Sprintf("fixture-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keep only the ordered commands pending so every budget unit is observable.
+	pending, err := db.PendingOutbox(ctx, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range pending {
+		if row.Topic == "kionga.audit.operations" {
+			if err := db.MarkPublished(ctx, row.Sequence); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sink := &orderingSink{}
+	worker := store.NewOutboxWorker(db, sink, time.Second)
+	for _, want := range []int{100, 101} {
+		if err := worker.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(sink.actions) != want {
+			t.Fatalf("got %d, want %d", len(sink.actions), want)
+		}
+		for i, action := range sink.actions {
+			if action != "same/access.upserted" || sink.actors[i] != fmt.Sprintf("fixture-%d", i) {
+				t.Fatal(i, action)
+			}
+		}
+	}
 }
