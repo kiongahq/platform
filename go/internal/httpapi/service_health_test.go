@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -74,6 +76,11 @@ func TestServiceHealth(t *testing.T) {
 		checkBuiltin("unknown")
 		save(api.ConnectionHealth{State: "unavailable"})
 		checkBuiltin("unavailable")
+		cancelled, stop := context.WithCancel(context.Background())
+		stop()
+		if _, err := db.GetDocumentContext(cancelled, featureStoreHealthKind, builtinStoreID); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled lookup: %v", err)
+		}
 		save("invalid")
 		h.api("GET", path, "", 503)
 		if len(want) > 0 {

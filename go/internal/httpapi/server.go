@@ -758,11 +758,12 @@ func (s *Server) serviceHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if admin && os.Getenv("KIONGA_FEATURE_GATEWAY_URL") != "" {
-		health, readErr := store.GetDoc[api.ConnectionHealth](s.store, featureStoreHealthKind, builtinStoreID)
+		var health api.ConnectionHealth
+		raw, readErr := s.store.GetDocumentContext(ctx, featureStoreHealthKind, builtinStoreID)
 		switch {
 		case errors.Is(readErr, store.ErrNotFound):
 			health.State = "configured"
-		case readErr != nil:
+		case readErr != nil || json.Unmarshal(raw, &health) != nil:
 			writeError(w, 503, "health_unavailable", "Could not read service health.")
 			return
 		}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -9,6 +10,7 @@ import (
 type Repository interface {
 	TeamRunTransactions
 	Documents
+	GetDocumentContext(context.Context, string, string) (json.RawMessage, error)
 	SignInState
 	HubAccount(string) (HubAccount, error)
 	SaveHubAccount(string, HubAccount) error
