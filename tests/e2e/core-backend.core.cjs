@@ -2,6 +2,23 @@ const { test, expect } = require('@playwright/test');
 const { signIn } = require('./fixtures.cjs');
 const admin = { username: 'admin', password: 'core-backend-test-password' };
 
+test('save a personal agent and copy it to a project created inline', async ({page}) => {
+  await signIn(page,admin,'/console/agent-definitions?resource=start');
+  await expect(page.locator('#definition-project_id')).toHaveValue('personal');
+  await page.locator('#definition-description').fill('Summarize quarterly reports');
+  await page.locator('#definition-save').click();
+  await page.getByRole('button',{name:'Copy to project'}).click();
+  await page.getByRole('button',{name:'New project'}).click();
+  await page.locator('#agent-project-name').fill('Research notes');
+  await page.getByRole('button',{name:'Create project',exact:true}).click();
+  await expect(page.locator('#definition-project_id')).toHaveValue(/^prj-/);
+  await expect(page.locator('#definition-description')).toHaveValue('Summarize quarterly reports');
+  await page.locator('#definition-save').click();
+  await expect(page.locator('#definition-save')).toHaveText('Save revision');
+  await page.reload();
+  await expect(page.locator('#definition-project_id')).toHaveValue(/^prj-/);
+});
+
 test('Langflow opens the selected instance through the gateway and loads upstream assets', async ({page}) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
