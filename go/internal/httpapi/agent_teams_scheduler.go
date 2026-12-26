@@ -53,16 +53,18 @@ func kickTeamScheduler() {
 }
 
 type teamEngine struct {
-	s          *Server
-	owner      string
-	now        func() time.Time
-	jitter     func() float64
-	leaseTTL   time.Duration
-	renewEvery time.Duration
-	scanEvery  time.Duration
-	watchEvery time.Duration
-	retain     time.Duration
-	compactAt  int
+	verification *verificationSchedule
+	checks       checkCapacity
+	s            *Server
+	owner        string
+	now          func() time.Time
+	jitter       func() float64
+	leaseTTL     time.Duration
+	renewEvery   time.Duration
+	scanEvery    time.Duration
+	watchEvery   time.Duration
+	retain       time.Duration
+	compactAt    int
 
 	mu     sync.Mutex
 	active map[string]bool
@@ -190,7 +192,7 @@ func (e *teamEngine) processRun(ctx, cleanup context.Context, runID string) {
 	workers := teamWorkers(e.docs(), run)
 	if run.Status == agentteam.RunRunning {
 		for _, worker := range workers {
-			if worker.NotifyPending {
+			if run.Verification == nil && worker.NotifyPending {
 				e.notifyCoordinator(run, worker)
 			}
 		}
@@ -228,13 +230,25 @@ func swarmPending(run agentteam.Run, workers []agentteam.Worker) bool {
 // true when the run stays running. These checks also cover a run with no active
 // worker, which has no turn that could notice a suspended starter or a deadline.
 func (e *teamEngine) driveRun(ctx context.Context, run agentteam.Run, workers []agentteam.Worker) bool {
-	if _, lost, err := e.s.starterAccess(run); err == nil && lost {
+	starter, lost, accessErr := e.s.starterAccess(run)
+	if accessErr == nil && lost {
 		e.failRun(run.ID, agentteam.ErrOwnerAccessLost, "The person who started this run lost access.")
 		return false
 	}
 	if reason := agentteam.TeamBudget(run.Snapshot, sumUsage(workers), run.CreatedAt, e.now()); reason != "" {
 		e.failRun(run.ID, agentteam.ErrBudgetExceeded, reason)
 		return false
+	}
+	if run.Verification != nil {
+		if accessErr != nil || e.verification == nil {
+			return true
+		}
+		if !verificationStarter(starter, run) {
+			e.failRun(run.ID, agentteam.ErrOwnerAccessLost, "Verification requires a current starter profile and project access.")
+			return false
+		}
+		e.scheduleChecks(ctx, run, workers)
+		return true
 	}
 	for _, worker := range workers {
 		if worker.ID != run.CoordinatorID {
@@ -277,8 +291,13 @@ func (e *teamEngine) approvalDecided(worker agentteam.Worker) bool {
 
 // launch starts a worker unless this gateway already runs it or its pool is full.
 func (e *teamEngine) launch(ctx context.Context, runID, workerID string, decided bool) {
+	e.launchWhen(ctx, runID, workerID, decided, 0, nil)
+}
+
+// Run any blocking admission check only after obtaining local pool capacity.
+func (e *teamEngine) launchWhen(ctx context.Context, runID, workerID string, decided bool, limit int, ready func() bool) {
 	e.mu.Lock()
-	if e.active[workerID] {
+	if e.active[workerID] || (ready != nil && !e.checks.available(runID, limit, cap(e.sem))) {
 		e.mu.Unlock()
 		return
 	}
@@ -288,18 +307,26 @@ func (e *teamEngine) launch(ctx context.Context, runID, workerID string, decided
 		e.mu.Unlock()
 		return
 	}
+	if ready != nil {
+		e.checks.take(runID)
+	}
 	e.active[workerID] = true
 	e.wg.Add(1)
 	e.mu.Unlock()
 	go func() {
 		defer func() {
 			e.mu.Lock()
+			if ready != nil {
+				e.checks.release(runID)
+			}
 			delete(e.active, workerID)
 			e.mu.Unlock()
 			<-e.sem
 			e.wg.Done()
 		}()
-		e.runWorker(ctx, runID, workerID, decided)
+		if ready == nil || ready() {
+			e.runWorker(ctx, runID, workerID, decided)
+		}
 	}()
 }
 
@@ -531,7 +558,9 @@ func (e *teamEngine) runWorker(parent context.Context, runID, workerID string, d
 	}
 	lease.slotToken = slotToken
 	// A message can wake this worker while its lease is still held, so look again.
-	defer kickTeamScheduler()
+	if run.Verification == nil {
+		defer kickTeamScheduler()
+	}
 	defer e.release(lease)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -589,6 +618,10 @@ func (e *teamEngine) loop(ctx context.Context, runID string, worker agentteam.Wo
 		if lost {
 			e.failRun(run.ID, agentteam.ErrOwnerAccessLost, "The person who started this run lost access.")
 			e.cancelLeased(run, lease, worker)
+			return
+		}
+		if run.Verification != nil {
+			e.verifyLeased(ctx, run, worker, lease, starter)
 			return
 		}
 		var proceed bool
@@ -865,6 +898,10 @@ func (e *teamEngine) endRun(runID, status, code, message, report, action string)
 			return nil
 		}
 		now := e.now()
+		if c.run.Verification != nil && status == agentteam.RunSucceeded {
+			return nil
+		}
+		closeVerification(&c.run)
 		c.run.Status, c.run.Error, c.run.ErrorMessage, c.run.Report = status, code, previewText(message, 500), report
 		c.run.FinishedAt, c.run.UpdatedAt = &now, now
 		c.saveRun = true
