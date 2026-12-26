@@ -781,7 +781,14 @@ func (p *Postgres) writeTx(ctx context.Context, tx pgx.Tx, kind, resourceID stri
 }
 
 func (p *Postgres) PendingOutbox(ctx context.Context, limit int) ([]OutboxEvent, error) {
-	rows, err := p.pool.Query(ctx, `SELECT sequence,id,topic,event_key,payload,attempts FROM outbox_events WHERE tenant_id=$1 AND published_at IS NULL ORDER BY sequence FOR UPDATE SKIP LOCKED LIMIT $2`, p.tenant, limit)
+	rows, err := p.pool.Query(ctx, `SELECT sequence,id,topic,event_key,payload,attempts FROM outbox_events e
+ WHERE tenant_id=$1 AND published_at IS NULL AND (retry_after IS NULL OR retry_after <= now())
+ AND (topic='kionga.audit.operations' OR NOT EXISTS (
+   SELECT 1 FROM outbox_events prior
+   WHERE prior.topic<>'kionga.audit.operations' AND prior.tenant_id=e.tenant_id AND prior.topic=e.topic AND prior.event_key=e.event_key
+     AND prior.sequence<e.sequence AND prior.published_at IS NULL
+ ))
+ ORDER BY sequence FOR UPDATE OF e SKIP LOCKED LIMIT $2`, p.tenant, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -797,13 +804,19 @@ func (p *Postgres) PendingOutbox(ctx context.Context, limit int) ([]OutboxEvent,
 	return events, rows.Err()
 }
 
+const markPublishedSQL = `UPDATE outbox_events SET published_at=now(), attempts=attempts+1, last_error=NULL, retry_after=NULL WHERE tenant_id=$1 AND sequence=$2`
+
 func (p *Postgres) MarkPublished(ctx context.Context, sequence int64) error {
-	_, err := p.pool.Exec(ctx, `UPDATE outbox_events SET published_at=now(), attempts=attempts+1, last_error=NULL WHERE tenant_id=$1 AND sequence=$2`, p.tenant, sequence)
+	_, err := p.pool.Exec(ctx, markPublishedSQL, p.tenant, sequence)
 	return err
 }
 
+const markFailedSQL = `UPDATE outbox_events SET attempts=attempts+1,last_error=$3,
+        retry_after=clock_timestamp() + least(60, 2 << least(5, attempts)) * interval '1 second'
+        WHERE tenant_id=$1 AND sequence=$2 AND published_at IS NULL`
+
 func (p *Postgres) MarkFailed(ctx context.Context, sequence int64, publishErr error) error {
-	_, err := p.pool.Exec(ctx, `UPDATE outbox_events SET attempts=attempts+1,last_error=$3 WHERE tenant_id=$1 AND sequence=$2`, p.tenant, sequence, publishErr.Error())
+	_, err := p.pool.Exec(ctx, markFailedSQL, p.tenant, sequence, publishErr.Error())
 	return err
 }
 
@@ -886,3 +899,32 @@ func topicForAction(action string) string {
 }
 
 func (p *Postgres) String() string { return fmt.Sprintf("postgres(tenant=%s)", p.tenant) }
+
+// PendingOutbox returns a snapshot. Another replica can publish that row
+// before we reach it. Revalidate its generation and hold just that command
+// row until the broker call and its acknowledgement have finished.
+func (p *Postgres) publishCommand(ctx context.Context, event OutboxEvent, publish func() error) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var seq int64
+	err = tx.QueryRow(ctx, `SELECT sequence FROM outbox_events WHERE tenant_id=$1 AND sequence=$2 AND attempts=$3 AND published_at IS NULL
+ AND (retry_after IS NULL OR retry_after<=now()) FOR UPDATE SKIP LOCKED`, p.tenant, event.Sequence, event.Attempts).Scan(&seq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if failure := publish(); failure != nil {
+		_, err = tx.Exec(ctx, markFailedSQL, p.tenant, seq, failure.Error())
+	} else {
+		_, err = tx.Exec(ctx, markPublishedSQL, p.tenant, seq)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}

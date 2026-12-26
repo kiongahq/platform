@@ -255,32 +255,63 @@ type interruptSwarmCreation struct {
 	workers int
 }
 
-func (s *interruptSwarmCreation) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+type interruptedWrites struct {
+	store.DocumentUpdater
+	fault *interruptSwarmCreation
+}
+
+func (s *interruptSwarmCreation) WithTeamRun(ctx context.Context, run, action, actor string, fn func(store.DocumentUpdater) error) error {
+	return s.Repository.WithTeamRun(ctx, run, action, actor, func(tx store.DocumentUpdater) error {
+		return fn(interruptedWrites{tx, s})
+	})
+}
+func (s interruptedWrites) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
 	if kind == teamWorkerKind {
-		s.workers++
-		if s.workers == 3 {
+		s.fault.workers++
+		if s.fault.workers == 3 {
 			return nil, errors.New("second specialist failed to save")
 		}
 	}
-	return s.Repository.UpdateDocument(kind, id, fn, action, actor)
+	return s.DocumentUpdater.UpdateDocument(kind, id, fn, action, actor)
 }
 
 func TestTeamSwarmRetryAfterPartialCreate(t *testing.T) {
-	h := newTeamHarness(t, &interruptSwarmCreation{Repository: store.New()})
-	team := h.team([]string{h.definition("one", nil), h.definition("two", nil)}, swarmTeam)
-	body := mustJSON(t, map[string]any{"team_id": team, "input": "Compare options", "idempotency_key": "create"})
-	h.api("POST", "/api/v1/team-runs", body, 500)
-	run := decodeTeam[teamRunView](t, h.api("POST", "/api/v1/team-runs", body, 200))
-	h.api("POST", "/api/v1/team-runs", body, 200)
-	events := h.allEvents(run.ID)
-	if len(events) != 4 || events[0].Type != "run.started" {
-		t.Fatalf("start events after retries: %s", eventTypes(events))
-	}
-	for i, id := range run.WorkerIDs {
-		if e := events[i+1]; e.Seq != i+2 || e.Type != "worker.spawned" || e.WorkerID != id {
-			t.Fatalf("wrong event %+v for worker %s", e, id)
+	forEachTeamStore(t, func(t *testing.T, repo store.Repository) {
+		h := newTeamHarness(t, &interruptSwarmCreation{Repository: repo})
+		team := h.team([]string{h.definition("one", nil), h.definition("two", nil)}, swarmTeam)
+		body := mustJSON(t, map[string]any{"team_id": team, "input": "Compare options", "idempotency_key": "create"})
+		h.api("POST", "/api/v1/team-runs", body, 500)
+		for _, kind := range []string{teamRunKind, teamWorkerKind, teamEventTailKind, teamIndexKind} {
+			if len(repo.ListDocuments(kind)) != 0 {
+				t.Fatalf("partial %s", kind)
+			}
 		}
-	}
+		for _, event := range repo.Audit() {
+			if event.Action == "team_run.started" {
+				t.Fatal("orphan audit")
+			}
+		}
+		run := decodeTeam[teamRunView](t, h.api("POST", "/api/v1/team-runs", body, 202))
+		h.api("POST", "/api/v1/team-runs", body, 200)
+		events := h.allEvents(run.ID)
+		if len(events) != 4 || events[0].Type != "run.started" {
+			t.Fatalf("start events after retries: %s", eventTypes(events))
+		}
+		for i, id := range run.WorkerIDs {
+			if e := events[i+1]; e.Seq != i+2 || e.Type != "worker.spawned" || e.WorkerID != id {
+				t.Fatalf("wrong event %+v for worker %s", e, id)
+			}
+		}
+		count := 0
+		for _, event := range repo.Audit() {
+			if event.Action == "team_run.started" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatal("start audits", count)
+		}
+	})
 }
 
 // A gateway can lose access between saving a report and delivering it, or
