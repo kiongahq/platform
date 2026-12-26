@@ -43,7 +43,7 @@ export function ServiceHealth({inactive, health}: {inactive: boolean; health: Re
           <button type="button" disabled={loading} onClick={reload}>Refresh status</button>
         </div>
         {services.length ? <>
-          <p>Last recorded checks for services you can view. Refresh reads saved results.</p>
+          <p>Refresh checks the gateway and configured agent runner. Other services show saved checks. A responding runner may still lack a usable model.</p>
           <ul>
             {services.map(({name, type, status, checked_at}, index) => (
               <li key={index}>

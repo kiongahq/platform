@@ -23,13 +23,13 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
     if (!file) return;
     warn(""); read(true); update(""); setUploading(true);
     try {
-      if (file.size > 256 * 1024 || !/\.(md|txt|markdown)$/i.test(file.name)) throw Error();
+      if (file.size > 256 * 1024 || !/\.(md|txt|markdown|csv)$/i.test(file.name)) throw Error();
       const content = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
       if (content.includes("\0")) throw Error();
       update(content); rename(file.name); setUploading(true);
     } catch {
       setUploading(!!target || !!name);
-      warn("Choose a UTF-8 text or Markdown file up to 256 KiB.");
+      warn("Choose a UTF-8 text, Markdown or CSV file up to 256 KiB.");
     } finally { read(false); }
   }
   const path = (s: Source) => url + "/sources/" + encodeURIComponent(s.id);
@@ -61,11 +61,11 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
     {local.length < saved.knowledge_base_ids.length && <p className="team-muted">Update external sources and their embeddings in the original vector store.</p>}
     {writable && !!local.length && <fieldset className="action-form" disabled={locked || reading}>
       <legend>{target ? "Replace " + target.name : "Add local source"}</legend>
-      <p className="team-muted">Paste text or select a UTF-8 file. Up to eight sources, 256 KiB each and 512 KiB combined. Source contents are stored with this RAG. Separate words with spaces for local retrieval. A single unbroken passage over 16 KiB cannot be indexed.</p>
+      <p className="team-muted">Paste text or select a UTF-8 file. CSV is indexed as plain text. Formulas are never evaluated. Up to eight sources, 256 KiB each and 512 KiB combined. Source contents are stored with this RAG. Separate words with spaces for local retrieval. A single unbroken passage over 16 KiB cannot be indexed.</p>
       <label className="field">Local knowledge base<select disabled={!!target} value={selected} onChange={e => select(e.target.value)}>
         {local.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
       </select></label>
-      <label className="field">Text or Markdown file<input type="file" accept=".txt,.md,.markdown" onChange={e => {
+      <label className="field">Text, Markdown or CSV file<input type="file" accept=".txt,.md,.markdown,.csv" onChange={e => {
         void load(e.target.files?.[0]); e.target.value = "";
       }}/></label>
       <Feedback error={problem}/>

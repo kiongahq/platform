@@ -734,12 +734,13 @@ type CatalogItem struct {
 }
 
 type Dashboard struct {
-	Projects      int           `json:"projects"`
-	ActiveRuns    int           `json:"active_runs"`
-	Healthy       int           `json:"healthy_components"`
-	Total         int           `json:"total_components"`
-	RecentRuns    []PipelineRun `json:"recent_runs"`
-	OnboardingPct int           `json:"onboarding_percent"`
+	MissingConnections []string      `json:"missing_connections,omitempty"`
+	Projects           int           `json:"projects"`
+	ActiveRuns         int           `json:"active_runs"`
+	Healthy            int           `json:"healthy_components"`
+	Total              int           `json:"total_components"`
+	RecentRuns         []PipelineRun `json:"recent_runs"`
+	OnboardingPct      int           `json:"onboarding_percent"`
 }
 
 type APIError struct {

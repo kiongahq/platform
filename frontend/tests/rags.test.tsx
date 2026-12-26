@@ -109,7 +109,11 @@ test("RAG editor scopes knowledge, previews draft roles and queries only the sav
   assert.deepEqual(calls.find(c => c.method === "PUT")?.body.settings.blocked_terms,["secret","forbidden"]);
   assert.deepEqual(calls.find(c => c.url.endsWith("/query"))?.body,{question:"When?"});
   await find("Monday [1]");
-  assert.ok(view.getByText("Open on Monday"),"citation");
+  await click("Show evidence [1]");
+  const passage = view.container.querySelector("blockquote");
+  assert.equal(passage?.textContent,"Open on Monday");
+  assert.equal(passage?.querySelector("mark")?.textContent,"Monday");
+  assert.equal(passage?.closest("details")?.open,true);
   fill("Question","unknown"); await click("Ask RAG");
   await find(/No matching evidence/);
   fill("Question","forbidden"); await click("Ask RAG");

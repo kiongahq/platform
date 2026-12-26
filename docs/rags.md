@@ -10,7 +10,7 @@ attached policies still apply.
    **Create RAG**. A local base groups uploads by project. Each RAG has
    its own documents and index. Reusing the base name or ID does not
    import another RAG's documents.
-3. Add a UTF-8 text or Markdown file, or paste `The Aurora ferry departs at 07:45.`
+3. Add a UTF-8 text, Markdown or CSV file, or paste `The Aurora ferry departs at 07:45.`
    under `timetable.md`. Choose **Add & index**. Wait for the source to
    show its revision, chunk count and status. Uncheck **Include in retrieval**
    to keep the source but remove its index.
@@ -29,7 +29,7 @@ The gateway uses the existing document store (memory, file or PostgreSQL).
 No model, vector server, API key or package download is needed for local
 extraction in a built installation. Volatile stores lose their data at restart.
 The parser strips a UTF-8 BOM and splits on whitespace, retaining original
-passage text. Markdown is treated as text. There is no URL fetch, PDF,
+passage text. Markdown and CSV are indexed as literal text. CSV headers are not mapped to individual fields and formulas never execute. There is no URL fetch, PDF,
 HTML renderer, OCR, executable attachment or filesystem path import.
 
 The gateway builds sparse, L2-normalized term-frequency vectors over
@@ -43,7 +43,7 @@ input or evaluate a configured external index for those languages.
 An unbroken token over 16 KiB cannot fit in a passage and fails indexing.
 Extractive mode quotes the first sentence or line with the most distinct
 query terms in each matched passage. Read the full citations for exceptions
-and neighboring context. Extractive mode does not run a language model or interpret prompt edits.
+and neighboring context. Choose **Show evidence** to open the source passage with the matching quote highlighted. Extractive mode does not run a language model or interpret prompt edits.
 
 | Setting | Default | Range |
 | --- | --- | --- |

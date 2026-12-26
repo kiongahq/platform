@@ -38,6 +38,12 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
     .sort((a,b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || "")).slice(0,5);
   return (
     <State {...query} retry={query.reload}>
+      {data?.missing_connections?.includes("Pipeline Engine") && <section className="panel" aria-label="Training prerequisites">
+        <h2>Pipeline training needs setup</h2>
+        <p>Connect Prefect or Kubernetes before starting a training pipeline. Agent trials and checked plans use a separate runner.</p>
+        <p>Missing platform connections · {data.missing_connections.join(", ")}</p>
+        <button onClick={() => onNavigate("platform")}>Review connections</button>
+      </section>}
       <div className="stat-row">
         {[
           ["Projects", data?.projects, "projects"],

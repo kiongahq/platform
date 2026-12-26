@@ -332,7 +332,7 @@ match member order with no dependencies. Up to 50 steps each get a dedicated
 tool-free, workspace-free worker. The gateway seals the plan and roster
 before scheduling. Each specialist receives framed input, task, schema and
 verified dependencies and can only submit a finish report. The judge sees
-the framed step task, rubric and report. It cannot independently verify external
+the attempt number, whether this is a repair, and the framed step task, rubric and structured report. It cannot independently verify external
 facts. Framing cannot guarantee immunity to misleading evidence.
 
 Put required behavior in the task. The worker never needs the private
@@ -358,6 +358,18 @@ dispatch and receipt. A lost acknowledgement keeps its charge and ends the
 run without repeating the uncertain call. Inspect provider records before
 starting another run. This subset stops on provider failure and requires
 an explicit new run after investigation.
+
+### Limited local runners
+
+Set `KIONGA_TEAM_RUNNER_FINISH_ONLY=true` on a gateway whose runner only supports
+the finish tool and scoring. New ordinary team runs return HTTP 409 before any
+worker starts. Select a checked plan or use a saved agent trial. Existing run
+records remain accessible. This switch does not enable checked plans by itself.
+
+System health probes the configured runner at `GET /healthz` with a one-second
+timeout and no credentials. An HTTP 200 JSON response with `status` set to
+`ok` indicates that the service responds. Model availability, supported tools
+and scoring quality require separate tests.
 
 ### Local evaluation
 

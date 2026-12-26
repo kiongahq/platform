@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -244,12 +245,17 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// Lock the run before materializing any workers. A retry must use
 	// the saved snapshot even if the team has since changed.
+	limited := os.Getenv("KIONGA_TEAM_RUNNER_FINISH_ONLY") == "true"
+	errNeedsDelegation := errors.New("runner cannot delegate")
 	replay := false
 	var saved agentteam.Run
 	err = s.store.WithTeamRun(r.Context(), runID, "team_run.started", actor(r), func(tx store.DocumentUpdater) error {
 		var saveErr error
 		saved, saveErr = store.UpdateDoc(tx, teamRunKind, runID, func(current agentteam.Run, exists bool) (agentteam.Run, error) {
 			if !exists {
+				if limited && req.Plan == nil {
+					return current, errNeedsDelegation
+				}
 				return run, nil
 			}
 			if current.ReportPlan != run.ReportPlan || current.ID != run.ID || current.ProjectID != run.ProjectID || current.Subject != run.Subject || current.TeamID != run.TeamID || (current.Input != run.Input && redact.String(current.Input) != run.Input) || current.AllowSideEffects != run.AllowSideEffects {
@@ -275,6 +281,10 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return teamIndexSet(tx, runID, !saved.Terminal() || saved.SettledAt == nil)
 	})
+	if errors.Is(err, errNeedsDelegation) {
+		writeError(w, 409, "delegation_unavailable", "This runner only supports individual agent trials and checked plans. Enable Checked plan with automatic healing or configure a runner with delegation tools.")
+		return
+	}
 	if errors.Is(err, store.ErrTeamOutboxFull) {
 		writeError(w, 503, "team_outbox_full", "Team audit storage is full. Contact the operator.")
 		return

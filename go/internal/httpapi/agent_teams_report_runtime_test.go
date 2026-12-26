@@ -52,6 +52,9 @@ func TestTeamReportRuntime(t *testing.T) {
 			reply := turnResponse{Model: "fixture-v1", Usage: team.Usage{InputTokens: 50, OutputTokens: 5}}
 			if len(req.Tools) == 0 {
 				n := judges.Add(1)
+				if mode.Load() == "repair" && ((n == 1 && !strings.Contains(req.System, "attempt 2 (repair")) || (n == 2 && !strings.Contains(req.System, "attempt 3 (repair"))) {
+					t.Error("missing repair context")
+				}
 				if !strings.Contains(req.Messages[0].Content, "Reply") || !strings.Contains(req.Messages[0].Content, "Answer with evidence") || req.MaxOutputTokens != 16 || req.Turn != 1 || len(req.Messages) != 1 || strings.Contains(req.System, "fixture evidence") || !strings.Contains(req.Messages[0].Content, "fixture evidence") {
 					t.Error("judge isolation")
 				}
@@ -119,6 +122,8 @@ func TestTeamReportRuntime(t *testing.T) {
 			}
 			return result.ID
 		}
+		t.Setenv("KIONGA_TEAM_RUNNER_FINISH_ONLY", "true")
+		h.api("POST", path, mustJSON(t, map[string]any{"team_id": id, "input": "regular"}), 409)
 		run := start(body)
 		t.Setenv("KIONGA_TEAM_REPORTS", "false")
 		h.api("POST", path, body, 200)
