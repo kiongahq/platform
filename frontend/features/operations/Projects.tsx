@@ -256,6 +256,7 @@ export function Projects(props: OperationsProps) {
                                 `/api/v1/projects/${encode(entry.id)}/scaffold-plan`,
                               ),
                             "Scaffold plan loaded.",
+                            "scaffold",
                           )
                           .then(setPlan)
                           .catch(() => {})
@@ -264,6 +265,7 @@ export function Projects(props: OperationsProps) {
                       Run in workspace
                     </button>
                   </div>
+                  {action.feedbackAt("scaffold")}
                   {job && (
                     <>
                       <div className="scaffold-result stack">
@@ -515,6 +517,7 @@ export function Projects(props: OperationsProps) {
                       },
                     ),
                   "Scaffold started.",
+                  "plan",
                 )
                 .then((value) => {
                   setJob(value);
@@ -525,6 +528,7 @@ export function Projects(props: OperationsProps) {
           >
             Run command
           </button>
+          {action.feedbackAt("plan")}
         </Modal>
       )}
     </>

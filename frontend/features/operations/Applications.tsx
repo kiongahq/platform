@@ -220,6 +220,7 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
       <State loading={query.loading && !query.data} error={query.error} retry={query.reload}>
         <Table
           rows={rows}
+          note={(row) => action.feedbackAt(row.name)}
           rowKey={(row) => row.name}
           columns={[
             {
@@ -263,7 +264,7 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
                 disabled={!writable || action.busy}
                 onClick={() =>
                   void action
-                    .run(() => request(`/api/v1/applications/${encode(row.name)}/redeploy`, { method: "POST" }), `Redeploying ${row.name}.`)
+                    .run(() => request(`/api/v1/applications/${encode(row.name)}/redeploy`, { method: "POST" }), `Redeploying ${row.name}.`, row.name)
                     .catch(() => {})
                 }
               >

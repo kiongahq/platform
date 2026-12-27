@@ -302,6 +302,15 @@ button, .button, .button-link { white-space: nowrap; }
 
 .graph-minimap rect { fill: var(--color-rule-2); stroke: var(--color-muted); }
 .graph-minimap rect.selected { fill: var(--color-accent); }
+/* A wide table scrolls under its actions, so they are always in reach. */
+@media (min-width: 641px) {
+  .table-wrap .actions-column { position: sticky; right: 0; z-index: 1; }
+  .table-wrap td.actions-column { background: var(--color-paper); }
+  .panel .table-wrap td.actions-column { background: var(--color-key-face); }
+  .table-wrap tbody tr:hover > td.actions-column { background: var(--color-accent-wash); }
+}
+.table-wrap table td.row-note { position: static; max-width: none; background: none; }
+.row-note > .feedback { position: sticky; left: 0; width: fit-content; max-width: min(100%, calc(100vw - 84px)); margin-block: 0; }
 @media (max-width: 640px) { th.actions-column { position: sticky; right: 0; z-index: 2; min-width: 144px; } }
 
 /* Public technical workbench: characters carry the flow; sample outputs derive from user inputs. */

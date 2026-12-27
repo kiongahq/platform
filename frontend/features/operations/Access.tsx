@@ -15,6 +15,7 @@ import {
   items,
   Modal,
   option,
+  projectNames,
   services,
   State,
   Status,
@@ -66,10 +67,15 @@ const userFields: Field[] = [
   },
   { name: "disabled", label: "Suspend account", type: "checkbox" },
 ];
+/** The gateway checks no grant or capacity for these roles. See the quota checks
+ * in go/internal/httpapi/access.go. */
+const unlimited = (row: RecordData) => ["admin", "operator"].includes(row.role);
 export function Access({ identity }: OperationsProps) {
   const users = useResource("/api/v1/admin/users"),
     requests = useResource("/api/v1/admin/access-requests"),
-    profiles = useResource("/api/v1/admin/resource-profiles");
+    profiles = useResource("/api/v1/admin/resource-profiles"),
+    projects = useResource("/api/v1/project-options");
+  const projectName = projectNames(projects.data);
   const [tab, setTab] = useState("users"),
     [edit, setEdit] = useState<RecordData | null>(null),
     [profile, setProfile] = useState("custom"),
@@ -132,6 +138,7 @@ export function Access({ identity }: OperationsProps) {
             <State {...users} retry={users.reload}>
               <Table
                 rows={items(users.data)}
+                note={(row) => action.feedbackAt(row.subject)}
                 columns={[
                   {
                     key: "email",
@@ -147,18 +154,26 @@ export function Access({ identity }: OperationsProps) {
                   {
                     key: "services",
                     label: "Services",
-                    render: (row) => (row.services || []).map(serviceLabel).join(", "),
+                    render: (row) =>
+                      unlimited(row)
+                        ? "Every service"
+                        : (row.services || []).map(serviceLabel).join(", "),
                   },
                   {
                     key: "project_ids",
                     label: "Projects",
-                    render: (row) => (row.project_ids || []).join(", "),
+                    render: (row) =>
+                      unlimited(row)
+                        ? "Every project"
+                        : (row.project_ids || []).map(projectName).join(", "),
                   },
                   {
                     key: "compute",
                     label: "Capacity",
                     render: (row) =>
-                      `${row.compute?.vcpus || 0} vCPU, ${row.compute?.memory_gb || 0} GB RAM, ${row.storage?.size_gb || 0} GB storage`,
+                      unlimited(row)
+                        ? "No limits apply"
+                        : `${row.compute?.vcpus || 0} vCPU, ${row.compute?.memory_gb || 0} GB RAM, ${row.storage?.size_gb || 0} GB storage`,
                   },
                   {
                     key: "disabled",
@@ -194,7 +209,7 @@ export function Access({ identity }: OperationsProps) {
                                   `/api/v1/admin/users/${encode(row.subject)}/local-password`,
                                   { method: "DELETE" },
                                 ).catch(() => {});
-                            }, "Access revoked.")
+                            }, "Access revoked.", row.subject)
                             .catch(() => {});
                       }}
                     >
@@ -454,6 +469,7 @@ function IAM({ tab }: { tab: string }) {
           <State {...groups} retry={groups.reload}>
             <Table
               rows={items(groups.data)}
+              note={(row) => action.feedbackAt(row.id)}
               columns={[
                 { key: "name", label: "Group" },
                 { key: "id", label: "ID" },
@@ -500,6 +516,7 @@ function IAM({ tab }: { tab: string }) {
                                 { method: "DELETE" },
                               ),
                             "Group deleted.",
+                            row.id,
                           )
                           .catch(() => {});
                     }}
@@ -523,6 +540,7 @@ function IAM({ tab }: { tab: string }) {
           <State {...policies} retry={policies.reload}>
             <Table
               rows={items(policies.data)}
+              note={(row) => action.feedbackAt(row.id)}
               columns={[
                 { key: "name", label: "Policy" },
                 { key: "id", label: "ID" },
@@ -560,6 +578,7 @@ function IAM({ tab }: { tab: string }) {
                                   `/api/v1/admin/iam/policies/${encode(row.id)}/revisions`,
                                 ),
                               "History loaded.",
+                              row.id,
                             )
                             .then((value) => {
                               setSelectedPolicy(row);
@@ -586,6 +605,7 @@ function IAM({ tab }: { tab: string }) {
                                     { method: "DELETE" },
                                   ),
                                 "Policy deleted.",
+                                row.id,
                               )
                               .catch(() => {});
                         }}
@@ -642,6 +662,7 @@ function IAM({ tab }: { tab: string }) {
           <State {...attachments} retry={attachments.reload}>
             <Table
               rows={items(attachments.data)}
+              note={(row) => action.feedbackAt(row.id)}
               columns={[
                 { key: "policy_id", label: "Policy" },
                 { key: "principal_type", label: "Principal type" },
@@ -670,6 +691,7 @@ function IAM({ tab }: { tab: string }) {
                               { method: "DELETE" },
                             ),
                           "Policy detached.",
+                          row.id,
                         )
                         .catch(() => {});
                   }}

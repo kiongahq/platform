@@ -16,6 +16,7 @@ import {
   Facts,
   items,
   Modal,
+  projectNames,
   scoped,
   State,
   Status,
@@ -37,6 +38,10 @@ export function triggerLabel(value: unknown): string {
   const key = typeof value === "string" ? value.trim() : "";
   return key ? (triggerLabels[key] ?? key) : "Unknown";
 }
+/** What carries out the jobs, named as in the pipeline editor. */
+const engineLabel = (mode?: string) =>
+  ({ prefect: "Containers / pipeline runner", functions: "Functions / OpenFaaS" })[mode || "prefect"] ??
+  mode;
 /**
  * Who started a run. The gateway's owner_label wins when present: it resolves
  * the owner to an email only for callers allowed to see it (administrators,
@@ -70,6 +75,7 @@ export function Pipelines({
   const runs = useResource("/api/v1/pipelines/runs"),
     definitions = useResource("/api/v1/pipelines/definitions"),
     projects = useResource("/api/v1/project-options");
+  const projectName = projectNames(projects.data);
   const [runConfig, setRunConfig] = useState<RecordData | null>(null),
     [definition, setDefinition] = useState<RecordData | null>(null),
     [revision, setRevision] = useState<unknown>(),
@@ -117,6 +123,17 @@ export function Pipelines({
     revisions.reload();
     run.reload();
   });
+  // Reads one document of a definition. Nothing on the page changes with it.
+  const reader = useAction();
+  const read = (path: string, place: string) =>
+    void reader
+      .run(
+        () => request(`/api/v1/pipelines/definitions/${path}`),
+        "Loaded.",
+        place,
+      )
+      .then(setRevision)
+      .catch(() => {});
   return (
     <>
       {action.feedback}
@@ -148,7 +165,11 @@ export function Pipelines({
             rows={scoped(items(definitions.data), project)}
             columns={[
               { key: "name", label: "Flow" },
-              { key: "execution_mode", label: "Execution" },
+              {
+                key: "execution_mode",
+                label: "Execution",
+                render: (row) => engineLabel(row.execution_mode),
+              },
               { key: "version", label: "Version" },
               {
                 key: "jobs",
@@ -204,7 +225,11 @@ export function Pipelines({
             rows={scoped(items(runs.data), project)}
             columns={[
               { key: "name", label: "Run" },
-              { key: "project_id", label: "Project" },
+              {
+                key: "project_id",
+                label: "Project",
+                render: (row) => projectName(row.project_id) || "—",
+              },
               {
                 key: "trigger",
                 label: "Trigger",
@@ -255,7 +280,7 @@ export function Pipelines({
                 <Facts
                   value={{
                     run_id: run.data.id,
-                    project: run.data.project_id,
+                    project: projectName(run.data.project_id),
                     owner: ownerLabel(
                       run.data.owner_subject,
                       identity,
@@ -263,7 +288,7 @@ export function Pipelines({
                     ),
                     trigger: triggerLabel(run.data.trigger),
                     engine_run_id: run.data.engine_run_id,
-                    execution_mode: run.data.execution_mode,
+                    execution: engineLabel(run.data.execution_mode),
                     progress: run.data.progress,
                     provenance: run.data.provenance,
                   }}
@@ -389,6 +414,7 @@ export function Pipelines({
                                       { method: "POST", body: {} },
                                     ),
                                   "Cancellation requested.",
+                                  "run",
                                 )
                                 .catch(() => {});
                           }}
@@ -406,6 +432,7 @@ export function Pipelines({
                                   { method: "POST", body: {} },
                                 ),
                               "Retry submitted.",
+                              "run",
                             )
                             .catch(() => {})
                         }
@@ -430,6 +457,7 @@ export function Pipelines({
                     </>
                   )}
                 </div>
+                {action.feedbackAt("run")}
               </>
             )}
           </State>
@@ -446,9 +474,9 @@ export function Pipelines({
           <Facts
             value={{
               id: definition.id,
-              project_id: definition.project_id,
+              project: projectName(definition.project_id),
               version: definition.version,
-              execution_mode: definition.execution_mode,
+              execution: engineLabel(definition.execution_mode),
             }}
           />
           <h3>Jobs</h3>
@@ -495,6 +523,7 @@ export function Pipelines({
                               { method: "POST", body: {} },
                             ),
                           "Schedule updated.",
+                          "definition",
                         )
                         .then((value) => setDefinition(value))
                         .catch(() => {})
@@ -505,10 +534,15 @@ export function Pipelines({
                 </div>
               ),
           )}
+          {action.feedbackAt("definition")}
           <h3>Revision history</h3>
           <State {...revisions} retry={revisions.reload}>
             <Table
               rows={items(revisions.data)}
+              note={({ revision }) =>
+                action.feedbackAt(`revision:${revision}`) ||
+                reader.feedbackAt(`revision:${revision}`)
+              }
               columns={[
                 { key: "revision", label: "Revision" },
                 { key: "message", label: "Message" },
@@ -523,9 +557,10 @@ export function Pipelines({
                 <>
                   <button
                     onClick={() =>
-                      void request(
-                        `/api/v1/pipelines/definitions/${encode(definition.id)}/revisions/${row.revision}`,
-                      ).then(setRevision)
+                      read(
+                        `${encode(definition.id)}/revisions/${row.revision}`,
+                        `revision:${row.revision}`,
+                      )
                     }
                   >
                     View revision
@@ -546,6 +581,7 @@ export function Pipelines({
                                 { method: "POST", body: {} },
                               ),
                             "Revision restored.",
+                            `revision:${row.revision}`,
                           )
                           .then(() => {
                             revisions.reload();
@@ -584,14 +620,11 @@ export function Pipelines({
             </>
           )}
           <button
-            onClick={() =>
-              void request(
-                `/api/v1/pipelines/definitions/${encode(definition.id)}/yaml`,
-              ).then(setRevision)
-            }
+            onClick={() => read(`${encode(definition.id)}/yaml`, "yaml")}
           >
             View YAML
           </button>
+          {reader.feedbackAt("yaml")}
         </Modal>
       )}
       {runConfig && (

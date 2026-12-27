@@ -10,6 +10,7 @@ import {
   has,
   items,
   Modal,
+  projectNames,
   State,
   Status,
   Table,
@@ -21,6 +22,15 @@ import {
 import { StorageConnectionDialog } from "./StorageConnectionDialog";
 import { FeatureStoreDialog } from "./FeatureStoreDialog";
 import { InfrastructureConnectionDialog } from "./InfrastructureConnectionDialog";
+/** Whether new operations use this connection. The gateway takes the one of its
+ * service that was activated last. Earlier ones keep their activation time. */
+export const isActiveRuntime = (row: RecordData, connections: RecordData[]) =>
+  Boolean(row.activated_at) &&
+  !connections.some(
+    (other) =>
+      other.type === row.type &&
+      Date.parse(other.activated_at || "") > Date.parse(row.activated_at),
+  );
 export function Platform({ identity }: OperationsProps) {
   const components = useResource("/api/v1/components"),
     connections = useResource("/api/v1/connections"),
@@ -34,6 +44,7 @@ export function Platform({ identity }: OperationsProps) {
     storage = useResource(
       admin(identity) ? "/api/v1/admin/storage-connections" : null,
     ),
+    projects = useResource(admin(identity) ? "/api/v1/project-options" : null),
     providers = useResource(
       admin(identity) ? "/api/v1/admin/feature-store-providers" : null,
     );
@@ -48,6 +59,7 @@ export function Platform({ identity }: OperationsProps) {
     [featureDialog, setFeatureDialog] = useState<{
       connection: RecordData | null;
     } | null>(null);
+  const projectName = projectNames(projects.data);
   const action = useAction(() => {
     components.reload();
     connections.reload();
@@ -96,20 +108,30 @@ export function Platform({ identity }: OperationsProps) {
         <State {...connections} retry={connections.reload}>
           <Table
             rows={items(connections.data)}
+            note={(row) => action.feedbackAt(row.id)}
             columns={[
               { key: "name", label: "Name" },
               { key: "type", label: "Service" },
-              { key: "endpoint", label: "Endpoint" },
+              {
+                key: "endpoint",
+                label: "Endpoint",
+                render: (row) => <span className="team-text">{row.endpoint}</span>,
+              },
               {
                 key: "status",
                 label: "Status",
                 render: (row) => <Status value={row.status} />,
               },
-              { key: "message", label: "Last check" },
+              {
+                key: "message",
+                label: "Last check",
+                render: (row) => <span className="team-text">{row.message}</span>,
+              },
               {
                 key: "activated_at",
                 label: "Active runtime",
-                render: (row) => (row.activated_at ? "Yes" : "No"),
+                render: (row) =>
+                  isActiveRuntime(row, items(connections.data)) ? "Yes" : "No",
               },
             ]}
             actions={(row) => (
@@ -131,6 +153,7 @@ export function Platform({ identity }: OperationsProps) {
                             { method: "POST", body: {} },
                           ),
                         "Connection checked.",
+                        row.id,
                       )
                       .then(setDetail)
                       .catch(() => {})
@@ -138,7 +161,8 @@ export function Platform({ identity }: OperationsProps) {
                 >
                   Test
                 </button>
-                {["prefect", "openfaas"].includes(row.type) && (
+                {["prefect", "openfaas"].includes(row.type) &&
+                  !isActiveRuntime(row, items(connections.data)) && (
                   <button
                     disabled={
                       !can(identity, "connections_write") || action.busy
@@ -152,6 +176,7 @@ export function Platform({ identity }: OperationsProps) {
                               { method: "POST", body: {} },
                             ),
                           "Runtime activated for new operations.",
+                          row.id,
                         )
                         .catch(() => {})
                     }
@@ -200,6 +225,7 @@ export function Platform({ identity }: OperationsProps) {
             <State {...stores} retry={stores.reload}>
               <Table
                 rows={items(stores.data)}
+                note={(row) => action.feedbackAt("store:" + row.id)}
                 columns={[
                   { key: "name", label: "Store" },
                   { key: "provider", label: "Provider" },
@@ -208,7 +234,8 @@ export function Platform({ identity }: OperationsProps) {
                     key: "allowed_projects",
                     label: "Projects",
                     render: (row) =>
-                      (row.allowed_projects || []).join(", ") || "All projects",
+                      (row.allowed_projects || []).map(projectName).join(", ") ||
+                      "All projects",
                   },
                   {
                     key: "health",
@@ -244,6 +271,7 @@ export function Platform({ identity }: OperationsProps) {
                                 { method: "POST", body: {} },
                               ),
                             "Store checked.",
+                            "store:" + row.id,
                           )
                           .then(setDetail)
                           .catch(() => {})
@@ -269,6 +297,7 @@ export function Platform({ identity }: OperationsProps) {
                                     { method: "DELETE" },
                                   ),
                                 "Feature store removed.",
+                                "store:" + row.id,
                               )
                               .catch(() => {});
                         }}
@@ -291,6 +320,7 @@ export function Platform({ identity }: OperationsProps) {
             <State {...storage} retry={storage.reload}>
               <Table
                 rows={items(storage.data)}
+                note={(row) => action.feedbackAt("storage:" + row.id)}
                 columns={[
                   { key: "name", label: "Connection" },
                   { key: "endpoint", label: "Endpoint" },
@@ -326,6 +356,7 @@ export function Platform({ identity }: OperationsProps) {
                                 { method: "POST", body: {} },
                               ),
                             "Storage checked.",
+                            "storage:" + row.id,
                           )
                           .then(setDetail)
                           .catch(() => {})
@@ -350,6 +381,7 @@ export function Platform({ identity }: OperationsProps) {
                                   { method: "DELETE" },
                                 ),
                               "Storage connection removed.",
+                              "storage:" + row.id,
                             )
                             .catch(() => {});
                       }}

@@ -188,6 +188,7 @@ export function Functions({ identity, project }: OperationsProps) {
         </p>
         <Table
           rows={rows}
+          note={(row) => action.feedbackAt(row.name)}
           columns={[
             { key: "name", label: "Function" },
             { key: "image", label: "Image" },
@@ -243,6 +244,7 @@ export function Functions({ identity, project }: OperationsProps) {
                               method: "DELETE",
                             }),
                           "Function removed.",
+                          row.name,
                         )
                         .catch(() => {});
                   }}
@@ -481,6 +483,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
         <State {...query} retry={query.reload}>
           <Table
             rows={rows}
+            note={(row) => action.feedbackAt(row.id)}
             columns={[
               {
                 key: "name",
@@ -574,6 +577,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                                 },
                               ),
                             `${operation} requested.`,
+                            row.id,
                           )
                           .catch(() => {})
                       }

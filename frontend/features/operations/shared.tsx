@@ -5,6 +5,7 @@ import { Icon } from "@/components/ui/Icon";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import {
+  Fragment,
   useEffect,
   useId,
   useRef,
@@ -14,6 +15,7 @@ import {
 } from "react";
 import { request } from "@/lib/api";
 import { fieldLabel, isStateField, statusText } from "@/lib/labels";
+import { Feedback, useHeldFocus } from "@/features/shared/View";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
 export type OperationsProps = {
@@ -66,6 +68,11 @@ export const scoped = (data: RecordData[], project: string) =>
   project
     ? data.filter((item) => item.project_id === project || item.id === project)
     : data;
+/** Names projects from `/api/v1/project-options`. An id without a name stays an id. */
+export const projectNames = (data: any) => {
+  const names = new Map(items(data).map((item) => [item.id, item.name]));
+  return (id: unknown): string => names.get(id) || String(id || "");
+};
 export function useResource<T = any>(path: string | null) {
   const [revision, refresh] = useState(0);
   const [state, setState] = useState<{
@@ -460,6 +467,7 @@ export function Table({
   rows,
   columns,
   actions,
+  note,
   rowKey,
 }: {
   rows: RecordData[];
@@ -469,6 +477,8 @@ export function Table({
     render?: (row: RecordData) => ReactNode;
   }[];
   actions?: (row: RecordData) => ReactNode;
+  /** Shown under a row, for what one of its actions reported. */
+  note?: (row: RecordData) => ReactNode;
   rowKey?: (row: RecordData) => string;
 }) {
   const occurrences = new Map<string, number>();
@@ -486,6 +496,7 @@ export function Table({
     occurrences.set(identity, occurrence + 1);
     return `${identity}:${occurrence}`;
   });
+  const span = columns.length + (actions ? 1 : 0);
   return (
     <div
       className="table-wrap"
@@ -503,8 +514,10 @@ export function Table({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, index) => (
-            <tr key={keys[index]}>
+          {rows.map((row, index) => {
+            const under = note?.(row);
+            return <Fragment key={keys[index]}>
+            <tr>
               {columns.map((column) => (
                 <td key={column.key}>
                   {column.render ? (
@@ -525,16 +538,22 @@ export function Table({
                 </td>
               ))}
               {actions && (
-                <td>
+                <td className="actions-column">
                   <div className="button-row">{actions(row)}</div>
                 </td>
               )}
             </tr>
-          ))}
+            {under && (
+              <tr>
+                <td className="row-note" colSpan={span}>{under}</td>
+              </tr>
+            )}
+            </Fragment>;
+          })}
           {!rows.length && (
             <tr>
               <td
-                colSpan={columns.length + (actions ? 1 : 0)}
+                colSpan={span}
                 className="empty-state"
               >
                 No records found.
@@ -546,12 +565,20 @@ export function Table({
     </div>
   );
 }
+/**
+ * Runs a page's actions one at a time. Give `run` the place of a control that can
+ * be far from the page's own `feedback`, such as a table row's id. A failure then
+ * shows where the page puts `feedbackAt(place)`, beside that control.
+ */
 export function useAction(reload?: () => void) {
   const [error, setError] = useState(""),
+    [place, setPlace] = useState(""),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false);
-  async function run(action: () => Promise<any>, success = "Saved.") {
+  useHeldFocus(busy);
+  async function run(action: () => Promise<any>, success = "Saved.", at = "") {
     setError("");
+    setPlace(at);
     setMessage("");
     setBusy(true);
     try {
@@ -571,9 +598,11 @@ export function useAction(reload?: () => void) {
     busy,
     error,
     message,
+    feedbackAt: (at: string) =>
+      error && at && at === place ? <Feedback error={error} /> : null,
     feedback: (
       <>
-        {error && (
+        {error && !place && (
           <p className="feedback error" role="alert">
             {error}
           </p>
