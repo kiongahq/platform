@@ -242,9 +242,13 @@ export function DesignStudio({
       clearInterval(timer);
     };
   }, [evaluation?.id, evaluation?.status]);
-  async function execute(task: () => Promise<any>) {
+  /** Every new action starts clean, so an old result never sits next to a new one. */
+  function clearStatus() {
     setError("");
     setMessage("");
+  }
+  async function execute(task: () => Promise<any>) {
+    clearStatus();
     try {
       return await task();
     } catch (e) {
@@ -253,6 +257,7 @@ export function DesignStudio({
     }
   }
   async function start(values: Entity) {
+    clearStatus();
     if (!ready) throw new Error("Save your changes before running a design.");
     const sessionID = session || `play-${crypto.randomUUID()}`;
     setSession(sessionID);
@@ -519,6 +524,7 @@ export function DesignStudio({
                     ]}
                     submit="Submit decision"
                     onSubmit={async (body) => {
+                      clearStatus();
                       const result = await request<Entity>(
                         `/api/v1/agent-approvals/${id}/decision`,
                         { method: "POST", body },
@@ -698,6 +704,7 @@ export function DesignStudio({
               }
               submit="Run evaluation"
               onSubmit={async (values) => {
+                clearStatus();
                 const item = await request<Entity>(`${path}/evaluations`, {
                   method: "POST",
                   body: {
@@ -934,8 +941,7 @@ export function DesignStudio({
               }
               submit="Publish version"
               onSubmit={async (body) => {
-                setError("");
-                setMessage("");
+                clearStatus();
                 const published = await request<Entity>(`${path}/publish`, {
                   method: "POST",
                   body: { ...body, revision: draft.revision },
