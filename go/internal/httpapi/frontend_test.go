@@ -33,3 +33,62 @@ func TestFrontendRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestUnknownAddressShowsAPage(t *testing.T) {
+	files := fstest.MapFS{"404.html": {Data: []byte("the page with a way back")}, "console.html": {Data: []byte("console")}, "console/rags.html": {Data: []byte("RAGs")}, "_next/static/app.js": {Data: []byte("code")}}
+	browser := "text/html,application/xhtml+xml,*/*;q=0.8"
+	for _, tc := range []struct {
+		name, method, path, accept string
+		page                       bool
+	}{
+		{"a mistyped page", http.MethodGet, "/console/overview", browser, true},
+		{"a trailing slash", http.MethodGet, "/console/overview/", browser, true},
+		{"a page that the export lacks", http.MethodGet, "/console/logs", browser, true},
+		{"an old address", http.MethodGet, "/blog.html?slug=first", browser, true},
+		{"the page itself", http.MethodGet, "/404.html", browser, true},
+		{"a folder", http.MethodGet, "/_next/static", browser, true},
+		{"only the headers", http.MethodHead, "/missing", browser, true},
+		{"a script", http.MethodGet, "/_next/static/old.js", "*/*", false},
+		{"an image", http.MethodGet, "/old.png", "image/avif,image/*,*/*;q=0.8", false},
+		{"no preference", http.MethodGet, "/missing", "", false},
+		{"HTML is refused", http.MethodGet, "/missing", "application/json, text/html;q=0", false},
+		{"HTML is refused with decimals", http.MethodGet, "/missing", "text/html; q=0.000, */*", false},
+		{"HTML as second choice", http.MethodGet, "/missing", "application/json, text/html;q=0.1", true},
+		{"HTML between two others", http.MethodGet, "/missing", "application/json, text/html, */*", true},
+		{"capital letters", http.MethodGet, "/missing", "TEXT/HTML", true},
+		{"another type with that name in it", http.MethodGet, "/missing", "text/html-fragment", false},
+		{"HTML in a quoted value, then refused", http.MethodGet, "/missing", `application/json;profile="a,text/html,b", text/html;q=0`, false},
+		{"HTML behind a quoted quote", http.MethodGet, "/missing", `application/json;profile="a\",text/html,b"`, false},
+		{"HTML after a quoted value", http.MethodGet, "/missing", `application/json;profile="a,b", text/html`, true},
+		{"an unknown API route", http.MethodGet, "/api/v1/nothing", browser, false},
+		{"a write", http.MethodPost, "/missing", browser, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRequest(tc.method, tc.path, nil)
+			r.Header.Set("Accept", tc.accept)
+			w := httptest.NewRecorder()
+			frontendHandler(files).ServeHTTP(w, r)
+			want, kind := "404 page not found\n", "text/plain; charset=utf-8"
+			if tc.page {
+				want, kind = "the page with a way back", "text/html; charset=utf-8"
+			}
+			if tc.method == http.MethodHead {
+				want = ""
+			}
+			if w.Code != http.StatusNotFound || w.Body.String() != want || w.Header().Get("Content-Type") != kind {
+				t.Fatalf("got %d %q %q", w.Code, w.Header().Get("Content-Type"), w.Body.String())
+			}
+			// A stored answer must not be given to somebody who asks for the other one.
+			if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Vary") != "Accept" {
+				t.Fatalf("can be stored: %v", w.Header())
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	r := newTestRequest(http.MethodGet, "/missing", nil)
+	r.Header.Set("Accept", browser)
+	frontendHandler(fstest.MapFS{}).ServeHTTP(w, r)
+	if w.Code != http.StatusNotFound || w.Body.String() != "404 page not found\n" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Vary") != "Accept" {
+		t.Fatalf("an export without the page: got %d %q %v", w.Code, w.Body.String(), w.Header())
+	}
+}

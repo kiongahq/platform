@@ -2,9 +2,43 @@ package httpapi
 
 import (
 	"io/fs"
+	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 )
+
+// acceptsHTML reports whether an Accept header names HTML pages, as browsers do
+// when a person opens an address. A wildcard is no such request.
+func acceptsHTML(header http.Header) bool {
+	for _, item := range headerItems(strings.Join(header.Values("Accept"), ",")) {
+		kind, parameters, err := mime.ParseMediaType(item)
+		if err != nil || kind != "text/html" {
+			continue
+		}
+		quality, err := strconv.ParseFloat(parameters["q"], 64)
+		return parameters["q"] == "" || err == nil && quality > 0
+	}
+	return false
+}
+
+// headerItems splits a header at its commas. One in a quoted value does not count.
+func headerItems(value string) []string {
+	var items []string
+	start, quoted := 0, false
+	for at := 0; at < len(value); at++ {
+		switch {
+		case value[at] == '"':
+			quoted = !quoted
+		case quoted && value[at] == '\\':
+			at++
+		case value[at] == ',' && !quoted:
+			items = append(items, value[start:at])
+			start = at + 1
+		}
+	}
+	return append(items, value[start:])
+}
 
 // Application pages are authored in React and exported by Next.js. The gateway
 // serves page routes and navigation payloads after API and workspace handlers.
@@ -18,6 +52,24 @@ func frontendHandler(files fs.FS) http.Handler {
 	}
 	for _, view := range []string{"posts", "drafts", "reviews", "media", "authors", "settings", "new", "edit"} {
 		pages["/studio/"+view] = "studio/" + view + ".html"
+	}
+	// A person who opens an unknown address gets a page with a way back. Scripts,
+	// images and API clients get the short text.
+	notFound := func(w http.ResponseWriter, r *http.Request) {
+		// The same address has two answers, and a page can exist after an update.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("Vary", "Accept")
+		page, err := fs.ReadFile(files, "404.html")
+		reads := r.Method == http.MethodGet || r.Method == http.MethodHead
+		if err != nil || !reads || strings.HasPrefix(r.URL.Path, "/api/") || !acceptsHTML(r.Header) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(page)
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route := r.URL.Path
@@ -50,7 +102,7 @@ func frontendHandler(files fs.FS) http.Handler {
 			}
 			data, err := fs.ReadFile(files, file)
 			if err != nil {
-				http.NotFound(w, r)
+				notFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -60,8 +112,9 @@ func frontendHandler(files fs.FS) http.Handler {
 			}
 			return
 		}
-		if strings.HasSuffix(route, ".html") || strings.HasSuffix(route, "/") {
-			http.NotFound(w, r)
+		// A folder of the export is not a page either.
+		if file, err := fs.Stat(files, strings.TrimPrefix(route, "/")); err != nil || file.IsDir() || strings.HasSuffix(route, ".html") {
+			notFound(w, r)
 			return
 		}
 		// Next.js static exports include text component payloads for client navigation.
