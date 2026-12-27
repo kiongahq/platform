@@ -188,36 +188,68 @@ func (p *Postgres) CreateAPIToken(subject string, req api.CreateAPITokenRequest)
 	}
 	now := time.Now().UTC()
 	token := api.APIToken{ID: tokenID, Subject: subject, Name: req.Name, Prefix: prefix, SecretHash: hash, Services: req.Services, ProjectIDs: req.ProjectIDs, CreatedAt: now, ExpiresAt: now.Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)}
-	ctx := context.Background()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	err = p.changeAccess(subject, func(ctx context.Context, tx pgx.Tx) error {
+		access, err := p.accessForTx(ctx, tx, subject)
+		found := err == nil
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if err := tokenOwnerCurrent(access, found, req); err != nil {
+			return err
+		}
+		return p.writeTx(ctx, tx, "api_token", token.ID, token, "api_token.created", subject, map[string]any{"services": token.Services, "expires_at": token.ExpiresAt})
+	})
 	if err != nil {
 		return api.CreatedAPIToken{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// Hold the owner's profile until the token is committed. Removing or
-	// suspending the owner waits for it and then revokes the token too.
-	var raw []byte
-	err = tx.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2 FOR SHARE`, p.tenant, subject).Scan(&raw)
-	found := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return api.CreatedAPIToken{}, err
-	}
-	var access api.UserAccess
-	if found {
-		if access, err = decodeStoredValue[api.UserAccess](raw); err != nil {
-			return api.CreatedAPIToken{}, err
-		}
-	}
-	if err := tokenOwnerCurrent(access, found, req); err != nil {
-		return api.CreatedAPIToken{}, err
-	}
-	if err := p.writeTx(ctx, tx, "api_token", token.ID, token, "api_token.created", subject, map[string]any{"services": token.Services, "expires_at": token.ExpiresAt}); err != nil {
-		return api.CreatedAPIToken{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return api.CreatedAPIToken{}, err
-	}
 	return api.CreatedAPIToken{Token: token, Secret: secret}, nil
+}
+
+// changeAccess runs one change to what a person may reach in a transaction:
+// creating an API token for them, or writing or removing their access profile.
+//
+// It first takes a lock on the subject and holds it to the end of the
+// transaction, so for one person these changes run one after the other on
+// every gateway. A token is either committed before its owner is suspended or
+// removed, and revoked by that change, or checked after it and refused. The
+// lock is on the subject's name, not on the profile's row, because an
+// identity-provider administrator has no row until they are first suspended.
+//
+// Lock order: this lock comes before every row the change touches, and a
+// change takes only one. A team run transaction may hold a profile's row
+// while this one waits for it, but never waits for this lock. The key has 64
+// bits, unlike the 32-bit hashtext keys used for documents and connections,
+// so it does not meet them.
+//
+// Read committed, whatever the server's default is: each statement of change
+// must see what the previous holder of the lock committed.
+func (p *Postgres) changeAccess(subject string, change func(context.Context, pgx.Tx) error) error {
+	ctx := context.Background()
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text || '/user_access/' || $2::text, 0))`, p.tenant, subject); err != nil {
+		return err
+	}
+	if err := change(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// accessForTx reads a profile inside changeAccess.
+func (p *Postgres) accessForTx(ctx context.Context, tx pgx.Tx, subject string) (api.UserAccess, error) {
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2`, p.tenant, subject).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.UserAccess{}, ErrNotFound
+	}
+	if err != nil {
+		return api.UserAccess{}, err
+	}
+	return decodeStoredValue[api.UserAccess](raw)
 }
 
 func (p *Postgres) RevokeAPIToken(subject, tokenID string) error {
@@ -300,28 +332,26 @@ func (p *Postgres) UpsertUserAccess(subject string, req api.UpsertUserAccessRequ
 	if err != nil {
 		return api.UserAccess{}, err
 	}
-	now := time.Now().UTC()
-	access.UpdatedAt = now
-	if existing, getErr := p.AccessFor(subject); getErr == nil {
-		access.CreatedAt = existing.CreatedAt
-	} else {
-		access.CreatedAt = now
-	}
-	ctx := context.Background()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	err = p.changeAccess(subject, func(ctx context.Context, tx pgx.Tx) error {
+		now := time.Now().UTC()
+		access.CreatedAt, access.UpdatedAt = now, now
+		// Only the creation time is kept, so an unreadable record does not
+		// stop a suspension. A failed query aborts the transaction.
+		if existing, err := p.accessForTx(ctx, tx, subject); err == nil {
+			access.CreatedAt = existing.CreatedAt
+		}
+		if err := p.writeTx(ctx, tx, "user_access", subject, access, "access.upserted", actor, nil); err != nil {
+			return err
+		}
+		if access.Disabled {
+			return p.revokeSubjectTokensTx(ctx, tx, subject, actor, "owner_suspended")
+		}
+		return nil
+	})
 	if err != nil {
 		return api.UserAccess{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := p.writeTx(ctx, tx, "user_access", subject, access, "access.upserted", actor, nil); err != nil {
-		return api.UserAccess{}, err
-	}
-	if access.Disabled {
-		if err := p.revokeSubjectTokensTx(ctx, tx, subject, actor, "owner_suspended"); err != nil {
-			return api.UserAccess{}, err
-		}
-	}
-	return access, tx.Commit(ctx)
+	return access, nil
 }
 
 // revokeSubjectTokensTx revokes every live API token of subject inside tx,
@@ -361,37 +391,31 @@ func (p *Postgres) revokeSubjectTokensTx(ctx context.Context, tx pgx.Tx, subject
 }
 
 func (p *Postgres) DeleteUserAccess(subject, actor string) error {
-	ctx := context.Background()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
+	return p.changeAccess(subject, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2`, p.tenant, subject)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		if err := p.revokeSubjectTokensTx(ctx, tx, subject, actor, "owner_removed"); err != nil {
+			return err
+		}
+		event := api.AuditEvent{ID: id("evt"), Action: "access.deleted", Resource: "user_access", ResourceID: subject, Actor: actorOrAnonymous(actor), CreatedAt: time.Now().UTC()}
+		_, err = tx.Exec(ctx, `INSERT INTO audit_events (tenant_id,id,action,resource,resource_id,actor,metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+			p.tenant, event.ID, event.Action, event.Resource, event.ResourceID, event.Actor, event.Metadata, event.CreatedAt)
+		if err != nil {
+			return err
+		}
+		commandPayload, _ := json.Marshal(map[string]any{
+			"id": subject, "kind": "user_access", "action": event.Action,
+			"resource": map[string]any{"subject": subject}, "actor": event.Actor, "tenant": p.tenant, "occurred_at": event.CreatedAt,
+		})
+		_, err = tx.Exec(ctx, `INSERT INTO outbox_events (tenant_id,id,topic,event_key,payload) VALUES ($1,$2,$3,$4,$5)`,
+			p.tenant, id("out"), "kionga.workspace.commands", subject, commandPayload)
 		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2`, p.tenant, subject)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	if err := p.revokeSubjectTokensTx(ctx, tx, subject, actor, "owner_removed"); err != nil {
-		return err
-	}
-	event := api.AuditEvent{ID: id("evt"), Action: "access.deleted", Resource: "user_access", ResourceID: subject, Actor: actorOrAnonymous(actor), CreatedAt: time.Now().UTC()}
-	_, err = tx.Exec(ctx, `INSERT INTO audit_events (tenant_id,id,action,resource,resource_id,actor,metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		p.tenant, event.ID, event.Action, event.Resource, event.ResourceID, event.Actor, event.Metadata, event.CreatedAt)
-	if err != nil {
-		return err
-	}
-	commandPayload, _ := json.Marshal(map[string]any{
-		"id": subject, "kind": "user_access", "action": event.Action,
-		"resource": map[string]any{"subject": subject}, "actor": event.Actor, "tenant": p.tenant, "occurred_at": event.CreatedAt,
 	})
-	if _, err = tx.Exec(ctx, `INSERT INTO outbox_events (tenant_id,id,topic,event_key,payload) VALUES ($1,$2,$3,$4,$5)`,
-		p.tenant, id("out"), "kionga.workspace.commands", subject, commandPayload); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 func (p *Postgres) Audit() []api.AuditEvent {
