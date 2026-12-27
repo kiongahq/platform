@@ -56,7 +56,7 @@ func TestIrregularCSVStaysPlainText(t *testing.T) {
 		"repeated growth": wide + ",b" + strings.Repeat("\n1,2", 500),
 	} {
 		chunks := indexed(t, "data.csv", text, Defaults())
-		if !strings.HasPrefix(chunks[0].Text, text[:min(5, len(text))]) {
+		if !strings.HasPrefix(text, chunks[0].Text) {
 			t.Errorf("%s: %q", name, chunks[0].Text)
 		}
 	}

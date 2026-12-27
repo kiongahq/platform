@@ -70,24 +70,30 @@ func TestDocxLimits(t *testing.T) {
 	for i := range maxDocxEntries {
 		many = append(many, fmt.Sprintf("word/media/%d", i), "")
 	}
+	// Varied words, so that the text limit applies before the expansion limit.
+	var long strings.Builder
+	for i := range maxSourceBytes / 6 {
+		long.WriteString(docxParagraph(fmt.Sprintf("%x", uint32(i)*2654435761)))
+	}
 	macro := strings.Replace(docxTypes, docxMain, "application/vnd.ms-word.document.macroEnabled.main+xml", 1)
 	for name, tc := range map[string]struct {
 		raw  []byte
 		want error
 	}{
-		"file size":     {make([]byte, MaxDocxBytes+1), errDocxLimit},
-		"entries":       {docxBytes(t, many...), errDocxLimit},
-		"expansion":     {docxWith(t, docxParagraph("x")+strings.Repeat(" ", 4<<20)), errDocxLimit},
-		"depth":         {docxWith(t, strings.Repeat("<w:p>", maxDocxDepth)+strings.Repeat("</w:p>", maxDocxDepth)), errDocxLimit},
-		"text":          {docxWith(t, strings.Repeat(docxParagraph("word"), maxSourceBytes/5+1)), errDocxLimit},
-		"not a zip":     {[]byte("%PDF-1.7"), errDocx},
-		"empty":         {nil, errDocx},
-		"no parts":      {docxBytes(t, "a.txt", "x"), errDocx},
-		"macros":        {docxBytes(t, "[Content_Types].xml", macro, "word/document.xml", docxDocument(docxParagraph("x"))), errDocx},
-		"missing body":  {docxBytes(t, "[Content_Types].xml", docxTypes), errDocx},
-		"two bodies":    {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", docxDocument(""), "word/document.xml", docxDocument("")), errDocx},
-		"broken XML":    {docxWith(t, "<w:p>"), errDocx},
-		"document type": {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", `<!DOCTYPE d [<!ENTITY x SYSTEM "file:///etc/passwd">]><d>&x;</d>`), errDocx},
+		"file size":           {make([]byte, MaxDocxBytes+1), errDocxLimit},
+		"entries":             {docxBytes(t, many...), errDocxLimit},
+		"expansion":           {docxWith(t, docxParagraph("x")+strings.Repeat(" ", 4<<20)), errDocxLimit},
+		"depth":               {docxWith(t, strings.Repeat("<w:p>", maxDocxDepth)+strings.Repeat("</w:p>", maxDocxDepth)), errDocxLimit},
+		"text":                {docxWith(t, long.String()), errDocxLimit},
+		"not a zip":           {[]byte("%PDF-1.7"), errDocx},
+		"empty":               {nil, errDocx},
+		"no parts":            {docxBytes(t, "a.txt", "x"), errDocx},
+		"macros":              {docxBytes(t, "[Content_Types].xml", macro, "word/document.xml", docxDocument(docxParagraph("x"))), errDocx},
+		"missing body":        {docxBytes(t, "[Content_Types].xml", docxTypes), errDocx},
+		"two bodies":          {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", docxDocument(""), "word/document.xml", docxDocument("")), errDocx},
+		"broken XML":          {docxWith(t, "<w:p>"), errDocx},
+		"plain document type": {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", "<!DOCTYPE document>"+strings.TrimPrefix(docxDocument(docxParagraph("x")), `<?xml version="1.0" encoding="UTF-8"?>`)), errDocx},
+		"external entity":     {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", `<!DOCTYPE d [<!ENTITY x SYSTEM "file:///etc/passwd">]><d>&x;</d>`), errDocx},
 	} {
 		if text, err := DocxText(tc.raw); !errors.Is(err, tc.want) || text != "" {
 			t.Errorf("%s: %q %v", name, text, err)
