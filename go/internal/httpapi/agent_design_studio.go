@@ -412,8 +412,9 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 }
 
 // designStoreTimeout bounds how long publishing and retention wait for the
-// store, including for each other. It is below the server's write timeout,
-// so the caller still gets the answer.
+// store, including for each other. PostgreSQL gets up to five seconds more to
+// undo a transaction that failed. Together that is below the server's write
+// timeout, so the caller still gets the answer.
 const designStoreTimeout = 10 * time.Second
 
 // publishRefusal says why an evaluation cannot vouch for a version.

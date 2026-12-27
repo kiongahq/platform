@@ -16,9 +16,11 @@ import (
 // evaluation and retention deletes evaluations, so both decide and write in
 // here. Either everything fn wrote is saved, or nothing.
 //
-// The wait for the design, each statement and the commit end with ctx.
-// ErrCommitUncertain means that the changes may have been saved. fn must use
-// only the DesignTx: calling the repository would wait for itself.
+// The wait for the design, each call of the DesignTx and the commit end with
+// ctx. nil means that everything was saved, also when ctx ended meanwhile. An
+// error means that nothing was, except ErrCommitUncertain: then the changes
+// may have been saved. fn must use only the DesignTx: calling the repository
+// would wait for itself.
 type DesignTransactions interface {
 	WithDesign(ctx context.Context, designID string, fn func(DesignTx) error) error
 }
@@ -44,26 +46,34 @@ func designKind(kind string) error {
 // --- file/memory backend ---
 
 type fileDesignTx struct {
+	ctx     context.Context
 	stage   *Store
 	changed bool
 }
 
+func (t *fileDesignTx) check(kind string) error {
+	if err := t.ctx.Err(); err != nil {
+		return err
+	}
+	return designKind(kind)
+}
+
 func (t *fileDesignTx) GetDocument(kind, id string) (json.RawMessage, error) {
-	if err := designKind(kind); err != nil {
+	if err := t.check(kind); err != nil {
 		return nil, err
 	}
 	return t.stage.GetDocument(kind, id)
 }
 
 func (t *fileDesignTx) AllDocuments(kind string) ([]json.RawMessage, error) {
-	if err := designKind(kind); err != nil {
+	if err := t.check(kind); err != nil {
 		return nil, err
 	}
 	return t.stage.AllDocuments(kind)
 }
 
 func (t *fileDesignTx) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
-	if err := designKind(kind); err != nil {
+	if err := t.check(kind); err != nil {
 		return nil, err
 	}
 	return t.stage.UpdateDocument(kind, id, func(current json.RawMessage) (any, error) {
@@ -74,7 +84,7 @@ func (t *fileDesignTx) UpdateDocument(kind, id string, fn func(json.RawMessage) 
 }
 
 func (t *fileDesignTx) DeleteDocument(kind, id, action, actor string) error {
-	if err := designKind(kind); err != nil {
+	if err := t.check(kind); err != nil {
 		return err
 	}
 	err := t.stage.DeleteDocument(kind, id, action, actor)
@@ -94,13 +104,16 @@ func (s *Store) WithDesign(ctx context.Context, _ string, fn func(DesignTx) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	tx := &fileDesignTx{stage: s.stageBuckets(designKinds...)}
+	tx := &fileDesignTx{ctx: ctx, stage: s.stageBuckets(designKinds...)}
 	if err := fn(tx); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil || !tx.changed {
 		return err
 	}
+	// Writing the file can take long. Until the new one is in place, ctx can
+	// still stop it.
+	tx.stage.mayReplace = ctx.Err
 	return s.publishDocuments(tx.stage)
 }
 

@@ -86,8 +86,8 @@ so a retry gets the same answer after later versions exist. A request without an
 evaluation matches any version of the same design, evaluated or not.
 
 If the published versions cannot be read, publishing stops with
-`503 versions_unavailable` and saves nothing. The same happens when the database
-does not answer within 10 seconds. Try again. After `503 publish_unconfirmed` the
+`503 versions_unavailable` and saves nothing. The same happens when the version is
+not saved within 10 seconds. Try again. After `503 publish_unconfirmed` the
 version may have been saved: publish again, and you get that version if it was.
 
 The gateway keeps the newest 20 evaluations of a design, and every evaluation that
