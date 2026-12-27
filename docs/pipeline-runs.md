@@ -45,15 +45,32 @@ reports every minute.
 
 When the gateway closes a run:
 
-- The run log says why, with Prefect's message for a failure. Secrets are removed and
-  the message is cut at 500 characters.
+- The run keeps the reason in `end_reason`, and the run page shows it. The gateway
+  writes this text itself. It never copies Prefect's message, which can hold anything
+  the flow printed. Open the flow run in Prefect for the details; the run page shows its
+  id as the engine run id.
 - Steps that reported keep their result. A step that had started is marked failed, or
   skipped when the run was cancelled. A step that never reported is marked skipped,
-  with a message that no result arrived. It may still have run in the engine.
+  with a message that no result arrived. It may still have run in the engine. Both kinds
+  carry `unreported: true`.
 - The run gets an `ended_at` time and one `pipeline.engine_closed` audit event.
 
-A finished run stays finished. If a step report arrives later, it updates that step and
-the progress, and the run keeps its status.
+A finished run stays finished. If a step's real report arrives later, it replaces what the
+gateway wrote for that step and updates the progress. The run keeps its status.
+
+## Reports that arrive late or twice
+
+The runner resends what it could not deliver, so reports can arrive twice or out of order.
+The gateway answers a report that is older than what it has with 200 and changes nothing.
+It compares, in this order:
+
+1. The attempt. A lower attempt is older.
+2. The progress within one attempt. An end replaces a start.
+3. The time the step reported. An earlier time is older.
+4. Without a time, a report that moves a step backwards, or repeats its result, is older.
+
+The built-in training pipeline sends neither an attempt nor a time, so only the last rule
+applies to it.
 
 Prefect answers 404 for a run it does not know, for example after the active connection
 moved to another server. Such a run stays open. Cancel it in the console.

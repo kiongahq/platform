@@ -137,13 +137,20 @@ step first. A timeout is reported only when the
 step's own deadline passes. Engine submission failures, from Prefect or the
 Kubernetes executor, appear in the run as a generic message; the engine's
 own error stays in the gateway log. When Prefect ends a run after accepting
-it, Prefect's message is added to the run log with secrets removed and its
-length limited. Anyone who may read the run can read it. See
+it, the run says so in the gateway's own words, which anyone who may read the
+run can read. Prefect's message is neither stored nor logged. See
 [Pipeline runs](pipeline-runs.md).
 On Compose, ownership is checked immediately before each OpenFaaS call, not
 held during it. A function deleted and redeployed by another project in that
 instant would receive the call; Kubernetes also checks the workload's
 project label at invoke time and refuses it.
+
+Logs follow the run page. A log query and the live log stream return a run's
+entries only to someone who has both `pipeline:Read` and `logs:Read` on its
+pipeline. The answer to a step report, cancel, retry or submission leaves out
+the run's logs without `logs:Read`, and everything but the run's identity and
+status without `pipeline:Read`.
+
 Bucket names apply across connections and must be plain S3 bucket names.
 A value with a slash, uppercase letters or `..` is rejected before any
 policy check, so it cannot address another bucket. List and content access
