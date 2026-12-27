@@ -2,6 +2,7 @@
 import { useMemo } from "react";
 import { GraphCanvas } from "@/components/ui/GraphCanvas";
 import { Icon } from "@/components/ui/Icon";
+import { valueLabel } from "@/lib/labels";
 import type { RecordData } from "./shared";
 /** A dependency graph of actual pipeline nodes. Layout is derived from the DAG. */
 export function ExecutionGraph({
@@ -91,7 +92,7 @@ export function ExecutionGraph({
                         : "pipelines"
                   }
                 />
-                {job.status || job.kind || "Container job"}
+                {job.status ? valueLabel(job.status) : job.kind || "Container job"}
               </span>
               <strong>{job.name}</strong>
               {job.depends_on?.length > 0 && (
@@ -114,8 +115,8 @@ export function ExecutionGraph({
         )}
       />
       <p className="graph-help">
-        Select a node to inspect it. Drag the background to pan; use the
-        controls to zoom.
+        Select a node to inspect it. Drag the background to pan. Pinch or use
+        the controls to zoom.
       </p>
     </div>
   );

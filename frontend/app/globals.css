@@ -238,6 +238,7 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 * { scrollbar-color: var(--color-rule-2) var(--color-paper-2); }
 /* Resource records and execution state. */
 .stack { display: grid; gap: var(--space-5); }
+form.stack + .empty-state { margin-top: var(--space-5); }
 .facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: var(--space-4); }
 .facts > div { padding-block: var(--space-3); border-bottom: 1px solid var(--color-rule); min-width: 0; }
 .facts dd { margin-bottom: 0; }

@@ -435,6 +435,9 @@ export function Catalog() {
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, []);
+  const described = items(query.data).some(
+    (row) => Object.keys(row.metadata || {}).length > 0,
+  );
   return (
     <>
       <div className="tabs" role="group" aria-label="Catalog kind">
@@ -471,10 +474,10 @@ export function Catalog() {
               label: "Status",
               render: (row) => <Status value={row.status} />,
             },
-            {
+            ...(described ? [{
               key: "metadata",
               label: "Metadata",
-              render: (row) =>
+              render: (row: RecordData) =>
                 Array.isArray(row.metadata) ? (
                   row.metadata.join(", ")
                 ) : (
@@ -491,7 +494,7 @@ export function Catalog() {
                       ))}
                   </span>
                 ),
-            },
+            }] : []),
           ]}
           actions={(row) => (
             <button onClick={() => setSelected(row)}>Details</button>

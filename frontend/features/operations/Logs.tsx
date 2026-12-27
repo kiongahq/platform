@@ -26,7 +26,8 @@ export function Logs({
       severity: "",
       source: "",
       q: "",
-      window: "1h",
+      // The logs of one run are read in full: it may have ended long ago.
+      window: run ? "" : "1h",
     }),
     // The lines carry the filters they answer. Lines of other filters are not shown.
     [page, setPage] = useState<{ of: string; lines: RecordData[]; before: number }>({ of: "", lines: [], before: 0 }),
@@ -94,6 +95,7 @@ export function Logs({
       const query = new URLSearchParams(location.search);
       setFilters((old) => ({
         ...old,
+        ...(query.get("run_id") && { window: "" }),
         ...Object.fromEntries(
           ["run_id", "node", "severity", "source", "q", "window"]
             .filter((key) => query.has(key))

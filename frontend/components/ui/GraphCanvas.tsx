@@ -287,7 +287,9 @@ export const GraphCanvas = forwardRef<
         }
         panOnDrag
         selectionOnDrag={false}
-        preventScrolling
+        // The wheel scrolls the page or dialog, which is often longer than the
+        // window. Pinching, or Ctrl with the wheel, still zooms.
+        preventScrolling={false}
       >
         <Background
           variant={BackgroundVariant.Dots}
@@ -298,7 +300,6 @@ export const GraphCanvas = forwardRef<
         <Controls showInteractive={false} />
         <MiniMap
           pannable
-          zoomable
           nodeColor="var(--color-accent-wash)"
           nodeStrokeColor="var(--color-accent-deep)"
           maskColor="var(--color-overlay)"
