@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -102,30 +103,36 @@ func (s *Service) Members() []api.EditorialMember {
 // activeAdmins returns an error when the members could not be read: that is
 // not the same as having no admin.
 func (s *Service) activeAdmins() ([]string, error) {
-	members, err := store.ReadDocs[api.EditorialMember](s.Docs, MemberKind)
+	raws, err := s.Docs.ReadDocuments(MemberKind)
 	if err != nil {
 		return nil, err
 	}
+	return adminsAmong(raws), nil
+}
+
+// adminsAmong leaves out a member that does not decode: nobody may rely on
+// that person.
+func adminsAmong(raws []json.RawMessage) []string {
 	var out []string
-	for _, member := range members {
-		if member.Role == api.EditorialAdmin && !member.Disabled {
+	for _, raw := range raws {
+		var member api.EditorialMember
+		if json.Unmarshal(raw, &member) == nil && member.Role == api.EditorialAdmin && !member.Disabled {
 			out = append(out, member.Subject)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // keepsAdmin refuses a change that takes the admin role from subject when
-// nobody else has it, or when that could not be checked.
-func (s *Service) keepsAdmin(subject string) error {
-	admins, err := s.activeAdmins()
-	if err != nil {
-		return err
+// nobody else has it. It runs in the same step as the change, so two admins
+// who remove each other cannot both succeed.
+func keepsAdmin(subject string) func([]json.RawMessage) error {
+	return func(members []json.RawMessage) error {
+		if admins := adminsAmong(members); len(admins) == 1 && admins[0] == subject {
+			return ErrLastAdmin
+		}
+		return nil
 	}
-	if len(admins) == 1 && admins[0] == subject {
-		return ErrLastAdmin
-	}
-	return nil
 }
 
 // BootstrapAvailable reports whether the first editorial admin may be granted.
@@ -184,31 +191,32 @@ func (s *Service) PutMember(admin api.EditorialMember, target api.EditorialMembe
 	if target.DisplayName == "" {
 		target.DisplayName = target.Subject
 	}
+	check := func([]json.RawMessage) error { return nil }
 	if target.Role != api.EditorialAdmin || target.Disabled {
-		if err := s.keepsAdmin(target.Subject); err != nil {
-			return target, err
-		}
+		check = keepsAdmin(target.Subject)
 	}
 	now := s.now()
-	return store.UpdateDoc(s.Docs, MemberKind, target.Subject, func(current api.EditorialMember, exists bool) (api.EditorialMember, error) {
-		if exists {
+	_, err := s.Docs.ChangeDocument(MemberKind, target.Subject, check, func(raw json.RawMessage) (any, error) {
+		target.CreatedAt, target.CreatedBy = now, admin.Subject
+		if raw != nil {
+			var current api.EditorialMember
+			if err := json.Unmarshal(raw, &current); err != nil {
+				return nil, err
+			}
 			target.CreatedAt, target.CreatedBy = current.CreatedAt, current.CreatedBy
-		} else {
-			target.CreatedAt, target.CreatedBy = now, admin.Subject
 		}
 		target.UpdatedAt = now
 		return target, nil
 	}, "editorial.member.updated", admin.Subject)
+	return target, err
 }
 
 func (s *Service) DeleteMember(admin api.EditorialMember, subject string) error {
 	if !AtLeast(admin.Role, api.EditorialAdmin) || admin.Disabled {
 		return ErrForbidden
 	}
-	if err := s.keepsAdmin(subject); err != nil {
-		return err
-	}
-	return s.Docs.DeleteDocument(MemberKind, subject, "editorial.member.removed", admin.Subject)
+	_, err := s.Docs.ChangeDocument(MemberKind, subject, keepsAdmin(subject), nil, "editorial.member.removed", admin.Subject)
+	return err
 }
 
 // --- sessions ---

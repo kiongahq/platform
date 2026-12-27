@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -315,6 +316,69 @@ type unreadable struct{ store.Documents }
 
 func (unreadable) ReadDocuments(string) ([]json.RawMessage, error) {
 	return nil, store.ErrUnavailable
+}
+
+func (unreadable) ChangeDocument(string, string, func([]json.RawMessage) error, func(json.RawMessage) (any, error), string, string) (json.RawMessage, error) {
+	return nil, store.ErrUnavailable
+}
+
+// meeting lets two changes start together: neither runs before both came.
+type meeting struct {
+	store.Documents
+	arrived *sync.WaitGroup
+}
+
+func (m meeting) meet() { m.arrived.Done(); m.arrived.Wait() }
+
+func (m meeting) ChangeDocument(kind, id string, check func([]json.RawMessage) error, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	m.meet()
+	return m.Documents.ChangeDocument(kind, id, check, fn, action, actor)
+}
+
+func (m meeting) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	m.meet()
+	return m.Documents.UpdateDocument(kind, id, fn, action, actor)
+}
+
+func (m meeting) DeleteDocument(kind, id, action, actor string) error {
+	m.meet()
+	return m.Documents.DeleteDocument(kind, id, action, actor)
+}
+
+// Nobody can be made the first admin twice, so two admins who remove each
+// other at the same moment must not both succeed.
+func TestAdminsRemovingEachOtherLeaveOne(t *testing.T) {
+	remove := func(s *Service, admin api.EditorialMember, target string) error { return s.DeleteMember(admin, target) }
+	demote := func(s *Service, admin api.EditorialMember, target string) error {
+		_, err := s.PutMember(admin, api.EditorialMember{Subject: target, Role: api.EditorialAuthor})
+		return err
+	}
+	for name, change := range map[string]func(*Service, api.EditorialMember, string) error{"remove": remove, "demote": demote} {
+		for round := 0; round < 10; round++ {
+			s, _ := newService(t)
+			ada, err := s.Bootstrap(api.EditorialMember{Subject: "ada"}, "ada")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bo, err := s.PutMember(ada, api.EditorialMember{Subject: "bo", Role: api.EditorialAdmin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			readable := s.Docs
+			var arrived sync.WaitGroup
+			arrived.Add(2)
+			s.Docs = meeting{readable, &arrived}
+			results := make(chan error, 2)
+			go func() { results <- change(s, ada, "bo") }()
+			go func() { results <- change(s, bo, "ada") }()
+			first, second := <-results, <-results
+			s.Docs = readable
+			admins, err := s.activeAdmins()
+			if err != nil || len(admins) != 1 || (first == nil) == (second == nil) || !errors.Is(errors.Join(first, second), ErrLastAdmin) {
+				t.Fatalf("%s: admins %v (%v) after %v and %v, want one admin and one refusal", name, admins, err, first, second)
+			}
+		}
+	}
 }
 
 // Without the members nobody can tell whether another admin is left.
