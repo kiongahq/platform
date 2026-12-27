@@ -375,8 +375,8 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
   );
 }
 export function DeployAgentForm({identity,project,projects,tools,toolError,existing,onDeployed}:{identity:Entity;project:string;projects:Entity[];tools:Entity[];toolError?:string;existing:Entity[];onDeployed:()=>void}) {
-  const onScreen=useOnScreen();
   const grant=identity.roles.some((role:string)=>['admin','operator'].includes(role)) ? null : identity.entitlements;
+  const onScreen=useOnScreen();
   const [framework,setFramework]=useState('langgraph'),[contractText,setContractText]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [values,setValues]=useState<Entity>({project_id:project || projects[0]?.id || '',name:'',version:'1.0.0',image:String(identity.defaults?.agent_image || ''),graph_module:'agents.customer_support.graph:build',llm_backend:DEFAULT_AGENT_LLM_BACKEND,min_replicas:1,max_replicas:1,scaling_metric:'requests',scaling_target:100,cpu:'500m',memory:'1Gi',gpu:0,gpu_type:grant?.compute?.gpu_type || 'nvidia.com/gpu',tools:[]});
   const update=(key:string,value:unknown)=>{setError('');setValues(old=>({...old,[key]:value}));};
@@ -402,7 +402,7 @@ export function DeployAgentForm({identity,project,projects,tools,toolError,exist
       if(!projects.some(item=>item.id===values.project_id))throw new Error('Select an assigned project before deploying an agent.');
       const payload=buildAgentDeployment(values,identity,existing);
       await request('/api/v1/agents',{method:'POST',body:payload});onDeployed();
-    }catch(failure){if(!onScreen.current)reportLateFailure(failure);setError(errorMessage(failure));}finally{setBusy(false);}
+    }catch(failure){if(onScreen.current)setError(errorMessage(failure));else reportLateFailure(failure);}finally{setBusy(false);}
   }
   function field(key:string,label:string,type='text',required=false,min?:number,max?:number){return <label className="field" key={key}>{label}<input name={key} type={type} value={values[key]} required={required} disabled={busy} min={min} max={max} onChange={event=>update(key,event.target.value)}/></label>;}
   return <><label className="field">Framework<Select value={framework} disabled={busy} onChange={event=>{const kind=event.target.value;setFramework(kind);update('graph_module',kind==='langgraph'?'agents.customer_support.graph:build':`agents.framework_examples:build_${kind}`);}}><option value="langgraph">LangGraph</option><option value="agno">Agno</option><option value="nooa">NOOA</option><option value="custom">Custom adapter</option></Select></label>

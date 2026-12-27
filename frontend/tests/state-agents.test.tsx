@@ -7,7 +7,7 @@ import { GitHubConnection } from "../components/console/GitHubConnection";
 import { LateFailures } from "../components/layout/LateFailures";
 import { AgentsView } from "../features/agents/AgentsView";
 import { LangflowView } from "../features/langflow/LangflowView";
-import { LATE, admin, freshPage, gateway, held, refused, settle } from "./console.gateway";
+import { LATE, PROJECT, admin, freshPage, gateway, held, refused, settle } from "./console.gateway";
 
 freshPage();
 const agents = { "GET /api/v1/agents": { items: ["1", "2"].map((n) => ({ id: `a${n}`, name: `agent-${n}`, project_id: `p${n}`, status: "ready", version: "1", tools: [] })) } };
@@ -107,4 +107,20 @@ test("a flow that is not captured after its dialog was closed is reported", asyn
   fireEvent.click(dialog.getByRole("button", { name: /^Close/, hidden: true }));
   save.asked[0](refused("The canvas is stopped", 409));
   await view.findByText(LATE + "The canvas is stopped");
+});
+
+test("a deployment that is refused after its dialog was closed is reported", async () => {
+  const deploy = held();
+  gateway({ ...agents, ...PROJECT, "POST /api/v1/agents": deploy.answer });
+  const view = render(agentsAt("p1"));
+  fireEvent.click(await view.findByRole("button", { name: "Deploy agent" }));
+  const dialog = within(view.getByRole("dialog", { hidden: true }));
+  await waitFor(() => assert.ok(dialog.getByRole("option", { name: "Project", hidden: true })));
+  fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "helper" } });
+  fireEvent.change(dialog.getByLabelText("Image"), { target: { value: "helper:1" } });
+  fireEvent.submit(view.container.querySelector("#deploy-agent-form")!);
+  await waitFor(() => assert.equal(deploy.asked.length, 1));
+  fireEvent.click(dialog.getByRole("button", { name: /^Close/, hidden: true }));
+  deploy.asked[0](refused("The project has no capacity left", 409));
+  await view.findByText(LATE + "The project has no capacity left");
 });

@@ -3,6 +3,7 @@ import {Select} from "@/components/ui/Select";
 import { TabPanel, Tabs } from "@/components/ui/Tabs";
 import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
+import { isRefusal } from "@/lib/refusal";
 import { useQuery } from "@/hooks/useQuery";
 import { RUNS_PATH } from "@/features/teams/api";
 import type { List, TeamRun, EventPage } from "@/features/teams/types";
@@ -40,6 +41,13 @@ export function Logs({
   shown.current = key;
   const { lines, before } = page.of === key ? page : { lines: [], before: 0 };
   const newest = useRef(0);
+  // Every read of the newest lines says what this person may read at its moment.
+  // An answer to an older question than the one on screen would bring back lines
+  // that were withdrawn since.
+  const asked = useRef(0),
+    answered = useRef(0),
+    first = useRef(before);
+  first.current = before;
   function params(extra: RecordData = {}) {
     const { window: time, ...values } = filters;
     const query = new URLSearchParams(
@@ -58,15 +66,23 @@ export function Logs({
     return query;
   }
   async function load(earlier = false, signal?: AbortSignal) {
-    const outdated = () => signal?.aborted || shown.current !== key;
+    const gone = () => signal?.aborted || shown.current !== key,
+      turn = ++asked.current,
+      outdated = () => gone() || turn < answered.current;
+    const seen = new Set(lines.map((line) => line.sequence));
     setLoading(true);
     setError("");
     try {
       const answer = await request<RecordData>(
-        `/api/v1/logs?${params({ order: "desc", limit: 200, ...(earlier ? { before } : {}) })}`,
+        `/api/v1/logs?${params({ order: "desc", limit: 200, ...(earlier ? { before: first.current } : {}) })}`,
         { signal },
       );
-      if (outdated()) return;
+      if (outdated()) {
+        // The lines were read again meanwhile, so the earlier ones are too.
+        if (earlier && !gone() && first.current > 0) await load(true, signal);
+        return;
+      }
+      if (!earlier) answered.current = turn;
       const next = [...(answer.items || [])].reverse(),
         last = next.at(-1)?.sequence || 0;
       setPage((old) => {
@@ -77,14 +93,19 @@ export function Logs({
           // Lines that the live tail brought while this page loaded stay below it.
           lines: earlier
             ? [...next, ...known]
-            : [...next, ...known.filter((line) => line.tailed && line.sequence > last)],
+            : [...next, ...known.filter((line) => line.tailed && line.sequence > last && !seen.has(line.sequence))],
         };
       });
       newest.current = Math.max(newest.current, last);
     } catch (error) {
-      if (!outdated()) setError((error as Error).message);
+      if (outdated()) return;
+      if (isRefusal(error)) {
+        answered.current = turn;
+        setPage({ of: key, lines: [], before: 0 });
+      }
+      setError((error as Error).message);
     } finally {
-      if (!outdated()) setLoading(false);
+      if (!gone()) setLoading(false);
     }
   }
   useEffect(() => {
@@ -113,32 +134,42 @@ export function Logs({
     return () => controller.abort();
   }, [key, revision]);
   // Adds the lines that arrived since. The place in the list, the filters and the
-  // earlier lines stay. The next refresh makes up for one that fails.
+  // earlier lines stay. The next refresh makes up for one that fails, but a refusal
+  // takes the lines away.
   const opened = useRef(false);
   useEffect(() => {
     if (!opened.current || live) {
       opened.current = true;
       return;
     }
-    const controller = new AbortController();
+    const controller = new AbortController(),
+      turn = ++asked.current;
+    const outdated = () => controller.signal.aborted || shown.current !== key || turn < answered.current;
     request<RecordData>(`/api/v1/logs?${params({ order: "desc", limit: 200 })}`, { signal: controller.signal })
       .then((answer) => {
-        if (controller.signal.aborted || shown.current !== key) return;
+        if (outdated()) return;
+        answered.current = turn;
+        setError("");
         const next: RecordData[] = [...(answer.items || [])].reverse();
         newest.current = Math.max(newest.current, next.at(-1)?.sequence || 0);
         setPage((old) => {
           const known = old.of === key ? old.lines : [],
-            seen = new Set(known.map((line) => line.sequence)),
-            added = next.filter((line) => !seen.has(line.sequence));
-          if (old.of === key && !added.length) return old;
-          // More lines arrived than one answer holds: start over from this one
-          // instead of hiding a gap.
-          if (!known.length || answer.next_before > known.at(-1)!.sequence)
-            return { of: key, lines: next, before: answer.next_before || 0 };
-          return { ...old, lines: [...known, ...added].sort((a, b) => a.sequence - b.sequence) };
+            from: number = answer.next_before || 0,
+            // The answer holds every line from here on that this person may read now.
+            // One that it leaves out was withdrawn, and with no line left all were.
+            // A gap to the lines shown means starting over.
+            earlier = next.length && from <= (known.at(-1)?.sequence || 0) ? known.filter((line) => line.sequence < from) : [],
+            lines = [...earlier, ...next];
+          if (old.of === key && lines.length === known.length && lines.every((line, i) => line.sequence === known[i].sequence)) return old;
+          return { of: key, lines, before: earlier.length ? old.before : from };
         });
       })
-      .catch(() => {});
+      .catch((failure) => {
+        if (outdated() || !isRefusal(failure)) return;
+        answered.current = turn;
+        setPage({ of: key, lines: [], before: 0 });
+        setError((failure as Error).message);
+      });
     return () => controller.abort();
   }, [refresh]);
   // On the Logs page the Refresh button in the header reloads the lines. The
@@ -271,6 +302,7 @@ export function Logs({
       </div>
       <State
         error={error}
+        data={lines.length ? lines : undefined}
         loading={loading && !lines.length}
         retry={() => setRevision((value) => value + 1)}
       >

@@ -558,10 +558,11 @@ export function ResourceTable({
   }>;
   actions?: (row: Entity) => ReactNode;
 }) {
-  // A name can occur twice, as with the versions of a prompt.
+  // A name can occur twice, as with the versions of a prompt. The version keeps what is
+  // open in a row with that row when another one goes.
   const seen = new Map<string, number>();
   const keys = rows.map((row, index) => {
-    const name = String(row.id || row.name || index),
+    const name = row.id ? String(row.id) : JSON.stringify([row.name || index, row.version, row.created_at]),
       earlier = seen.get(name) || 0;
     seen.set(name, earlier + 1);
     return `${name}:${earlier}`;
