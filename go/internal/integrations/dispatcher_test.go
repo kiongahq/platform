@@ -3,16 +3,23 @@ package integrations
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	platformapi "github.com/kiongahq/platform/pkg/api"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 func TestDispatcherCreatesAgentCRD(t *testing.T) {
@@ -119,6 +126,23 @@ func TestDispatcherUpsertsAndDeletesWorkspaceCRD(t *testing.T) {
 	}
 }
 
+// connectionsInUse leaves out the marks of removed connections. A mark keeps
+// nothing of the connection but its type.
+func connectionsInUse(t *testing.T, items []unstructured.Unstructured) []unstructured.Unstructured {
+	t.Helper()
+	return slices.DeleteFunc(slices.Clone(items), func(item unstructured.Unstructured) bool {
+		notes := item.GetAnnotations()
+		if notes["kionga.dev/removed"] != "true" {
+			return false
+		}
+		spec, _, _ := unstructured.NestedMap(item.Object, "spec")
+		if _, named := notes["kionga.dev/connection-name"]; named || !reflect.DeepEqual(spec, map[string]any{"type": "prefect", "secretRef": map[string]any{"name": "none"}}) {
+			t.Errorf("the mark of a removed connection keeps %v, %v", notes, spec)
+		}
+		return true
+	})
+}
+
 func TestDispatcherRemovesTheCopiesOfARemovedConnection(t *testing.T) {
 	gvr := schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: "kiongaconnections"}
 	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "KiongaConnectionList"})
@@ -142,7 +166,8 @@ func TestDispatcherRemovesTheCopiesOfARemovedConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(left.Items) != 1 || left.Items[0].GetLabels()["kionga.dev/resource-id"] != "conn-2" {
+	inUse := connectionsInUse(t, left.Items)
+	if len(inUse) != 1 || inUse[0].GetLabels()["kionga.dev/resource-id"] != "conn-2" || len(left.Items) != 2 {
 		t.Fatalf("cluster copies after the removal: %+v", left.Items)
 	}
 }
@@ -178,7 +203,7 @@ func TestDispatcherRemovalStaysInItsTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept := []string{}
-	for _, item := range left.Items {
+	for _, item := range connectionsInUse(t, left.Items) {
 		kept = append(kept, item.GetLabels()["kionga.dev/tenant"]+"/"+item.GetAnnotations()["kionga.dev/connection-name"])
 	}
 	slices.Sort(kept)
@@ -210,7 +235,7 @@ func TestDispatcherKeepsSameNamedConnectionsOfTwoTenants(t *testing.T) {
 			t.Fatal(err)
 		}
 		found := []string{}
-		for _, item := range list.Items {
+		for _, item := range connectionsInUse(t, list.Items) {
 			endpoint, _, _ := unstructured.NestedString(item.Object, "spec", "endpoint")
 			found = append(found, strings.Join([]string{item.GetLabels()["kionga.dev/tenant"], item.GetLabels()["kionga.dev/resource-id"], item.GetAnnotations()["kionga.dev/connection-name"], endpoint}, " "))
 		}
@@ -238,6 +263,230 @@ func TestDispatcherKeepsSameNamedConnectionsOfTwoTenants(t *testing.T) {
 	send("team-b", "conn-1", "prefect", "connection.removed")
 	if got, want := copies(), []string{"team-a conn-1 renamed http://team-a:4200/api", "team-b conn-2 prefect http://team-b:4200/api"}; !slices.Equal(got, want) {
 		t.Fatalf("after the removal in team-b: %q, want %q", got, want)
+	}
+}
+
+// connectionCluster is a cluster for connection copies. send dispatches one
+// command, and state describes the copy that the worker writes.
+type connectionCluster struct {
+	client     *fake.FakeDynamicClient
+	resources  dynamic.ResourceInterface
+	dispatcher *Dispatcher
+}
+
+var connectionCopies = schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: "kiongaconnections"}
+
+func newConnectionCluster() connectionCluster {
+	gvr := connectionCopies
+	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "KiongaConnectionList"})
+	return connectionCluster{client, client.Resource(gvr).Namespace("shared"), NewDispatcher(client, "shared")}
+}
+
+func connectionCommand(sequence int64, action, address string) KafkaRecord {
+	resource, _ := json.Marshal(map[string]any{"name": "engine", "type": "prefect", "endpoint": address, "secret_ref": "env:ENGINE_KEY"})
+	value, _ := json.Marshal(LifecycleCommand{ID: "conn-1", Kind: "connection", Action: action, Resource: resource, Tenant: "team-a", Sequence: sequence})
+	return KafkaRecord{Topic: "kionga.connection.commands", Value: value}
+}
+
+func (c connectionCluster) send(t *testing.T, sequence int64, action, address string) {
+	t.Helper()
+	if err := c.dispatcher.Dispatch(context.Background(), connectionCommand(sequence, action, address)); err != nil {
+		t.Fatalf("%s %d: %v", action, sequence, err)
+	}
+}
+
+func (c connectionCluster) state(t *testing.T) string {
+	t.Helper()
+	item, err := c.resources.Get(context.Background(), connectionObjectName("team-a", "conn-1"), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "none"
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(connectionsInUse(t, []unstructured.Unstructured{*item})) == 0 {
+		return "removed"
+	}
+	endpoint, _, _ := unstructured.NestedString(item.Object, "spec", "endpoint")
+	return endpoint
+}
+
+// seed stores an object that the worker did not write.
+func (c connectionCluster) seed(t *testing.T, name string, labels map[string]any) {
+	t.Helper()
+	object := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kionga.dev/v1alpha1", "kind": "KiongaConnection",
+		"metadata": map[string]any{"name": name, "namespace": "shared", "labels": labels}, "spec": map[string]any{"endpoint": "http://seeded"}}}
+	if _, err := c.resources.Create(context.Background(), object, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Kafka keeps no order over several partitions. Whatever order the commands
+// of a connection arrive in, the cluster ends with the newest state.
+func TestDispatcherIgnoresLateConnectionCommands(t *testing.T) {
+	type command struct {
+		sequence        int64
+		action, address string
+	}
+	created, moved, repaired := command{11, "connection.created", "http://first"}, command{12, "connection.updated", "http://broken"}, command{15, "connection.updated", "http://repaired"}
+	removed := command{20, "connection.removed", "http://repaired"}
+	for name, tc := range map[string]struct {
+		commands []command
+		want     string
+	}{
+		"in order":                               {[]command{created, moved, repaired}, "http://repaired"},
+		"an old update after a repair":           {[]command{created, repaired, moved}, "http://repaired"},
+		"the creation last":                      {[]command{moved, repaired, created}, "http://repaired"},
+		"a repeated command":                     {[]command{created, moved, moved, repaired, repaired}, "http://repaired"},
+		"an update after the removal":            {[]command{created, moved, removed, repaired}, "removed"},
+		"the removal first":                      {[]command{removed, created, moved, repaired}, "removed"},
+		"a repeated removal":                     {[]command{created, removed, removed, created}, "removed"},
+		"commands of an earlier release":         {[]command{{0, "connection.created", "http://first"}, {0, "connection.updated", "http://second"}}, "http://second"},
+		"an earlier release after a newer one":   {[]command{repaired, {0, "connection.updated", "http://first"}}, "http://repaired"},
+		"an earlier release's removal, then old": {[]command{{0, "connection.removed", "http://first"}, {0, "connection.updated", "http://first"}}, "removed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newConnectionCluster()
+			for _, c := range tc.commands {
+				cluster.send(t, c.sequence, c.action, c.address)
+			}
+			if got := cluster.state(t); got != tc.want {
+				t.Fatalf("the cluster has %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A command that read the copy before a newer one was written must not win by
+// being retried: it is judged again on what the cluster has then.
+func TestDispatcherJudgesAConflictingConnectionCommandAgain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		seeded  bool // the copy exists before the late command
+		verb    string
+		newer   int64
+		action  string
+		refused error
+		want    string
+	}{
+		"update meets a repair":    {true, "update", 15, "connection.updated", apierrors.NewConflict(schema.GroupResource{}, "copy", errors.New("changed")), "http://newer"},
+		"update meets a removal":   {true, "update", 20, "connection.removed", apierrors.NewConflict(schema.GroupResource{}, "copy", errors.New("changed")), "removed"},
+		"creation meets a repair":  {false, "create", 15, "connection.updated", apierrors.NewAlreadyExists(schema.GroupResource{}, "copy"), "http://newer"},
+		"creation meets a removal": {false, "create", 20, "connection.removed", apierrors.NewAlreadyExists(schema.GroupResource{}, "copy"), "removed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Another worker writes the newer state between the read and the
+			// write of this one. The fake client is locked while it asks the
+			// reactor, so that state is made in a second cluster and stored here.
+			other, cluster := newConnectionCluster(), newConnectionCluster()
+			if tc.seeded {
+				other.send(t, 11, "connection.created", "http://first")
+			}
+			stored := func(version string) *unstructured.Unstructured {
+				item, err := other.resources.Get(t.Context(), connectionObjectName("team-a", "conn-1"), metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				item.SetResourceVersion(version)
+				return item
+			}
+			tracker := cluster.client.Tracker()
+			if tc.seeded {
+				if err := tracker.Create(connectionCopies, stored("1"), "shared"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other.send(t, tc.newer, tc.action, "http://newer")
+			newer, met := stored("2"), false
+			cluster.client.PrependReactor(tc.verb, "kiongaconnections", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				if met {
+					return false, nil, nil
+				}
+				met = true
+				if !tc.seeded {
+					return true, nil, errors.Join(tracker.Create(connectionCopies, newer, "shared"), tc.refused)
+				}
+				// A cluster refuses the write only if it names what was read.
+				written := action.(clienttesting.UpdateAction).GetObject().(*unstructured.Unstructured)
+				if version := written.GetResourceVersion(); version != "1" {
+					t.Errorf("the write names version %q of the copy, want 1", version)
+				}
+				return true, nil, errors.Join(tracker.Update(connectionCopies, newer, "shared"), tc.refused)
+			})
+			worker := NewLifecycleWorker(&workerConsumer{events: &[]string{}}, cluster.dispatcher)
+			worker.backoff = 0
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if err := worker.ProcessBatch(ctx, []KafkaRecord{connectionCommand(12, "connection.updated", "http://late")}); err != nil {
+				t.Fatal(err)
+			}
+			if got := cluster.state(t); !met || got != tc.want {
+				t.Fatalf("conflict met: %v, the cluster has %q, want %q", met, got, tc.want)
+			}
+		})
+	}
+}
+
+// Nothing but its labels says whose an object is, also at the name that the
+// worker calculated. Earlier releases let people choose the name.
+func TestDispatcherKeepsForeignObjectsAtACalculatedName(t *testing.T) {
+	name := connectionObjectName("team-a", "conn-1")
+	for title, labels := range map[string]map[string]any{
+		"another tenant":     {"kionga.dev/tenant": "team-b", "kionga.dev/resource-id": "conn-1"},
+		"another connection": {"kionga.dev/tenant": "team-a", "kionga.dev/resource-id": "conn-9"},
+		"no tenant":          {"kionga.dev/resource-id": "conn-1"},
+		"no labels":          {},
+	} {
+		t.Run(title, func(t *testing.T) {
+			cluster := newConnectionCluster()
+			cluster.seed(t, name, labels)
+			cluster.seed(t, "engine", map[string]any{"kionga.dev/tenant": "team-a", "kionga.dev/resource-id": "conn-1"})
+			names := func() string {
+				list, err := cluster.resources.List(context.Background(), metav1.ListOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := []string{}
+				for _, item := range list.Items {
+					found = append(found, fmt.Sprint(item.GetName(), item.GetLabels()))
+				}
+				slices.Sort(found)
+				return strings.Join(found, "\n")
+			}
+			before := names()
+			cluster.send(t, 12, "connection.updated", "http://new")
+			// The earlier copy stays too: nothing has replaced it.
+			if got := names(); got != before || cluster.state(t) != "http://seeded" {
+				t.Fatalf("after an update:\n%s\nendpoint %s, want\n%s", got, cluster.state(t), before)
+			}
+			cluster.send(t, 20, "connection.removed", "http://new")
+			if got := names(); strings.Contains(got, "engine") || cluster.state(t) != "http://seeded" {
+				t.Fatalf("after the removal:\n%s\nendpoint %s", got, cluster.state(t))
+			}
+		})
+	}
+}
+
+// The copy of an earlier release goes only after the new one is there.
+func TestDispatcherKeepsTheEarlierCopyUntilItIsReplaced(t *testing.T) {
+	cluster := newConnectionCluster()
+	cluster.seed(t, "engine", map[string]any{"kionga.dev/tenant": "team-a", "kionga.dev/resource-id": "conn-1"})
+	failing := true
+	cluster.client.PrependReactor("create", "kiongaconnections", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return failing, nil, errors.New("the cluster refuses")
+	})
+	command := connectionCommand(12, "connection.updated", "http://new")
+	if err := cluster.dispatcher.Dispatch(context.Background(), command); err == nil {
+		t.Fatal("a failed creation was not reported")
+	}
+	if _, err := cluster.resources.Get(context.Background(), "engine", metav1.GetOptions{}); err != nil {
+		t.Fatalf("the earlier copy after a failed creation: %v", err)
+	}
+	failing = false
+	if err := cluster.dispatcher.Dispatch(context.Background(), command); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cluster.resources.Get(context.Background(), "engine", metav1.GetOptions{}); !apierrors.IsNotFound(err) || cluster.state(t) != "http://new" {
+		t.Fatalf("the earlier copy after the creation: %v, new copy %s", err, cluster.state(t))
 	}
 }
 

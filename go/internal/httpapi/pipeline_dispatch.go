@@ -116,6 +116,14 @@ func selectedClosure(jobs []api.PipelineJob, selected []string) map[string]bool 
 	return keep
 }
 
+// Everyone who may read a run reads the messages of its steps, so these name no
+// gateway variables. The preflight and the Platform page tell people who can set
+// up a runtime how to do it.
+const (
+	noFunctionRuntime = "Not run: no function runtime is set up. Ask an administrator to connect one."
+	noPipelineEngine  = "Not run: no pipeline engine is set up. The run was only recorded. Ask an administrator to connect an engine."
+)
+
 // dispatchPipeline hands a recorded run to its execution engine. Container
 // DAGs go to the pipeline runner (Prefect locally); function DAGs execute
 // here against OpenFaaS. Engine rejections mark the run failed rather than
@@ -129,7 +137,7 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 		}
 		if s.functionRuntime(run.ProjectID) == nil {
 			for _, job := range definition.Jobs {
-				run, _ = s.reportStep(run.ID, api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: "Not run: no function runtime is configured (Kubernetes, or OPENFAAS_URL / an OpenFaaS connection on Compose)"}, "system")
+				run, _ = s.reportStep(run.ID, api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: noFunctionRuntime}, "system")
 			}
 			return run
 		}
@@ -144,7 +152,7 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 		return s.dispatchKubernetes(run)
 	}
 	if !s.prefectConfigured() {
-		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "submit-to-engine", Status: "failed", Message: "The pipeline engine is not configured (PREFECT_API_URL); the run was recorded but cannot execute."}, "system")
+		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "submit-to-engine", Status: "failed", Message: noPipelineEngine}, "system")
 		return failed
 	}
 	parameters := map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "parameters": run.Parameters}

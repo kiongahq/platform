@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -239,6 +240,38 @@ func TestPreflightTellsOnlyOperatorsHowToConnectAnEngine(t *testing.T) {
 			if want == tc.others && (strings.Contains(message, "_URL") || strings.Contains(message, "Platform page")) {
 				t.Errorf("%s tells %s to do an administrator's step: %s", path, role, message)
 			}
+		}
+	}
+}
+
+// A retry does not go through the preflight. Its steps are read by everyone who
+// may read the run, so they say what is missing without naming variables.
+func TestRunsWithoutAnEngineNameNoVariables(t *testing.T) {
+	s, flow := preflightFixture(t, nil)
+	for _, name := range []string{"PREFECT_API_URL", "OPENFAAS_URL", "KIONGA_EXECUTOR", "KIONGA_RUNTIME"} {
+		t.Setenv(name, "")
+	}
+	functions, err := s.store.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: flow.ProjectID, Name: "scoring", Version: "1", ExecutionMode: "functions",
+		Jobs: []api.PipelineJob{{Kind: "function", Name: "score", Function: "score"}}}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, tc := range map[string]struct{ definition, step, want string }{
+		"built-in pipeline": {"", "submit-to-engine", noPipelineEngine},
+		"container flow":    {flow.ID, "submit-to-engine", noPipelineEngine},
+		"function flow":     {functions.ID, "score", noFunctionRuntime},
+	} {
+		run, err := s.store.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: flow.ProjectID, Name: "train", DefinitionID: tc.definition}, "someone", "someone")
+		if err != nil {
+			t.Fatal(err)
+		}
+		run = s.dispatchPipeline(t.Context(), run)
+		step := slices.IndexFunc(run.Steps, func(step api.PipelineStep) bool { return step.Name == tc.step })
+		if run.Status != "failed" || step < 0 || run.Steps[step].Message != tc.want {
+			t.Errorf("%s: %s, steps %+v", path, run.Status, run.Steps)
+		}
+		if raw, _ := json.Marshal(run); strings.Contains(string(raw), "_URL") {
+			t.Errorf("%s names a gateway variable: %s", path, raw)
 		}
 	}
 }

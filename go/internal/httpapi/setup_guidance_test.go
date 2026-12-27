@@ -75,6 +75,8 @@ func TestEngineStatusDescribesTheEngineInUse(t *testing.T) {
 		description    string
 	}{
 		"nothing connected":                          {want: "not_configured", prefect: "pending", missingInSetup: true},
+		"connected, never tested":                    {others: []connection{prefect("never")}, want: "not_configured", prefect: "untested", missingInSetup: true},
+		"connected, never tested and down":           {others: []connection{prefect("never"), other("unhealthy")}, want: "unhealthy", prefect: "unhealthy"},
 		"connected, not in use":                      {others: []connection{prefect("healthy")}, want: "inactive", prefect: "ready"},
 		"active and healthy":                         {active: &connection{"prefect", "http://prefect:4200/api", "healthy"}, want: "healthy", prefect: "ready"},
 		"active and healthy, another one down":       {active: &connection{"prefect", "http://prefect:4200/api", "healthy"}, others: []connection{other("unhealthy")}, want: "healthy", prefect: "ready"},

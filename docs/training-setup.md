@@ -48,10 +48,10 @@ address the one checked last counts. On **Platform** it can be:
 
 | Status | Meaning |
 | --- | --- |
-| `healthy`, `unhealthy` | The last check of the engine in use. Also `unhealthy`: the gateway cannot use the cluster that it should run flows on, or no engine is in use and no Prefect connection has passed a check. |
+| `healthy`, `unhealthy` | The last check of the engine in use. Also `unhealthy`: the gateway cannot use the cluster that it should run flows on, or no engine is in use and the check of a Prefect connection failed. |
 | `configured` | An engine is in use, but nothing has checked it. For a Prefect from `PREFECT_API_URL`, add a connection with the same address and test it. |
 | `inactive` | A Prefect connection passed its check, but no engine is in use. |
-| `not_configured` | There is no engine. |
+| `not_configured` | There is no engine, or only a Prefect connection that nobody has tested. |
 
 On Kubernetes, container flows run as Jobs that the gateway starts itself. No
 connection checks that: one of type `kubernetes` may point at any service. So this
@@ -99,6 +99,18 @@ answers are the same when you edit a connection.
 On Kubernetes, the integration worker also deletes the cluster's copies of the
 connection that carry the label of the same tenant. It keeps a copy without a
 tenant label and writes its name to its log.
+
+One empty copy stays, with the annotation `kionga.dev/removed: "true"` and no
+address or credential reference. Kafka can deliver an older command late, and the
+marked copy keeps such a command from bringing the connection back. You can delete
+it once the commands from before the removal have left the topic
+`kionga.connection.commands`, after seven days with Kafka's default retention.
+
+Each copy also has the annotation `kionga.dev/command-sequence`, and the worker
+ignores a command with a lower number. The numbers come from the platform's
+database. If you go back to an older backup of it, the worker may ignore changes
+until the numbers catch up, and it logs each one. Delete the copy, then save the
+connection again.
 
 ## Pages that need more setup
 

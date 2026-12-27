@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"strconv"
 	"strings"
 
 	platformapi "github.com/kiongahq/platform/pkg/api"
@@ -24,6 +25,9 @@ type LifecycleCommand struct {
 	Action   string          `json:"action"`
 	Resource json.RawMessage `json:"resource"`
 	Tenant   string          `json:"tenant"`
+	// Sequence orders the commands of one connection. Commands published by
+	// earlier releases have none.
+	Sequence int64 `json:"sequence"`
 }
 
 type Dispatcher struct {
@@ -107,9 +111,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 		plural, kind = "kiongatools", "KiongaTool"
 		spec = map[string]any{"version": resource["version"], "description": resource["description"], "tags": resource["tags"], "inputSchema": resource["input_schema"]}
 	case "connection":
-		plural, kind = "kiongaconnections", "KiongaConnection"
-		name = connectionObjectName(command.Tenant, command.ID)
-		spec = map[string]any{"type": resource["type"], "endpoint": resource["endpoint"], "secretRef": map[string]any{"name": resource["secret_ref"]}}
+		return d.dispatchConnection(ctx, command, resource)
 	case "user_access":
 		plural, kind = "kiongaworkspaces", "KiongaWorkspace"
 		name = "workspace-" + command.ID
@@ -128,9 +130,6 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 		"metadata": map[string]any{"name": dnsName(name, command.ID), "namespace": d.namespace, "labels": map[string]any{"kionga.dev/tenant": command.Tenant, "kionga.dev/resource-id": command.ID}},
 		"spec":     spec,
 	}}
-	if command.Kind == "connection" {
-		object.SetAnnotations(map[string]string{"kionga.dev/connection-name": fmt.Sprint(resource["name"])})
-	}
 	gvr := schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: plural}
 	resources := d.client.Resource(gvr).Namespace(d.namespace)
 	if command.Kind == "user_access" && command.Action == "access.deleted" {
@@ -140,9 +139,6 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 		}
 		return err
 	}
-	if command.Kind == "connection" && command.Action == "connection.removed" {
-		return deleteConnectionCopies(ctx, resources, command, "")
-	}
 	existing, err := resources.Get(ctx, object.GetName(), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		_, err = resources.Create(ctx, object, metav1.CreateOptions{})
@@ -150,10 +146,87 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 		object.SetResourceVersion(existing.GetResourceVersion())
 		_, err = resources.Update(ctx, object, metav1.UpdateOptions{})
 	}
-	if err == nil && command.Kind == "connection" {
-		err = deleteConnectionCopies(ctx, resources, command, object.GetName())
-	}
 	return err
+}
+
+const (
+	tenantLabel         = "kionga.dev/tenant"
+	resourceIDLabel     = "kionga.dev/resource-id"
+	connectionNameNote  = "kionga.dev/connection-name"
+	commandSequenceNote = "kionga.dev/command-sequence"
+	removedNote         = "kionga.dev/removed"
+)
+
+// dispatchConnection writes the cluster copy of a connection.
+//
+// Kafka can deliver a command late, twice or after a newer one: the topic has
+// several partitions, and a worker that lost its partition may still be
+// writing. So the copy keeps the sequence of the command it shows, and an older
+// command changes nothing. A removal leaves an empty copy that is marked as
+// removed. IDs are never used again, so nothing replaces it. Without it, a late
+// command would find no copy and bring the connection back.
+//
+// Every write names the resource version that the decision was made on. If the
+// copy changes in between, the write fails and the worker decides again.
+func (d *Dispatcher) dispatchConnection(ctx context.Context, command LifecycleCommand, resource map[string]any) error {
+	resources := d.client.Resource(schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: "kiongaconnections"}).Namespace(d.namespace)
+	name, removal := connectionObjectName(command.Tenant, command.ID), command.Action == "connection.removed"
+	existing, err := resources.Get(ctx, name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	found, removed := err == nil, false
+	if found {
+		if existing.GetLabels()[tenantLabel] != command.Tenant || existing.GetLabels()[resourceIDLabel] != command.ID {
+			// Retrying cannot help, and an error would stop the worker for
+			// every tenant.
+			log.Printf("the object %q belongs to another connection and was kept, so %s of connection %s was not copied to the cluster: rename or delete the object, then save the connection again", name, command.Action, command.ID)
+			if removal {
+				return deleteConnectionCopies(ctx, resources, command, "")
+			}
+			return nil
+		}
+		removed = existing.GetAnnotations()[removedNote] == "true"
+		current, _ := strconv.ParseInt(existing.GetAnnotations()[commandSequenceNote], 10, 64)
+		if !removal && (removed || command.Sequence < current) {
+			log.Printf("ignored a late %s of connection %s: the cluster has a newer state", command.Action, command.ID)
+			return nil
+		}
+	}
+	if !removed {
+		object := connectionObject(name, d.namespace, command, resource, removal)
+		if found {
+			object.SetResourceVersion(existing.GetResourceVersion())
+			_, err = resources.Update(ctx, object, metav1.UpdateOptions{})
+		} else {
+			_, err = resources.Create(ctx, object, metav1.CreateOptions{})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return deleteConnectionCopies(ctx, resources, command, name)
+}
+
+// connectionObject is the cluster copy that a command asks for. The copy of a
+// removed connection keeps no address, credential reference or display name.
+func connectionObject(name, namespace string, command LifecycleCommand, resource map[string]any, removal bool) *unstructured.Unstructured {
+	object := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kionga.dev/v1alpha1", "kind": "KiongaConnection",
+		"spec": map[string]any{"type": resource["type"], "endpoint": resource["endpoint"], "secretRef": map[string]any{"name": resource["secret_ref"]}},
+	}}
+	notes := map[string]string{commandSequenceNote: strconv.FormatInt(command.Sequence, 10)}
+	if removal {
+		notes[removedNote] = "true"
+		object.Object["spec"] = map[string]any{"type": resource["type"], "secretRef": map[string]any{"name": "none"}}
+	} else {
+		notes[connectionNameNote] = fmt.Sprint(resource["name"])
+	}
+	object.SetName(name)
+	object.SetNamespace(namespace)
+	object.SetLabels(map[string]string{tenantLabel: command.Tenant, resourceIDLabel: command.ID})
+	object.SetAnnotations(notes)
+	return object
 }
 
 // connectionObjectName names the cluster copy of a connection. Tenants can share
@@ -171,12 +244,12 @@ func connectionObjectName(tenant, id string) string {
 // labels from the start, so one without a tenant label was changed by hand.
 // Nothing says whose it is: it is left alone and logged.
 func deleteConnectionCopies(ctx context.Context, resources dynamic.ResourceInterface, command LifecycleCommand, keep string) error {
-	copies, err := resources.List(ctx, metav1.ListOptions{LabelSelector: labels.Set{"kionga.dev/resource-id": command.ID}.String()})
+	copies, err := resources.List(ctx, metav1.ListOptions{LabelSelector: labels.Set{resourceIDLabel: command.ID}.String()})
 	if err != nil {
 		return err
 	}
 	for _, item := range copies.Items {
-		tenant, labelled := item.GetLabels()["kionga.dev/tenant"]
+		tenant, labelled := item.GetLabels()[tenantLabel]
 		if !labelled {
 			log.Printf("the copy %q of connection %s has no tenant label and was kept: delete it by hand if it is not in use", item.GetName(), command.ID)
 		}

@@ -878,7 +878,8 @@ func (s *Server) platformComponents() []api.Component {
 //
 // With two engines the status is the worse one, and the description names both.
 // With none it is "inactive" when a Prefect connection passed its check but was
-// never activated, otherwise "unhealthy" or "not_configured".
+// never activated, "unhealthy" when one failed its check, and otherwise
+// "not_configured", also with a connection that nobody has tested.
 func (s *Server) pipelineEngineState() (status, description string) {
 	connections := s.store.Connections()
 	training, flows := "", ""
@@ -913,7 +914,7 @@ func (s *Server) pipelineEngineState() (status, description string) {
 		case c.Type != "prefect":
 		case c.Status == "healthy":
 			return "inactive", ""
-		default:
+		case c.CheckedAt != nil:
 			status = "unhealthy"
 		}
 	}
