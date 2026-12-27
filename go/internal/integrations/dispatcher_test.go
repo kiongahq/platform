@@ -220,10 +220,12 @@ func TestDispatcherKeepsSameNamedConnectionsOfTwoTenants(t *testing.T) {
 	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "KiongaConnectionList"})
 	dispatcher, resources := NewDispatcher(client, "shared"), client.Resource(gvr).Namespace("shared")
 	ctx := context.Background()
+	sequence := int64(0)
 	send := func(tenant, id, name, action string) {
 		t.Helper()
+		sequence++
 		resource, _ := json.Marshal(map[string]any{"name": name, "type": "prefect", "endpoint": "http://" + tenant + ":4200/api", "secret_ref": "none"})
-		command, _ := json.Marshal(LifecycleCommand{ID: id, Kind: "connection", Action: action, Resource: resource, Tenant: tenant})
+		command, _ := json.Marshal(LifecycleCommand{ID: id, Kind: "connection", Action: action, Resource: resource, Tenant: tenant, Sequence: sequence})
 		if err := dispatcher.Dispatch(ctx, KafkaRecord{Topic: "kionga.connection.commands", Value: command}); err != nil {
 			t.Fatalf("%s %s: %v", tenant, action, err)
 		}
@@ -561,6 +563,59 @@ func TestDispatcherRemovesWhatAnEarlierWorkerWroteLate(t *testing.T) {
 	}
 	if got := names(); slices.Contains(got, "second") || !slices.Contains(got, second) {
 		t.Fatalf("copies %q after a numbered update", got)
+	}
+}
+
+// Two updates from before the upgrade can arrive out of order. When a worker of
+// the earlier release took the newer one, only its copy shows the current
+// address, and nothing says so.
+func TestDispatcherKeepsACopyThatMayBeNewer(t *testing.T) {
+	ctx, cluster := context.Background(), newConnectionCluster()
+	labels := map[string]any{"kionga.dev/tenant": "team-a", "kionga.dev/resource-id": "conn-1"}
+	left := func() string {
+		t.Helper()
+		list, err := cluster.resources.List(ctx, metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := []string{}
+		for _, item := range list.Items {
+			endpoint, _, _ := unstructured.NestedString(item.Object, "spec", "endpoint")
+			found = append(found, item.GetName()+" "+endpoint)
+		}
+		slices.Sort(found)
+		return strings.Join(found, ", ")
+	}
+	clean := func() {
+		t.Helper()
+		if err := cluster.dispatcher.RemoveLateCopies(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := connectionObjectName("team-a", "conn-1")
+	cluster.seed(t, "engine", labels)
+	for range 2 { // Kafka may deliver it twice
+		cluster.send(t, 0, "connection.updated", "http://older")
+		clean()
+		if got, want := left(), name+" http://older, engine http://seeded"; got != want {
+			t.Fatalf("after an update without a number: %s, want %s", got, want)
+		}
+	}
+	cluster.send(t, 12, "connection.updated", "http://newest")
+	if got, want := left(), name+" http://newest"; got != want {
+		t.Fatalf("after a numbered update: %s, want %s", got, want)
+	}
+	// A removal is the last command, so it needs no number to be the newest.
+	cluster = newConnectionCluster()
+	cluster.seed(t, "engine", labels)
+	cluster.send(t, 0, "connection.removed", "http://older")
+	if got := left(); got != name+" " {
+		t.Fatalf("after a removal without a number: %s", got)
+	}
+	cluster.seed(t, "engine", labels)
+	clean()
+	if got := left(); got != name+" " {
+		t.Fatalf("a late copy after a removal without a number: %s", got)
 	}
 }
 

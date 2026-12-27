@@ -119,6 +119,11 @@ worker of this release takes it over. Until one runs, the other commands of the
 stopped worker wait too. Every five minutes the new worker deletes copies that an
 earlier one wrote after a newer change.
 
+After the upgrade a connection can have two copies: one named after the
+connection, from the earlier release, and one from this release. While the new one
+has the number 0, nothing says which is newer, so the worker keeps both. Save the
+connection again to be left with one that is current.
+
 If you go back to an older backup of the database, the worker may ignore changes
 until the numbers catch up, and it logs each one. Delete the copy, then save the
 connection again.

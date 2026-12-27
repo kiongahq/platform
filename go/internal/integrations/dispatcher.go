@@ -211,6 +211,12 @@ func (d *Dispatcher) dispatchConnection(ctx context.Context, command LifecycleCo
 			return err
 		}
 	}
+	if command.Sequence == 0 && !removal {
+		// Nothing says whether another copy is older. A worker of an earlier
+		// release may have written it from a newer command, and that command
+		// does not come again. The next numbered change deletes the others.
+		return nil
+	}
 	return deleteConnectionCopies(ctx, resources, command, name)
 }
 
@@ -263,8 +269,8 @@ func connectionObjectName(tenant, id string) string {
 // one handled a newer command. Such a worker names a copy after the connection
 // and reads commands without a number only, which are older than every numbered
 // one. So a copy with another name is older than the numbered copy of the same
-// connection, also when that one is the mark of a removal. No command follows a
-// removal, so nothing else would delete it.
+// connection. It is older than the mark of a removal too, with a number or
+// without: a removal is the last command, so nothing else would delete it.
 func (d *Dispatcher) RemoveLateCopies(ctx context.Context) error {
 	resources := d.client.Resource(schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: "kiongaconnections"}).Namespace(d.namespace)
 	copies, err := resources.List(ctx, metav1.ListOptions{LabelSelector: tenantLabel + "," + resourceIDLabel})
@@ -274,15 +280,16 @@ func (d *Dispatcher) RemoveLateCopies(ctx context.Context) error {
 	calculated := func(item unstructured.Unstructured) string {
 		return connectionObjectName(item.GetLabels()[tenantLabel], item.GetLabels()[resourceIDLabel])
 	}
-	numbered := map[string]bool{}
+	newest := map[string]bool{}
 	for _, item := range copies.Items {
 		sequence, _ := strconv.ParseInt(item.GetAnnotations()[commandSequenceNote], 10, 64)
-		if sequence > 0 && item.GetName() == calculated(item) {
-			numbered[item.GetName()] = true
+		last := sequence > 0 || item.GetAnnotations()[removedNote] == "true"
+		if last && item.GetName() == calculated(item) {
+			newest[item.GetName()] = true
 		}
 	}
 	for _, item := range copies.Items {
-		if item.GetName() == calculated(item) || !numbered[calculated(item)] {
+		if item.GetName() == calculated(item) || !newest[calculated(item)] {
 			continue
 		}
 		log.Printf("deleting the copy %q of connection %s: a worker of an earlier release wrote it after a newer change", item.GetName(), item.GetLabels()[resourceIDLabel])
