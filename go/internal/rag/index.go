@@ -63,9 +63,17 @@ func embedding(text string) map[string]float64 {
 	return v
 }
 
+const (
+	maxSourceBytes  = 256 << 10
+	maxPassageBytes = 16 << 10
+	maxChunks       = 512
+)
+
 // Index accepts plain text and Markdown as text, without executing markup,
 // following links or accessing files. Preserve the original substring at each
 // word boundary so the passage can be found verbatim in the submitted source.
+// A source named .csv with a header row is the exception: its passages hold
+// whole rows with their column names. Any other CSV is indexed as text.
 func Index(source Source, settings Settings) ([]Chunk, error) {
 	if err := settings.Validate(); err != nil {
 		return nil, err
@@ -74,8 +82,15 @@ func Index(source Source, settings Settings) ([]Chunk, error) {
 		return nil, errors.New("use a source label of 1–120 characters without paths or URLs")
 	}
 	raw := strings.TrimPrefix(source.Text, "\uFEFF")
-	if len(source.Text) > 256<<10 || !validText(raw, 256<<10) {
-		return nil, errors.New("supply nonempty UTF-8 text or Markdown up to 256 KiB without binary data")
+	if len(source.Text) > maxSourceBytes || !validText(raw, maxSourceBytes) {
+		return nil, errors.New("supply nonempty UTF-8 text up to 256 KiB without binary data")
+	}
+	if isCSV(source.Name) {
+		if rows, ok := csvRows(raw); ok {
+			if passages, ok := rowPassages(rows, settings.ChunkSize); ok {
+				return rowChunks(source, passages)
+			}
+		}
 	}
 	words := strings.Fields(raw)
 	offsets := make([]int, len(words))
@@ -89,14 +104,14 @@ func Index(source Source, settings Settings) ([]Chunk, error) {
 	searchable := false
 	indexedBytes := 0
 	for first := 0; first < len(words); first += settings.ChunkSize - settings.Overlap {
-		if len(chunks) >= 512 {
+		if len(chunks) >= maxChunks {
 			return nil, errors.New("more than 512 chunks, reduce overlap, increase chunk size or split the source")
 		}
 		last := min(first+settings.ChunkSize, len(words))
 		// Advance by byte offsets, retaining line breaks and original spacing.
 		start := offsets[first]
 		end := offsets[last-1] + len(words[last-1])
-		if end-start > 16<<10 {
+		if end-start > maxPassageBytes {
 			return nil, errors.New("a passage exceeds 16 KiB, split long words or reduce chunk size")
 		}
 		// Bound storage amplification even when the overlap approaches the chunk size.
@@ -107,15 +122,33 @@ func Index(source Source, settings Settings) ([]Chunk, error) {
 		text := raw[start:end]
 		v := embedding(text)
 		searchable = searchable || len(v) > 0
-		chunks = append(chunks, Chunk{
-			Citation: Citation{SourceID: source.ID, SourceName: source.Name, KnowledgeBaseID: source.KnowledgeBaseID, Revision: source.Revision, Chunk: len(chunks) + 1, Text: text}, Vector: v,
-		})
+		chunks = append(chunks, source.chunk(len(chunks)+1, text, v))
 		if last == len(words) {
 			break
 		}
 	}
 	if !searchable {
-		return nil, errors.New("no searchable terms, provide meaningful text")
+		return nil, errNoTerms
+	}
+	return chunks, nil
+}
+
+var errNoTerms = errors.New("no searchable terms, provide meaningful text")
+
+func (source Source) chunk(number int, text string, vector map[string]float64) Chunk {
+	return Chunk{Citation: Citation{SourceID: source.ID, SourceName: source.Name, KnowledgeBaseID: source.KnowledgeBaseID, Revision: source.Revision, Chunk: number, Text: text}, Vector: vector}
+}
+
+func rowChunks(source Source, passages []string) ([]Chunk, error) {
+	chunks := make([]Chunk, len(passages))
+	searchable := false
+	for i, text := range passages {
+		v := embedding(text)
+		searchable = searchable || len(v) > 0
+		chunks[i] = source.chunk(i+1, text, v)
+	}
+	if !searchable {
+		return nil, errNoTerms
 	}
 	return chunks, nil
 }
@@ -171,14 +204,15 @@ func Extract(citations []Citation) string {
 }
 
 // segment is one sentence or line of a passage, by byte offsets. A wrapped
-// line without closing punctuation is a segment of its own.
+// line without closing punctuation is a segment of its own. In a table every
+// line is one row, which must not lose the columns before a full stop.
 type segment struct {
 	start, end int
 	text       string
 	line       bool
 }
 
-func segments(text string) []segment {
+func segments(text string, table bool) []segment {
 	parts := []segment{}
 	start := 0
 	add := func(end int, newline bool) {
@@ -189,7 +223,7 @@ func segments(text string) []segment {
 		start = end
 	}
 	for i, r := range text {
-		if r == '\n' || ((r == '.' || r == '!' || r == '?') && i+1 < len(text) && strings.ContainsAny(text[i+1:i+2], " \t\r\n")) {
+		if r == '\n' || !table && ((r == '.' || r == '!' || r == '?') && i+1 < len(text) && strings.ContainsAny(text[i+1:i+2], " \t\r\n")) {
 			add(i+1, r == '\n' || text[i+1] == '\r' || text[i+1] == '\n')
 		}
 	}
@@ -230,7 +264,7 @@ func ExtractForQuestion(question string, citations []Citation) string {
 	terms := embedding(question)
 	quotes := slices.Clone(citations)
 	for i, c := range citations {
-		parts := segments(c.Text)
+		parts := segments(c.Text, isCSV(c.SourceName))
 		best, chosen := 0, -1
 		for j, part := range parts {
 			score := 0

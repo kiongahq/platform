@@ -10,7 +10,7 @@ attached policies still apply.
    **Create RAG**. A local base groups uploads by project. Each RAG has
    its own documents and index. Reusing the base name or ID does not
    import another RAG's documents.
-3. Add a UTF-8 text, Markdown or CSV file, or paste `The Aurora ferry departs at 07:45.`
+3. Add a UTF-8 text, Markdown or CSV file or a Word `.docx` file, or paste `The Aurora ferry departs at 07:45.`
    under `timetable.md`. Choose **Add & index**. Wait for the source to
    show its revision, chunk count and status. Uncheck **Include in retrieval**
    to keep the source but remove its index.
@@ -29,8 +29,29 @@ The gateway uses the existing document store (memory, file or PostgreSQL).
 No model, vector server, API key or package download is needed for local
 extraction in a built installation. Volatile stores lose their data at restart.
 The parser strips a UTF-8 BOM and splits on whitespace, retaining original
-passage text. Markdown and CSV are indexed as literal text. CSV headers are not mapped to individual fields and formulas never execute. There is no URL fetch, PDF,
+passage text. Markdown is indexed as literal text. There is no URL fetch, PDF,
 HTML renderer, OCR, executable attachment or filesystem path import.
+
+**CSV.** A source whose name ends in `.csv` is indexed by row. Each row becomes
+one line with its column names, such as `Plan: Basic; Price: 10`, and a passage
+holds whole rows only. Citations show this form, not the original line. The
+first row must hold unique, nonempty names that are not numbers, and every row
+needs the same number of fields. Commas, semicolons and tabs work as
+separators. A file that does not fit these rules, or that grows beyond 256 KiB
+with the names repeated, is indexed as literal text instead. The gateway cannot
+tell a first row of data from a header when it contains only words. Formulas
+are never evaluated. An existing CSV source changes to rows the next time its
+RAG is saved or reindexed.
+
+**Word.** The gateway extracts the body text of a `.docx` file and stores that
+text, not the file. Paragraphs become lines and table cells are separated by
+`|`. Headers, footers, notes, comments, images and deleted text are left out.
+Text formatted as hidden is kept. Files with macros and the older `.doc` format
+are refused. A file can have up to 2 MiB, 1,000 archive entries and 256 KiB of
+extracted text. The two XML parts that are read can expand to 100 times their
+packed size, with 8 MiB as the maximum, and nest 100 levels deep. A document
+type declaration is refused, and links and external references are never
+followed. A rejected file leaves the previous revision unchanged.
 
 The gateway builds sparse, L2-normalized term-frequency vectors over
 case-folded Unicode words, omitting common English stop words. It scans
@@ -217,6 +238,9 @@ POST /api/v1/rags/<rag-id>/query
 {"question":"When does the Aurora ferry depart?"}
 ```
 
+To add a Word file, send its Base64 content as `file` instead of `text`, with a
+`name` that ends in `.docx`.
+
 Use the returned IDs rather than labels.
 
 - `GET /api/v1/rags` lists visible configurations, bases, defaults and
@@ -225,7 +249,7 @@ Use the returned IDs rather than labels.
 - `PUT /{id}` replaces the creation fields plus the current `revision`.
   Include the full `settings` object to keep custom values. A stale
   revision returns 409. Project identity is immutable.
-- `PUT /{id}/sources/{source}` replaces `name` and `text` using the source
+- `PUT /{id}/sources/{source}` replaces `name` and `text` (or `file`) using the source
   `revision`. Append `/selection` to PUT `enabled` and `revision`.
   `POST /{id}/reindex` with `{}` rebuilds the current local index.
   Check the returned summary even on 2xx. A saved but unindexable source

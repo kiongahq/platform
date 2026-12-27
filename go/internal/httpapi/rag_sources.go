@@ -100,8 +100,11 @@ func (s *Server) changeRAGSource(w http.ResponseWriter, r *http.Request, d ragDo
 		Base     string `json:"knowledge_base_id"`
 		Text     string `json:"text"`
 		Revision int    `json:"revision"`
+		// Base64 in JSON. The gateway keeps the text, never the file.
+		File []byte `json:"file"`
 	}
-	if r.Method != "DELETE" && !ragDecode(w, r, &in) {
+	// Base64 adds a third to the size of a file.
+	if r.Method != "DELETE" && !ragDecodeUpTo(w, r, &in, (rag.MaxDocxBytes/3*4>>10)+16) {
 		return
 	}
 	var x *ragIndex
@@ -137,6 +140,18 @@ func (s *Server) changeRAGSource(w http.ResponseWriter, r *http.Request, d ragDo
 			ragStoreError(w, store.ErrConflict)
 			return
 		}
+	}
+	if len(in.File) > 0 {
+		if in.Text != "" || !strings.HasSuffix(strings.ToLower(strings.TrimSpace(in.Name)), ".docx") {
+			writeError(w, 422, "invalid_source", "Send either text or one Word file whose name ends in .docx. The previous revision is unchanged.")
+			return
+		}
+		text, err := rag.DocxText(in.File)
+		if err != nil {
+			writeError(w, 422, "invalid_source", "Cannot read the file: "+err.Error()+". The previous revision is unchanged.")
+			return
+		}
+		in.Text = text
 	}
 	if len(in.Text) > 256<<10 || strings.ContainsRune(in.Text, 0) || !validSourceName(in.Name) {
 		writeError(w, 422, "invalid_source", "Provide a filename or label of up to 120 characters and at most 256 KiB of UTF-8 text without NULs. The previous revision is unchanged.")

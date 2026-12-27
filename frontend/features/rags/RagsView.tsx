@@ -63,7 +63,7 @@ function LibraryView({project, identity, resource, projectOptions}: ViewProps) {
     {active && !loading && !available && <p role="alert">This RAG is unavailable in the selected project. Check the link and your access.</p>}
     {!items.length && <div className="empty-state">
       <h2>Start with a knowledge base</h2>
-      <p>{writable ? "Create a local base, add a text or Markdown source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
+      <p>{writable ? "Create a local base, add a text, Markdown, CSV or Word source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
     </div>}
     {items.map(r => <section key={r.id} className="panel toolbar">
       <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {r.chunks} local {r.chunks === 1 ? "chunk" : "chunks"} · {r.status}</p></div>

@@ -218,3 +218,20 @@ test("evidence highlights a quote that spans a heading and the text below it", a
   const marks = [...view.container.querySelectorAll("blockquote mark")].map(mark => mark.textContent);
   assert.deepEqual(marks,["Refund policy\n\nCustomers have 21 days.","Open on Monday"]);
 });
+
+test("a Word file is sent to the gateway unread and other binary files are refused", async () => {
+  const {view,calls,click,find} = setup({saved:true});
+  await click("Open Help");
+  const input = view.getByLabelText("Text, Markdown, CSV or Word file");
+  const file = (bytes:number[], name:string) => Object.assign(new window.File([],name), {arrayBuffer: async () => new Uint8Array(bytes).buffer});
+  fireEvent.change(input,{target:{files:[file([37,80,68,70],"report.pdf")]}});
+  await find(/or a Word \.docx file up to 2 MiB/);
+  assert.equal(view.getByRole("button",{name:"Add & index"}).matches(":disabled"),true);
+  fireEvent.change(input,{target:{files:[file([80,75,3,4,255,0],"Refunds.docx")]}});
+  await waitFor(() => assert.equal((view.getByLabelText("Source name") as HTMLInputElement).value,"Refunds.docx"));
+  assert.equal(view.getByLabelText("Source text").matches(":disabled"),true);
+  await click("Add & index");
+  await find(/revision 1 · ready/);
+  assert.deepEqual(calls.find(c => c.url.endsWith("/sources"))?.body,{knowledge_base_id:"kb",name:"Refunds.docx",file:"UEsDBP8A"});
+  await waitFor(() => assert.equal(view.getByLabelText("Source text").matches(":disabled"),false));
+});
