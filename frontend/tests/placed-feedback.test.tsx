@@ -460,6 +460,36 @@ test("loading the latest design clears the failure of the first attempt", async 
   assert.equal(header.textContent, "", "a late failure of an older attempt says nothing");
 });
 
+test("a comparison is the newest one asked for, and ends with a new current revision", async () => {
+  const one = held(), two = held();
+  const at = (revision: number) => ({ ...flow("a", "a"), revision });
+  let current = 3;
+  gateway({
+    "GET /api/v1/pipelines/definitions/a": () => at(current),
+    "GET /api/v1/pipelines/definitions/a/revisions": () => ({ items: [3, 2, 1].map((revision) => ({ revision })) }),
+    "GET /api/v1/pipelines/definitions/a/yaml": { yaml: "name: current" },
+    "GET /api/v1/pipelines/definitions/a/revisions/1": one.answer,
+    "GET /api/v1/pipelines/definitions/a/revisions/2": two.answer,
+    "POST /api/v1/pipelines/definitions/a/revisions/1/rollback": () => ({ revision: (current = 4) }),
+  });
+  const view = render(<PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource="a" onNavigate={() => {}} />);
+  await waitFor(() => assert.equal(view.getAllByRole("button", { name: "Compare with current" }).length, 2));
+  const [second, first] = view.getAllByRole("button", { name: "Compare with current" });
+  const shown = () => view.queryByRole("region", { name: "Line differences" })?.textContent;
+  fireEvent.click(first);
+  await waitFor(() => assert.equal(one.asked.length, 1));
+  fireEvent.click(second);
+  await waitFor(() => assert.equal(two.asked.length, 1));
+  two.asked[0]({ yaml: "name: second" });
+  await waitFor(() => assert.match(shown() || "", /Revision 2 to current/));
+  one.asked[0]({ yaml: "name: first" });
+  await settle();
+  assert.match(shown()!, /Revision 2 to current/, "the slower answer does not replace it");
+  fireEvent.click(view.getAllByRole("button", { name: "Roll back" })[1]);
+  await view.findByText("Restored revision 1.");
+  assert.equal(shown(), undefined, "the comparison was with the previous revision");
+});
+
 /** The editor of flow A, which the test can turn into the editor of flow B. */
 async function editor(extra: Record<string, unknown> = {}) {
   gateway({
@@ -479,6 +509,49 @@ test("the pipeline editor loads the flow that its address names", async () => {
   const { show } = await editor();
   await show("b");
   await show("a");
+});
+
+test("the saved YAML of one flow never opens in the editor of another", async () => {
+  const yaml = held();
+  const { view, mode, show } = await editor({ "GET /api/v1/pipelines/definitions/a/yaml": yaml.answer });
+  fireEvent.click(view.getByRole("button", { name: "View saved YAML" }));
+  await waitFor(() => assert.equal(yaml.asked.length, 1));
+  await show("b");
+  yaml.asked[0]({ yaml: "name: flow-a" });
+  await settle();
+  assert.equal(mode(), "Form");
+});
+
+test("switching one flow to YAML does not switch the next one", async () => {
+  const check = held();
+  const { view, mode, show } = await editor({ "POST /api/v1/pipelines/validate": check.answer });
+  const before = check.asked.length;
+  fireEvent.click(view.getByRole("tab", { name: "YAML" }));
+  await waitFor(() => assert.ok(check.asked.length > before));
+  const answer = check.asked[before];
+  await show("b");
+  answer({ valid: true, issues: [], yaml: "name: flow-a", request: flow("a", "flow-a"), layers: [] });
+  await settle();
+  assert.equal(mode(), "Form");
+});
+
+test("pausing one flow neither reloads nor reports under the next one", async () => {
+  const pause = held();
+  const { view, name, show } = await editor({ "POST /api/v1/pipelines/definitions/a/triggers/0/pause": pause.answer });
+  const press = async (count: number) => {
+    fireEvent.click(view.getAllByRole("button", { name: "Pause" })[0]);
+    await waitFor(() => assert.equal(pause.asked.length, count));
+    await show("b");
+  };
+  await press(1);
+  fireEvent.change(name(), { target: { value: "my edit" } });
+  pause.asked[0]({});
+  await settle();
+  assert.equal(name().value, "my edit", "unsaved work stays");
+  await show("a");
+  await press(2);
+  pause.asked[1](refused("The engine is offline", 503));
+  await view.findByText("An action you started earlier did not succeed: The engine is offline");
 });
 
 /** One control for each shared way to report a failure. */

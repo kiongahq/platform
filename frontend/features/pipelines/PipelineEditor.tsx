@@ -1,4 +1,5 @@
 "use client";
+import { reportLateFailure } from "@/lib/lateFailure";
 import { ExecutionGraph } from "@/features/operations/ExecutionGraph";
 import { DownloadButton } from "@/components/ui/DownloadButton";
 import { Select } from "@/components/ui/Select";
@@ -218,6 +219,22 @@ export function PipelineEditor({
       parts: ReturnType<typeof pipelineLineDiff>;
     } | null>(null);
   useHeldFocus(busy);
+  // Grows when another flow comes on screen or the page closes. An answer to a
+  // question asked before that must not touch the flow on screen now.
+  const generation = useRef(0),
+    comparing = useRef(0);
+  useEffect(
+    () => () => {
+      generation.current++;
+      sequence.current++;
+    },
+    [resource],
+  );
+  /** A comparison is with the current revision, so a new revision ends it. */
+  function dropComparison() {
+    comparing.current++;
+    setDiff(null);
+  }
   const yamlRef = useRef<HTMLTextAreaElement>(null),
     sequence = useRef(0),
     loaded = useRef("");
@@ -244,10 +261,19 @@ export function PipelineEditor({
     setDirty(false);
   }, []);
   useEffect(() => {
+    // Empty after a save or a restore: the same flow is read again.
+    const another = () => {
+      if (!loaded.current) return;
+      setNotice("");
+      setError("");
+      dropComparison();
+    };
     if (resource && definitionQuery.data && loaded.current !== resource) {
+      another();
       loaded.current = resource;
       adopt(definitionQuery.data);
     } else if (!resource && loaded.current !== "new") {
+      another();
       loaded.current = "new";
       adopt(defaultDefinition(project || items(projects.data)[0]?.id || ""));
     }
@@ -333,8 +359,9 @@ export function PipelineEditor({
   }
   async function switchMode(next: "form" | "yaml") {
     if (next === mode) return;
+    const started = generation.current;
     const result = await validate();
-    if (!result) return;
+    if (!result || generation.current !== started) return;
     if (next === "yaml") {
       if (!result.yaml) {
         setError("Fix the form before opening YAML.");
@@ -356,6 +383,7 @@ export function PipelineEditor({
   }
   async function save(event: React.FormEvent) {
     event.preventDefault();
+    const started = generation.current;
     setBusy(true);
     setNotice("");
     setError("");
@@ -373,6 +401,8 @@ export function PipelineEditor({
           body: { yaml: mode === "yaml" ? yaml : result.yaml, message },
         },
       );
+      if (generation.current !== started) return;
+      dropComparison();
       setNotice(`Saved as revision ${saved.revision || 1}.`);
       loaded.current = "";
       definitionQuery.reload();
@@ -384,6 +414,10 @@ export function PipelineEditor({
         history.replaceState(null, "", url);
       }
     } catch (failure) {
+      if (generation.current !== started) {
+        reportLateFailure(failure);
+        return;
+      }
       setError(errorMessage(failure));
       if (failure instanceof APIError && Array.isArray(failure.body.details))
         setValidation((current) => ({
@@ -1115,6 +1149,7 @@ export function PipelineEditor({
                     <button
                       disabled={!writable || busy}
                       onClick={async () => {
+                        const started = generation.current;
                         setBusy(true);
                         notes.clear();
                         try {
@@ -1122,6 +1157,7 @@ export function PipelineEditor({
                             `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/triggers/${schedule.index}/${schedule.paused ? "resume" : "pause"}`,
                             { method: "POST", body: {} },
                           );
+                          if (generation.current !== started) return;
                           loaded.current = "";
                           definitionQuery.reload();
                           notes.say(
@@ -1131,7 +1167,9 @@ export function PipelineEditor({
                               : "Schedule paused.",
                           );
                         } catch (failure) {
-                          notes.fail(place, errorMessage(failure));
+                          if (generation.current !== started)
+                            reportLateFailure(failure);
+                          else notes.fail(place, errorMessage(failure));
                         } finally {
                           setBusy(false);
                         }
@@ -1172,6 +1210,11 @@ export function PipelineEditor({
                       <>
                         <button
                           onClick={async () => {
+                            const started = generation.current,
+                              order = ++comparing.current;
+                            const outdated = () =>
+                              generation.current !== started ||
+                              comparing.current !== order;
                             notes.clear();
                             try {
                               const [old, current] = await Promise.all([
@@ -1182,12 +1225,14 @@ export function PipelineEditor({
                                   `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
                                 ),
                               ]);
+                              if (outdated()) return;
                               setDiff({
                                 definition: resource,
                                 revision: revision.revision,
                                 parts: pipelineLineDiff(old.yaml, current.yaml),
                               });
                             } catch (failure) {
+                              if (outdated()) return;
                               notes.fail(here(`revision:${revision.revision}`), errorMessage(failure));
                             }
                           }}
@@ -1203,6 +1248,7 @@ export function PipelineEditor({
                               )
                             )
                               return;
+                            const started = generation.current;
                             setBusy(true);
                             notes.clear();
                             try {
@@ -1210,6 +1256,8 @@ export function PipelineEditor({
                                 `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/revisions/${revision.revision}/rollback`,
                                 { method: "POST", body: {} },
                               );
+                              if (generation.current !== started) return;
+                              dropComparison();
                               loaded.current = "";
                               definitionQuery.reload();
                               revisions.reload();
@@ -1218,7 +1266,9 @@ export function PipelineEditor({
                                 `Restored revision ${revision.revision}.`,
                               );
                             } catch (failure) {
-                              notes.fail(here(`revision:${revision.revision}`), errorMessage(failure));
+                              if (generation.current !== started)
+                                reportLateFailure(failure);
+                              else notes.fail(here(`revision:${revision.revision}`), errorMessage(failure));
                             } finally {
                               setBusy(false);
                             }
@@ -1255,14 +1305,17 @@ export function PipelineEditor({
               )}
               <button
                 onClick={async () => {
+                  const started = generation.current;
                   notes.clear();
                   try {
                     const saved = await request<Entity>(
                       `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
                     );
+                    if (generation.current !== started) return;
                     setYaml(saved.yaml);
                     setMode("yaml");
                   } catch (failure) {
+                    if (generation.current !== started) return;
                     notes.fail(here("yaml"), errorMessage(failure));
                   }
                 }}
