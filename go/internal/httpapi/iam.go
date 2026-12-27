@@ -81,6 +81,7 @@ func (s *Server) iamCatalog(w http.ResponseWriter, _ *http.Request) {
 			{"pattern": "kionga:project/<project>/agent/<id>", "example": policy.AgentResource("prj-demo", "agt-1")},
 			{"pattern": "kionga:project/<project>/function/<name>", "example": policy.FunctionResource("prj-demo", "score")},
 			{"pattern": "kionga:storage/bucket/<bucket>", "example": policy.BucketResource("training")},
+			{"pattern": "kionga:project/<project>/dataset-bucket/<bucket>", "example": policy.DatasetBucketResource("prj-demo", "training")},
 			{"pattern": "kionga:catalog/<kind>/<name>", "example": policy.CatalogResource("model", "churn-classifier")},
 			{"pattern": "kionga:feature/<name>", "example": policy.FeatureResource("customer-features")},
 			{"pattern": "kionga:user/<subject>", "example": policy.UserResource("alice")},

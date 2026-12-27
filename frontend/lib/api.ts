@@ -18,6 +18,8 @@ export class APIError extends Error {
 export type RequestOptions = {
   method?: string;
   body?: unknown;
+  /** Sent as it is, instead of a JSON body. */
+  file?: Blob;
   signal?: AbortSignal;
   headers?: HeadersInit;
 };
@@ -31,12 +33,14 @@ export async function request<T = any>(
     signal: options.signal,
     headers: {
       Accept: "application/json",
-      ...(options.body === undefined
-        ? {}
-        : { "Content-Type": "application/json" }),
+      ...(options.file
+        ? { "Content-Type": options.file.type || "application/octet-stream" }
+        : options.body === undefined
+          ? {}
+          : { "Content-Type": "application/json" }),
       ...options.headers,
     },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: options.file ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
   });
   if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new window.Event("kionga:session-expired"));
   if (response.status === 204) return null as T;

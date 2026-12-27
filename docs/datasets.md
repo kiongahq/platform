@@ -3,8 +3,8 @@
 A dataset is a named bucket and prefix that belongs to one project. Kionga
 stores the name and location. The files stay in the object store.
 
-Registering a dataset does not upload files. There is no import in the console
-yet: put files in the bucket with your own storage tools first.
+Registering a dataset does not upload files. Import CSV files in the console, or
+put files in the bucket with your own storage tools.
 
 ## Register
 
@@ -34,6 +34,58 @@ and what to ask for. It does not show their names or buckets. An agent design
 cannot use them either. The datasets a person can see are also in the
 **Catalog**, if they have the Catalog service and no policy denies
 `catalog:Read` for them.
+
+## Import a CSV file
+
+**Browse files** has an import form for people with the `dataset:Import`
+permission. Administrators and operators have it. No other role includes it, so
+an administrator grants it for one project and one bucket with a policy, then
+attaches the policy to a person or group:
+
+```json
+{
+  "name": "Import into churn data",
+  "statements": [
+    {
+      "effect": "allow",
+      "actions": ["dataset:Import"],
+      "resources": ["kionga:project/prj-demo/dataset-bucket/team-data"]
+    }
+  ]
+}
+```
+
+The person must also be able to see the dataset. A viewer cannot import, even
+with this policy, and neither can an API token that belongs to a viewer. If
+the token's owner has no access profile, or Kionga cannot look it up, it refuses
+the import. A policy
+that already allows `*` on `kionga:project/prj-demo/*` or on `*` also allows
+importing. One on `kionga:project/prj-demo` alone does not.
+
+Kionga checks the whole file before it saves anything, by the same rules as the
+preview below. The file also needs at least one row under the header, and can be
+up to 10 MiB. It is saved in the folder that is open. An API client sends the
+file as the body, with `Content-Type: text/csv`.
+
+If the name is taken, the import is refused and nothing is replaced. Kionga looks
+for the name first, allows one import of a name at a time, and asks the store to
+refuse a name that appeared meanwhile. One case remains. If the store ignores
+`If-None-Match`, and another gateway or another tool writes the same new name at
+the same moment, the later file wins.
+
+Every attempt that reaches storage is in the audit log, normally with its
+outcome:
+
+| Audit action | Meaning |
+| --- | --- |
+| `dataset.import_started` | Recorded before the store is asked. If no outcome follows, the gateway stopped or could not record it within 10 seconds, and the file may be there. Check the file list. |
+| `dataset.imported` | The store confirmed the file. |
+| `dataset.import_refused` | Nothing was saved. |
+| `dataset.import_unknown` | The store did not confirm it, so the file may be there. Check the file list before you try again. |
+
+Importing adds data only. It does not start training, and the built-in training
+pipeline does not read datasets. The storage service must be the same version as
+the gateway or newer, and its object store credentials must allow writing.
 
 ## Check a location
 

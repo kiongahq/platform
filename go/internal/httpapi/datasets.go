@@ -40,6 +40,7 @@ func init() {
 	registerRoutes(func(s *Server, mux *http.ServeMux) {
 		mux.HandleFunc("POST /api/v1/admin/datasets", s.createProjectDataset)
 		mux.HandleFunc("GET /api/v1/datasets", s.projectDatasets)
+		mux.HandleFunc("POST /api/v1/datasets/{id}/files", s.importDatasetFile)
 		mux.HandleFunc("GET /api/v1/datasets/{id}/objects", s.datasetObjects)
 		mux.HandleFunc("GET /api/v1/datasets/{id}/object", s.datasetObject)
 		mux.HandleFunc("GET /api/v1/datasets/{id}/location", s.datasetLocation)
@@ -112,7 +113,16 @@ func (s *Server) createProjectDataset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) projectDatasets(w http.ResponseWriter, r *http.Request) {
-	items, withheld := s.visibleDatasets(s.authorizerFor(r))
+	a := s.authorizerFor(r)
+	datasets, withheld := s.visibleDatasets(a)
+	type listed struct {
+		projectDataset
+		CanImport bool `json:"can_import"`
+	}
+	items := make([]listed, 0, len(datasets))
+	for _, dataset := range datasets {
+		items = append(items, listed{dataset, canImport(a, dataset)})
+	}
 	response := map[string]any{"items": items, "total": len(items)}
 	if len(withheld) > 0 {
 		// Counts only. The names and buckets stay hidden until access is given.
@@ -203,7 +213,7 @@ func (s *Server) datasetObjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	suffix := r.URL.Query().Get("prefix")
-	if len(suffix) > 512 || strings.Contains(suffix, "..") || strings.HasPrefix(suffix, "/") {
+	if len(suffix) > datasetFolderLimit || strings.Contains(suffix, "..") || strings.HasPrefix(suffix, "/") {
 		writeError(w, 422, "invalid_request", "Use a relative object prefix")
 		return
 	}

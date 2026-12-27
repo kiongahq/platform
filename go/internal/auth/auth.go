@@ -397,7 +397,7 @@ func (v *Verifier) refresh(ctx context.Context) error {
 var engineerWrite = []string{
 	"/api/v1/projects", "/api/v1/pipelines", "/api/v1/models", "/api/v1/agents", "/api/v1/agent-designs", "/api/v1/agent-versions", "/api/v1/agent-evaluations", "/api/v1/agent-approvals", "/api/v1/agent-definitions", "/api/v1/agent-teams", "/api/v1/team-runs", "/api/v1/langflow-workspaces", "/api/v1/langflow-snapshots", "/api/v1/knowledge-bases", "/api/v1/rags", "/api/v1/agent-api-connections",
 	"/api/v1/tools", "/api/v1/features", "/api/v1/traces", "/api/v1/functions", "/api/v1/applications",
-	"/api/v1/realtime",
+	"/api/v1/realtime", "/api/v1/datasets",
 }
 
 // serviceWrite lists the reporting paths in-platform services need: session
@@ -410,7 +410,7 @@ var serviceWrite = []string{
 var userWrite = []string{
 	"/api/v1/projects", "/api/v1/pipelines", "/api/v1/models", "/api/v1/agent-designs", "/api/v1/agent-versions", "/api/v1/agent-evaluations", "/api/v1/agent-approvals", "/api/v1/agent-definitions", "/api/v1/agent-teams", "/api/v1/team-runs", "/api/v1/agents", "/api/v1/langflow-workspaces", "/api/v1/knowledge-bases", "/api/v1/rags", "/api/v1/agent-api-connections",
 	"/api/v1/tools", "/api/v1/features", "/api/v1/traces", "/api/v1/functions", "/api/v1/applications",
-	"/api/v1/realtime",
+	"/api/v1/realtime", "/api/v1/datasets",
 }
 
 func Allowed(principal Principal, method, path string) bool {

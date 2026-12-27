@@ -102,6 +102,7 @@ still appears in the bucket list but cannot be browsed.
 | `kionga:project/<project>/agent/*` | `agent:Deploy` |
 | `kionga:project/<project>/function/<name>` | `function:Read`, `function:Deploy`, `function:Invoke`, `function:Delete` |
 | `kionga:storage/bucket/<bucket>` | `storage:List`, `storage:Read` |
+| `kionga:project/<project>/dataset-bucket/<bucket>` | `dataset:Import` (administrators and operators have it; anyone else needs a policy, see [datasets](datasets.md)) |
 | `kionga:catalog/<kind>/<name>` | `catalog:Read` |
 
 Creation checks use a literal wildcard when the ID is generated. Function

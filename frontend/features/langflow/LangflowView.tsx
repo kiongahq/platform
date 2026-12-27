@@ -511,8 +511,8 @@ function ResourceSection({
       </header>
       {spec.key === "datasets" && (
         <p>{admin
-          ? "Registration saves a bucket and prefix. It refuses a bucket that does not exist, and uploads nothing. Use Check location to see whether files can be read."
-          : "An administrator registers datasets. Project users also need a storage allocation and access to the dataset bucket."}</p>
+          ? "Registration saves a bucket and prefix. It refuses a bucket that does not exist, and uploads nothing. Use Check location to see whether files can be read, and Browse files to import a CSV file."
+          : "An administrator registers datasets. Project users also need a storage allocation and access to the dataset bucket. Importing files needs its own permission."}</p>
       )}
       <Feedback message={notice} />
       <DataState
