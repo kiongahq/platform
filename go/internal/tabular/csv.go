@@ -46,19 +46,21 @@ func ParseCSV(content []byte, cut bool, maxRows int) (Table, error) {
 	}
 	reader := csv.NewReader(bytes.NewReader(content))
 	var records [][]string
+	columns := 0
 	for {
 		record, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		// Only a record that reaches the end of the content can be cut.
-		if cut && reader.InputOffset() >= int64(len(content)) && incomplete(content, err) {
+		if cut && reader.InputOffset() >= int64(len(content)) && incomplete(content, err, columns) {
 			break
 		}
 		if err != nil {
 			return Table{}, readable(err)
 		}
 		records = append(records, record)
+		columns = len(records[0])
 	}
 	if len(records) == 0 {
 		return Table{}, errors.New("the header row is longer than the preview limit")
@@ -94,22 +96,34 @@ func ParseCSV(content []byte, cut bool, maxRows int) (Table, error) {
 	return table, nil
 }
 
-// incomplete reports whether the last record of cut content stops early. One
-// that ends with a line break is whole, unless the break is inside an open
-// quote. Closing the quote then makes the record readable.
-func incomplete(content []byte, err error) bool {
-	if content[len(content)-1] != '\n' {
-		return true
-	}
-	if !errors.Is(err, csv.ErrQuote) {
+// incomplete reports whether the last record of cut content stops early, so
+// that more bytes could still make it valid. A line break ends a record unless
+// it is inside an open quote.
+func incomplete(content []byte, err error, columns int) bool {
+	if err == nil || errors.Is(err, csv.ErrFieldCount) {
+		if content[len(content)-1] == '\n' {
+			return false // The whole record was read.
+		}
+	} else if !errors.Is(err, csv.ErrQuote) {
 		return false
 	}
-	reader := csv.NewReader(io.MultiReader(bytes.NewReader(content), strings.NewReader("\"\n")))
+	// Read the last record again with its quote closed, if one is open.
+	if errors.Is(err, csv.ErrQuote) {
+		content = append(bytes.Clone(content), '"')
+	}
+	reader := csv.NewReader(bytes.NewReader(content))
 	reader.FieldsPerRecord = -1
+	var last []string
 	for {
-		if _, err := reader.Read(); err != nil {
-			return errors.Is(err, io.EOF)
+		record, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			// Bytes can be added to a record, but not taken away.
+			return columns == 0 || len(last) <= columns
 		}
+		if err != nil {
+			return false
+		}
+		last = record
 	}
 }
 

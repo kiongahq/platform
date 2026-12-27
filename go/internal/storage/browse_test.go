@@ -159,6 +159,10 @@ func TestProblemNamesTheCause(t *testing.T) {
 		{503, `busy`, "unreachable"},
 		{503, `<Error><Code>NoSuchBucket</Code></Error>`, "unreachable"},
 		{404, `<Error><Code>NoSuchBucket</Code><Mess`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><broken`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><Error/>`, "not_found"},
+		{404, "<?xml version=\"1.0\"?>\n<Error><Code>NoSuchBucket</Code></Error>\n", "missing_bucket"},
+		{404, `<Error><Code>NoSuchBucket</Code>` + strings.Repeat(" ", 9000) + `</Error>`, "not_found"},
 		{404, `<html><Code>NoSuchBucket</Code></html>`, "not_found"},
 	} {
 		if got := answer(test.status, test.body); got != test.want {

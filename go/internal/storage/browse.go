@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -115,17 +116,38 @@ func (b *Browser) get(rawPath string, query url.Values) (*http.Response, error) 
 	}
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
 		defer func() { _ = response.Body.Close() }()
-		raw, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		var body struct {
-			XMLName xml.Name `xml:"Error"`
-			Code    string   `xml:"Code"`
+		raw, err := io.ReadAll(io.LimitReader(response.Body, maxStoreError+1))
+		code := ""
+		if err == nil && len(raw) <= maxStoreError {
+			code = errorCode(raw)
 		}
-		if xml.Unmarshal(raw, &body) != nil {
-			body.Code = "" // Not a store's error document, so it proves nothing.
-		}
-		return nil, &StoreError{Status: response.StatusCode, Code: body.Code, text: fmt.Sprintf("object store returned %s: %s", response.Status, strings.TrimSpace(string(raw)))}
+		return nil, &StoreError{Status: response.StatusCode, Code: code, text: fmt.Sprintf("object store returned %s: %s", response.Status, strings.TrimSpace(string(raw)))}
 	}
 	return response, nil
+}
+
+const maxStoreError = 8 << 10
+
+// errorCode reads the code from a store's error document. Anything that is not
+// one whole document proves nothing, so it gives no code.
+func errorCode(raw []byte) string {
+	var body struct {
+		XMLName xml.Name `xml:"Error"`
+		Code    string   `xml:"Code"`
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(raw))
+	if decoder.Decode(&body) != nil {
+		return ""
+	}
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return body.Code
+		}
+		if text, ok := token.(xml.CharData); err != nil || !ok || len(bytes.TrimSpace(text)) > 0 {
+			return ""
+		}
+	}
 }
 
 var errNotConfigured = errors.New("storage endpoint and credentials must be configured")

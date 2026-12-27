@@ -93,7 +93,9 @@ func TestParseCSVDropsOnlyTheCutRecord(t *testing.T) {
 		}
 	}
 	// A cut does not hide a mistake in a whole record, even the last one.
-	for _, broken := range []string{"a,b\n1\n2,3\n4,", "a,b\n1,2\n3\n", "a,b\n1,\"x\"y\n", "a,b\n1,x\"y\n"} {
+	for _, broken := range []string{"a,b\n1\n2,3\n4,", "a,b\n1,2\n3\n", "a,b\n1,\"x\"y\n", "a,b\n1,x\"y\n",
+		// Nor one in the cut record that more bytes cannot repair.
+		"a,b\n1,2\n3,bad\"quote", "a,b\n1,2\n3,4,5", "a,b\n1,2\n3,4,\"5", "a,b\n1,\"x\"y"} {
 		if _, err := ParseCSV([]byte(broken), true, 10); err == nil {
 			t.Errorf("%q was accepted", broken)
 		}

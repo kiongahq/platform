@@ -106,36 +106,56 @@ func (s *Server) createProjectDataset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) projectDatasets(w http.ResponseWriter, r *http.Request) {
-	items, withheld, reason := s.visibleDatasets(s.authorizerFor(r))
+	items, withheld := s.visibleDatasets(s.authorizerFor(r))
 	response := map[string]any{"items": items, "total": len(items)}
 	if len(withheld) > 0 {
 		// Counts only. The names and buckets stay hidden until access is given.
-		response["withheld"] = map[string]any{"by_project": withheld, "reason": reason}
+		response["withheld"] = withheld
 	}
 	writeJSON(w, 200, response)
 }
 
-// visibleDatasets returns the datasets the caller can open, and how many more
-// each of their projects has, with the first thing that is missing.
-func (s *Server) visibleDatasets(a *authorizer) (items []projectDataset, withheld map[string]int, reason string) {
-	p := a.principal
-	items, withheld, reason = []projectDataset{}, map[string]int{}, "denied_by_policy"
+// Why a person who has the project still cannot see one of its datasets.
+const (
+	datasetNoStorage  = "no_storage_allocation"
+	datasetNoBucket   = "bucket_not_assigned"
+	datasetListDenied = "denied_by_policy"
+)
+
+// datasetAccess is the one rule for who can see that a dataset exists. visible
+// is true when the caller can. reason is set when they have the project and
+// something else is missing.
+func (s *Server) datasetAccess(a *authorizer, dataset projectDataset) (visible bool, reason string) {
+	switch {
+	case !projectAllowed(s.store, a.principal, dataset.ProjectID):
+		return false, ""
+	case !storageAllowed(s.store, a.principal, ""):
+		return false, datasetNoStorage
+	case !storageAllowed(s.store, a.principal, dataset.Bucket):
+		return false, datasetNoBucket
+	case !a.allowed(policy.StorageList, policy.BucketResource(dataset.Bucket)):
+		return false, datasetListDenied
+	}
+	return true, ""
+}
+
+// visibleDatasets returns the datasets the caller can see, and how many more
+// each of their projects has for each reason.
+func (s *Server) visibleDatasets(a *authorizer) (items []projectDataset, withheld map[string]map[string]int) {
+	items, withheld = []projectDataset{}, map[string]map[string]int{}
 	for _, dataset := range store.ListDocs[projectDataset](s.store, datasetKind) {
-		switch {
-		case !projectAllowed(s.store, p, dataset.ProjectID):
-		case !storageAllowed(s.store, p, dataset.Bucket):
-			withheld[dataset.ProjectID]++
-			reason = "bucket_not_assigned"
-		case !a.allowed(policy.StorageList, policy.BucketResource(dataset.Bucket)):
-			withheld[dataset.ProjectID]++
-		default:
+		visible, reason := s.datasetAccess(a, dataset)
+		if visible {
 			items = append(items, dataset)
 		}
+		if reason != "" {
+			if withheld[dataset.ProjectID] == nil {
+				withheld[dataset.ProjectID] = map[string]int{}
+			}
+			withheld[dataset.ProjectID][reason]++
+		}
 	}
-	if !storageAllowed(s.store, p, "") {
-		reason = "no_storage_allocation"
-	}
-	return items, withheld, reason
+	return items, withheld
 }
 
 // datasetCatalog lists the same datasets in the Catalog, for people who can
@@ -144,7 +164,7 @@ func (s *Server) datasetCatalog(a *authorizer) []api.CatalogItem {
 	if !auth.Allowed(a.principal, http.MethodGet, "/api/v1/datasets") {
 		return nil
 	}
-	datasets, _, _ := s.visibleDatasets(a)
+	datasets, _ := s.visibleDatasets(a)
 	items := make([]api.CatalogItem, 0, len(datasets))
 	for _, dataset := range datasets {
 		metadata := []string{"project " + dataset.ProjectID}
@@ -156,9 +176,15 @@ func (s *Server) datasetCatalog(a *authorizer) []api.CatalogItem {
 	return items
 }
 
+// authorizedDataset answers the same 404 for a dataset that does not exist and
+// for one the caller may not see, so an old ID reveals nothing.
 func (s *Server) authorizedDataset(w http.ResponseWriter, r *http.Request) (projectDataset, bool) {
 	dataset, err := store.GetDoc[projectDataset](s.store, datasetKind, r.PathValue("id"))
-	if err != nil || !projectAllowed(s.store, principal(r), dataset.ProjectID) || !storageAllowed(s.store, principal(r), dataset.Bucket) {
+	visible := false
+	if err == nil {
+		visible, _ = s.datasetAccess(s.authorizerFor(r), dataset)
+	}
+	if !visible {
 		writeError(w, 404, "not_found", "Dataset not found")
 		return projectDataset{}, false
 	}
@@ -175,9 +201,16 @@ func (s *Server) datasetObjects(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 422, "invalid_request", "Use a relative object prefix")
 		return
 	}
-	query := url.Values{"bucket": {dataset.Bucket}, "prefix": {dataset.Prefix + suffix}}
-	r.URL.RawQuery = query.Encode()
-	s.storageProxy("/objects")(w, r)
+	if decision := s.authorizerFor(r).gate(r, policy.StorageList, policy.BucketResource(dataset.Bucket)); !decision.Allowed {
+		writeDenied(w, decision)
+		return
+	}
+	var listing storage.Listing
+	if storageJSON(r.Context(), "/objects", url.Values{"bucket": {dataset.Bucket}, "prefix": {dataset.Prefix + suffix}}, &listing) != "" {
+		writeError(w, http.StatusBadGateway, "storage_unreachable", "The dataset's files could not be listed. Check storage setup and bucket access.")
+		return
+	}
+	writeJSON(w, http.StatusOK, dataset.only(listing))
 }
 
 func (s *Server) datasetObject(w http.ResponseWriter, r *http.Request) {
@@ -220,14 +253,11 @@ func findDataset(ctx context.Context, dataset projectDataset) (datasetLocation, 
 		return datasetLocation{State: "unverified"}, ""
 	}
 	location, first := datasetLocation{State: "empty"}, ""
-	for _, folder := range listing.Prefixes {
-		if strings.HasPrefix(folder, dataset.Prefix) {
-			location.Folders++
-		}
-	}
+	listing = dataset.only(listing)
+	location.Folders = len(listing.Prefixes)
 	for _, object := range listing.Objects {
-		if strings.HasSuffix(object.Key, "/") || !dataset.holds(object.Key) {
-			continue // A folder marker, or not part of this dataset.
+		if strings.HasSuffix(object.Key, "/") {
+			continue // A folder marker, not a file.
 		}
 		location.Objects++
 		if first == "" && object.Size > 0 {
@@ -327,4 +357,20 @@ func (s *Server) datasetPreview(w http.ResponseWriter, r *http.Request) {
 // holds reports whether key is an object under the dataset's prefix.
 func (d projectDataset) holds(key string) bool {
 	return key != "" && len(key) <= 1024 && strings.HasPrefix(key, d.Prefix) && !strings.Contains(key, "..")
+}
+
+// only drops entries outside the dataset, whatever the store answered.
+func (d projectDataset) only(listing storage.Listing) storage.Listing {
+	kept := storage.Listing{Bucket: listing.Bucket, Prefix: listing.Prefix, Objects: []storage.Object{}, Prefixes: []string{}}
+	for _, object := range listing.Objects {
+		if d.holds(object.Key) {
+			kept.Objects = append(kept.Objects, object)
+		}
+	}
+	for _, folder := range listing.Prefixes {
+		if d.holds(folder) {
+			kept.Prefixes = append(kept.Prefixes, folder)
+		}
+	}
+	return kept
 }

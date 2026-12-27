@@ -36,6 +36,7 @@ func TestAuthorizedFailsClosed(t *testing.T) {
 }
 
 func TestRefuseKeepsStoreDetailsPrivate(t *testing.T) {
+	t.Setenv("KIONGA_INTERNAL_TOKEN", "internal")
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -45,18 +46,19 @@ func TestRefuseKeepsStoreDetailsPrivate(t *testing.T) {
 	}))
 	defer server.Close()
 	for endpoint, code := range map[string]string{server.URL: "access_denied", "http://127.0.0.1:1": "unreachable"} {
-		_, err := storage.NewBrowser(storage.Config{Endpoint: endpoint, AccessKey: "key-id", SecretKey: "secret"}).ListObjects("team-data", "")
-		if err == nil {
-			t.Fatal("the read succeeded")
-		}
-		response := httptest.NewRecorder()
-		refuse(response, err)
-		if !strings.Contains(response.Body.String(), `"code":"`+code+`"`) {
-			t.Errorf("%s: %s", code, response.Body)
-		}
-		for _, private := range []string{"private-detail", "X-Amz", "key-id", "127.0.0.1"} {
-			if strings.Contains(response.Body.String()+logged.String(), private) {
-				t.Errorf("%s: %q was sent or logged", code, private)
+		handler := routes(storage.Config{Endpoint: endpoint, AccessKey: "key-id", SecretKey: "secret"})
+		for _, path := range []string{"/buckets", "/objects?bucket=team-data", "/object?bucket=team-data&key=a.csv"} {
+			request := httptest.NewRequest("GET", path, nil)
+			request.Header.Set("Authorization", "Bearer internal")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), `"code":"`+code+`"`) {
+				t.Errorf("%s %s: %d %s", path, code, response.Code, response.Body)
+			}
+			for _, private := range []string{"private-detail", "X-Amz", "key-id", "127.0.0.1"} {
+				if strings.Contains(response.Body.String()+logged.String(), private) {
+					t.Errorf("%s %s: %q was sent or logged", path, code, private)
+				}
 			}
 		}
 	}

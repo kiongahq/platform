@@ -124,6 +124,7 @@ test("opening a file again ignores its earlier, slower answer", async () => {
   assert.equal(view.queryByText(/Old failure/), null);
   view.getByRole("columnheader", { name: /new/ });
   assert.equal(view.getByRole("region", { name: "Scrollable preview" }).tabIndex, 0);
+  view.getByRole("table", { name: "First rows of a.csv" });
 });
 
 test("registering a dataset reports what the store said about it", async () => {
@@ -142,17 +143,18 @@ test("registering a dataset reports what the store said about it", async () => {
 });
 
 test("datasets without storage access are counted for the chosen project, with the reason", async () => {
-  for (const [project, reason, text] of [
-    ["p1", "bucket_not_assigned", /2 more datasets are registered here, but you were not given every bucket they use/],
-    ["p2", "no_storage_allocation", /1 more dataset is registered here, but your account has no storage allocation/],
-    ["p1", "denied_by_policy", /2 more datasets are registered here, but an access policy/],
-    ["", "bucket_not_assigned", /3 more datasets are/],
+  const withheld = { p1: { denied_by_policy: 2 }, p2: { bucket_not_assigned: 1, no_storage_allocation: 1 } };
+  for (const [project, texts] of [
+    ["p1", [/2 more datasets are registered here, but an access policy/]],
+    ["p2", [/1 more dataset is registered here, but in a bucket you were not given/, /1 more dataset is registered here, but your account has no storage/]],
+    ["", [/2 more .* an access policy/, /1 more .* in a bucket/, /1 more .* no storage/]],
   ] as const) {
-    const { view } = open({ "/api/v1/datasets": { items: [], withheld: { by_project: { p1: 2, p2: 1 }, reason } } }, project);
-    await view.findByText(text);
+    const { view } = open({ "/api/v1/datasets": { items: [], withheld } }, project);
+    for (const text of texts) await view.findByText(text);
+    assert.equal(view.getAllByRole("note").length, texts.length);
     cleanup();
   }
-  const { view } = open({ "/api/v1/datasets": { items: [], withheld: { by_project: { p1: 2 }, reason: "bucket_not_assigned" } } }, "p3");
+  const { view } = open({ "/api/v1/datasets": { items: [], withheld } }, "p3");
   await waitFor(() => assert.ok(view.getByRole("heading", { name: "Project datasets" })));
   assert.equal(view.queryByRole("note"), null);
 });

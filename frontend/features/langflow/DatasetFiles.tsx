@@ -86,7 +86,7 @@ function DatasetFiles({ dataset }: { dataset: Entity }) {
         <p>{table.partial
           ? `First ${table.rows.length} rows. Types are inferred from the first ${table.rows_read} rows, so later rows may differ.`
           : `All ${table.rows.length} rows. Types are inferred from the values.`}</p>
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable preview"><table>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable preview"><table aria-label={`First rows of ${inside(file)}`}>
           <thead><tr>{table.columns.map((column: Entity) => <th key={column.name} scope="col">{column.name}<br /><small>{column.type}{column.empty > 0 && column.type !== "empty" ? `, ${column.empty} empty` : ""}</small></th>)}</tr></thead>
           <tbody>{table.rows.map((row: string[], index: number) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
         </table></div>
@@ -95,15 +95,20 @@ function DatasetFiles({ dataset }: { dataset: Entity }) {
   </div>;
 }
 
-/** Says that a project has datasets this person cannot open, without naming them. */
+const withheldReasons: Record<string, string> = {
+  no_storage_allocation: "your account has no storage allocation. Ask an administrator for storage and access to the dataset bucket.",
+  bucket_not_assigned: "in a bucket you were not given. Ask an administrator for access to the dataset bucket.",
+  denied_by_policy: "an access policy stops you from listing the bucket. Ask an administrator to review it.",
+};
+
+/** Says that a project has datasets this person cannot open, and why, without naming them. */
 export function WithheldDatasets({ data, project }: { data: Entity | null | undefined; project: string }) {
-  const counts: Record<string, number> = data?.withheld?.by_project || {};
-  const count = project ? counts[project] || 0 : Object.values(counts).reduce((sum, value) => sum + value, 0);
-  if (!count) return null;
-  const reasons: Record<string, string> = {
-    no_storage_allocation: "your account has no storage allocation. Ask an administrator for storage and access to the dataset bucket.",
-    bucket_not_assigned: "you were not given every bucket they use. Ask an administrator for access.",
-    denied_by_policy: "an access policy stops you from listing the bucket. Ask an administrator to review it.",
-  };
-  return <p role="note">{count === 1 ? "1 more dataset is" : `${count} more datasets are`} registered here, but {reasons[data?.withheld?.reason] || "you do not have access. Ask an administrator."}</p>;
+  const projects: Record<string, Record<string, number>> = data?.withheld || {};
+  const counts: Record<string, number> = {};
+  for (const [id, reasons] of Object.entries(projects))
+    if (!project || id === project)
+      for (const [reason, count] of Object.entries(reasons)) counts[reason] = (counts[reason] || 0) + count;
+  return <>{Object.entries(counts).map(([reason, count]) => <p role="note" key={reason}>
+    {count === 1 ? "1 more dataset is" : `${count} more datasets are`} registered here, but {withheldReasons[reason] || "you do not have access. Ask an administrator."}
+  </p>)}</>;
 }

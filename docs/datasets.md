@@ -29,9 +29,11 @@ Other roles, such as engineer, do not need a storage allocation. Attached
 policies narrow access for everyone. `storage:List` covers seeing the dataset and
 listing its files, and `storage:Read` covers file contents.
 
-If a project has datasets that a person cannot open, the console shows how many
-and what to ask for. It does not show their names or buckets. Datasets
-a person can open are also in the **Catalog**.
+If a project has datasets that a person cannot see, the console shows how many
+and what to ask for. It does not show their names or buckets. An agent design
+cannot use them either. The datasets a person can see are also in the
+**Catalog**, if they have the Catalog service and no policy denies
+`catalog:Read` for them.
 
 ## Check a location
 
@@ -51,7 +53,7 @@ a person can open are also in the **Catalog**.
 ## Preview a CSV file
 
 **Browse files** lists the dataset's files, up to 500 for each folder. A CSV
-file has a preview of its first 20 rows. Kionga reads at most the first 64 KiB
+file has a preview of its first 20 rows. Kionga uses at most the first 64 KiB
 and drops a row that the limit cuts in half. Only that part of the file is
 checked.
 
@@ -61,5 +63,5 @@ leading zero, such as a postcode, is `text`.
 
 A preview is refused when that part is empty, is not UTF-8, has an unnamed or
 repeated column, has more than 500 columns, or has a row with a different number
-of columns. The message gives the line or column and never repeats the file's
-contents. A preview changes nothing and keeps no copy.
+of columns. The message gives the line or column where there is one, and never
+repeats the file's contents. A preview changes nothing and keeps no copy.
