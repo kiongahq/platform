@@ -18,9 +18,11 @@ import {
 import { Speak } from "@/features/persona/Persona";
 import { PROFILES, type Voice } from "@/features/persona/profiles";
 import { AgentOperations } from "@/features/agents/AgentsView";
+import { ApprovalRequest } from "./ApprovalRequest";
 import { RunGraph } from "./RunGraph";
 import type { GraphDraft, NodeActivity } from "./graph";
 
+const approvalID = (event: Entity) => event.approval_id || event.approval?.id;
 export function DesignStudio({
   draft,
   dirty,
@@ -342,11 +344,11 @@ export function DesignStudio({
       event.type === "approval.requested" &&
       !events.some(
         (resolved) =>
-          resolved.type === "approval.resolved" &&
-          (resolved.approval_id || resolved.approval?.id) ===
-            (event.approval_id || event.approval?.id),
+          resolved.type === "approval.resolved" && approvalID(resolved) === approvalID(event),
       ),
   ) : [];
+  const stepName = (id: string) =>
+    (runGraph?.nodes || draft.nodes).find((node) => node.id === id)?.name || id;
   return (
     <section className="designer-studio">
       <dl className="stat-row" id="design-kpis">
@@ -389,6 +391,14 @@ export function DesignStudio({
       </div>
       {blocker && <p role="note">{blocker}</p>}
       <Feedback error={error} message={message} />
+      {/* Always present, so a screen reader announces the request when it arrives. */}
+      <p role="status" id="design-approval-notice" className={pending.length && tab !== "playground" ? "feedback" : "sr-only"}>
+        {pending.length > 0 &&
+          `Approval needed: ${pending.map((event) => stepName(event.node_id)).join(", ")}. Read the text and decide in the playground.`}
+      </p>
+      {pending.length > 0 && tab !== "playground" && (
+        <button onClick={() => setTab("playground")}>Review the request</button>
+      )}
       {pendingDeploy && <Modal title={`Deploy version ${pendingDeploy.version}?`} onClose={() => setPendingDeploy(null)}>
         <p>Start this published version in the managed Kubernetes runtime.</p>
         <p>This starts a new agent with its own ID. It does not replace an agent that is already running or move its callers.</p>
@@ -468,6 +478,22 @@ export function DesignStudio({
                 </div>
               )}
             </div>
+            {pending.map((event) => {
+              const id = approvalID(event);
+              return (
+                <ApprovalRequest
+                  key={id}
+                  request={event.approval || event}
+                  label={stepName(event.node_id)}
+                  passesOn={events.findLast((item) => item.type === "node.started" && item.node_id === event.node_id)?.input_preview}
+                  writable={writable}
+                  onDecide={async (body) => {
+                    const result = await request<Entity>(`/api/v1/agent-approvals/${id}/decision`, { method: "POST", body });
+                    setEvents((old) => [...old, { type: "approval.resolved", approval_id: id, approval: result }]);
+                  }}
+                />
+              );
+            })}
             <ActionForm
               done=""
               fields={
@@ -558,45 +584,6 @@ export function DesignStudio({
                 Save last run as test case
               </button>
             )}
-            {pending.map((event) => {
-              const approval = event.approval || event,
-                id = event.approval_id || approval.id;
-              return (
-                <section key={id} className="feedback">
-                  <h3>Approval required</h3>
-                  <p>{approval.message || approval.prompt || event.node_id}</p>
-                  <Detail value={approval} />
-                  <ActionForm
-                    fields={[
-                      {
-                        name: "decision",
-                        label: "Decision",
-                        type: "select",
-                        options: ["approve", "reject"],
-                        value: "approve",
-                        disabled: !writable,
-                      },
-                      { name: "comment", label: "Comment" },
-                    ]}
-                    submit="Submit decision"
-                    onSubmit={async (body) => {
-                      const result = await request<Entity>(
-                        `/api/v1/agent-approvals/${id}/decision`,
-                        { method: "POST", body },
-                      );
-                      setEvents((old) => [
-                        ...old,
-                        {
-                          type: "approval.resolved",
-                          approval_id: id,
-                          approval: result,
-                        },
-                      ]);
-                    }}
-                  />
-                </section>
-              );
-            })}
             </div>
             {runGraph && <RunGraph graph={runGraph} activity={nodeStatus} />}
             </div>

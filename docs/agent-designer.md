@@ -23,6 +23,13 @@ Enter a message and select **Run agent**. The graph of the run appears beside
 the conversation and marks each node as it works. **Run target** chooses the
 saved revision or a published version.
 
+A run that reaches an approval step waits below the conversation. The box shows
+the name of the step and the text to review. Read it, choose **Approve** or
+**Reject**, then select **Submit decision**; nothing is chosen for you. The box
+says so when the text may be shortened (the limit is 2,000 characters). When the
+message of the step does not quote the text it passes on, the box shows that text
+too.
+
 ## 3. Require a reply format (optional)
 
 A prompt can ask a model for JSON, but it cannot make the model comply. Set

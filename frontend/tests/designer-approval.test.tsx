@@ -1,0 +1,129 @@
+import "./setup-dom";
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { DesignStudio } from "../features/designer/DesignStudio";
+import type { GraphDraft } from "../features/designer/graph";
+
+Object.assign(globalThis, { FormData: window.FormData });
+const originalFetch = globalThis.fetch;
+const design: GraphDraft = {
+  id: "d1", project_id: "p1", name: "Support", description: "", revision: 1,
+  nodes: [
+    { id: "input", kind: "input", name: "Question", x: 40, y: 100, config: {} },
+    { id: "approve", kind: "approval", name: "Approve reply", x: 300, y: 100, config: {} },
+    { id: "output", kind: "output", name: "Reply", x: 600, y: 100, config: {} },
+  ],
+  edges: [{ from: "input", to: "approve" }, { from: "approve", to: "output", from_port: "approved" }],
+};
+const reply = 'Thank you for your patience!\n<img src="x" onerror="alert(1)">Your refund is on its way.';
+let events: Record<string, unknown>[], decisions: unknown[];
+beforeEach(() => {
+  decisions = [];
+  events = [
+    { type: "node.started", seq: 1, node_id: "approve", input_preview: reply },
+    { type: "approval.requested", seq: 2, node_id: "approve", approval_id: "apr-1", output_preview: `Send this reply to the customer?\n\n${reply}` },
+  ];
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/decision")) {
+      decisions.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: "apr-1", status: "rejected" });
+    }
+    if (path.endsWith("/runs") && init?.method === "POST") return Response.json({ id: "r1" });
+    if (path.includes("/runs/r1/events")) {
+      const after = Number(new URL(path, "http://localhost").searchParams.get("after"));
+      return Response.json({ events: events.filter((event) => Number(event.seq) > after), done: false });
+    }
+    return Response.json({ items: [] });
+  };
+});
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+});
+function start() {
+  const view = render(
+    <>
+      <input aria-label="Elsewhere" />
+      <DesignStudio draft={design} dirty={false} writable validation={null} onValidate={async () => {}} onIssueNode={() => {}}
+        onSettingsChange={() => {}} onOutputChange={() => {}} onNodeStatus={() => {}} />
+    </>,
+  );
+  const input = view.getByRole("textbox", { name: "Message" });
+  fireEvent.change(input, { target: { value: "Where is my refund?" } });
+  fireEvent.submit(input.closest("form")!);
+  return view;
+}
+const box = async (view: ReturnType<typeof render>) =>
+  (await view.findByRole("heading", { name: /^Approval/ })).closest("section")!;
+
+test("an approval shows the step and the whole text as plain text, beside the waiting message", async () => {
+  const view = start();
+  const request = await box(view);
+  within(request).getByRole("heading", { name: "Approval needed: Approve reply" });
+  const details = request.querySelector("details")!;
+  assert.equal(details.open, false);
+  const readable = [...request.querySelectorAll("*")].filter((element) =>
+    !details.contains(element) && element.textContent === `Send this reply to the customer?\n\n${reply}`);
+  assert.equal(readable.length, 1, "the text is only in Details");
+  assert.equal(request.querySelector("img"), null, "model output became markup");
+  assert.ok(!request.textContent?.includes("shortened"));
+  assert.ok(!within(request).queryByText("Text this step passes on"), "the same text is shown twice");
+  const log = view.container.querySelector("#design-chat-log")!;
+  assert.match(log.lastElementChild!.textContent || "", /Waiting for approval/);
+  assert.equal(log.nextElementSibling, request);
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.approval-text \{[^}]*white-space: pre-wrap/);
+  assert.match(css, /\.approval-request \{[^}]*overflow-wrap: anywhere/);
+  assert.match(css, /\.resource-detail \{[^}]*grid-template-columns: minmax\(0,1fr\)/, "a long JSON line widens the page");
+});
+
+test("no decision is preselected and a rejection takes the same steps as an approval", async () => {
+  const view = start();
+  const request = await box(view);
+  const choices = within(request).getAllByRole("radio") as HTMLInputElement[];
+  assert.deepEqual(choices.map((choice) => [choice.value, choice.checked]), [["approve", false], ["reject", false]]);
+  const submit = within(request).getByRole("button", { name: "Submit decision" }) as HTMLButtonElement;
+  assert.equal(submit.disabled, true);
+  fireEvent.submit(submit.closest("form")!);
+  assert.deepEqual(decisions, []);
+  fireEvent.click(within(request).getByRole("radio", { name: "Reject" }));
+  assert.equal(submit.disabled, false);
+  fireEvent.click(submit);
+  await waitFor(() => assert.deepEqual(decisions, [{ decision: "reject", comment: "" }]));
+  await view.findByText("Working…");
+  assert.ok(!view.queryByRole("heading", { name: /^Approval/ }));
+  assert.ok(!view.queryByText("Saved."), "the person saved nothing");
+});
+
+test("a pending approval is announced on every tab without moving the focus", async () => {
+  const view = start();
+  const notice = () => view.container.querySelector("#design-approval-notice");
+  assert.equal(notice()?.getAttribute("role"), "status");
+  assert.equal(notice()!.textContent, "");
+  const elsewhere = view.getByRole("textbox", { name: "Elsewhere" });
+  elsewhere.focus();
+  fireEvent.click(view.getByRole("tab", { name: "Settings" }));
+  await waitFor(() => assert.match(notice()!.textContent || "", /^Approval needed: Approve reply\./));
+  assert.equal(document.activeElement, elsewhere);
+  fireEvent.click(view.getByRole("button", { name: "Review the request" }));
+  await box(view);
+  assert.equal(document.activeElement, elsewhere);
+});
+
+test("an approval says when text is missing and shows what the question leaves out", async () => {
+  events[1].output_preview = "Send the reply?";
+  events[0].input_preview = `${"a".repeat(1999)}…`;
+  const request = await box(start());
+  within(request).getByText("Text this step passes on");
+  within(request).getByText(`${"a".repeat(1999)}…`);
+  within(request).getByText(/reached the limit of 2,000 characters/);
+  cleanup();
+
+  events[1].output_preview = `Send it? token=[REDACTED]`;
+  events[0].input_preview = "token=[REDACTED]";
+  within(await box(start())).getByText(/Parts that look like secrets were replaced/);
+});
