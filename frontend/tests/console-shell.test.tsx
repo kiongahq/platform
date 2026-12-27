@@ -212,10 +212,16 @@ test("a new project is in the project box without a reload", async () => {
 });
 
 test("a read-only account gets no link to a workspace that the gateway refuses to open", async () => {
-  for (const [role, count] of [["engineer", 2], ["viewer", 0]] as const) {
-    const view = shell("settings", { me: { ...ADMIN, roles: [role], permissions: {} } });
-    await navigation(view).findByRole("link", { name: "Projects" });
-    assert.equal(view.container.querySelectorAll(".workspace-links a[href^='/workspace']").length, count, role);
+  for (const [roles, count, account] of [
+    [["engineer"], 2, {}], [["viewer"], 0, {}], [["admin"], 2, {}], [["admin", "viewer"], 0, {}],
+    // The gateway reads the user role before admin, so it asks for the grant.
+    [["admin", "user"], 0, {}], [["admin", "user"], 1, { services: ["workbench"] }],
+    [["admin", "user"], 0, { services: ["workbench"], provisioned: false }],
+    [["user"], 1, { services: ["projects", "ide"] }],
+  ] as [string[], number, object][]) {
+    const view = shell("profile", { me: { ...ADMIN, provisioned: true, permissions: {}, roles, ...account } });
+    await view.findByRole("heading", { level: 2, name: ADMIN.email || ADMIN.subject });
+    assert.equal(view.container.querySelectorAll(".workspace-links a[href^='/workspace']").length, count, JSON.stringify([roles, account]));
     cleanup();
   }
 });
