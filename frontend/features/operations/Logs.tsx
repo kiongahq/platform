@@ -11,10 +11,13 @@ export function Logs({
   project = "",
   run = "",
   node = "",
+  refresh,
 }: {
   project?: string;
   run?: string;
   node?: string;
+  /** Changes whenever the caller read its run again. Newer lines are then added. */
+  refresh?: unknown;
 }) {
   const [filters, setFilters] = useState({
       project_id: project,
@@ -107,6 +110,35 @@ export function Logs({
     void load(false, controller.signal);
     return () => controller.abort();
   }, [key, revision]);
+  // Adds the lines that arrived since. The place in the list, the filters and the
+  // earlier lines stay. The next refresh makes up for one that fails.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!opened.current || live) {
+      opened.current = true;
+      return;
+    }
+    const controller = new AbortController();
+    request<RecordData>(`/api/v1/logs?${params({ order: "desc", limit: 200 })}`, { signal: controller.signal })
+      .then((answer) => {
+        if (controller.signal.aborted || shown.current !== key) return;
+        const next: RecordData[] = [...(answer.items || [])].reverse();
+        newest.current = Math.max(newest.current, next.at(-1)?.sequence || 0);
+        setPage((old) => {
+          const known = old.of === key ? old.lines : [],
+            seen = new Set(known.map((line) => line.sequence)),
+            added = next.filter((line) => !seen.has(line.sequence));
+          if (old.of === key && !added.length) return old;
+          // More lines arrived than one answer holds: start over from this one
+          // instead of hiding a gap.
+          if (!known.length || answer.next_before > known.at(-1)!.sequence)
+            return { of: key, lines: next, before: answer.next_before || 0 };
+          return { ...old, lines: [...known, ...added].sort((a, b) => a.sequence - b.sequence) };
+        });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [refresh]);
   // On the Logs page the Refresh button in the header reloads the lines. The
   // logs of one run stand in a dialog over the header and have their own button.
   useEffect(() => {

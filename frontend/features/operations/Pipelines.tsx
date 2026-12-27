@@ -93,11 +93,12 @@ export function Pipelines({
   useEffect(() => {
     setStep("");
   }, [resource]);
+  // Follows every answer, so one failed refresh does not end the refreshing.
   useEffect(() => {
-    if (!run.data || !["running", "queued"].includes(run.data.status)) return;
-    const timer = setTimeout(run.reload, 2000);
+    if (run.loading || !["running", "queued"].includes(run.data?.status)) return;
+    const timer = setTimeout(run.reload, run.error ? 5000 : 2000);
     return () => clearTimeout(timer);
-  }, [run.data]);
+  }, [run.loading, run.data]);
   const activeDefinition = items(definitions.data).find(
     (item) => item.id === run.data?.definition_id,
   );
@@ -277,10 +278,23 @@ export function Pipelines({
           title={run.data?.name || "Pipeline run"}
           onClose={() => onNavigate("pipelines", "")}
         >
-          <State {...run} data={undefined} retry={run.reload}>
+          {/* A run that is on screen stays there while it is read again, with its
+              scroll position, open sections and log filters. */}
+          <State
+            loading={run.loading}
+            data={run.data}
+            error={run.data ? "" : run.error}
+            retry={run.reload}
+          >
             {run.data && (
               <>
                 <Status value={run.data.status} />
+                {run.error && (
+                  <p role="status" className="feedback">
+                    Could not refresh this run: {run.error} Showing its last
+                    known state.
+                  </p>
+                )}
                 <Facts
                   value={{
                     run_id: run.data.id,
@@ -387,6 +401,7 @@ export function Pipelines({
                       project={run.data.project_id}
                       run={run.data.id}
                       node={step}
+                      refresh={run.data}
                     />
                   </section>
                 ) : (
@@ -395,7 +410,11 @@ export function Pipelines({
                     <p>
                       Select a graph node for its details and filtered logs.
                     </p>
-                    <Logs project={run.data.project_id} run={run.data.id} />
+                    <Logs
+                      project={run.data.project_id}
+                      run={run.data.id}
+                      refresh={run.data}
+                    />
                   </section>
                 )}
                 <div className="button-row">
@@ -678,6 +697,14 @@ function RunConfiguration({
   const definition = definitions.find(
     (item) => item.id === values.definition_id,
   );
+  // What the flow does not allow to change is said once, not field by field.
+  const allowed = definition?.overridable || {},
+    names = Object.keys(definition?.parameters || {}),
+    fixedParameters =
+      names.length > 0 && !names.some((name) => allowed.parameters?.includes(name)),
+    fixedNodes =
+      !allowed.nodes && !allowed.resources && !allowed.retries && !allowed.timeout &&
+      !(allowed.image && definition?.jobs?.some((job: RecordData) => job.kind === "container"));
   const [parameters, setParameters] = useState<RecordData>({}),
     [nodes, setNodes] = useState<RecordData>({}),
     [selected, setSelected] = useState<string[]>([]),
@@ -843,7 +870,18 @@ function RunConfiguration({
             downstream nodes again.
           </p>
         )}
-        {definition && Object.keys(definition.parameters || {}).length ? (
+        {fixedParameters ? (
+          <section>
+            <h3>Parameters</h3>
+            <p>
+              This flow runs with its own parameters:{" "}
+              {Object.entries(definition!.parameters)
+                .map(([name, value]) => `${name} = ${JSON.stringify(value)}`)
+                .join(", ")}
+              . They cannot be changed for one run.
+            </p>
+          </section>
+        ) : definition && Object.keys(definition.parameters || {}).length ? (
           <section>
             <h3>Parameters</h3>
             {Object.entries(definition.parameters).map(([name, value]) => (
@@ -880,7 +918,10 @@ function RunConfiguration({
         {definition && (
           <section>
             <h3>Node overrides</h3>
-            {(definition.jobs || []).map((job: RecordData) => (
+            {fixedNodes && (
+              <p>This flow does not allow changes to its nodes for one run.</p>
+            )}
+            {!fixedNodes && (definition.jobs || []).map((job: RecordData) => (
               <fieldset key={job.name}>
                 <legend>{job.name}</legend>
                 {definition.overridable?.nodes && (
@@ -954,7 +995,7 @@ function RunConfiguration({
             )}
           </section>
         )}
-        <details>
+        {!(definition && fixedNodes && !allowed.parallelism && !allowed.parameters?.length) && <details>
           <summary>Additional permitted overrides</summary>
           <div className="field">
             <span className="field-caption">Overrides JSON</span>
@@ -972,7 +1013,7 @@ function RunConfiguration({
             The server enforces override permissions during preflight and
             submission.
           </p>
-        </details>
+        </details>}
         </FormLock>
         {notes.at("")}
         {checked && (
