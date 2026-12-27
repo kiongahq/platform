@@ -103,6 +103,23 @@ test("the simulator tells apart the places where an action is allowed", async ()
   assert.match(limits, /Checked on the request: Something else\./);
 });
 
+test("the simulator shows how to write the resource of the chosen action", async () => {
+  const view = page("simulator", {
+    "GET /api/v1/iam/catalog": [200, { actions: [
+      { action: "model:Read", description: "Read model versions.", resource: "kionga:project/<project>/model/<id>" },
+      { action: "storage:Read", description: "Fetch object content.", resource: "kionga:storage/bucket/<bucket>" },
+    ], profiles: [] }],
+  });
+  assert.ok(await view.findByText("Written as kionga:project/<project>/model/<id>"));
+  assert.ok(view.getByText("Read model versions."));
+  fireEvent.change(view.getByLabelText(/^Resource(?! profile)/), { target: { value: "kionga:storage/bucket/finance" } });
+  fireEvent.change(view.getByLabelText(/^Action/), { target: { value: "storage:Read" } });
+  assert.ok(view.getByText("Written as kionga:storage/bucket/<bucket>"));
+  assert.ok(view.getByText("Fetch object content."));
+  assert.equal(view.queryByText(/model\/<id>/), null);
+  assert.equal((view.getByLabelText(/^Resource(?! profile)/) as HTMLInputElement).value, "kionga:storage/bucket/finance", "what was typed stays");
+});
+
 test("the simulator says so when the gateway reports the policies only", async () => {
   const view = await explain({ decision: { allowed: true } });
   assert.ok(!view.queryByText("Allowed"));

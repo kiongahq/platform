@@ -466,12 +466,17 @@ function IAM({ tab }: { tab: string }) {
     [history, setHistory] = useState<RecordData[] | null>(null),
     [selectedPolicy, setSelectedPolicy] = useState<RecordData | null>(null),
     [explanation, setExplanation] = useState<RecordData | null>(null),
-    [effective, setEffective] = useState<RecordData | null>(null);
+    [effective, setEffective] = useState<RecordData | null>(null),
+    [askedAction, setAskedAction] = useState("");
   const action = useAction(() => {
     groups.reload();
     policies.reload();
     attachments.reload();
   });
+  const actions: RecordData[] = catalog.data?.actions || [];
+  // The form starts with the first action.
+  const asked =
+    actions.find((item) => item.action === askedAction) || actions[0];
   return (
     <>
       {action.feedback}
@@ -728,18 +733,17 @@ function IAM({ tab }: { tab: string }) {
                 label: "Action",
                 type: "select",
                 required: true,
-                options: (catalog.data?.actions || []).map(
-                  (item: RecordData) => ({
-                    value: item.action,
-                    label: item.action,
-                  }),
-                ),
+                options: actions.map((item) => ({
+                  value: item.action,
+                  label: item.action,
+                })),
+                help: asked?.description,
               },
               {
                 name: "resource",
                 label: "Resource",
                 required: true,
-                placeholder: "kionga:project/project-id/pipeline/pipeline-id",
+                help: asked?.resource && `Written as ${asked.resource}`,
               },
               {
                 name: "principal",
@@ -758,6 +762,7 @@ function IAM({ tab }: { tab: string }) {
               },
             ]}
             submit="Explain access"
+            onChange={(value) => setAskedAction(value.action)}
             onSubmit={async (value) => {
               const query = new URLSearchParams(
                 Object.entries(value)
