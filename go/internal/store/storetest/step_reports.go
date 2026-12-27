@@ -44,9 +44,15 @@ func StepReports(t *testing.T, repo store.Repository, projectID string) {
 		{"an earlier attempt with a later clock", []api.UpdateRunStepRequest{report("running", 2, 3, "second try")}, "", report("failed", 1, 9, "first try"), true, "running", "second try", "running"},
 		{"an earlier attempt without a time", []api.UpdateRunStepRequest{report("running", 2, 0, "second try")}, "", report("failed", 1, 0, "first try"), true, "running", "second try", "running"},
 		{"an older result by time only", []api.UpdateRunStepRequest{report("succeeded", 0, 5, "done")}, "", report("failed", 0, 4, "old"), true, "succeeded", "done", "running"},
+		{"a start by a faster clock after the end", []api.UpdateRunStepRequest{report("succeeded", 1, 4, "done")}, "", report("running", 1, 5, "started"), true, "succeeded", "done", "running"},
+		{"a start by a faster clock after the run was closed", []api.UpdateRunStepRequest{report("succeeded", 1, 4, "done")}, failed, report("running", 1, 5, "started"), true, "succeeded", "done", "failed"},
+		{"a start by a faster clock after a failure", []api.UpdateRunStepRequest{report("failed", 1, 4, "out of memory")}, "", report("running", 1, 5, "started"), true, "failed", "out of memory", "failed"},
+		{"the same start twice without a time", []api.UpdateRunStepRequest{report("running", 1, 0, "started")}, "", report("running", 1, 0, "started"), true, "running", "started", "running"},
+		{"the same start twice without attempt, time or message", []api.UpdateRunStepRequest{report("running", 0, 0, "")}, "", report("running", 0, 0, ""), true, "running", "", "running"},
 		{"the same result twice", []api.UpdateRunStepRequest{report("succeeded", 1, 2, "done")}, "", report("succeeded", 1, 2, "done"), true, "succeeded", "done", "running"},
 		{"the same result twice without a time", []api.UpdateRunStepRequest{report("succeeded", 0, 0, "done")}, failed, report("succeeded", 0, 0, "done"), true, "succeeded", "done", "failed"},
 
+		{"news from a running step without a time", []api.UpdateRunStepRequest{report("running", 1, 0, "started")}, "", report("running", 1, 0, "epoch 2"), false, "running", "epoch 2", "running"},
 		{"the next attempt", []api.UpdateRunStepRequest{report("running", 1, 1, "first try")}, "", report("running", 2, 2, "second try"), false, "running", "second try", "running"},
 		{"the end by a slower clock", []api.UpdateRunStepRequest{report("running", 1, 5, "started")}, "", report("succeeded", 1, 4, "done"), false, "succeeded", "done", "running"},
 		{"a newer start without attempts", []api.UpdateRunStepRequest{report("succeeded", 0, 2, "done")}, "", report("running", 0, 3, "again"), false, "running", "again", "running"},
@@ -55,6 +61,9 @@ func StepReports(t *testing.T, repo store.Repository, projectID string) {
 		{"the start again after a made-up end", []api.UpdateRunStepRequest{report("running", 1, 1, "started")}, failed, report("running", 1, 1, "started"), true, "failed", "made up", "failed"},
 		{"the start again without a time", []api.UpdateRunStepRequest{report("running", 0, 0, "started")}, failed, report("running", 0, 0, "started"), true, "failed", "made up", "failed"},
 		{"an earlier attempt after a made-up end", []api.UpdateRunStepRequest{report("running", 2, 3, "second try")}, failed, report("failed", 1, 2, "first try"), true, "failed", "made up", "failed"},
+		{"the start by a faster clock after a made-up end", []api.UpdateRunStepRequest{report("running", 1, 1, "started")}, failed, report("running", 1, 5, "started"), true, "failed", "made up", "failed"},
+		{"a result by a slower clock after a made-up end", []api.UpdateRunStepRequest{report("running", 1, 5, "started")}, failed, report("succeeded", 1, 4, "done"), false, "succeeded", "done", "failed"},
+		{"the next attempt after a made-up end", []api.UpdateRunStepRequest{report("running", 1, 1, "started")}, failed, report("running", 2, 5, "second try"), false, "running", "second try", "failed"},
 		{"a result without a message", []api.UpdateRunStepRequest{report("running", 1, 1, "started")}, failed, report("succeeded", 1, 2, ""), false, "succeeded", "", "failed"},
 		{"a result for a step never heard of", nil, failed, report("succeeded", 0, 0, ""), false, "succeeded", "", "failed"},
 		{"a real skip", nil, failed, report("skipped", 0, 0, "condition not met"), false, "skipped", "condition not met", "failed"},
@@ -102,6 +111,9 @@ func StepReports(t *testing.T, repo store.Repository, projectID string) {
 					t.Fatalf("a stale report left a trace:\n%s\n%s", before, now)
 				}
 				return
+			}
+			if runEvents(repo, run.ID) != events+1 {
+				t.Fatal("an accepted report must leave one audit event")
 			}
 			if after.Unreported || (after.Status == "running") != (after.EndedAt == nil) {
 				t.Fatalf("a real report kept the gateway's end: %+v", after)

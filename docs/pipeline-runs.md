@@ -65,9 +65,14 @@ The gateway answers a report that is older than what it has with 200 and changes
 It compares, in this order:
 
 1. The attempt. A lower attempt is older.
-2. The progress within one attempt. An end replaces a start.
+2. The progress within one attempt. An end replaces a start and a start never replaces an
+   end, whatever the times say.
 3. The time the step reported. An earlier time is older.
-4. Without a time, a report that moves a step backwards, or repeats its result, is older.
+4. Without a time, a report that moves a step backwards, or repeats what is recorded, is
+   older.
+
+After the gateway closed a step without a result, only a result or a new attempt replaces
+what it wrote.
 
 The built-in training pipeline sends neither an attempt nor a time, so only the last rule
 applies to it.

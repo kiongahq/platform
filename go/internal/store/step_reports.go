@@ -35,18 +35,23 @@ func reportedRank(step api.PipelineStep) int {
 }
 
 // staleReport decides whether req is older than what step records. The attempt
-// decides first: a lower one is always older. Within one attempt an end follows
-// its start whatever the clocks say, because two gateway replicas may have
-// reported them. Otherwise the reporter's own times decide, and when those are
-// missing or equal, a report that moves the step backwards or repeats it is old.
+// decides first: a lower one is always older. Within one numbered attempt an end
+// follows its start whatever the clocks say, in either order of arrival, because
+// two gateway replicas may have reported them. Otherwise the reporter's own times
+// decide, and when those are missing or equal, a report that moves the step
+// backwards or repeats it is old. Once the gateway has closed a step, only a new
+// attempt or a report that gets further says anything new.
 func staleReport(step api.PipelineStep, req api.UpdateRunStepRequest) bool {
 	numbered := req.Attempt > 0 && step.Attempt > 0
 	if numbered && req.Attempt != step.Attempt {
 		return req.Attempt < step.Attempt
 	}
 	from, to := reportedRank(step), stepRank(req.Status)
-	if numbered && to > from {
-		return false
+	if (numbered || step.Unreported) && to != from {
+		return to < from
+	}
+	if step.Unreported {
+		return true
 	}
 	timed := req.At != nil && step.ReportedAt != nil
 	if timed && !req.At.Equal(*step.ReportedAt) {
@@ -55,8 +60,24 @@ func staleReport(step api.PipelineStep, req api.UpdateRunStepRequest) bool {
 	if to != from {
 		return to < from
 	}
-	repeated := to == stepRank("succeeded") && req.Status == step.Status
-	return timed || repeated || step.Unreported
+	return timed || repeatsReport(step, req)
+}
+
+// repeatsReport tells a resend from an update, for reports without a time: a
+// repeated result is always a resend, a repeated start only when everything it
+// says is already recorded.
+func repeatsReport(step api.PipelineStep, req api.UpdateRunStepRequest) bool {
+	if req.Status != step.Status {
+		return false
+	}
+	if stepRank(req.Status) == stepRank("succeeded") {
+		return true
+	}
+	return (req.Message == "" || truncate(req.Message, maxStepMessage) == step.Message) &&
+		(req.Attempt <= 0 || req.Attempt == step.Attempt) &&
+		(req.ExitCode == nil || (step.ExitCode != nil && *req.ExitCode == *step.ExitCode)) &&
+		(req.WorkloadKind == "" || (req.WorkloadKind == step.WorkloadKind && req.WorkloadID == step.WorkloadID)) &&
+		(req.ImageDigest == "" || req.ImageDigest == step.ImageDigest)
 }
 
 // markReported records when the accepted report says it happened. The time only

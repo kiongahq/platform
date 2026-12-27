@@ -385,6 +385,7 @@ func (s *Store) UpdateRunStep(runID string, req api.UpdateRunStepRequest, actor 
 		if !recordStepReport(run, req, time.Now().UTC()) {
 			return clonePipelineRun(*run), ErrStaleReport
 		}
+		s.record("pipeline.step_reported", "pipeline_run", runID, actor, map[string]any{"step": req.Step, "status": req.Status})
 		err := s.persist()
 		return clonePipelineRun(*run), err
 	}
@@ -417,6 +418,9 @@ func recordStepReport(run *api.PipelineRun, req api.UpdateRunStepRequest, now ti
 	run.UpdatedAt = now
 	return true
 }
+
+// maxStepMessage bounds the message kept on a step.
+const maxStepMessage = 2000
 
 // maxRunLogs bounds the inline run log; full node logs live in the log store.
 const maxRunLogs = 500
@@ -472,7 +476,7 @@ func applyStepTransition(run *api.PipelineRun, req api.UpdateRunStepRequest, now
 	markReported(step, req)
 	step.Status = req.Status
 	if req.Message != "" {
-		step.Message = truncate(req.Message, 2000)
+		step.Message = truncate(req.Message, maxStepMessage)
 	}
 	if req.Attempt > 0 {
 		step.Attempt = req.Attempt
