@@ -96,6 +96,7 @@ type designRun struct {
 	SessionID        string            `json:"session_id,omitempty"`
 	StopAfter        string            `json:"stop_after,omitempty"`
 	AllowSideEffects bool              `json:"allow_side_effects"`
+	LocalKnowledge   []string          `json:"local_knowledge,omitempty"` // local indexes it could quote, see knowledgeReader
 	Events           []json.RawMessage `json:"events"`
 	Output           string            `json:"output,omitempty"`
 	Error            string            `json:"error,omitempty"`
@@ -273,6 +274,9 @@ func callerOf(r *http.Request) runCaller {
 // stored run and the HTTP status to report (202 new, 200 idempotent replay).
 func (s *Server) startDesignRun(r *http.Request, design agentDesign, graph agentgraph.Graph, revision int, req runRequest, mode, versionID, evaluationID string) (designRun, int, error) {
 	run, token, flows, status, err := s.prepareDesignRun(callerOf(r), design, graph, revision, req, mode, versionID, evaluationID)
+	if err == nil && status == 200 && !s.knowledgeReader(r)(run.ProjectID, run.LocalKnowledge) {
+		return designRun{}, 404, &runStartError{code: "not_found", message: "run not found"}
+	}
 	if err != nil || status != 202 {
 		return run, status, err
 	}
@@ -352,7 +356,7 @@ func (s *Server) prepareDesignRun(caller runCaller, design agentDesign, graph ag
 	timeout := time.Duration(graph.Settings.TimeoutSeconds) * time.Second
 	run := designRun{ID: id, DesignID: design.ID, VersionID: versionID, EvaluationID: evaluationID, ProjectID: design.ProjectID, Subject: subject, Roles: caller.principal.Roles,
 		Mode: mode, Revision: revision, ContentSHA256: hash, Status: "running", TokenHash: hashToken(token), IdempotencyKey: caller.idempotencyKey,
-		Input: req.Input, SessionID: req.SessionID, StopAfter: req.StopAfter, AllowSideEffects: req.AllowSideEffects,
+		Input: req.Input, SessionID: req.SessionID, StopAfter: req.StopAfter, AllowSideEffects: req.AllowSideEffects, LocalKnowledge: localRefs(graph, flows),
 		Events: []json.RawMessage{}, CreatedAt: now, ExpiresAt: now.Add(timeout + 10*time.Second)}
 	saved, err := store.UpdateDoc(s.store, designRunKind, id, func(_ designRun, exists bool) (designRun, error) {
 		if exists {
@@ -625,7 +629,17 @@ func (d *designRunner) cancel(id string) bool {
 	return false
 }
 
+// designRunFor loads a run whose content the caller may read.
 func (s *Server) designRunFor(r *http.Request) (designRun, bool) {
+	run, ok := s.storedDesignRun(r)
+	if !ok || !s.knowledgeReader(r)(run.ProjectID, run.LocalKnowledge) {
+		return designRun{}, false
+	}
+	return run, true
+}
+
+// storedDesignRun also returns runs whose content is hidden from the caller.
+func (s *Server) storedDesignRun(r *http.Request) (designRun, bool) {
 	design, ok := s.ownedDesign(r)
 	runID := r.PathValue("run_id")
 	if !ok || !designRunID.MatchString(runID) {
@@ -645,8 +659,9 @@ func (s *Server) designRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := []designRun{}
+	readable := s.knowledgeReader(r)
 	for _, run := range store.ListDocs[designRun](s.store, designRunKind) {
-		if run.DesignID == design.ID && run.Mode == "playground" {
+		if run.DesignID == design.ID && run.Mode == "playground" && readable(run.ProjectID, run.LocalKnowledge) {
 			run = run.view()
 			run.Events = nil
 			items = append(items, run)
@@ -666,7 +681,7 @@ func (s *Server) designRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cancelDesignRun(w http.ResponseWriter, r *http.Request) {
-	run, ok := s.designRunFor(r)
+	run, ok := s.storedDesignRun(r)
 	if !ok {
 		writeError(w, 404, "not_found", "run not found")
 		return
@@ -675,8 +690,18 @@ func (s *Server) cancelDesignRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "access_denied", "Running agents is not assigned to this user.")
 		return
 	}
+	// Losing access to the knowledge must not stop anyone ending a run, but
+	// the reply then carries only its status.
+	respond := func(status int, current designRun) {
+		view := current.view()
+		if !s.knowledgeReader(r)(view.ProjectID, view.LocalKnowledge) {
+			writeJSON(w, status, map[string]string{"id": view.ID, "status": view.Status})
+			return
+		}
+		writeJSON(w, status, view)
+	}
 	if run.view().terminal() {
-		writeJSON(w, 200, run.view())
+		respond(200, run)
 		return
 	}
 	updated, err := store.UpdateDoc(s.store, designRunKind, run.ID, func(current designRun, exists bool) (designRun, error) {
@@ -697,7 +722,7 @@ func (s *Server) cancelDesignRun(w http.ResponseWriter, r *http.Request) {
 	if updated.ID == "" {
 		updated = run
 	}
-	writeJSON(w, 202, updated.view())
+	respond(202, updated)
 }
 
 // designRunEvents serves events after a sequence number: as Server-Sent
@@ -753,7 +778,7 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer unsubscribe()
 	for {
 		current, err := store.GetDoc[designRun](s.store, designRunKind, run.ID)
-		if err != nil {
+		if err != nil || !s.knowledgeReader(r)(current.ProjectID, current.LocalKnowledge) {
 			fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
 			flusher.Flush()
 			return

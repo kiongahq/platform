@@ -39,6 +39,9 @@ type agentApproval struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	ExpiresAt   time.Time  `json:"expires_at"`
 	DecidedAt   *time.Time `json:"decided_at,omitempty"`
+	// LocalKnowledge is copied from the designer run, because the message can
+	// quote a passage and the run may be pruned first.
+	LocalKnowledge []string `json:"local_knowledge,omitempty"`
 }
 
 // view reports a pending request past its deadline as expired.
@@ -70,13 +73,19 @@ func (s *Server) createApproval(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	source := "deployed_agent"
+	source, refs := "deployed_agent", []string(nil)
 	if caller.Credential == designRunCredential {
 		source = "designer_run"
 		if req.RunID != verifiedRunID(r) {
 			writeError(w, 403, "access_denied", "A run can request approvals only for itself.")
 			return
 		}
+		run, err := store.GetDoc[designRun](s.store, designRunKind, req.RunID)
+		if err != nil {
+			writeError(w, 404, "not_found", "run not found")
+			return
+		}
+		refs = run.LocalKnowledge
 	} else {
 		req.RunID = ""
 	}
@@ -91,7 +100,7 @@ func (s *Server) createApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	item := agentApproval{ID: id, ProjectID: caller.WorkspaceProjectID, RunID: req.RunID, NodeID: req.NodeID,
-		Message: redact.String(req.Message), Source: source, RequestedBy: caller.Subject, Status: "pending",
+		Message: redact.String(req.Message), Source: source, RequestedBy: caller.Subject, Status: "pending", LocalKnowledge: refs,
 		CreatedAt: now, ExpiresAt: now.Add(time.Duration(req.TimeoutSeconds) * time.Second)}
 	saved, err := store.UpdateDoc(s.store, agentApprovalKind, id, func(_ agentApproval, exists bool) (agentApproval, error) {
 		if exists {
@@ -107,7 +116,9 @@ func (s *Server) approvalVisible(r *http.Request, item agentApproval) bool {
 		return false
 	}
 	if item.Source != "team_run" {
-		return true
+		// A waiting run may always poll the request it made itself.
+		own := principal(r).Credential == designRunCredential && item.RunID == verifiedRunID(r)
+		return own || s.knowledgeReader(r)(item.ProjectID, item.LocalKnowledge)
 	}
 	run, err := store.GetDoc[agentteam.Run](s.store, teamRunKind, item.RunID)
 	return err == nil && run.ID == item.RunID && run.ProjectID == item.ProjectID && s.canReadRun(r, run)

@@ -1,0 +1,349 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kiongahq/platform/internal/agentgraph"
+	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/store"
+)
+
+const passage = "Orders arrive Monday."
+
+// designerKnowledge is a gateway with an indexed local base and a runner that
+// calls back with the run credential the way agent-runtime does: it finds the
+// base in the agents list, sends the text, and quotes what it found.
+type designerKnowledge struct {
+	*iamFixture
+	ref, rag, source string
+	started, resume  chan struct{} // used by a run whose input is "wait"
+}
+
+func newDesignerKnowledge(t *testing.T) *designerKnowledge {
+	t.Helper()
+	f := &designerKnowledge{iamFixture: newIAMFixture(t), started: make(chan struct{}, 1), resume: make(chan struct{})}
+	f.provision(f.userName, "user", []string{f.p1}, "agents", "langflow")
+	base := decodeBody[knowledgeSummary](t, f.admin("POST", ragPath+"/bases", ragJSON(t, map[string]string{"name": "Shipping", "project_id": f.p1}))).ID
+	f.rag = decodeBody[ragSummary](t, f.admin("POST", ragPath, ragJSON(t, map[string]any{"project_id": f.p1, "knowledge_base_ids": []string{base}, "name": "Manual"}))).ID
+	for name, text := range map[string]string{"Orders": passage, "Old": "Orders arrive Tuesday."} {
+		saved := f.admin("POST", ragPath+"/"+f.rag+"/sources", ragJSON(t, map[string]string{"knowledge_base_id": base, "name": name, "text": text}))
+		expectStatus(t, saved, 201, "source")
+		for _, source := range decodeBody[ragSummary](t, saved).Sources {
+			if source["name"] == name && name == "Old" {
+				expectStatus(t, f.admin("PUT", ragPath+"/"+f.rag+"/sources/"+source["id"].(string)+"/selection", `{"enabled":false,"revision":1}`), 200, "exclude")
+			}
+		}
+	}
+	f.ref = "kb-" + strings.TrimPrefix(f.rag, "rag-") + strings.TrimPrefix(base, "local-")
+	reject := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "workspace credential required", 401) })
+	internal := httptest.NewServer(DesignerRunIdentity(reject, f.handler, f.repo))
+	runner := httptest.NewServer(http.HandlerFunc(f.run))
+	t.Cleanup(internal.Close)
+	t.Cleanup(runner.Close)
+	t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_URL", runner.URL)
+	t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_TOKEN", "runner-secret-token")
+	t.Setenv("KIONGA_AGENT_DESIGNER_CALLBACK_URL", internal.URL+"/api/v1")
+	return f
+}
+
+func (f *designerKnowledge) run(w http.ResponseWriter, r *http.Request) {
+	var payload runnerPayload
+	_ = json.NewDecoder(r.Body).Decode(&payload)
+	seq := 0
+	emit := func(event map[string]any) {
+		event["seq"], event["run_id"], event["ts"] = seq, payload.RunID, time.Now().UTC().Format(time.RFC3339Nano)
+		seq++
+		_ = json.NewEncoder(w).Encode(event)
+		w.(http.Flusher).Flush()
+	}
+	call := func(method, path string, body any) (int, []byte) {
+		raw, _ := json.Marshal(body)
+		request, _ := http.NewRequest(method, payload.Gateway.URL+path, bytes.NewReader(raw))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Kionga-Run-ID", payload.RunID)
+		request.Header.Set("X-Kionga-Run-Token", payload.Gateway.RunToken)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return 0, nil
+		}
+		defer response.Body.Close()
+		var out bytes.Buffer
+		_, _ = out.ReadFrom(response.Body)
+		return response.StatusCode, out.Bytes()
+	}
+	emit(map[string]any{"type": "run.started"})
+	graphs := []agentgraph.Graph{payload.Graph}
+	for _, flow := range payload.Subflows {
+		graphs = append(graphs, flow)
+	}
+	output := ""
+	for _, graph := range graphs {
+		for _, node := range graph.Nodes {
+			if node.Kind != "knowledge" {
+				continue
+			}
+			_, list := call("GET", "/knowledge-bases?for=agents", nil)
+			if payload.Input == "wait" {
+				f.started <- struct{}{}
+				<-f.resume
+			}
+			status, found := call("POST", "/knowledge-bases/"+node.Config["knowledge_base"]+"/search", map[string]any{"query": "orders", "limit": 4})
+			if !bytes.Contains(list, []byte(node.Config["knowledge_base"])) || status != 200 {
+				emit(map[string]any{"type": "run.failed", "error": map[string]string{"code": "resource_denied", "message": fmt.Sprintf("rejected (%d)", status)}})
+				return
+			}
+			output += string(found)
+		}
+	}
+	if payload.Input == "approve" {
+		call("POST", "/agent-approvals", map[string]any{"run_id": payload.RunID, "node_id": "ok", "message": output, "timeout_seconds": 60})
+	}
+	emit(map[string]any{"type": "node.completed", "node_id": "kb", "kind": "knowledge", "output_preview": output})
+	emit(map[string]any{"type": "run.completed", "output": output})
+}
+
+func (f *designerKnowledge) design(project, ref string) string {
+	return fmt.Sprintf(`{"project_id":%q,"name":"RAG","revision":0,"nodes":[{"id":"input","kind":"input","name":"In"},{"id":"kb","kind":"knowledge","name":"KB","config":{"knowledge_base":%q}},{"id":"output","kind":"output","name":"Out"}],"edges":[{"from":"input","to":"kb"},{"from":"kb","to":"output"}]}`, project, ref)
+}
+
+func (f *designerKnowledge) save(body string) string {
+	f.t.Helper()
+	saved := f.user("POST", "/api/v1/agent-designs", body)
+	expectStatus(f.t, saved, 201, "save design")
+	return "/api/v1/agent-designs/" + decodeBody[agentDesign](f.t, saved).ID
+}
+
+// finish waits on the stored run, so it also works for hidden runs.
+func (f *designerKnowledge) finish(started *httptest.ResponseRecorder) designRun {
+	f.t.Helper()
+	expectStatus(f.t, started, 202, "start run")
+	id := decodeBody[designRun](f.t, started).ID
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if run, err := store.GetDoc[designRun](f.repo, designRunKind, id); err == nil && run.terminal() {
+			return run
+		}
+	}
+	f.t.Fatalf("run %s did not finish", id)
+	return designRun{}
+}
+
+func (f *designerKnowledge) revoke() {
+	f.t.Helper()
+	createPolicy(f.t, f.iamFixture, `{"name":"No evidence","statements":[{"effect":"deny","actions":["rag:Query"],"resources":["*"]}]}`)
+	expectStatus(f.t, f.admin("POST", "/api/v1/admin/iam/attachments", fmt.Sprintf(`{"policy_id":"no-evidence","principal_type":"user","principal_id":%q}`, f.userName)), 201, "revoke")
+}
+
+func TestDesignRunSearchesLocalKnowledge(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	valid := f.user("POST", "/api/v1/agent-designs/validate", strings.Replace(strings.Replace(f.design(f.p1, f.ref), `"name":"RAG",`, "", 1), `"revision":0,`, "", 1))
+	if !strings.Contains(valid.Body.String(), `"runnable":true`) {
+		t.Fatalf("validate: %d %s", valid.Code, valid.Body.String())
+	}
+	run := f.finish(f.user("POST", f.save(f.design(f.p1, f.ref))+"/runs", `{"input":"When?"}`))
+	if run.Status != "succeeded" || !strings.Contains(run.Output, passage) {
+		t.Fatalf("run: %+v", run)
+	}
+	if strings.Contains(run.Output, "Tuesday") {
+		t.Fatal("an excluded source was searched")
+	}
+}
+
+func TestLocalKnowledgeSearchRoute(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	vector := knowledgeBase{ID: "kb-" + strings.Repeat("c", 32), ProjectID: f.p1, Name: "vectors", Backend: "pgvector", DSNRef: "env:UNSET", Dimensions: 3}
+	if _, err := store.UpdateDoc(f.repo, knowledgeKind, vector.ID, func(knowledgeBase, bool) (knowledgeBase, error) { return vector, nil }, "fixture", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	search := func(id, body string) *httptest.ResponseRecorder {
+		return f.user("POST", "/api/v1/knowledge-bases/"+id+"/search", body)
+	}
+	found := search(f.ref, `{"query":"orders","limit":5}`)
+	expectStatus(t, found, 200, "text search")
+	items := decodeBody[struct{ Items []knowledgeMatch }](t, found).Items
+	if len(items) != 1 || items[0].Text != passage || items[0].ID == "" || items[0].Score <= 0 || items[0].Metadata["source"] != "Orders" {
+		t.Fatalf("items: %s", found.Body.String())
+	}
+	if none := search(f.ref, `{"query":"volcano","limit":5}`); none.Code != 200 || !strings.Contains(none.Body.String(), `"items":[]`) {
+		t.Fatalf("no match: %d %s", none.Code, none.Body.String())
+	}
+	for name, c := range map[string]struct{ id, body, want string }{
+		"vector to a local base":   {f.ref, `{"vector":[1,0,0],"limit":5}`, "searches by text"},
+		"both to a local base":     {f.ref, `{"query":"orders","vector":[1],"limit":5}`, "searches by text"},
+		"empty text":               {f.ref, `{"query":" ","limit":5}`, "1-4000"},
+		"limit":                    {f.ref, `{"query":"orders","limit":21}`, "1-20"},
+		"text to a vector base":    {vector.ID, `{"query":"orders","limit":5}`, "searches by embedding"},
+		"vector of the wrong size": {vector.ID, `{"vector":[1],"limit":5}`, "matching embedding"},
+	} {
+		if got := search(c.id, c.body); got.Code != 422 || !strings.Contains(got.Body.String(), c.want) {
+			t.Errorf("%s: %d %s", name, got.Code, got.Body.String())
+		}
+	}
+	// SDK and Langflow clients read dimensions from the ordinary list, so it
+	// must hold vector bases only, in the shape it always had.
+	want := fmt.Sprintf(`{"items":[{"id":%q,"project_id":%q,"name":"vectors","backend":"pgvector","dimensions":3}],"total":1}`, vector.ID, f.p1)
+	if got := strings.TrimSpace(f.user("GET", "/api/v1/knowledge-bases", "").Body.String()); got != want {
+		t.Fatalf("ordinary list changed:\n%s\n%s", got, want)
+	}
+	if list := f.user("GET", "/api/v1/knowledge-bases?for=agents", "").Body.String(); !strings.Contains(list, f.ref) || !strings.Contains(list, vector.ID) {
+		t.Fatalf("agents list: %s", list)
+	}
+}
+
+func TestLocalKnowledgeDeniedToDesigns(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	f.provision("viewer", "viewer", []string{f.p1}, "agents", "langflow")
+	f.provision("neighbour", "user", []string{f.p2}, "agents", "langflow")
+	f.provision("both", "user", []string{f.p1, f.p2}, "agents", "langflow")
+	unsaved := func(project string) string {
+		return strings.Replace(strings.Replace(f.design(project, f.ref), `"name":"RAG",`, "", 1), `"revision":0,`, "", 1)
+	}
+	for subject, project := range map[string]string{"viewer": f.p1, "neighbour": f.p2, "both": f.p2} {
+		role := []string{auth.RoleUser}
+		if subject == "viewer" {
+			role = []string{auth.RoleViewer}
+		}
+		if got := f.as(subject, role, "POST", "/api/v1/agent-designs/validate", unsaved(project)); strings.Contains(got.Body.String(), `"runnable":true`) {
+			t.Errorf("%s may use the index in %s: %s", subject, project, got.Body.String())
+		}
+		if subject == "both" {
+			continue // may search it, but only from its own project
+		}
+		if list := f.as(subject, role, "GET", "/api/v1/knowledge-bases?for=agents", ""); strings.Contains(list.Body.String(), f.ref) {
+			t.Errorf("%s sees the index", subject)
+		}
+		if got := f.as(subject, role, "POST", "/api/v1/knowledge-bases/"+f.ref+"/search", `{"query":"orders","limit":5}`); got.Code != 403 && got.Code != 404 {
+			t.Errorf("%s searched: %d %s", subject, got.Code, got.Body.String())
+		}
+	}
+	// A run credential is confined to the design's project, even when the
+	// person behind it may search the index elsewhere.
+	foreign := httptest.NewRecorder()
+	request := newTestRequest("POST", "/api/v1/knowledge-bases/"+f.ref+"/search", strings.NewReader(`{"query":"orders","limit":5}`))
+	f.handler.ServeHTTP(foreign, request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "both", Roles: []string{auth.RoleUser}, Credential: designRunCredential, WorkspaceProjectID: f.p2})))
+	expectStatus(t, foreign, 404, "run in another project")
+	design := f.save(f.design(f.p1, f.ref))
+	f.revoke()
+	expectStatus(t, f.user("POST", "/api/v1/knowledge-bases/"+f.ref+"/search", `{"query":"orders","limit":5}`), 404, "revoked search")
+	refused := f.user("POST", design+"/runs", `{"input":"When?"}`)
+	if refused.Code != 422 || !strings.Contains(refused.Body.String(), "resource_not_authorized") {
+		t.Fatalf("run after revocation: %d %s", refused.Code, refused.Body.String())
+	}
+}
+
+func TestLocalKnowledgeRevokedDuringRun(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	design := f.save(f.design(f.p1, f.ref))
+	started := f.user("POST", design+"/runs", `{"input":"wait"}`)
+	expectStatus(t, started, 202, "start")
+	<-f.started
+	stream := newTestRequest("GET", design+"/runs/"+decodeBody[designRun](t, started).ID+"/events", nil)
+	stream.Header.Set("Accept", "text/event-stream")
+	stream = stream.WithContext(auth.WithPrincipal(stream.Context(), auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}}))
+	events, closed := httptest.NewRecorder(), make(chan struct{})
+	go func() { f.handler.ServeHTTP(events, stream); close(closed) }()
+	time.Sleep(100 * time.Millisecond) // the stream is open before access goes
+	f.revoke()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Error("the event stream stayed open after access was removed")
+	}
+	f.resume <- struct{}{}
+	if run := f.finish(started); run.Status != "failed" || strings.Contains(fmt.Sprintf("%s %s", run.Output, run.Events), "Monday") {
+		t.Fatalf("searched with removed access: %+v", run)
+	}
+	<-closed
+	if !strings.Contains(events.Body.String(), `"missing"`) {
+		t.Fatalf("stream: %s", events.Body.String())
+	}
+}
+
+func TestLocalKnowledgeHidesDesignRuns(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	design := f.save(f.design(f.p1, f.ref))
+	version := decodeBody[agentVersion](t, f.user("POST", design+"/publish", `{"revision":1}`))
+	outer := f.save(fmt.Sprintf(`{"project_id":%q,"name":"Outer","revision":0,"nodes":[{"id":"input","kind":"input","name":"In"},{"id":"flow","kind":"subflow","name":"Flow","config":{"subflow":%q}},{"id":"output","kind":"output","name":"Out"}],"edges":[{"from":"input","to":"flow"},{"from":"flow","to":"output"}]}`, f.p1, version.ID))
+	keyed := func(path, input string) *httptest.ResponseRecorder {
+		request := newTestRequest("POST", path+"/runs", strings.NewReader(`{"input":"`+input+`"}`))
+		request.Header.Set("Idempotency-Key", "k")
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}})))
+		return response
+	}
+	direct, nested := f.finish(keyed(design, "approve")), f.finish(keyed(outer, "When?"))
+	evaluation := decodeBody[agentEvaluation](t, f.user("POST", outer+"/evaluations", `{"cases":[{"id":"one","input":"When?","expected":{"contains":["monday"]}}]}`)).ID
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if item, _ := store.GetDoc[agentEvaluation](f.repo, agentEvaluationKind, evaluation); item.Status == "completed" && item.Passed {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("evaluation: %+v", item)
+		}
+	}
+	approvals := store.ListDocs[agentApproval](f.repo, agentApprovalKind)
+	if len(approvals) != 1 {
+		t.Fatalf("approvals: %+v", approvals)
+	}
+	approval := "/api/v1/agent-approvals/" + approvals[0].ID
+	lists := map[string]string{design + "/runs": direct.ID, outer + "/runs": nested.ID, outer + "/evaluations": evaluation, "/api/v1/agent-approvals": approvals[0].ID}
+	items := []string{design + "/runs/" + direct.ID, design + "/runs/" + direct.ID + "/events", outer + "/runs/" + nested.ID, "/api/v1/agent-evaluations/" + evaluation, approval}
+	for path, id := range lists {
+		if got := f.user("GET", path, "").Body.String(); !strings.Contains(got, id) {
+			t.Fatalf("%s hides a readable item: %s", path, got)
+		}
+	}
+	for _, path := range items {
+		if got := f.user("GET", path, ""); got.Code != 200 || !strings.Contains(got.Body.String(), "Monday") {
+			t.Fatalf("%s: %d %s", path, got.Code, got.Body.String())
+		}
+	}
+	// Another project member who may open designs but not query the index. The
+	// approval stays hidden once retention has pruned its run.
+	f.revoke()
+	if err := f.repo.DeleteDocument(designRunKind, nested.ID, "", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, f.user("GET", design, ""), 200, "the design itself")
+	for path, id := range lists {
+		if got := f.user("GET", path, ""); got.Code != 200 || strings.Contains(got.Body.String(), id) {
+			t.Errorf("%s shows a hidden item: %d %s", path, got.Code, got.Body.String())
+		}
+	}
+	for _, path := range items {
+		if got := f.user("GET", path, ""); got.Code != 404 {
+			t.Errorf("%s: %d %s", path, got.Code, got.Body.String())
+		}
+	}
+	expectStatus(t, f.user("POST", approval+"/decision", `{"decision":"approve"}`), 404, "decide a hidden approval")
+	expectStatus(t, f.user("POST", "/api/v1/agent-evaluations/"+evaluation+"/cases/one/review", `{"status":"accepted"}`), 404, "review a hidden case")
+	for _, path := range []string{design + "/runs/" + direct.ID + "/cancel", "/api/v1/agent-evaluations/" + evaluation + "/cancel"} {
+		if got := f.user("POST", path, "{}"); got.Code >= 300 || strings.Contains(got.Body.String(), "Monday") {
+			t.Errorf("%s: %d %s", path, got.Code, got.Body.String())
+		}
+	}
+	if got := f.admin("GET", design+"/runs/"+direct.ID, ""); got.Code != 200 {
+		t.Fatalf("an administrator who may search lost the run: %d", got.Code)
+	}
+	// Replaying the key after the design dropped the index must not return the
+	// earlier reply.
+	expectStatus(t, f.user("PUT", design, strings.Replace(runnableDesign, `"prj-demo","name":"Support agent","revision":0`, fmt.Sprintf(`%q,"name":"RAG","revision":1`, f.p1), 1)), 200, "drop the index")
+	expectStatus(t, keyed(design, "approve"), 404, "replay")
+}
+
+func TestLocalKnowledgeVersionIsNotDeployable(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	t.Setenv("KIONGA_WORKSPACE_NAMESPACE", "kionga-workspaces")
+	t.Setenv("KIONGA_NATIVE_AGENT_IMAGE", "ghcr.io/kiongahq/agent-runtime:test")
+	t.Setenv("AGENT_RUNTIME_URL", "")
+	version := decodeBody[agentVersion](t, f.user("POST", f.save(f.design(f.p1, f.ref))+"/publish", `{"revision":1}`))
+	refused := f.user("POST", "/api/v1/agent-versions/"+version.ID+"/deploy", `{}`)
+	if refused.Code != 422 || !strings.Contains(refused.Body.String(), "local_knowledge_not_deployable") {
+		t.Fatalf("deploy: %d %s", refused.Code, refused.Body.String())
+	}
+}

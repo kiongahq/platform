@@ -76,8 +76,9 @@ UTC-hour limits are checked at execution time. Review the configured model
 provider before granting access.
 
 For the API, use `GET /api/v1/knowledge-bases?for=agents` and submit the
-returned opaque ID as a `knowledge` tool's `ref`. The ordinary base list and
-external vector search are unchanged. Local grants require project access,
+returned opaque ID as a `knowledge` tool's `ref`. The same ID works in an
+[agent designer knowledge node](rags.md#use-a-local-index-in-the-agent-designer).
+The ordinary base list and external vector search are unchanged. Local grants require project access,
 agent and knowledge service permissions and the RAG read, query, generate and
 knowledge-use permissions. Access is checked again during execution. The
 local search uses the saved retrieval settings, included sources and blocked

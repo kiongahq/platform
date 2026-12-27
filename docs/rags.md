@@ -239,6 +239,46 @@ gateway records mutation IDs and actions, not request bodies. Configure
 provider and reverse proxy logging separately. Do not put credentials
 in prompts, source text or names.
 
+## Use a local index in the agent designer
+
+The **Knowledge base** list of a designer knowledge node shows the local indexes
+you may search, named after the base and the RAG, next to the project's Qdrant and
+pgvector bases. An index appears once every included source in its RAG is indexed.
+If the list is empty, create a RAG, add a source and reopen the designer.
+
+The access rules are the ones [agent teams use](reusable-agent-starter.md#delegate-a-project-knowledge-search).
+You need project access and the RAG read, query, generate and knowledge-use
+permissions when you validate, publish and run the design. A run searches with
+your current access, and the gateway checks it again after each search. Only
+included sources are searched, and saved retrieval settings and blocked terms
+apply. The RAG prompt templates are not used. A search query can have 1 to 4000
+characters, so shorten the node's **Search query** if users send longer messages.
+
+Run records, event streams, evaluations and approval requests can quote what was
+found. They are visible only to people who may search every local index the design
+or its nested flows use. Losing that access, or removing the index, hides them. You
+can still cancel a run you can no longer read.
+
+A published version that searches a local index runs in the designer but cannot be
+deployed. Anyone allowed to call a deployed agent, or to read its traces, would see
+passages without having the RAG permissions.
+
+The designer runner must support text search. With an older `agent-runtime` the run
+fails with `knowledge base not found` and returns no passages. Update the runner
+first, then the gateway.
+
+For the API, `GET /api/v1/knowledge-bases?for=agents` lists local indexes with
+`"backend": "local"`. Put the opaque ID in the node's `knowledge_base` setting. The
+same ID works in `POST /api/v1/knowledge-bases/{id}/search`:
+
+| Base | Body |
+| --- | --- |
+| `local` | `{"query": "When does the ferry depart?", "limit": 4}` |
+| `qdrant` or `pgvector` | `{"vector": [0.1, 0.2], "limit": 4}` with the base's dimensions |
+
+The wrong kind of body returns 422. The list without `for=agents` still holds only
+vector bases, because its clients read `dimensions` and send vectors.
+
 ## Reproduce the local verification
 
 Run from the platform repository with its pinned contracts checkout,
