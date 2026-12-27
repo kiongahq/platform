@@ -83,7 +83,7 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate, 
             rows={rows}
             columns={[
               { key: "name", label: "Name", render: (row) => (
-                <span className="persona-identity"><Portrait shape={row.persona?.avatar} />
+                <span className="persona-identity agent-name"><Portrait shape={row.persona?.avatar} />
                   <span>{row.name}{row.persona?.display_name && <small>{row.persona.display_name}</small>}</span>
                 </span>
               ) },

@@ -9,11 +9,11 @@ import { Icon } from "../components/ui/Icon";
 import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
 import { TeamProgress } from "../features/teams/Orchestration";
 import { RunView } from "../features/teams/RunView";
-import { checkedPlan, initialSteps, newStep, validateRunSize } from "../features/teams/checkedPlan";
+import { assignEligible, checkedPlan, initialSteps, newStep, validateRunSize } from "../features/teams/checkedPlan";
 import { CheckProgress } from "../features/teams/CheckedSteps";
 import type { TeamRun, TeamWorker } from "../features/teams/types";
 import { activeTime, canResume, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
-import { StartRunDialog, TeamsView } from "../features/teams/TeamsView";
+import { StartRunDialog, TeamsView, type RunDrafts } from "../features/teams/TeamsView";
 import { TeamRunsView } from "../features/teams/TeamRunsView";
 import { blankDefinition, blankTeam, definitionPayload, validateDefinition, validateTeam } from "../features/teams/validation";
 
@@ -1317,6 +1317,58 @@ test("switching teams isolates drafts and restores checked steps without restori
   assert.equal((view.getByLabelText("Task") as HTMLTextAreaElement).value, "Private draft");
   fill(view, "Team", "two");
   assert.equal((view.getByLabelText("Allow side effects") as HTMLInputElement).checked, false);
+});
+
+test("closing the start dialog keeps the plan until it starts, and drops steps written for other members", async () => {
+  const team = { ...blankTeam("one"), id: "one", name: "one", members: ["writer"] };
+  gateway(on("GET", "/api/v1/agent-definitions", { items: ["writer", "editor"].map(id => ({ ...blankDefinition("one"), id, name: id })) }));
+  const kept: RunDrafts = new Map();
+  let closed = 0;
+  const open = (item = team) => render(<StartRunDialog team={item} kept={kept} onClose={() => { closed++; }} onStarted={() => {}} />);
+  let view = open();
+  fill(view, "Task", "Label the draft");
+  fireEvent.click(view.getByLabelText("Checked plan with automatic healing"));
+  await view.findByLabelText("Step instructions");
+  fill(view, "Step instructions", "Write DRAFT first");
+  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  assert.equal(closed, 1);
+  view.unmount();
+  // A raised token limit saves a new revision with the same members.
+  view = open({ ...team, revision: 2, limits: { ...team.limits, max_tokens: 300000 } });
+  assert.equal((view.getByLabelText("Task") as HTMLTextAreaElement).value, "Label the draft");
+  assert.equal((await view.findByLabelText("Step instructions") as HTMLTextAreaElement).value, "Write DRAFT first");
+  view.unmount();
+  view = open({ ...team, revision: 3, members: ["editor"] });
+  assert.equal((view.getByLabelText("Task") as HTMLTextAreaElement).value, "Label the draft");
+  assert.equal((await view.findByLabelText("Step instructions") as HTMLTextAreaElement).value, "");
+});
+
+test("a checked plan starts with a member that can take the step", async () => {
+  const team = { ...blankTeam("one"), id: "one", name: "one", members: ["searcher", "writer"] };
+  gateway(on("GET", "/api/v1/agent-definitions", { items: [
+    { ...blankDefinition("one"), id: "searcher", name: "searcher", tools: [{ kind: "knowledge", ref: "kb" }] },
+    { ...blankDefinition("one"), id: "writer", name: "writer" },
+  ] }));
+  const view = render(<StartRunDialog team={team} onClose={() => {}} onStarted={() => {}} />);
+  fireEvent.click(view.getByLabelText("Checked plan with automatic healing"));
+  const member = await view.findByLabelText("Member") as HTMLSelectElement;
+  await waitFor(() => assert.equal(member.value, "writer"));
+  assert.equal(member.selectedOptions[0].disabled, false);
+  assert.equal(view.queryByText("Use a project member with model llm, no tools and no workspace."), null);
+  // With nobody able to take it, the reason stays visible.
+  const none = assignEligible({ ...team, members: ["searcher"] }, [newStep("searcher", "step-1")], [{ ...blankDefinition("one"), id: "searcher", tools: [{ kind: "knowledge", ref: "kb" }] }]);
+  assert.equal(none[0].agent, "searcher");
+  // A written step keeps its member, so its reason is shown instead of a silent change.
+  const written = assignEligible(team, [{ ...newStep("searcher", "step-1"), task: "Search" }], [{ ...blankDefinition("one"), id: "writer" }]);
+  assert.equal(written[0].agent, "searcher");
+});
+
+test("a page keeps the run draft and widens the agent name column", () => {
+  const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
+  assert.equal(read("features/teams/TeamsView.tsx").match(/<StartRunDialog [^>]*kept=\{runDrafts\.current\}/g)?.length, 2);
+  assert.match(read("features/teams/TeamRunsView.tsx"), /<StartRunDialog [^>]*kept=\{runDrafts\.current\}/);
+  assert.match(read("app/persona.css"), /\.agent-name \{ min-width: 220px; \}/);
+  assert.match(read("features/teams/AgentDefinitionsView.tsx"), /persona-identity agent-name/);
 });
 
 test("cancelled reports never suggest a worker is still running", () => {

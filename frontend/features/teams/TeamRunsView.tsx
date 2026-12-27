@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
@@ -8,7 +8,7 @@ import { runsApi, TEAMS_PATH } from "./api";
 import { RunView } from "./RunView";
 import { isTerminalRun, tokens } from "./runState";
 import { formatTime, NOT_REPORTED, searchParam, setSearchParam } from "./shared";
-import { StartRunDialog } from "./TeamsView";
+import { StartRunDialog, type RunDrafts } from "./TeamsView";
 import type { List, RunListPage, Team } from "./types";
 
 const VIEW = "team-runs";
@@ -21,6 +21,7 @@ function RunList({ identity, project, onNavigate }: ViewProps) {
   const writable = identity.permissions.agents_write === true;
   const [team, setTeam] = useState(() => searchParam("team")),
     [starting, setStarting] = useState(false);
+  const runDrafts = useRef<RunDrafts>(new Map());
   const teams = useQuery<List<Team>>(TEAMS_PATH),
     runs = useQuery<RunListPage>(runsApi.listPath(team));
   const teamRows = (teams.data?.items || []).filter((item) => !project || item.project_id === project);
@@ -90,7 +91,7 @@ function RunList({ identity, project, onNavigate }: ViewProps) {
           </div>
         )}
       </DataState>
-      {starting && <StartRunDialog teams={teamRows} onClose={() => setStarting(false)} onStarted={(id) => onNavigate(VIEW, id)} />}
+      {starting && <StartRunDialog teams={teamRows} kept={runDrafts.current} onClose={() => setStarting(false)} onStarted={(id) => onNavigate(VIEW, id)} />}
     </section>
   );
 }

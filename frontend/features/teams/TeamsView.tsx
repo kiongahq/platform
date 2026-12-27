@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { APIError, errorMessage } from "@/lib/api";
@@ -11,7 +11,7 @@ import { PersonaEditor } from "./PersonaEditor";
 import { MemberDiscovery } from "./AgentCapabilities";
 import { blocked, delegationBlocked, useCapabilities } from "./capabilities";
 import { CheckedSteps } from "./CheckedSteps";
-import { checkedPlan, initialSteps, validateRunSize, type DraftStep } from "./checkedPlan";
+import { assignEligible, checkedPlan, initialSteps, validateRunSize, type DraftStep } from "./checkedPlan";
 import { Orchestration } from "./Orchestration";
 import { Portrait } from "../persona/Persona";
 import { RevisionHistory } from "./RevisionHistory";
@@ -42,6 +42,7 @@ export function TeamsView({ identity, project, resource, onNavigate }: ViewProps
     [templateOpen, setTemplateOpen] = useState(false),
     [starting, setStarting] = useState<Team | null>(null),
     [removing, setRemoving] = useState<Team | null>(null);
+  const runDrafts = useRef<RunDrafts>(new Map());
   if (resource)
     return (
       <TeamEditor
@@ -138,7 +139,7 @@ export function TeamsView({ identity, project, resource, onNavigate }: ViewProps
         />
       )}
       {starting && (
-        <StartRunDialog team={starting} onClose={() => setStarting(null)} onStarted={(id) => onNavigate("team-runs", id)} />
+        <StartRunDialog team={starting} kept={runDrafts.current} onClose={() => setStarting(null)} onStarted={(id) => onNavigate("team-runs", id)} />
       )}
       {removing && (
         <ConfirmDialog
@@ -216,26 +217,44 @@ function TemplateDialog({
     </Modal>
   );
 }
+type RunDraft = { input: string; checked: boolean; steps: DraftStep[]; roster: string };
+export type RunDrafts = Map<string, RunDraft>;
+const roster = (team: Team) => JSON.stringify([team.orchestration || "", team.members]);
+// The steps of a draft name members, so they fit only the members they were written for.
+const draftFor = (drafts: RunDrafts, team?: Team) => {
+  const draft = team?.id ? drafts.get(team.id) : undefined;
+  return draft && team && draft.roster !== roster(team) ? { ...draft, steps: initialSteps(team) } : draft;
+};
 export function StartRunDialog({
   team,
   teams,
+  kept,
   onClose,
   onStarted,
 }: {
   team?: Team;
   teams?: Team[];
+  /** What was typed for each team, kept by the page while the dialog is closed. Never stored. */
+  kept?: RunDrafts;
   onClose: () => void;
   onStarted: (id: string) => void;
 }) {
+  const own = useRef<RunDrafts>(new Map());
+  const drafts = kept || own.current;
+  const [first] = useState(() => draftFor(drafts, team));
   const [teamId, setTeamId] = useState(team?.id || ""),
-    [input, setInput] = useState(""),
+    [input, setInput] = useState(first?.input ?? ""),
     [sideEffects, setSideEffects] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const selectedTeam = team || teams?.find(item => item.id === teamId);
-  const [checked, setChecked] = useState(false);
-  const [steps, setSteps] = useState<DraftStep[]>([]);
+  const [checked, setChecked] = useState(first?.checked ?? false);
+  const [steps, setSteps] = useState<DraftStep[]>(first?.steps ?? []);
   const definitions = useQuery<List<AgentDefinition>>(checked ? DEFINITIONS_PATH : null);
+  const members = definitions.data?.items;
+  useEffect(() => {
+    if (checked && selectedTeam && members) setSteps(current => assignEligible(selectedTeam, current, members));
+  }, [checked, teamId, members]);
   const capabilities = useCapabilities();
   const planBlocked = blocked(capabilities?.checked_plans);
   // The answer can arrive after someone already chose judging.
@@ -243,12 +262,14 @@ export function StartRunDialog({
   const startBlocked = checked
     ? planBlocked || (judgeBlocked && judgeBlocked + " Turn off judging in each step to start.")
     : delegationBlocked(capabilities);
-  const drafts = useRef(new Map<string, { input: string; checked: boolean; steps: DraftStep[] }>());
+  const keep = () => { if (selectedTeam?.id) drafts.set(selectedTeam.id, { input, checked, steps, roster: roster(selectedTeam) }); };
+  // Fixing a limit means closing this dialog, so a plan must survive that.
+  const close = () => { keep(); onClose(); };
   // A retry after a lost response must keep the same key, even after switching teams.
   const key = useRef(`ui-${crypto.randomUUID()}`);
   const memberDataPending = checked && (definitions.loading || !definitions.data || !!definitions.error);
   return (
-    <Modal title={team ? `Start a run of ${team.name}` : "Start a run"} onClose={onClose}>
+    <Modal title={team ? `Start a run of ${team.name}` : "Start a run"} onClose={close}>
       <form
         className="action-form"
         id="start-team-run"
@@ -270,6 +291,7 @@ export function StartRunDialog({
             const request = { ...body, idempotency_key: key.current };
             validateRunSize(request);
             const run = await runsApi.start(request);
+            drafts.delete(teamId);
             onStarted(run.id);
           } catch (failure) {
             const hint = checked && failure instanceof APIError && failure.code === "invalid_plan" && steps.some(s => s.judge)
@@ -284,8 +306,8 @@ export function StartRunDialog({
           <div className="field">
             <label htmlFor="team-run-team">Team</label>
             <Select id="team-run-team" value={teamId} disabled={busy} onChange={(event) => {
-              if (teamId) drafts.current.set(teamId, { input, checked, steps });
-              const next = drafts.current.get(event.target.value);
+              keep();
+              const next = draftFor(drafts, teams?.find(item => item.id === event.target.value));
               setTeamId(event.target.value);
               setChecked(next?.checked ?? false);
               setSteps(next?.steps ?? []);
@@ -342,7 +364,7 @@ export function StartRunDialog({
         </>}
         <Feedback error={error} />
         <div className="button-row">
-          <button type="button" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="button" onClick={close} disabled={busy}>Cancel</button>
           <button className="primary" type="submit" aria-describedby={selectedTeam && startBlocked ? "team-run-blocked" : undefined} disabled={busy || memberDataPending || (!!selectedTeam && !!startBlocked)}>{busy ? "Starting…" : "Start run"}</button>
         </div>
       </form>
@@ -401,6 +423,7 @@ export function TeamForm({
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false),
     [starting, setStarting] = useState(false);
+  const runDrafts = useRef<RunDrafts>(new Map());
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
   const change = (patch: Partial<Team>) => setDraft((old) => ({ ...old, ...patch }));
@@ -578,7 +601,7 @@ export function TeamForm({
         />
       )}
     </form>
-    {starting && <StartRunDialog team={saved} onClose={() => setStarting(false)} onStarted={onStarted} />}
+    {starting && <StartRunDialog team={saved} kept={runDrafts.current} onClose={() => setStarting(false)} onStarted={onStarted} />}
     </>
   );
 }
