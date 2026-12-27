@@ -4,7 +4,7 @@ import { useQuery } from "@/hooks/useQuery";
 import { runsApi } from "@/features/teams/api";
 import type { List, TeamRun } from "@/features/teams/types";
 import {CodeBlock} from "@/components/ui/CodeBlock";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { shortRevision, valueLabel } from "@/lib/labels";
 import {
@@ -77,7 +77,7 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
             <button onClick={() => onNavigate("team-runs")}>View team runs</button>
           </div>
         </header>
-        <State loading={runs.loading} error={runs.error} retry={runs.reload}>
+        <State {...runs} retry={runs.reload}>
           <Table rows={recent} columns={[
             {key:"team_id", label:"Team", render: row => row.snapshot?.team?.name || row.team_id},
             {key:"status", label:"Status", render: row => <Status value={row.status}/>},
@@ -339,14 +339,18 @@ function FunctionInvokeForm({ fn }: { fn: RecordData }) {
         initial={{ payload: "" }}
         fields={[{ name: "payload", label: "JSON payload", type: "json" }]}
         submit={queued ? "Queue invocation" : "Invoke"}
-        onSubmit={async (value) =>
+        // A result leaves when its payload changes. A queued one names its own invocation.
+        onChange={queued ? undefined : () => setOutput(undefined)}
+        onSubmit={async (value) => {
+          // An earlier result never stands beside a request that is still running.
+          setOutput(undefined);
           setOutput(
             await request(
               `/api/v1/functions/${encode(fn.name)}/${queued ? "invoke-async" : "invoke"}`,
               { method: "POST", body: value.payload },
             ),
-          )
-        }
+          );
+        }}
       />
       {output !== undefined && <Detail value={output} />}
     </>
@@ -376,6 +380,8 @@ function predictSample(body: any): PredictSample | null {
 export function ModelPredictForm({ model, onResult }: { model: RecordData; onResult: (value: unknown) => void }) {
   const [sample, setSample] = useState<PredictSample | null>(null),
     [filled, setFilled] = useState({ count: 0, payload: "" });
+  // Predictions asked for so far. Only the last one, for the payload in the form, counts.
+  const asked = useRef(0);
   useEffect(() => {
     const controller = new AbortController();
     setSample(null);
@@ -391,7 +397,11 @@ export function ModelPredictForm({ model, onResult }: { model: RecordData; onRes
         <div className="stack" data-testid="predict-sample">
           <small>{PREDICT_SAMPLE_LABELS[sample.source]}</small>
           <div className="button-row">
-            <button type="button" onClick={() => setFilled((previous) => ({ count: previous.count + 1, payload: sample.text }))}>
+            <button type="button" onClick={() => {
+              asked.current++;
+              onResult(undefined);
+              setFilled((previous) => ({ count: previous.count + 1, payload: sample.text }));
+            }}>
               Use example
             </button>
           </div>
@@ -411,14 +421,17 @@ export function ModelPredictForm({ model, onResult }: { model: RecordData; onRes
           },
         ]}
         submit="Predict"
-        onSubmit={async (value) =>
-          onResult(
-            await request(`/api/v1/models/${encode(model.id)}/predict`, {
-              method: "POST",
-              body: value.payload,
-            }),
-          )
-        }
+        // A prediction leaves when its payload changes.
+        onChange={() => onResult(undefined)}
+        onSubmit={async (value) => {
+          const id = ++asked.current;
+          onResult(undefined);
+          const result = await request(`/api/v1/models/${encode(model.id)}/predict`, {
+            method: "POST",
+            body: value.payload,
+          });
+          if (asked.current === id) onResult(result);
+        }}
       />
     </>
   );
@@ -459,7 +472,8 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
     projects = useResource("/api/v1/project-options");
   const [selected, setSelected] = useState<RecordData | null>(null),
     [predict, setPredict] = useState<RecordData | null>(null),
-    [search, setSearch] = useState<RecordData[]>([]),
+    // The repositories with the search they answer.
+    [found, setFound] = useState<{ search: string; task: string; rows: RecordData[] } | null>(null),
     [notebook, setNotebook] = useState(""),
     [notebookProject, setNotebookProject] = useState(project),
     [deploying, setDeploying] = useState<RecordData | null>(null);
@@ -639,18 +653,25 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
             },
           ]}
           submit="Search models"
-          onSubmit={async (value) =>
-            setSearch(
-              items(
-                await request(
-                  `/api/v1/models/huggingface?${new URLSearchParams({ search: value.search, task: value.task })}`,
-                ),
+          onSubmit={async ({ search, task }) => {
+            setFound(null);
+            const rows = items(
+              await request(
+                `/api/v1/models/huggingface?${new URLSearchParams({ search, task })}`,
               ),
-            )
-          }
+            );
+            setFound({ search, task, rows });
+          }}
         />
+        {found && (
+          <p role="status">
+            {found.rows.length} {found.rows.length === 1 ? "repository" : "repositories"}
+            {found.search && ` for “${found.search}”`}
+            {found.task && ` with task ${found.task}`}
+          </p>
+        )}
         <Table
-          rows={search}
+          rows={found?.rows || []}
           columns={[
             { key: "id", label: "Repository" },
             { key: "pipeline_tag", label: "Task" },

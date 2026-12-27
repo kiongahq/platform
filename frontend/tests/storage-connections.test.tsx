@@ -140,7 +140,7 @@ test("Platform Edit opens the dialog prefilled, saves through PUT and then runs 
     secret_ref: "env:KIONGA_STORAGE_SECRET_WAREHOUSE",
     allowed_projects: ["p1", "p2"],
   });
-  await waitFor(() => assert.ok(view.getByText("Bucket reachable.")));
+  await waitFor(() => assert.ok(view.getByText("warehouse: Bucket reachable.")));
 });
 
 test("Platform Add object storage still creates through POST and tests", async () => {

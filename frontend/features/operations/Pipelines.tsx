@@ -5,7 +5,7 @@ import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
-import { usePlacedFeedback } from "@/features/shared/View";
+import { FormLock, useHeldFocus, usePlacedFeedback } from "@/features/shared/View";
 import { useOnScreen } from "@/lib/lateFailure";
 import { Logs } from "./Logs";
 import { ExecutionGraph } from "./ExecutionGraph";
@@ -277,7 +277,7 @@ export function Pipelines({
           title={run.data?.name || "Pipeline run"}
           onClose={() => onNavigate("pipelines", "")}
         >
-          <State {...run} retry={run.reload}>
+          <State {...run} data={undefined} retry={run.reload}>
             {run.data && (
               <>
                 <Status value={run.data.status} />
@@ -485,11 +485,16 @@ export function Pipelines({
           <h3>Jobs</h3>
           <ExecutionGraph
             jobs={definition.jobs || []}
+            // Read like the other documents, so an answer that was asked for before
+            // this choice does not replace it.
             onSelect={(name) =>
-              setRevision(
-                (definition.jobs || []).find(
-                  (job: RecordData) => job.name === name,
-                ),
+              void action.read(
+                async () =>
+                  (definition.jobs || []).find(
+                    (job: RecordData) => job.name === name,
+                  ),
+                "job",
+                setRevision,
               )
             }
           />
@@ -753,6 +758,7 @@ function RunConfiguration({
     setCheckedKey(result.allowed ? JSON.stringify(payload) : "");
     return result;
   }
+  useHeldFocus(busy);
   const notes = usePlacedFeedback(),
     onScreen = useOnScreen();
   async function submit(event: FormEvent) {
@@ -783,7 +789,8 @@ function RunConfiguration({
   };
   return (
     <Modal title="Run pipeline" onClose={onClose}>
-      <form className="stack" onSubmit={submit} onChange={changed}>
+      <form className="stack" onSubmit={submit} onChange={changed} aria-busy={busy}>
+        <FormLock busy={busy}>
         <div className="form-grid">
           <label>
             Project
@@ -966,6 +973,7 @@ function RunConfiguration({
             submission.
           </p>
         </details>
+        </FormLock>
         {notes.at("")}
         {checked && (
           <>

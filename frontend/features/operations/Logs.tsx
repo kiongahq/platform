@@ -25,12 +25,16 @@ export function Logs({
       q: "",
       window: "1h",
     }),
-    [lines, setLines] = useState<RecordData[]>([]),
-    [before, setBefore] = useState(0),
+    // The lines carry the filters they answer. Lines of other filters are not shown.
+    [page, setPage] = useState<{ of: string; lines: RecordData[]; before: number }>({ of: "", lines: [], before: 0 }),
     [loading, setLoading] = useState(false),
     [error, setError] = useState(""),
     [live, setLive] = useState(false),
     [revision, setRevision] = useState(0);
+  const key = JSON.stringify(filters),
+    shown = useRef(key);
+  shown.current = key;
+  const { lines, before } = page.of === key ? page : { lines: [], before: 0 };
   const newest = useRef(0);
   function params(extra: RecordData = {}) {
     const { window: time, ...values } = filters;
@@ -50,21 +54,33 @@ export function Logs({
     return query;
   }
   async function load(earlier = false, signal?: AbortSignal) {
+    const outdated = () => signal?.aborted || shown.current !== key;
     setLoading(true);
     setError("");
     try {
-      const page = await request<RecordData>(
+      const answer = await request<RecordData>(
         `/api/v1/logs?${params({ order: "desc", limit: 200, ...(earlier ? { before } : {}) })}`,
         { signal },
       );
-      const next = [...(page.items || [])].reverse();
-      setLines((old) => (earlier ? [...next, ...old] : next));
-      setBefore(page.next_before || 0);
-      newest.current = Math.max(newest.current, page.items?.[0]?.sequence || 0);
+      if (outdated()) return;
+      const next = [...(answer.items || [])].reverse(),
+        last = next.at(-1)?.sequence || 0;
+      setPage((old) => {
+        const known = old.of === key ? old.lines : [];
+        return {
+          of: key,
+          before: answer.next_before || 0,
+          // Lines that the live tail brought while this page loaded stay below it.
+          lines: earlier
+            ? [...next, ...known]
+            : [...next, ...known.filter((line) => line.tailed && line.sequence > last)],
+        };
+      });
+      newest.current = Math.max(newest.current, last);
     } catch (error) {
-      if (!signal?.aborted) setError((error as Error).message);
+      if (!outdated()) setError((error as Error).message);
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!outdated()) setLoading(false);
     }
   }
   useEffect(() => {
@@ -86,7 +102,6 @@ export function Logs({
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, []);
-  const key = JSON.stringify(filters);
   useEffect(() => {
     const controller = new AbortController();
     void load(false, controller.signal);
@@ -108,12 +123,19 @@ export function Logs({
     stream.addEventListener("logs", (event) => {
       try {
         const next = JSON.parse((event as MessageEvent).data);
-        setLines((old) => {
-          const seen = new Set(old.map((item) => item.sequence));
-          return [
-            ...old,
-            ...next.filter((entry: RecordData) => !seen.has(entry.sequence)),
-          ];
+        setPage((old) => {
+          const known = old.of === key ? old.lines : [],
+            seen = new Set(known.map((item) => item.sequence));
+          return {
+            of: key,
+            before: old.of === key ? old.before : 0,
+            lines: [
+              ...known,
+              ...next
+                .filter((entry: RecordData) => !seen.has(entry.sequence))
+                .map((entry: RecordData) => ({ ...entry, tailed: true })),
+            ],
+          };
         });
         newest.current = next.at(-1)?.sequence || newest.current;
       } catch {
@@ -267,7 +289,7 @@ export function ConsoleLogs({ identity, project, onNavigate }: OperationsProps) 
     <TabPanel id="logs-panel" value={source}>{!active ? <Logs project={project} /> :
       <section className="panel">
         <h2>Agent team events</h2>
-        <State loading={runs.loading} error={runs.error} retry={runs.reload}>
+        <State {...runs} error={runs.error} retry={runs.reload}>
           {!id ? <p>No team runs in this project.</p> : <>
             <label>Team run
               <Select value={id} onChange={event => setSelected(event.target.value)}>
@@ -278,7 +300,7 @@ export function ConsoleLogs({ identity, project, onNavigate }: OperationsProps) 
             </label>
             <p>First page of events. Open the run for the full timeline and worker transcripts.</p>
             <button onClick={() => onNavigate("team-runs", id)}>Open team run</button>
-            <State loading={page.loading} error={page.error} retry={page.reload}>
+            <State {...page} error={page.error} retry={page.reload}>
               <Table rows={page.data?.events || []} columns={[
                 { key: "seq", label: "Sequence" },
                 { key: "ts", label: "Time", render: row => date(row.ts) },

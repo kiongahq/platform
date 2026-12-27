@@ -41,7 +41,8 @@ export function Settings({ identity }: OperationsProps) {
     account = useResource("/api/v1/settings/huggingface"),
     workspaces = useResource("/api/v1/workspaces");
   const [create, setCreate] = useState(false),
-    [secret, setSecret] = useState(""),
+    // Keys that are shown once. Each waits until the one before it was closed.
+    [secrets, setSecrets] = useState<{ name: string; secret: string }[]>([]),
     [token, setToken] = useState(""),
     [preferences, setPreferences] = useState<RecordData>({
       theme: "light",
@@ -368,18 +369,25 @@ export function Settings({ identity }: OperationsProps) {
                 },
               );
               // Shown once, so it opens even when the form is closed by then.
-              setSecret(created.secret);
+              setSecrets((old) => [...old, { name: value.name, secret: created.secret }]);
               tokens.reload();
             }}
             onDone={() => setCreate(false)}
           />
         </Modal>
       )}
-      {secret && (
-        <Modal title="Copy your API key" onClose={() => setSecret("")}>
-          <p>This key is shown once. Store it securely before closing.</p>
-          <CodeBlock copy={false}>{secret}</CodeBlock>
-          <button onClick={() => void navigator.clipboard.writeText(secret)}>
+      {secrets[0] && (
+        <Modal
+          key={secrets[0].secret}
+          title="Copy your API key"
+          onClose={() => setSecrets((old) => old.slice(1))}
+        >
+          <p>
+            The key <strong>{secrets[0].name}</strong> is shown once. Store it
+            securely before closing.
+          </p>
+          <CodeBlock copy={false}>{secrets[0].secret}</CodeBlock>
+          <button onClick={() => void navigator.clipboard.writeText(secrets[0].secret)}>
             Copy API key
           </button>
         </Modal>

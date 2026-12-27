@@ -40,6 +40,9 @@ function isLater(a: string, b: string) {
     Date.parse(a) - Date.parse(b) || Number(digits(a)) - Number(digits(b))
   ) > 0;
 }
+/** A check can finish after its dialog was closed, so its result says what it is about. */
+const named = (checked: RecordData, text: string) =>
+  checked.name ? `${checked.name}: ${text}` : text;
 export function Platform({ identity }: OperationsProps) {
   const components = useResource("/api/v1/components"),
     connections = useResource("/api/v1/connections"),
@@ -411,7 +414,7 @@ export function Platform({ identity }: OperationsProps) {
           onClose={() => setConnectionDialog(null)}
           onSaved={(checked) => {
             action
-              .run(async () => checked, checked.message || "Connection checked.")
+              .run(async () => checked, named(checked, checked.message || "Connection checked."))
               .catch(() => {});
           }}
         />
@@ -425,7 +428,7 @@ export function Platform({ identity }: OperationsProps) {
             action
               .run(
                 async () => checked,
-                checked.health?.detail || "Store checked.",
+                named(checked, checked.health?.detail || "Store checked."),
               )
               .catch(() => {});
           }}
@@ -439,7 +442,7 @@ export function Platform({ identity }: OperationsProps) {
             action
               .run(
                 async () => checked,
-                checked.health?.detail || checked.message || "Connection checked.",
+                named(checked, checked.health?.detail || checked.message || "Connection checked."),
               )
               .catch(() => {});
           }}

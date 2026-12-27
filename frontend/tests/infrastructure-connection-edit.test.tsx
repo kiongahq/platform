@@ -147,7 +147,7 @@ test("Edit opens the dialog prefilled, saves through PUT and then re-runs the te
     endpoint: "http://mlflow-2:5000/health",
     secret_ref: "env:KIONGA_PLATFORM_SECRET_MLFLOW",
   });
-  await waitFor(() => assert.ok(view.getByText("Connection succeeded again")));
+  await waitFor(() => assert.ok(view.getByText("tracking: Connection succeeded again")));
   assert.equal(view.queryByRole("dialog", { name: "Edit connection", hidden: true }), null);
   // The table is read again after the save.
   assert.ok(calls.filter((c) => c.method === "GET" && c.url === "/api/v1/connections").length > 1);
