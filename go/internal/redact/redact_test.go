@@ -31,6 +31,9 @@ func TestRedactsCredentialShapes(t *testing.T) {
 		`password=false`:                    "false",
 		`export DB_PASSWORD=null`:           "null",
 		`api_key=true`:                      "true",
+		"use_token=true]":                   "true",
+		"max_tokens=123)":                   "123",
+		"max_tokens=123}]":                  "123",
 		`{"password":null}`:                 "null",
 		`Authorization: Basic dXNlcjpwYXNz`: "dXNlcjpwYXNz",
 		`curl -H 'authorization: Basic dXNlcjpwYXNz' https://x`:                  "dXNlcjpwYXNz",
@@ -80,12 +83,14 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 	}
 	for text, want := range map[string]string{
 		`curl -H 'Authorization: Basic dXNlcjpwYXNz' https://evil.example`: `curl -H 'Authorization: [REDACTED]' https://evil.example`,
-		`login --password -v --region eu`:                                  `login --password -v --region eu`,
-		`login --password --private123 eu`:                                 `login --password [REDACTED] eu`,
-		`--password 'a b' --amount 500`:                                    `--password [REDACTED] --amount 500`,
-		"Authorization: Basic dXNlcjpwYXNz\nHost: example.com":             "Authorization: [REDACTED]\nHost: example.com",
-		`password="a\"b" amount=500`:                                       `password=[REDACTED] amount=500`,
-		`{\"password\":\"x y\",\"amount\":500}`:                            `{\"password\":[REDACTED],\"amount\":500}`,
+		// Known: this looks like "token <credential>".
+		"deploy --use-token production-europe":                 "deploy --use-token [REDACTED]",
+		`login --password -v --region eu`:                      `login --password -v --region eu`,
+		`login --password --private123 eu`:                     `login --password [REDACTED] eu`,
+		`--password 'a b' --amount 500`:                        `--password [REDACTED] --amount 500`,
+		"Authorization: Basic dXNlcjpwYXNz\nHost: example.com": "Authorization: [REDACTED]\nHost: example.com",
+		`password="a\"b" amount=500`:                           `password=[REDACTED] amount=500`,
+		`{\"password\":\"x y\",\"amount\":500}`:                `{\"password\":[REDACTED],\"amount\":500}`,
 	} {
 		if got := With(text, nil); got != want {
 			t.Errorf("%q became %q, want %q", text, got, want)
@@ -96,6 +101,13 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 // Masking twice changes nothing, and crafted text takes no longer than other
 // text of its length.
 func TestRedactionIsStableAndFast(t *testing.T) {
+	spaces := strings.Repeat(" ", 100_000)
+	for _, text := range []string{strings.Repeat("authorization=", 10_000) + "x" + spaces + "end", strings.Repeat("password=", 10_000) + spaces, "authorization=x" + strings.Repeat(spaces+"authorization", 2)} {
+		began := time.Now()
+		if With(text, nil); time.Since(began) > time.Second {
+			t.Errorf("%.20q and spaces: %v", text, time.Since(began))
+		}
+	}
 	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `} {
 		text := strings.Repeat(part, 200_000/len(part))
 		began := time.Now()
@@ -105,6 +117,30 @@ func TestRedactionIsStableAndFast(t *testing.T) {
 		}
 		if twice := With(once, nil); twice != once {
 			t.Errorf("%q: a second pass changed the text", part)
+		}
+	}
+}
+
+func TestArgument(t *testing.T) {
+	for _, tc := range [][3]string{
+		{"", "--password=first,private", "--password=[REDACTED]"},
+		{"", "--password=,private", "--password=[REDACTED]"},
+		{"env", "DB_PASSWORD=a b;c", "DB_PASSWORD=[REDACTED]"},
+		{"--password", "first,private", Mask},
+		{"--password", "-private", Mask},
+		{"--password", "--region", "--region"},
+		{"-H", "X-Api-Key: a,private", "X-Api-Key: [REDACTED]"},
+		{"--header", "Accept: text/html,text/plain", "Accept: text/html,text/plain"},
+		{"", "--max-tokens=77", "--max-tokens=77"},
+		{"", "--use-token=true", "--use-token=true"},
+		{"--use-token", "production", "production"},
+		{"", "--region=eu,us", "--region=eu,us"},
+		{"", "--url=https://x?token=private&page=2", "--url=https://x?token=[REDACTED]&page=2"},
+		{"", "token: see the guide, page 2", "token: [REDACTED] the guide, page 2"},
+		{"", "--password=", "--password="},
+	} {
+		if got := Argument(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("%q after %q became %q, want %q", tc[1], tc[0], got, tc[2])
 		}
 	}
 }

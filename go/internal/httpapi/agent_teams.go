@@ -562,17 +562,16 @@ func redactValue(value any) any {
 			return redact.Mask
 		}
 	case []any:
+		before := ""
 		for i := range typed {
 			// ["--password", "..."], as in a command given as a list.
-			if i > 0 {
-				option, _ := typed[i-1].(string)
-				value, text := typed[i].(string)
-				if text && strings.HasPrefix(option, "-") && !strings.ContainsAny(option, "=: ") && redact.OptionValue(option, value) {
-					typed[i] = redact.Mask
-					continue
-				}
+			next := typed[i]
+			if text, ok := next.(string); ok {
+				typed[i] = redact.Argument(before, text)
+			} else {
+				typed[i] = redactValue(next)
 			}
-			typed[i] = redactValue(typed[i])
+			before, _ = next.(string)
 		}
 	case map[string]any:
 		out, same := make(map[string]any, len(typed)), map[string]int{}

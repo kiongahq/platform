@@ -53,15 +53,34 @@ func Plain(name, value string) bool {
 	return strings.HasSuffix(strings.ToLower(name), "tokens") && count.MatchString(value)
 }
 
-// OptionValue reports whether next, the argument after a command-line option,
-// is a secret. A switch such as --use-token takes no value. An argument that
-// can only be another option is not a value, but other text may start with a
-// hyphen.
-func OptionValue(option, next string) bool {
+// Argument masks one argument of a command that is given as a list. Its end is
+// known, so a value goes as a whole, with every comma and space in it.
+func Argument(before, text string) string {
+	if strings.HasPrefix(before, "-") && !strings.ContainsAny(before, "=: ") && optionValue(before, text) {
+		return Mask
+	}
+	if at := inline.FindStringSubmatchIndex(text); at != nil {
+		name, value := text[at[2]:at[3]], text[at[1]:]
+		header := before == "-H" || before == "--header"
+		if Key(name) && value != "" && !Plain(name, value) && (header || text[at[4]] == '=') {
+			return String(text[:at[1]]) + Mask
+		}
+	}
+	return String(text)
+}
+
+// optionValue reports whether next, the argument after a command-line option,
+// is a secret. A switch such as --use-token takes no value, so what follows
+// stays readable: it can be the target of the command. The patterns above still
+// apply to it, and "token" with 16 or more characters after it is one of them.
+// An argument that can only be another option is not a value, but other text may
+// start with a hyphen.
+func optionValue(option, next string) bool {
 	return Key(option) && !switchName.MatchString(option) && !otherOption.MatchString(next) && !Plain(option, next)
 }
 
 var (
+	inline      = regexp.MustCompile(`^(-{0,2}[A-Za-z0-9_.-]+)(=|:\s*)`)
 	count       = regexp.MustCompile(`^[0-9]+$`)
 	switchName  = regexp.MustCompile(`(?i)^-*(?:use|no|has|is|with|without|enable|disable|allow|require|show|hide|print|skip)[_-]`)
 	otherOption = regexp.MustCompile(`^(?:-[A-Za-z]|--[a-z]+(?:-[a-z]+)*(?:=.*)?)$`)
@@ -72,6 +91,7 @@ var (
 // --key value.
 var (
 	assignment = regexp.MustCompile(`(?i)(--?)?\b([a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*|[a-z0-9_.-]*(authorization|cookies?))(\\*["']?\s*[=:]\s*|\s+)`)
+	literal    = regexp.MustCompile(`^\\*["']\s*:`)
 	opening    = regexp.MustCompile(`^\\*["']`)
 	// A header's value is a scheme and a credential, or one of these lists.
 	list = regexp.MustCompile(`(?i)^(?:digest|hawk|oauth|aws4-[a-z0-9-]+)\s`)
@@ -85,7 +105,8 @@ var (
 func maskAssignments(text string) string {
 	var out strings.Builder
 	from, to := 0, 0 // the masked part that is not written yet
-	ends := valueEnds{word: border{at: 1}, second: border{at: 1}, line: border{at: 1}}
+	fresh := border{at: 1}
+	ends := valueEnds{word: fresh, gap: fresh, second: fresh, line: fresh}
 	flush := func() {
 		if to > from {
 			out.WriteString(Mask)
@@ -94,10 +115,10 @@ func maskAssignments(text string) string {
 	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
 		flag := strings.TrimSpace(separator) == ""
-		if flag && (at[2] < 0 || !OptionValue(name, text[start:ends.word.next(text, start, wordEnd)])) {
+		if flag && (at[2] < 0 || !optionValue(name, text[start:ends.word.next(text, start, wordEnd)])) {
 			continue // ordinary words, or an option without a value
 		}
-		end := ends.value(text, start, name, at[6] >= 0, quoteBefore(text, at[0]))
+		end := ends.value(text, start, name, at[6] >= 0, quoteBefore(text, at[0]), literal.MatchString(separator))
 		if end <= to || end == start {
 			continue
 		}
@@ -121,28 +142,35 @@ func quoteBefore(text string, at int) byte {
 	return 0
 }
 
-const wordEnd = " \t\n\f\r,;&\"'"
+func wordEnd(text string) int { return strings.IndexAny(text, " \t\n\f\r,;&\"'") }
+
+func lineEnd(text string) int { return strings.IndexByte(text, '\n') }
+
+func gapEnd(text string) int {
+	return strings.IndexFunc(text, func(r rune) bool { return r != ' ' && r != '\t' })
+}
 
 // border remembers where a search ended. Values are looked at from left to
 // right and may overlap, so without it crafted text is read again and again.
 type border struct{ at, end int }
 
-// next returns the first position from start that holds one of chars.
-func (b *border) next(text string, start int, chars string) int {
+// next returns the first position from start that find finds.
+func (b *border) next(text string, start int, find func(string) int) int {
 	if start < b.at || start > b.end {
 		b.at, b.end = start, len(text)
-		if i := strings.IndexAny(text[start:], chars); i >= 0 {
+		if i := find(text[start:]); i >= 0 {
 			b.end = start + i
 		}
 	}
 	return b.end
 }
 
-type valueEnds struct{ word, second, line border }
+type valueEnds struct{ word, gap, second, line border }
 
 // value returns the end of the value at start, or start when there is nothing
-// to mask.
-func (e *valueEnds) value(text string, start int, name string, header bool, outer byte) int {
+// to mask. outer is the quote before the name. json says that the name is quoted
+// itself, so a bracket after a number or true is not part of the value.
+func (e *valueEnds) value(text string, start int, name string, header bool, outer byte, json bool) int {
 	if open := opening.FindString(text[start:]); open != "" {
 		end := start + len(open) + quotedLength(text[start+len(open):], open)
 		if strings.Trim(text[start:end], `\"'`) == Mask {
@@ -152,15 +180,19 @@ func (e *valueEnds) value(text string, start int, name string, header bool, oute
 	}
 	end := e.word.next(text, start, wordEnd)
 	value := text[start:end]
+	plain := value
+	if json && len(value) < 40 {
+		plain = strings.TrimRight(value, "}]")
+	}
 	switch {
-	case value == "" || value == Mask || len(value) < 40 && Plain(name, strings.TrimRight(value, "}])")):
+	case value == "" || value == Mask || Plain(name, plain):
 		return start
 	case !header:
 		return end
 	case value[0] == '{' || value[0] == '[':
 		return start // a definition, such as a JSON schema, not a header
 	}
-	line := e.line.next(text, start, "\n")
+	line := e.line.next(text, start, lineEnd)
 	if outer != 0 {
 		if i := strings.IndexByte(text[start:line], outer); i >= 0 {
 			return start + i // 'Authorization: ...'
@@ -170,10 +202,7 @@ func (e *valueEnds) value(text string, start int, name string, header bool, oute
 		return line
 	}
 	// A scheme and a credential.
-	second := end
-	for second < len(text) && (text[second] == ' ' || text[second] == '\t') {
-		second++
-	}
+	second := e.gap.next(text, end, gapEnd)
 	if second == end {
 		return end
 	}
