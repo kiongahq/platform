@@ -14,7 +14,8 @@ import {
   type ReactNode,
   type FormEvent,
 } from "react";
-import { APIError, request } from "@/lib/api";
+import { request } from "@/lib/api";
+import { isRefusal } from "@/lib/refusal";
 import { fieldLabel, isStateField, statusText } from "@/lib/labels";
 import { FormLock, useHeldFocus, usePlacedFeedback } from "@/features/shared/View";
 import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
@@ -75,9 +76,6 @@ export const projectNames = (data: any) => {
   const names = new Map(items(data).map((item) => [item.id, item.name]));
   return (id: unknown): string => names.get(id) || String(id || "");
 };
-/** Whether a failed request may pass by itself. A refusal or a missing item will not. */
-const mayPass = (error: unknown) =>
-  !(error instanceof APIError) || error.status === 429 || error.status >= 500;
 /** Reads an address, and reads it again on `reload`. While it does, and when that
  * fails for a while, `data` stays the last answer of the same address. It goes when
  * the address changes or the gateway refuses it. */
@@ -101,7 +99,7 @@ export function useResource<T = any>(path: string | null) {
       })
       .catch((error) => {
         if (!controller.signal.aborted)
-          setState((old) => ({ path, data: mayPass(error) ? known(old) : undefined, error: error.message, loading: false }));
+          setState((old) => ({ path, data: isRefusal(error) ? undefined : known(old), error: error.message, loading: false }));
       });
     return () => controller.abort();
   }, [path, revision]);

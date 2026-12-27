@@ -131,3 +131,22 @@ test("one issue is counted as one, and says where it is", async () => {
   const view = render(<PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource="" onNavigate={() => {}} />);
   await view.findByText("1 issue: Line 3: Bad indent");
 });
+
+test("adding or removing a node with its button counts as an unsaved edit", async () => {
+  const jobs = [{ name: "train", kind: "container", image: "train:1" }, { name: "check", kind: "container", image: "check:1" }];
+  for (const act of ["Add node", "Remove"]) {
+    const { view } = await editor({ "GET /api/v1/pipelines/definitions/a": { ...flow("a", "flow-a"), revision: 2, jobs } });
+    const nodes = () => view.container.querySelectorAll("[data-node-index]").length;
+    const asked: string[] = [];
+    globalThis.confirm = window.confirm = (text = "") => { asked.push(text); return false; };
+    const pause = () => fireEvent.click(view.getAllByRole("button", { name: /^Pause/ })[0]);
+    assert.equal(nodes(), 2);
+    fireEvent.click(act === "Remove" ? view.container.querySelector("[data-remove-node]")! : view.getByRole("button", { name: act }));
+    assert.equal(nodes(), act === "Remove" ? 1 : 3);
+    pause();
+    await settle();
+    assert.equal(asked.length, 1, act);
+    assert.match(asked[0], /unsaved changes to this flow will be discarded/);
+    view.unmount();
+  }
+});

@@ -22,8 +22,12 @@ test("the wheel scrolls the page over a graph, and pinching zooms", async () => 
     pane.dispatchEvent(event);
     return event.defaultPrevented;
   };
+  const zoom = () => (view.container.querySelector(".react-flow__viewport") as HTMLElement).style.transform;
+  const before = zoom();
   assert.equal(wheel(false), false, "the page gets the wheel");
+  assert.equal(zoom(), before, "the graph stays");
   assert.equal(wheel(true), true, "the graph gets the pinch");
+  await waitFor(() => assert.notEqual(zoom(), before, "the graph zooms"));
 });
 
 test("a graph names the state of a step in words", () => {

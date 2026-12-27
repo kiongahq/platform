@@ -29,10 +29,17 @@ test("two rows with one name keep what is open in them apart", () => {
   );
   const errors: unknown[] = [], log = console.error;
   console.error = (...all: unknown[]) => { errors.push(all[0]); };
+  let page!: ReturnType<typeof render>;
   try {
-    render(table(["1", "2"]));
+    page = render(table(["1", "2"]));
   } finally { console.error = log; }
   assert.deepEqual(errors.filter((text) => /same key/.test(String(text))), []);
+  // What a person opened in the second row stays with it when the first one goes.
+  const { rerender, getByRole } = page;
+  const second = getByRole("button", { name: "Open 2" });
+  second.focus();
+  rerender(table(["2"]));
+  assert.ok(second.isConnected && document.activeElement === second, "version 2 keeps its own row");
 });
 
 test("two actions refused in the same words are reported as two", async () => {

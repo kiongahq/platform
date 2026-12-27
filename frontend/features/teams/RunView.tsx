@@ -398,8 +398,11 @@ function SendMessage({ run, workers, writable, onSent }: { run: TeamRun; workers
     [error, setError] = useState(""),
     [sent, setSent] = useState("");
   if (!writable) return null;
-  const target = targets.some((worker) => worker.id === to) ? to : targets[0]?.id || "";
-  const open = canMessage(run) && !!target;
+  // A message is written for one recipient. When that one can no longer receive it, the
+  // text never goes to somebody else unless the person chooses so.
+  const gone = !!to && !!text && !targets.some((worker) => worker.id === to);
+  const target = gone ? "" : targets.some((worker) => worker.id === to) ? to : targets[0]?.id || "";
+  const open = canMessage(run) && !!targets.length;
   return (
     <form
       className="action-form team-send"
@@ -407,6 +410,7 @@ function SendMessage({ run, workers, writable, onSent }: { run: TeamRun; workers
       onSubmit={async (event) => {
         event.preventDefault();
         if (!text.trim()) return setError("Enter a message.");
+        if (!target) return setError("Choose who gets this message.");
         setBusy(true);
         setError("");
         setSent("");
@@ -428,6 +432,7 @@ function SendMessage({ run, workers, writable, onSent }: { run: TeamRun; workers
       <div className="field">
         <label htmlFor="team-message-to">To</label>
         <Select id="team-message-to" value={target} disabled={!open || busy} onChange={(event) => setTo(event.target.value)}>
+          {gone && <option value="" disabled>Choose a recipient</option>}
           {targets.map((worker) => (
             <option key={worker.id} value={worker.id}>
               {worker.agent}{worker.role === "coordinator" ? " (coordinator)" : worker.status === "completed" ? " (completed, resumes it)" : ""}
@@ -437,11 +442,12 @@ function SendMessage({ run, workers, writable, onSent }: { run: TeamRun; workers
       </div>
       <div className="field">
         <label htmlFor="team-message-text">Message</label>
-        <textarea id="team-message-text" rows={3} value={text} disabled={!open || busy} onChange={(event) => setText(event.target.value)} />
+        <textarea id="team-message-text" rows={3} value={text} disabled={!open || busy} onChange={(event) => { setText(event.target.value); if (target) setTo(target); }} />
       </div>
+      {open && gone && <p role="alert">{workers.find((worker) => worker.id === to)?.agent || "The recipient"} can no longer receive messages. Choose who gets this one.</p>}
       <Feedback error={error} message={sent} />
       <div className="button-row">
-        <button type="submit" className="primary" disabled={!open || busy}>{busy ? "Sending…" : "Send message"}</button>
+        <button type="submit" className="primary" disabled={!open || !target || busy}>{busy ? "Sending…" : "Send message"}</button>
       </div>
     </form>
   );

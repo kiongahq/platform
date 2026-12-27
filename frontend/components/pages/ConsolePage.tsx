@@ -1,4 +1,5 @@
 "use client";
+import { consoleAddress } from "@/lib/consoleAddress";
 import { createPortal } from "react-dom";
 import { readConsolePreferences } from "@/lib/preferences";
 import { Select } from "@/components/ui/Select";
@@ -239,12 +240,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     if (me.data && view === "overview" && !hasService(identity, "overview"))
       route.replace("/console/profile");
   }, [me.data, view, route]);
-  function url(target: string, id = "", targetProject = project) {
-    const next = new URLSearchParams();
-    if (targetProject) next.set("project", targetProject);
-    if (id) next.set("resource", id);
-    return `${target === "overview" ? "/console" : `/console/${target}`}${next.size ? `?${next}` : ""}`;
-  }
+  const url = (target: string, id = "", targetProject = project) => consoleAddress(target, id, targetProject);
   function navigate(target: string, id = "", targetProject = project) {
     if (
       dirty &&

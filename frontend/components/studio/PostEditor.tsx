@@ -914,6 +914,8 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
                                   body: { base_revision: controller.revision },
                                 },
                               );
+                              // A cover that is still uploading belongs to the draft before.
+                              coverAsked.current++;
                               controller.resolve(restored, false);
                               postRef.current = restored;
                               setPost(restored);

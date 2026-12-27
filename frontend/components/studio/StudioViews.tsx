@@ -14,6 +14,7 @@ import {
   type Media,
   type Member,
 } from "@/lib/editorial";
+import { isRefusal } from "@/lib/refusal";
 import { FormLock, useHeldFocus } from "@/features/shared/View";
 import { useStudio, type StudioView } from "./StudioShell";
 const date = (value: string) => new Date(value).toLocaleString();
@@ -30,15 +31,15 @@ function useLoad<T>(path: string) {
     const mine = ++asked.current;
     setLoading(true);
     setAnswer((old) => ({ path, data: old.path === path ? old.data : null, error: "" }));
-    let next: { data?: T; error: string };
+    let next: { data?: T; error: string; refused?: boolean };
     try {
       next = { data: await editorial<T>(path), error: "" };
     } catch (failure) {
-      next = { error: (failure as Error).message };
+      next = { error: (failure as Error).message, refused: isRefusal(failure) };
     }
     // A later request answers for this one.
     if (mine !== asked.current) return false;
-    setAnswer((old) => ({ path, data: next.data ?? old.data, error: next.error }));
+    setAnswer((old) => ({ path, data: next.refused ? null : next.data ?? old.data, error: next.error }));
     setLoading(false);
     return !next.error;
   }, [path]);

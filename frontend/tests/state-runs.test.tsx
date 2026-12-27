@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { consoleAddress } from "../lib/consoleAddress";
+import { Logs } from "../features/operations/Logs";
 import { OperationsView } from "../features/operations/OperationsView";
 import { FLOWS, admin, button, freshPage, gateway, held, page, refused, settle } from "./console.gateway";
 
@@ -110,13 +112,14 @@ test("another run never shows what the first one had on screen", async () => {
   fireEvent.change(dialog.getByLabelText("Search"), { target: { value: "typed" } });
   refresh();
   await waitFor(() => assert.equal(first.asked.length, 2));
+  assert.match(location.search, /q=typed/, "the address holds the search of the first run");
+  history.pushState(null, "", consoleAddress("pipelines", "r2"));
   view.rerender(at("r2"));
   const nothing = () => assert.equal(view.queryAllByText(/commit-of-r1|run-r1/).length + view.queryAllByRole("button", { name: "Cancel run", hidden: true }).length, 0);
   nothing();
   first.asked[1](run("r1"));
   await settle();
   nothing();
-  history.replaceState(null, "", "/console");
   await waitFor(() => assert.ok(second.asked.length > 0));
   second.asked.at(-1)!(run("r2"));
   const next = await opened(view, "r2");
@@ -173,4 +176,69 @@ test("a long run name wraps and a short progress bar leave room for the date", a
   const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
   assert.match(css, /\.table-wrap progress \{ width: 72px;/);
   assert.match(css, /\.run-name \{[^}]*overflow-wrap: anywhere;/);
+});
+
+const line = (sequence: number) => ({ sequence, ts: "2026-12-27T08:00:00Z", message: `line-${sequence}` });
+/** The logs of a run that is read again whenever the test says so. */
+async function runLogs(first: any) {
+  let answer = first;
+  globalThis.fetch = async (input) => {
+    const now = String(input).startsWith("/api/v1/logs?") ? answer : { items: [] };
+    return new Response(JSON.stringify(now.__status ? now.body : now), { status: now.__status || 200 });
+  };
+  const at = (refresh: number) => <Logs run="r1" refresh={refresh} />;
+  const view = render(at(1));
+  let round = 1;
+  const shown = () => view.queryAllByText(/^line-/).map((cell) => cell.textContent);
+  return { view, shown, again: async (next: any) => { answer = next; view.rerender(at(++round)); await settle(); } };
+}
+
+test("lines that a person may no longer read leave the screen when the run is read again", async () => {
+  const newestFirst = { items: [line(3), line(2), line(1)] };
+  const { view, shown, again } = await runLogs(newestFirst);
+  await view.findByText("line-3");
+  await again(refused("Bad gateway", 502));
+  assert.deepEqual(shown(), ["line-1", "line-2", "line-3"], "a passing fault leaves them");
+  await again({ items: [line(4), line(3), line(1)] });
+  assert.deepEqual(shown(), ["line-1", "line-3", "line-4"], "one withdrawn line goes");
+  await again({ items: [] });
+  assert.deepEqual(shown(), [], "all go when none may be read");
+  await again(newestFirst);
+  assert.deepEqual(shown(), ["line-1", "line-2", "line-3"]);
+  await again(refused("You may not read these logs", 403));
+  assert.deepEqual(shown(), []);
+  view.getByText("You may not read these logs");
+  await again({ items: [line(6), line(3)], next_before: 3 });
+  assert.equal(view.queryAllByText("You may not read these logs").length, 0, "the refusal goes with the next answer");
+  assert.deepEqual(shown(), ["line-3", "line-6"], "and what was refused does not come back with it");
+});
+
+test("a refresh keeps the earlier lines that its answer does not reach, and never hides a gap", async () => {
+  const { view, shown, again } = await runLogs({ items: [line(12), line(11)], next_before: 11 });
+  await view.findByText("line-12");
+  await again({ items: [line(13), line(12)], next_before: 12 });
+  assert.deepEqual(shown(), ["line-11", "line-12", "line-13"]);
+  await again({ items: [line(30), line(29)], next_before: 29 });
+  assert.deepEqual(shown(), ["line-29", "line-30"]);
+  await again({ items: [line(31), line(30)], next_before: 30 });
+  assert.deepEqual(shown(), ["line-29", "line-30", "line-31"]);
+  await again({ items: [], next_before: 31 });
+  assert.deepEqual(shown(), [], "a full page of lines that all were withheld");
+});
+
+test("Refresh logs drops lines that the live tail brought once they may not be read", async () => {
+  let tail: ((event: unknown) => void) | undefined;
+  class Source { onerror?: () => void; onopen?: () => void; close() {} addEventListener(_: string, listener: (event: unknown) => void) { tail = listener; } }
+  const before = (globalThis as any).EventSource;
+  (globalThis as any).EventSource = Source;
+  try {
+    const { view, shown } = await runLogs({ items: [] });
+    fireEvent.click(view.getByLabelText("Live tail"));
+    await waitFor(() => assert.ok(tail));
+    act(() => tail!({ data: JSON.stringify([line(5)]) }));
+    assert.deepEqual(shown(), ["line-5"]);
+    fireEvent.click(view.getByRole("button", { name: "Refresh logs" }));
+    await settle();
+    assert.deepEqual(shown(), []);
+  } finally { (globalThis as any).EventSource = before; }
 });
