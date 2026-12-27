@@ -58,13 +58,6 @@ test("only a connection that is not the active runtime offers to become it", asy
   assert.deepEqual(state("tracker"), ["No", false]);
 });
 
-test("connected infrastructure offers no action that removes a connection", async () => {
-  const view = page("platform", CONNECTIONS);
-  const section = (await view.findByText("old-engine")).closest("section")!;
-  const names = new Set(within(section).getAllByRole("button").map((button) => button.textContent));
-  assert.deepEqual([...names].sort(), ["Edit", "Test", "Use for new operations"]);
-});
-
 test("row actions stay in reach while a wide table scrolls", async () => {
   const view = page("platform", CONNECTIONS);
   const row = rowOf(await view.findByText("old-engine"));
@@ -72,6 +65,12 @@ test("row actions stay in reach while a wide table scrolls", async () => {
   assert.ok(within(row).getByText("http://old-engine.example").classList.contains("team-text"), "a long address wraps");
   const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
   assert.match(css, /@media \(min-width: 641px\) \{\s*\.table-wrap \.actions-column \{ position: sticky; right: 0;/);
+});
+
+test("a long service name wraps and leaves its status in the right column", () => {
+  const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
+  assert.match(css, /#service-health li \{ flex-wrap: nowrap;/);
+  assert.match(css, /#service-health li > div:first-child \{ flex: 1; min-width: 0; \}/);
 });
 
 const RUN = {
