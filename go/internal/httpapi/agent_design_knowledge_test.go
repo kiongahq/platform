@@ -773,12 +773,15 @@ func TestWaitingTokensAreLimitedAndInOrder(t *testing.T) {
 
 // The end of a run is stored once although the database is away for a moment.
 func TestEndOfRunIsWrittenAgain(t *testing.T) {
-	for name, stage := range map[string]string{"nothing stored": "update ", "stored, reply lost": "updated "} {
+	for name, tc := range map[string]struct {
+		stage string
+		tries int64 // the second one reads a run that is stored, and ends the retries
+	}{"nothing stored": {"update ", 3}, "stored, reply lost": {"updated ", 2}} {
 		t.Run(name, func(t *testing.T) {
 			f := newDesignerKnowledge(t)
 			var tries atomic.Int64
 			f.faults.fail(func(kind, _ string) bool {
-				return kind == stage+"agent_design_run.finished" && tries.Add(1) <= 2
+				return kind == tc.stage+"agent_design_run.finished" && tries.Add(1) <= 2
 			})
 			var unlimited atomic.Bool
 			before := func(ctx context.Context, action, _ string) {
@@ -788,11 +791,11 @@ func TestEndOfRunIsWrittenAgain(t *testing.T) {
 			}
 			f.faults.before.Store(&before)
 			result := f.finish(f.user("POST", f.save(f.design(f.p1, f.ref))+"/runs", `{"input":"When?"}`))
-			for deadline := time.Now().Add(5 * time.Second); tries.Load() < 3 && time.Now().Before(deadline); {
+			for deadline := time.Now().Add(5 * time.Second); tries.Load() < tc.tries && time.Now().Before(deadline); {
 				time.Sleep(time.Millisecond)
 			}
 			stored, err := store.GetDoc[designRun](f.repo, designRunKind, result.ID)
-			if err != nil || tries.Load() != 3 || unlimited.Load() || stored.Status != "succeeded" || !stored.FinishedAt.Equal(*result.FinishedAt) || !strings.Contains(fmt.Sprintf("%s", stored.Events), "run.completed") {
+			if err != nil || tries.Load() != tc.tries || unlimited.Load() || stored.Status != "succeeded" || !stored.FinishedAt.Equal(*result.FinishedAt) || !strings.Contains(fmt.Sprintf("%s", stored.Events), "run.completed") {
 				t.Fatalf("%d tries, unlimited: %v, stored: %+v %v", tries.Load(), unlimited.Load(), stored, err)
 			}
 			finished := 0

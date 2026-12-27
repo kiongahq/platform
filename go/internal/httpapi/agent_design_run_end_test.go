@@ -79,17 +79,25 @@ func (f *endingRuns) stored(t *testing.T, id string) designRun {
 
 // The caller of a run gets what is stored, also when the end is written again.
 func TestSynchronousRunReturnsWhatIsStored(t *testing.T) {
-	for name, stage := range map[string]string{"stored at once": "", "nothing stored": "update ", "stored, reply lost": "updated "} {
+	for name, tc := range map[string]struct {
+		stage string // what fails
+		lost  int    // how many times
+		tries int
+	}{
+		"stored at once":           {tries: 1},
+		"nothing stored":           {stage: "update ", lost: 2, tries: 3},
+		"stored, reply lost":       {stage: "updated ", lost: 1, tries: 2},
+		"stored, every reply lost": {stage: "updated ", lost: 1000, tries: 2},
+	} {
 		t.Run(name, func(t *testing.T) {
 			f := newEndingRuns(t)
 			synctest.Test(t, func(t *testing.T) {
 				tries := 0
 				f.faults.fail(func(kind, _ string) bool {
-					if kind != stage+runEnded {
-						return false
+					if kind == "update "+runEnded {
+						tries++
 					}
-					tries++
-					return tries <= 2
+					return kind == tc.stage+runEnded && tries <= tc.lost
 				})
 				work := func() { time.Sleep(time.Second) }
 				f.hold.Store(&work)
@@ -102,6 +110,15 @@ func TestSynchronousRunReturnsWhatIsStored(t *testing.T) {
 				want, _ := json.Marshal(stored)
 				if string(got) != string(want) {
 					t.Errorf("returned %s\nstored   %s", got, want)
+				}
+				finished := 0
+				for _, event := range f.repo.Audit() {
+					if event.Action == runEnded && event.ResourceID == run.ID {
+						finished++
+					}
+				}
+				if tries != tc.tries || finished != 1 {
+					t.Errorf("%d tries, want %d; the run finished %d times in the audit log", tries, tc.tries, finished)
 				}
 				if stored.Status != "succeeded" || stored.FinishedAt == nil || stored.DurationMS < 1000 || len(stored.Events) != 2 {
 					t.Errorf("stored: %+v", stored)

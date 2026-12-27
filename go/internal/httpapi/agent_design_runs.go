@@ -473,12 +473,14 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		if done {
 			action = "agent_design_run.finished"
 		}
+		var ended *designRun // the stored run, when an earlier try has ended it
 		updated, err := store.UpdateDocContext(ctx, s.store, designRunKind, run.ID, func(current designRun, exists bool) (designRun, error) {
 			if !exists {
 				return designRun{}, store.ErrNotFound
 			}
 			if current.FinishedAt != nil {
-				return designRun{}, store.ErrSkipWrite // stored, but the reply was lost
+				ended = &current // stored, but the reply was lost
+				return designRun{}, store.ErrSkipWrite
 			}
 			// A write that failed may have been stored all the same.
 			events := taken
@@ -503,6 +505,8 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
+		case ended != nil: // it was read, so it no longer matters whether this reply is lost too
+			final, stored = *ended, true
 		case err == nil && done:
 			final, stored = updated, true
 		case err != nil && !errors.Is(err, store.ErrSkipWrite) && !errors.Is(err, store.ErrNotFound):

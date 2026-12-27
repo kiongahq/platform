@@ -106,7 +106,8 @@ func silentAtRollback(t *testing.T) (dsn string, asked <-chan struct{}) {
 
 // A database that stops answering during a rollback does not hold the caller.
 func TestDocumentUpdateEndsWhenItsRollbackIsNotAnswered(t *testing.T) {
-	t.Parallel() // it waits for rollbackTimeout
+	t.Parallel()
+	const limit = 5 * time.Second // written out, so that a longer time is noticed
 	dsn, asked := silentAtRollback(t)
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
@@ -129,13 +130,18 @@ func TestDocumentUpdateEndsWhenItsRollbackIsNotAnswered(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no rollback was sent")
 	}
+	began := time.Now()
 	cancel()
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("update: %v", err)
 		}
-	case <-time.After(rollbackTimeout + 5*time.Second):
+		// The caller who leaves does not cut the rollback short.
+		if took := time.Since(began); took < limit-time.Second {
+			t.Fatalf("the rollback had only %s", took)
+		}
+	case <-time.After(2 * limit):
 		t.Fatal("the update still waits for its rollback")
 	}
 }
