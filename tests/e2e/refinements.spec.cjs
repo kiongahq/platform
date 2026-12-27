@@ -120,7 +120,7 @@ test('access guidance explains actual precedence, group membership and condition
 
 test('on a phone every table value is readable without scrolling sideways', async ({page}) => {
   const long = 'unbroken-' + 'x'.repeat(90);
-  const worker = {id: 'atw-long', role: 'worker', agent: long, status: 'failed', turns: 3, usage: {total_tokens: 2511}, active_millis: 4000, last_error: {code: 'check_failed', message: long}};
+  const worker = {id: 'atw-long', role: 'worker', agent: long, status: 'failed', turns: 3, usage: {total_tokens: 2511}, active_millis: 4000, last_error: 'check_failed', last_error_message: long};
   await signIn(page, ADMIN);
   // Filled records, so an empty table can never pass this test.
   await page.route('**/api/v1/projects', route => json(route, {items: [{id: 'prj-long', name: long, template: 'blank-python', framework: 'python', namespace: long, status: 'ready'}]}));
@@ -144,6 +144,7 @@ test('on a phone every table value is readable without scrolling sideways', asyn
         let labelled = 0;
         for (const cell of node.querySelectorAll('tbody td')) {
           const box = cell.getBoundingClientRect(), text = cell.innerText.slice(0, 30);
+          if (!box.width || !box.height) problems.push(`hidden: ${cell.dataset.label}`);
           if (box.left < 0 || box.right > innerWidth || cell.scrollWidth > cell.clientWidth + 1) problems.push(`outside: ${cell.dataset.label} ${text}`);
           for (const other of cell.parentElement.children) {
             const next = other.getBoundingClientRect();
