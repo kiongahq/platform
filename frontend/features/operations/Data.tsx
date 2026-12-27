@@ -445,7 +445,7 @@ export function Catalog() {
   return (
     <>
       <div className="tabs" aria-label="Catalog kind">
-        {["", "model", "feature", "agent", "tool", "prompt"].map((value) => (
+        {["", "model", "dataset", "feature", "agent", "tool", "prompt"].map((value) => (
           <button
             key={value}
             aria-pressed={kind === value}

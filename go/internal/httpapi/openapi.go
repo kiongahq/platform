@@ -50,6 +50,8 @@ func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/datasets":                                      map[string]any{"get": map[string]any{"summary": "List authorized project datasets"}},
 			"/api/v1/datasets/{id}/objects":                         map[string]any{"get": map[string]any{"summary": "Browse objects within a project dataset"}},
 			"/api/v1/datasets/{id}/object":                          map[string]any{"get": map[string]any{"summary": "Read a bounded object preview within a project dataset"}},
+			"/api/v1/datasets/{id}/location":                        map[string]any{"get": map[string]any{"summary": "Check whether a project dataset's bucket and prefix can be listed and read"}},
+			"/api/v1/datasets/{id}/preview":                         map[string]any{"get": map[string]any{"summary": "Preview the first rows and inferred column types of a CSV file in a project dataset"}},
 			"/api/v1/registered-storage":                            map[string]any{"get": map[string]any{"summary": "List project-authorized registered object storage without credentials"}},
 			"/api/v1/registered-storage/{id}/objects":               map[string]any{"get": map[string]any{"summary": "Browse an authorized registered object storage connection"}},
 			"/api/v1/registered-storage/{id}/object":                map[string]any{"get": map[string]any{"summary": "Read a bounded preview from registered object storage"}},

@@ -830,6 +830,7 @@ func (s *Server) components(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 	a := s.authorizerFor(r)
 	items, kind := platform.Catalog(scopedCatalog{s.store, allowedProjectIDs(s.store, principal(r)), a}), r.URL.Query().Get("kind")
+	items = append(items, s.datasetCatalog(a)...)
 	items = slices.DeleteFunc(items, func(item api.CatalogItem) bool {
 		return !a.allowed(policy.CatalogRead, policy.CatalogResource(item.Kind, item.Name))
 	})
@@ -887,6 +888,31 @@ func (s *Server) reportMaterialization(w http.ResponseWriter, r *http.Request) {
 
 const storageUnreachable = "Storage Explorer cannot reach the storage proxy. Check that storage-proxy is running and STORAGE_PROXY_URL is reachable from the gateway (default http://localhost:8084)."
 
+// storageGet asks the storage proxy, which holds the object-store credentials.
+// The caller has already checked that the bucket is allowed.
+func storageGet(ctx context.Context, path, query string) (*http.Response, error) {
+	base := os.Getenv("STORAGE_PROXY_URL")
+	if base == "" {
+		base = "http://localhost:8084"
+	}
+	target := strings.TrimRight(base, "/") + path
+	if query != "" {
+		target += "?" + query
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL); paths are fixed
+	if err != nil {
+		return nil, err
+	}
+	if token := os.Getenv("KIONGA_INTERNAL_TOKEN"); token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{
+		Timeout:       20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return client.Do(request) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL); paths are fixed
+}
+
 // storageProxy forwards Storage Explorer reads to the storage proxy, which is
 // the sole holder of object-store credentials.
 func (s *Server) storageProxy(path string) http.HandlerFunc {
@@ -911,27 +937,7 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 				return
 			}
 		}
-		base := os.Getenv("STORAGE_PROXY_URL")
-		if base == "" {
-			base = "http://localhost:8084"
-		}
-		target := strings.TrimRight(base, "/") + path
-		if r.URL.RawQuery != "" {
-			target += "?" + r.URL.RawQuery
-		}
-		request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL, LANGFUSE_URL, SERVING_MANAGER_URL); paths are fixed or escaped
-		if err != nil {
-			writeError(w, http.StatusBadGateway, "storage_unreachable", storageUnreachable)
-			return
-		}
-		if token := os.Getenv("KIONGA_INTERNAL_TOKEN"); token != "" {
-			request.Header.Set("Authorization", "Bearer "+token)
-		}
-		client := &http.Client{
-			Timeout:       20 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-		response, err := client.Do(request) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL, LANGFUSE_URL, SERVING_MANAGER_URL); paths are fixed or escaped
+		response, err := storageGet(r.Context(), path, r.URL.RawQuery)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "storage_unreachable", storageUnreachable)
 			return

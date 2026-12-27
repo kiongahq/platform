@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -69,7 +71,7 @@ type Preview struct {
 // with the same key-derivation helpers.
 func (b *Browser) signedURL(method, rawPath string, query url.Values, now time.Time) (string, error) {
 	if b.Config.Endpoint == "" || b.Config.AccessKey == "" || b.Config.SecretKey == "" {
-		return "", errors.New("storage endpoint and credentials must be configured")
+		return "", errNotConfigured
 	}
 	endpoint, err := url.Parse(b.Config.Endpoint)
 	if err != nil {
@@ -115,10 +117,86 @@ func (b *Browser) get(rawPath string, query url.Values) (*http.Response, error) 
 	}
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
 		defer func() { _ = response.Body.Close() }()
-		raw, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		return nil, fmt.Errorf("object store returned %s: %s", response.Status, strings.TrimSpace(string(raw)))
+		raw, err := io.ReadAll(io.LimitReader(response.Body, maxStoreError+1))
+		code := ""
+		if err == nil && len(raw) <= maxStoreError {
+			code = errorCode(raw)
+		}
+		return nil, &StoreError{Status: response.StatusCode, Code: code, text: fmt.Sprintf("object store returned %s: %s", response.Status, strings.TrimSpace(string(raw)))}
 	}
 	return response, nil
+}
+
+const maxStoreError = 8 << 10
+
+var xmlDeclaration = regexp.MustCompile(`^version=["']1\.[0-9]["'](\s+encoding=["'][A-Za-z0-9._-]+["'])?(\s+standalone=["'](yes|no)["'])?\s*$`)
+
+// errorCode reads the code from a store's error document. Anything that is not
+// one whole document proves nothing, so it gives no code.
+func errorCode(raw []byte) string {
+	code, found := "", false
+	decoder := xml.NewDecoder(bytes.NewReader(raw))
+	for first := true; ; first = false {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return code
+		}
+		if err != nil {
+			return ""
+		}
+		switch item := token.(type) {
+		case xml.StartElement:
+			var body struct {
+				XMLName xml.Name `xml:"Error"`
+				Code    string   `xml:"Code"`
+			}
+			if found || decoder.DecodeElement(&body, &item) != nil {
+				return ""
+			}
+			code, found = body.Code, true
+		case xml.Directive:
+			return ""
+		case xml.ProcInst:
+			// Only the XML declaration, and only at the start.
+			if !first || item.Target != "xml" || !xmlDeclaration.Match(item.Inst) {
+				return ""
+			}
+		case xml.CharData:
+			if len(bytes.TrimSpace(item)) > 0 {
+				return ""
+			}
+		}
+	}
+}
+
+var errNotConfigured = errors.New("storage endpoint and credentials must be configured")
+
+// StoreError is a refusal from the object store.
+type StoreError struct {
+	Status int
+	Code   string // The store's own code, such as NoSuchBucket.
+	text   string
+}
+
+func (e *StoreError) Error() string { return e.text }
+
+// Problem names the cause of a failed read, for callers that must tell a wrong
+// location from a store they could not ask.
+func Problem(err error) string {
+	var refused *StoreError
+	switch {
+	case errors.Is(err, errNotConfigured):
+		return "not_configured"
+	case !errors.As(err, &refused):
+		return "unreachable"
+	case refused.Status == http.StatusNotFound && refused.Code == "NoSuchBucket":
+		return "missing_bucket"
+	case refused.Status == http.StatusNotFound:
+		return "not_found"
+	case refused.Status == http.StatusUnauthorized || refused.Status == http.StatusForbidden:
+		return "access_denied"
+	}
+	return "unreachable"
 }
 
 type listBucketsXML struct {

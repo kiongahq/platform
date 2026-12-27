@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"github.com/kiongahq/platform/internal/runtimeconfig"
 	"log"
 	"net/http"
@@ -18,6 +19,12 @@ func main() {
 		log.Fatal(err)
 	}
 	config := storage.Config{Endpoint: os.Getenv("S3_ENDPOINT"), Region: env("S3_REGION", "us-east-1"), AccessKey: os.Getenv("S3_ACCESS_KEY"), SecretKey: os.Getenv("S3_SECRET_KEY")}
+	server := &http.Server{Addr: ":" + env("PORT", "8084"), Handler: routes(config), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	log.Printf("storage proxy listening on %s", server.Addr)
+	log.Fatal(server.ListenAndServe())
+}
+
+func routes(config storage.Config) http.Handler {
 	browser := storage.NewBrowser(config)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -30,7 +37,7 @@ func main() {
 		}
 		buckets, err := browser.ListBuckets()
 		if err != nil {
-			write(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			refuse(w, err)
 			return
 		}
 		write(w, http.StatusOK, map[string]any{"buckets": buckets})
@@ -42,7 +49,7 @@ func main() {
 		}
 		listing, err := browser.ListObjects(r.URL.Query().Get("bucket"), r.URL.Query().Get("prefix"))
 		if err != nil {
-			write(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			refuse(w, err)
 			return
 		}
 		write(w, http.StatusOK, listing)
@@ -54,7 +61,7 @@ func main() {
 		}
 		preview, err := browser.PreviewObject(r.URL.Query().Get("bucket"), r.URL.Query().Get("key"))
 		if err != nil {
-			write(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			refuse(w, err)
 			return
 		}
 		write(w, http.StatusOK, preview)
@@ -78,9 +85,7 @@ func main() {
 		}
 		write(w, http.StatusOK, map[string]any{"url": signed, "expires_in": request.TTLSeconds})
 	})
-	server := &http.Server{Addr: ":" + env("PORT", "8084"), Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
-	log.Printf("storage proxy listening on %s", server.Addr)
-	log.Fatal(server.ListenAndServe())
+	return mux
 }
 
 // authorized fails closed: the proxy holds the object-store credentials, so
@@ -89,6 +94,19 @@ func authorized(r *http.Request) bool {
 	token := os.Getenv("KIONGA_INTERNAL_TOKEN")
 	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	return token != "" && ok && subtle.ConstantTimeCompare([]byte(bearer), []byte(token)) == 1
+}
+
+// refuse answers a failed read. The store's own text and the signed request URL
+// can hold private details, so neither is sent or logged.
+func refuse(w http.ResponseWriter, err error) {
+	code := storage.Problem(err)
+	var store *storage.StoreError
+	if errors.As(err, &store) {
+		log.Printf("object store read failed: %s, status %d, store code %.64q", code, store.Status, store.Code)
+	} else {
+		log.Printf("object store read failed: %s", code)
+	}
+	write(w, http.StatusBadGateway, map[string]string{"error": "The object store could not be read.", "code": code})
 }
 
 func write(w http.ResponseWriter, status int, value any) {

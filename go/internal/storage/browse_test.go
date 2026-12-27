@@ -136,3 +136,51 @@ func TestPreviewRejectsTraversal(t *testing.T) {
 		t.Fatal("expected traversal rejection")
 	}
 }
+
+func TestProblemNamesTheCause(t *testing.T) {
+	answer := func(status int, body string) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+		_, err := testBrowser(server.URL).ListObjects("team-data", "")
+		return Problem(err)
+	}
+	for _, test := range []struct {
+		status     int
+		body, want string
+	}{
+		{404, `<?xml version="1.0"?><Error><Code>NoSuchBucket</Code><Message>gone</Message></Error>`, "missing_bucket"},
+		{404, `<Error><Code>NoSuchKey</Code></Error>`, "not_found"},
+		// A proxy or a wrong endpoint also answers 404. It is not proof.
+		{404, `<html>Not found</html>`, "not_found"},
+		{403, `<Error><Code>AccessDenied</Code></Error>`, "access_denied"},
+		{503, `busy`, "unreachable"},
+		{503, `<Error><Code>NoSuchBucket</Code></Error>`, "unreachable"},
+		{404, `<Error><Code>NoSuchBucket</Code><Mess`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><broken`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><Error/>`, "not_found"},
+		{404, "<?xml version=\"1.0\"?>\n<Error><Code>NoSuchBucket</Code></Error>\n", "missing_bucket"},
+		{404, `<Error><Code>NoSuchBucket</Code>` + strings.Repeat(" ", 9000) + `</Error>`, "not_found"},
+		{404, `<html><Code>NoSuchBucket</Code></html>`, "not_found"},
+		{404, `junk<Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error>junk`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><!DOCTYPE Error>`, "not_found"},
+		{404, `<!DOCTYPE Error><Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><?xml version="1.0"?>`, "not_found"},
+		{404, `<?xml garbage?><Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
+		{404, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchBucket</Code></Error>`, "missing_bucket"},
+		{404, `<?other?><Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
+	} {
+		if got := answer(test.status, test.body); got != test.want {
+			t.Errorf("%d %s: %s, want %s", test.status, test.body, got, test.want)
+		}
+	}
+	if _, err := NewBrowser(Config{}).ListObjects("team-data", ""); Problem(err) != "not_configured" {
+		t.Error("missing configuration:", err)
+	}
+	if _, err := testBrowser("http://127.0.0.1:1").ListObjects("team-data", ""); Problem(err) != "unreachable" {
+		t.Error("refused connection:", err)
+	}
+}

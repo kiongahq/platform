@@ -125,7 +125,11 @@ func (s *Server) resourceCheckerFor(value auth.Principal, projectID string) agen
 			return err == nil && base.ProjectID == projectID
 		case "dataset":
 			dataset, err := store.GetDoc[projectDataset](s.store, datasetKind, id)
-			return err == nil && dataset.ProjectID == projectID
+			if err != nil || dataset.ProjectID != projectID {
+				return false
+			}
+			visible, _ := s.datasetAccess(newAuthorizer(s.store, value, policy.Context{Time: time.Now().UTC(), Background: true}), dataset)
+			return visible
 		case "connection":
 			connection, err := store.GetDoc[agentAPIConnection](s.store, agentConnectionKind, id)
 			return err == nil && connection.ProjectID == projectID

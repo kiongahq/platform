@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"os"
@@ -145,10 +146,21 @@ func projectTags(project api.Project) map[string]string {
 	return tags
 }
 
+type backgroundKey struct{}
+
+// inBackground marks work that runs for a person without their connection, such
+// as an agent run's reads. The address of whatever makes the call is not theirs.
+func inBackground(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundKey{}, true)
+}
+
 // requestContext captures condition inputs from the request. The source
 // address is the TCP peer; X-Forwarded-For is trusted only when
 // KIONGA_TRUSTED_PROXY=true says a proxy in front of the gateway sets it.
 func requestContext(r *http.Request) policy.Context {
+	if background, _ := r.Context().Value(backgroundKey{}).(bool); background {
+		return policy.Context{Time: time.Now().UTC(), Background: true}
+	}
 	ip := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(ip); err == nil {
 		ip = host

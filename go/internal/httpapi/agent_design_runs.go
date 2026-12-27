@@ -877,7 +877,7 @@ func DesignerRunIdentity(next, api http.Handler, docs store.Documents) http.Hand
 			roles = []string{auth.RoleUser}
 		}
 		value := auth.Principal{Subject: run.Subject, Roles: roles, Credential: designRunCredential, WorkspaceProjectID: run.ProjectID}
-		ctx := context.WithValue(auth.WithPrincipal(r.Context(), value), runIDKey{}, run.ID)
+		ctx := inBackground(context.WithValue(auth.WithPrincipal(r.Context(), value), runIDKey{}, run.ID))
 		api.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
