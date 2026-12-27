@@ -383,3 +383,33 @@ test("the pipeline editor keeps a message with the flow it is about", async () =
   await settle();
   assert.equal(view.queryByText("Revision not found")?.textContent, undefined);
 });
+
+test("loading the latest design clears the failure of the first attempt", async () => {
+  const design = { id: "d1", project_id: "p1", name: "Mine", revision: 1, nodes: [], edges: [] };
+  const load = held();
+  gateway({
+    "GET /api/v1/agent-designs": { items: [design] },
+    "GET /api/v1/agent-designs/components": { components: [] },
+    "PUT /api/v1/agent-designs/d1": refused("Revision conflict", 409, { latest: {} }),
+    "GET /api/v1/agent-designs/d1": load.answer,
+  });
+  const view = render(<AgentDesigner view="agent-designer" identity={admin} project="p1" resource="d1" onNavigate={() => {}} />);
+  await waitFor(() => assert.equal((view.getByLabelText("Name") as HTMLInputElement).value, "Mine"));
+  const header = view.container.querySelector("#design-message")!;
+  fireEvent.click(view.getByRole("button", { name: "Save revision" }));
+  const again = await view.findByRole("button", { name: "Load latest revision" });
+  fireEvent.click(again);
+  await waitFor(() => assert.equal(load.asked.length, 1));
+  load.asked[0](refused("Gateway unavailable", 503));
+  await waitFor(() => assert.match(header.textContent!, /Gateway unavailable/));
+  fireEvent.click(again);
+  fireEvent.click(again);
+  await waitFor(() => assert.equal(load.asked.length, 3));
+  load.asked[2]({ ...design, name: "Theirs", revision: 2 });
+  await waitFor(() => assert.equal((view.getByLabelText("Name") as HTMLInputElement).value, "Theirs"));
+  assert.equal(header.textContent, "");
+  assert.equal(view.queryByRole("button", { name: "Load latest revision" })?.textContent, undefined);
+  load.asked[1](refused("Gateway unavailable", 503));
+  await settle();
+  assert.equal(header.textContent, "", "a late failure of an older attempt says nothing");
+});

@@ -169,6 +169,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (dirty && !window.confirm("Discard unsaved changes?")) return;
     generation.current++;
     notes.clear();
+    setError("");
     dispatch({
       type: "open",
       draft: {
@@ -629,13 +630,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         <div className="feedback error">
           <p>A newer revision is available. Your unsaved graph remains open.</p>
           <button
-            onClick={() =>
-              void request<GraphDraft>(
-                `/api/v1/agent-designs/${draft.id}`,
-              )
-                .then((value) => open(value))
-                .catch((e) => setError(errorMessage(e)))
-            }
+            onClick={() => {
+              const started = generation.current;
+              setError("");
+              void request<GraphDraft>(`/api/v1/agent-designs/${draft.id}`)
+                .then((value) => {
+                  if (generation.current === started) open(value);
+                })
+                .catch((e) => {
+                  if (generation.current === started) setError(errorMessage(e));
+                });
+            }}
           >
             Load latest revision
           </button>
