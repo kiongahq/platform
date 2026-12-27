@@ -41,6 +41,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 const base = "/api/v1/agent-designs/d1";
+const counterLoads = () => calls.filter((call) => call.endsWith("/overview")).length;
 function Studio({ initial = design }: { initial?: GraphDraft }) {
   const [draft, setDraft] = useState(initial);
   return (
@@ -83,8 +84,10 @@ test("a run that finishes leaves an open deployment confirmation open until it i
   await waitFor(() => assert.ok(calls.filter((call) => call.endsWith("/evaluations")).length > 1));
   assert.ok(view.getByRole("dialog", { name: "Deploy version 1?" }));
   assert.ok(!calls.some((call) => call.endsWith("/deploy")));
+  const loads = counterLoads();
   fireEvent.click(view.getByRole("button", { name: "Confirm deployment" }));
   await view.findByText(/Deployment requested/);
+  await waitFor(() => assert.ok(counterLoads() > loads, "the counters were not refreshed"));
   assert.ok(!view.queryByRole("dialog"));
   assert.equal(calls.filter((call) => call === "POST /api/v1/agent-versions/v1/deploy").length, 1);
 });
@@ -123,8 +126,10 @@ test("publishing offers only evaluations of the saved design and says when nothi
   fireEvent.click(view.getByRole("button", { name: "Save next revision" }));
   await waitFor(() => assert.equal(choice().value, "age-new"));
   assert.match(choice().selectedOptions[0].textContent || "", /^100% passed on /);
+  const loads = counterLoads();
   fireEvent.click(view.getByRole("button", { name: "Publish version" }));
   await view.findByText("Published v2.");
+  await waitFor(() => assert.ok(counterLoads() > loads, "the counters were not refreshed"));
   assert.deepEqual(sent.map((body) => [body.revision, body.evaluation_id]), [[1, ""], [2, "age-new"]]);
 });
 
@@ -243,6 +248,19 @@ test("a failed run shows one outcome and updates the counters", async () => {
   designs = 2;
   fireEvent.click(view.getByRole("button", { name: "Save next revision" }));
   await waitFor(() => assert.equal(counter("Designs"), "2"));
+});
+
+test("a finished evaluation updates the counters", async () => {
+  routes[`GET ${base}/fixtures`] = () => ({ revision: 1, cases: [{ id: "one", input: "Hi", expected: {} }] });
+  routes[`POST ${base}/evaluations`] = () => ({ id: "e1", status: "running" });
+  routes["GET /api/v1/agent-evaluations/e1"] = () => ({ id: "e1", status: "completed", passed: true, pass_rate: 1 });
+  const view = render(<Studio />);
+  tab(view, "Evaluations");
+  const button = await view.findByRole("button", { name: "Run evaluation" });
+  const loads = counterLoads();
+  fireEvent.submit(button.closest("form")!);
+  await view.findByText("Evaluation completed: passed quality gate.", {}, { timeout: 3000 });
+  await waitFor(() => assert.ok(counterLoads() > loads, "the counters were not refreshed"));
 });
 
 test("a playground run shows its own graph with live node states beside the conversation", async () => {
