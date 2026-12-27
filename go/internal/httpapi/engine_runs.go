@@ -285,7 +285,12 @@ func engineOutcome(state integrations.FlowRunState, run api.PipelineRun) (status
 // about an unreadable answer can repeat parts of it.
 func engineProblem(err error) string {
 	var network *net.OpError
+	status := integrations.HTTPStatus(err)
 	switch {
+	case status != 0:
+		return "it answered " + strconv.Itoa(status)
+	case errors.Is(err, context.Canceled):
+		return "the request was cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "no answer in time"
 	case errors.As(err, &network):

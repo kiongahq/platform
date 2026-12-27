@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/integrations"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
@@ -294,7 +295,7 @@ func TestEngineCloseFromAnOldCopyIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			newStubEngine(t, "CRASHED", "")
-			repo := store.New()
+			repo := &countedCloses{Store: store.New()}
 			old := engineRun(t, repo, "flow-1", "validate-data=succeeded", "train-model=succeeded", "evaluate=succeeded")
 			if err := finish(repo, old.ID); err != nil {
 				t.Fatal(err)
@@ -307,6 +308,9 @@ func TestEngineCloseFromAnOldCopyIsRefused(t *testing.T) {
 				clock.at = clock.at.Add(time.Hour)
 			}
 			after, _ := json.Marshal(stored(t, repo, old.ID))
+			if repo.closes != 1 {
+				t.Fatalf("%d attempts to close the run, want one that is refused", repo.closes)
+			}
 			if string(before) != string(after) || stored(t, repo, old.ID).Status != name {
 				t.Fatalf("a finished run was changed:\n%s\n%s", before, after)
 			}
@@ -519,6 +523,17 @@ func (s *slowStore) AppendLogsContext(ctx context.Context, entries []api.LogEntr
 	return s.Store.AppendLogsContext(ctx, entries)
 }
 
+// countedCloses counts the attempts to close a run.
+type countedCloses struct {
+	*store.Store
+	closes int
+}
+
+func (c *countedCloses) CloseEngineRun(ctx context.Context, id string, end store.EngineClose, actor string) (api.PipelineRun, bool, error) {
+	c.closes++
+	return c.Store.CloseEngineRun(ctx, id, end, actor)
+}
+
 func TestEngineTickEndsWhenTheStoreHangs(t *testing.T) {
 	for _, call := range []string{"list", "connections", "lease", "close", "log"} {
 		t.Run(call, func(t *testing.T) {
@@ -532,7 +547,8 @@ func TestEngineTickEndsWhenTheStoreHangs(t *testing.T) {
 				watch.ended[run.ID] = engineEnd{state: integrations.FlowRunState{Type: "FAILED", ID: "state-1", Timestamp: "2026-01-01T00:00:00Z"}, updatedAt: run.UpdatedAt, since: clock.at.Add(-time.Hour)}
 				return watch
 			}
-			ends := func(tick func(), why string) {
+			// started runs once the tick waits in the call under test.
+			ends := func(tick, started func(), why string) {
 				t.Helper()
 				done := make(chan struct{})
 				go func() { defer close(done); tick() }()
@@ -541,6 +557,7 @@ func TestEngineTickEndsWhenTheStoreHangs(t *testing.T) {
 				case <-time.After(10 * time.Second):
 					t.Fatalf("the tick never reached the %s call", call)
 				}
+				started()
 				select {
 				case <-done:
 				case <-time.After(10 * time.Second):
@@ -549,14 +566,14 @@ func TestEngineTickEndsWhenTheStoreHangs(t *testing.T) {
 			}
 			if call != "log" { // a closed run is not looked at twice
 				stopped, stop := context.WithCancel(context.Background())
-				ends(func() { time.AfterFunc(20*time.Millisecond, stop); prepared().tick(stopped) }, "the shutdown")
+				ends(func() { prepared().tick(stopped) }, stop, "the shutdown")
 				if text := out.String(); call != "close" && text != "" {
 					t.Fatalf("a shutdown is not a problem to log: %s", text)
 				}
 			}
 			watch := prepared()
-			watch.budget = 200 * time.Millisecond
-			ends(func() { watch.tick(context.Background()) }, "its deadline")
+			watch.budget = time.Second
+			ends(func() { watch.tick(context.Background()) }, func() {}, "its deadline")
 			want := "queued"
 			if call == "log" {
 				want = "failed"
@@ -705,5 +722,34 @@ func TestEngineWatchIgnoresOtherRuns(t *testing.T) {
 	}
 	if _, err := repo.GetDocument("scheduler_lease", engineLeaseID); err != store.ErrNotFound {
 		t.Fatalf("an idle watch must not write a lease: %v", err)
+	}
+}
+
+// The engine's answer to a submission or a cancellation is not logged either.
+func TestEngineAnswersToSubmitAndCancelAreNotLogged(t *testing.T) {
+	const secret = "password=hunter2hunter2 for db-7.corp.internal"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(secret))
+	}))
+	defer server.Close()
+	t.Setenv("PREFECT_API_URL", server.URL+"/api")
+	repo := store.New()
+	run := engineRun(t, repo, "flow-1")
+	handler, out := New(repo, nil), captureLog(t)
+	root := auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}}
+	for _, request := range []struct {
+		path, body, line string
+		status           int
+	}{
+		{"/api/v1/pipelines/submit", `{"project_id":"prj-demo","name":"training-pipeline"}`, "submitting training-pipeline to the engine failed: it answered 500", http.StatusAccepted},
+		{"/api/v1/pipelines/runs/" + run.ID + "/cancel", "", "prefect cancel failed for run " + run.ID + " (flow-1): it answered 500", http.StatusOK},
+	} {
+		out.Reset()
+		response := as(root, http.MethodPost, request.path, request.body, handler)
+		expectStatus(t, response, request.status, request.path)
+		if !strings.Contains(out.String(), request.line) || strings.Contains(out.String()+response.Body.String(), "hunter2") || strings.Contains(out.String(), "corp.internal") {
+			t.Fatalf("%s: log %q, answer %s", request.path, out, response.Body)
+		}
 	}
 }

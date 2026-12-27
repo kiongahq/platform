@@ -645,7 +645,7 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 		// engine cancellation stops the actual execution.
 		prefect := s.prefectClient()
 		if cancelErr := prefect.CancelFlowRun(r.Context(), item.EngineRunID); cancelErr != nil {
-			log.Printf("prefect cancel failed for run %s (%s): %v", item.ID, item.EngineRunID, cancelErr)
+			log.Printf("prefect cancel failed for run %s (%s): %s", item.ID, item.EngineRunID, engineProblem(cancelErr))
 		}
 	}
 	s.writeRun(w, r, item, err, http.StatusOK)

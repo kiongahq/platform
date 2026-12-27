@@ -89,12 +89,12 @@ func (s *Store) AppendLogs(entries []api.LogEntry) error {
 }
 
 func (s *Store) AppendLogsContext(ctx context.Context, entries []api.LogEntry) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	logs := s.logs()
 	logs.mu.Lock()
 	defer logs.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for _, entry := range entries {
 		logs.sequence++
 		entry.Sequence = logs.sequence
