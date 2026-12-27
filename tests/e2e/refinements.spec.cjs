@@ -117,3 +117,26 @@ test('access guidance explains actual precedence, group membership and condition
  const guide=page.locator('.access-guide');await expect(guide).toContainText('explicit deny wins');await expect(guide).toContainText('not nested groups');await expect(guide).toContainText('default deny');await expect(guide).toContainText('No matching allow');
  const report=await new AxeBuilder({page}).include('.access-guide').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();expect(report.violations).toEqual([]);
 });
+
+test('on a phone every table value is readable without scrolling sideways', async ({page}) => {
+  await page.setViewportSize({width: 375, height: 812});
+  for (const path of ['projects', 'pipelines', 'catalog']) {
+    await signIn(page, ADMIN, `/console/${path}`);
+    const table = page.getByRole('table').first();
+    await expect(table.getByRole('row').nth(1)).toBeVisible();
+    const problems = await table.evaluate(node => {
+      const cells = [...node.querySelectorAll('tbody td')], found = [];
+      for (const cell of cells) {
+        const box = cell.getBoundingClientRect(), text = cell.innerText.slice(0, 30);
+        if (box.left < 0 || box.right > innerWidth || cell.scrollWidth > cell.clientWidth + 1) found.push(`outside: ${text}`);
+        for (const other of cell.parentElement.children) {
+          const next = other.getBoundingClientRect();
+          if (other !== cell && box.left < next.right - 1 && next.left < box.right - 1 && box.top < next.bottom - 1 && next.top < box.bottom - 1) found.push(`covered: ${text}`);
+        }
+        if (!cell.matches('.empty-state, .record-actions') && getComputedStyle(cell, '::before').content.includes(cell.dataset.label) === false) found.push(`no label: ${text}`);
+      }
+      return found;
+    });
+    expect(problems, path).toEqual([]);
+  }
+});

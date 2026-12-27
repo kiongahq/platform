@@ -486,20 +486,20 @@ export function Table({
       role="region"
       aria-label="Scrollable table"
     >
-      <table className="data-table">
-        <thead>
-          <tr>
+      <table className="data-table record-table" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
             {columns.map((column) => (
-              <th key={column.key}>{column.label}</th>
+              <th role="columnheader" key={column.key}>{column.label}</th>
             ))}
-            {actions && <th className="actions-column">Actions</th>}
+            {actions && <th role="columnheader" className="actions-column">Actions</th>}
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {rows.map((row, index) => (
-            <tr key={keys[index]}>
+            <tr role="row" key={keys[index]}>
               {columns.map((column) => (
-                <td key={column.key}>
+                <td role="cell" key={column.key} data-label={column.label}>
                   {column.render ? (
                     column.render(row)
                   ) : typeof row[column.key] === "string" &&
@@ -518,15 +518,16 @@ export function Table({
                 </td>
               ))}
               {actions && (
-                <td>
+                <td role="cell" className="record-actions">
                   <div className="button-row">{actions(row)}</div>
                 </td>
               )}
             </tr>
           ))}
           {!rows.length && (
-            <tr>
+            <tr role="row">
               <td
+                role="cell"
                 colSpan={columns.length + (actions ? 1 : 0)}
                 className="empty-state"
               >

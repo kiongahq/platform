@@ -4,6 +4,7 @@ import {test,afterEach,mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {render,cleanup,waitFor,fireEvent} from '@testing-library/react';
 import {Table,Facts} from '../features/operations/shared';
+import {ResourceTable} from '../features/shared/View';
 import {FileTree} from '../components/ui/FileTree';
 import {GitHubConnection} from '../components/console/GitHubConnection';
 afterEach(()=>{cleanup();mock.restoreAll();});
@@ -17,6 +18,21 @@ test('catalog versions with the same names remain distinct across table updates'
  assert.equal(view.container.querySelectorAll('tbody tr').length,3);
  assert.equal(view.container.querySelectorAll('tbody tr')[2],first);
  assert.equal(errors.mock.calls.length,0);
+});
+test('both shared tables label every cell and keep their table roles for phone cards',()=>{
+ const columns=[{key:'name',label:'Team'},{key:'status',label:'Status'}],rows=[{id:'a',name:'desk',status:'succeeded'}],actions=()=><button>Open</button>;
+ for(const [name,table] of [['operations',<Table rows={rows} columns={columns} actions={actions}/>],['shared',<ResourceTable rows={rows} columns={columns} actions={actions}/>]] as const){
+  const view=render(table);
+  const cells=[...view.container.querySelectorAll('tbody td')];
+  assert.deepEqual(cells.map(cell=>cell.getAttribute('data-label')),['Team','Status',null],name);
+  assert.ok(cells[2].classList.contains('record-actions'),name);
+  assert.ok(view.container.querySelector('table.record-table[role=table]'),name);
+  for(const [selector,role] of [['thead','rowgroup'],['tbody','rowgroup'],['tr','row'],['th','columnheader'],['td','cell']])
+   for(const node of view.container.querySelectorAll(selector))assert.equal(node.getAttribute('role'),role,`${name} ${selector}`);
+  view.unmount();
+ }
+ const empty=render(<ResourceTable rows={[]} columns={columns}/>);
+ assert.equal(empty.container.querySelector('td.empty-state')?.getAttribute('role'),'cell');
 });
 test('resource facts separate collections, commands, S3 links and structured records',()=>{
  const view=render(<Facts value={{capabilities:['tests','ci'],scaffold_command:'kionga scaffold example',artifact:'s3://models/example/model.json',repository:{url:'https://github.com/org/repo'}}}/>);
