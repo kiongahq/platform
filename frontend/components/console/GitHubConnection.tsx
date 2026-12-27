@@ -17,7 +17,10 @@ export function githubName(address: string) {
   try {
     const ssh = /^git@([^:/]+):(.*)$/.exec(address.trim());
     const url = new URL(ssh ? `https://${ssh[1]}/` : address.trim());
-    if (!/^(www\.)?github\.com\.?$/.test(url.host)) return "";
+    // The host as it is written. URL reads "ｇithub.com" as github.com, the gateway
+    // and SSH do not.
+    const host = ssh ? ssh[1] : /^https?:\/\/(?:[^/@]*@)?([^/:]+)/i.exec(address.trim())?.[1] || "";
+    if (url.port || !/^(www\.)?github\.com\.?$/i.test(host)) return "";
     // SSH sends the path as it is written, so %6D is no letter there.
     const path = ssh ? ssh[2] : decodeURIComponent(url.pathname);
     return path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").toLowerCase();

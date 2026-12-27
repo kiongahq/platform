@@ -37,7 +37,7 @@ test('addresses of one GitHub repository have one name, and any other address ha
  for(const same of ['https://github.com/org/model','https://github.com/org/%6Dodel','https://www.github.com:443//Org/model.git/','git@github.com:org/model.git','git@GitHub.com.:/org/model'])assert.equal(githubName(same),'org/model',same);
  // SSH sends the path as it is written. This names another repository.
  assert.equal(githubName('git@github.com:org/%6Dodel.git'),'org/%6dodel');
- for(const other of ['https://github.com:8443/org/model','https://gitlab.com/org/model','https://github.com.example.net/org/model','https://git.example.com/github.com/org/model','git@git.example.com:org/model.git','git@[2001:db8::7]:org/model','','https://github.com/org/%zz','https://github.com:65536/org/model','org/model'])assert.equal(githubName(other),'',other);
+ for(const other of ['https://github.com:8443/org/model','https://gitlab.com/org/model','https://github.com.example.net/org/model','https://git.example.com/github.com/org/model','git@git.example.com:org/model.git','git@[2001:db8::7]:org/model','','https://github.com/org/%zz','https://github.com:65536/org/model','org/model','git@ｇithub.com:org/model.git','https://ｇithub.com/org/model','https://gİthub.com/org/model','git@gith\u00adub.com:org/model.git'])assert.equal(githubName(other),'',other);
 });
 test('an address that cannot be read matches no project',async()=>{
  const posts:string[]=[];

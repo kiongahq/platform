@@ -289,10 +289,18 @@ func gitHost(host string, inBrackets bool) string {
 	if len(host) > 253 || !gitHostName.MatchString(host) {
 		return ""
 	}
-	return strings.ToLower(host)
+	// Only A to Z: strings.ToLower makes a plain i of "İ" and a plain k of the
+	// Kelvin sign, and then another host has the name of a known one.
+	return strings.Map(func(letter rune) rune {
+		if letter >= 'A' && letter <= 'Z' {
+			return letter + 'a' - 'A'
+		}
+		return letter
+	}, host)
 }
 
-// gitBranchName follows the rules of "git check-ref-format --branch".
+// gitBranchName follows the rules of "git check-ref-format --branch", but for the
+// control characters U+0080 to U+009F. Git allows those and nobody can see them.
 func gitBranchName(name string) bool {
 	if name == "HEAD" || strings.HasPrefix(name, "-") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "@{") ||
 		strings.ContainsAny(name, " ~^:?*[\\") || strings.ContainsFunc(name, unicode.IsControl) {
