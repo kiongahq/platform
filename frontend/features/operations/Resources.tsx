@@ -1,4 +1,5 @@
 "use client";
+import { opensWorkspace } from "@/lib/types";
 import { useQuery } from "@/hooks/useQuery";
 import { runsApi } from "@/features/teams/api";
 import type { List, TeamRun } from "@/features/teams/types";
@@ -819,7 +820,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
             >
               Download notebook
             </button>
-            {has(identity, "workbench") && (
+            {opensWorkspace(identity, "workbench") && (
               <a
                 href={`/workspace?tool=workbench&project=${encode(notebookProject)}`}
               >

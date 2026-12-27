@@ -1,4 +1,5 @@
 "use client";
+import { opensWorkspace } from "@/lib/types";
 import { readConsolePreferences } from "@/lib/preferences";
 import { connectionsOffMessage, GitHubConnection } from "@/components/console/GitHubConnection";
 import { Select } from "@/components/ui/Select";
@@ -409,7 +410,11 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
         <h2>Assigned services</h2>
         <div className="button-row">
           {services
-            .filter((service) => has(identity, service))
+            .filter((service) =>
+              ["workbench", "ide"].includes(service)
+                ? opensWorkspace(identity, service)
+                : has(identity, service),
+            )
             .map((service) =>
               ["workbench", "ide"].includes(service) ? (
                 <a key={service} href={`/workspace?tool=${service}`}>
@@ -436,7 +441,9 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
             {admin(identity)
               ? "Administrators are not constrained by user workspace quotas."
               : roleOpens
-                ? "No workspace capacity has been assigned. Your role works without it, except for starting a Langflow workspace."
+                ? identity.roles.includes("viewer")
+                  ? "Your role is read-only. It does not open workspaces, so it needs no capacity."
+                  : "No workspace capacity has been assigned. Your role works without it, except for starting a Langflow workspace."
                 : "No workspace capacity has been assigned. Request access below."}
           </p>
         )}

@@ -1,4 +1,5 @@
 "use client";
+import { opensWorkspace } from "@/lib/types";
 import { GitHubRepositoryPicker } from "@/components/console/GitHubConnection";
 import { FileTree } from "@/components/ui/FileTree";
 import { Select } from "@/components/ui/Select";
@@ -177,7 +178,7 @@ export function Projects(props: OperationsProps) {
                 </div>
                 <div className="button-row">
                   {["workbench", "ide"]
-                    .filter((tool) => has(identity, tool))
+                    .filter((tool) => opensWorkspace(identity, tool))
                     .map((tool) => {
                       const state = items(workspaces.data).find(
                         (item) => item.id === tool,
@@ -253,7 +254,7 @@ export function Projects(props: OperationsProps) {
                       disabled={
                         !can(identity, "projects_write") ||
                         action.busy ||
-                        !(has(identity, "workbench") || has(identity, "ide"))
+                        !["workbench", "ide"].some((tool) => opensWorkspace(identity, tool))
                       }
                       onClick={() =>
                         void action

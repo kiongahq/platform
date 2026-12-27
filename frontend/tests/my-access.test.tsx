@@ -115,10 +115,14 @@ test("the Platform page shows the log export state in words", async () => {
 
 test("a role that works without a stored profile is not told that access is missing", () => {
   const arrived = { ...dana, services: [], provisioned: false, entitlements: null };
-  for (const role of ["engineer", "viewer"]) {
+  for (const [role, capacity, tools] of [
+    ["engineer", "No workspace capacity has been assigned. Your role works without it, except for starting a Langflow workspace.", ["JupyterLab", "Browser IDE"]],
+    ["viewer", "Your role is read-only. It does not open workspaces, so it needs no capacity.", []],
+  ] as const) {
     const view = screen("profile", { ...arrived, roles: [role] });
     view.getByText("Your access is active.");
-    view.getByText("No workspace capacity has been assigned. Your role works without it, except for starting a Langflow workspace.");
+    view.getByText(capacity);
+    assert.deepEqual(within(section(view, "Assigned services")).queryAllByRole("link").map((link) => link.textContent), tools);
     cleanup();
   }
   for (const roles of [["user"], []]) {

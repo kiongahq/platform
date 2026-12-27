@@ -189,3 +189,12 @@ test("the logo opens the first page that the person can use", async () => {
     cleanup();
   }
 });
+
+test("a read-only account gets no link to a workspace that the gateway refuses to open", async () => {
+  for (const [role, count] of [["engineer", 2], ["viewer", 0]] as const) {
+    const view = shell("settings", { me: { ...ADMIN, roles: [role], permissions: {} } });
+    await navigation(view).findByRole("link", { name: "Projects" });
+    assert.equal(view.container.querySelectorAll(".workspace-links a[href^='/workspace']").length, count, role);
+    cleanup();
+  }
+});

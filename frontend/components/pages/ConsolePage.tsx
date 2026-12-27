@@ -20,6 +20,7 @@ import { useQuery } from "@/hooks/useQuery";
 import { UnsavedContext } from "@/hooks/useUnsaved";
 import {
   hasService,
+  opensWorkspace,
   isAdministrator,
   items,
   type Identity,
@@ -374,7 +375,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           </nav>
           <div className="workspace-links">
             {["workbench", "ide"]
-              .filter((tool) => hasService(identity, tool))
+              .filter((tool) => opensWorkspace(identity, tool))
               .map((tool) => (
                 <a
                   id={`${tool === "workbench" ? "workbench" : "ide"}-link`}

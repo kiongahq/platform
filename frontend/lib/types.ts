@@ -19,6 +19,11 @@ export const hasService = (identity: Identity, service: string) =>
   isAdministrator(identity) ||
   (identity.roles.length > 0 && !identity.roles.includes("user")) ||
   identity.services.includes(service);
+/** Whether the account can open JupyterLab, the IDE or a Langflow workspace. The
+ * gateway refuses it for these roles whatever else the account holds. */
+export const opensWorkspace = (identity: Identity, service: string) =>
+  hasService(identity, service) &&
+  !identity.roles.some((role) => ["viewer", "service"].includes(role));
 export const canWrite = (identity: Identity, permission: string) =>
   identity.permissions[permission] === true;
 export function items<T = Entity>(value: any): T[] {
