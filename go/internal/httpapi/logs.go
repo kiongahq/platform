@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -68,9 +69,13 @@ func truncateMessage(message string) string {
 }
 
 // reportStep applies a step transition and records it as a platform event,
-// so node history and node output share one timeline.
+// so node history and node output share one timeline. A stale report is accepted
+// and dropped: reporters resend, and must not see an error for it.
 func (s *Server) reportStep(runID string, req api.UpdateRunStepRequest, actor string) (api.PipelineRun, error) {
 	run, err := s.store.UpdateRunStep(runID, req, actor)
+	if errors.Is(err, store.ErrStaleReport) {
+		return run, nil
+	}
 	if err != nil {
 		return run, err
 	}

@@ -17,6 +17,8 @@ import (
 // Repository interface stays focused on resources.
 type LogStore interface {
 	AppendLogs(entries []api.LogEntry) error
+	// AppendLogsContext is AppendLogs bounded by ctx.
+	AppendLogsContext(ctx context.Context, entries []api.LogEntry) error
 	QueryLogs(filter api.LogFilter) ([]api.LogEntry, error)
 	// PurgeLogs deletes entries older than before and returns the count.
 	PurgeLogs(before time.Time) (int64, error)
@@ -75,6 +77,13 @@ func (s *Store) logs() *memoryLogs {
 }
 
 func (s *Store) AppendLogs(entries []api.LogEntry) error {
+	return s.AppendLogsContext(context.Background(), entries)
+}
+
+func (s *Store) AppendLogsContext(ctx context.Context, entries []api.LogEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	logs := s.logs()
 	logs.mu.Lock()
 	defer logs.mu.Unlock()
@@ -132,10 +141,13 @@ func (s *Store) PurgeLogs(before time.Time) (int64, error) {
 }
 
 func (p *Postgres) AppendLogs(entries []api.LogEntry) error {
+	return p.AppendLogsContext(context.Background(), entries)
+}
+
+func (p *Postgres) AppendLogsContext(ctx context.Context, entries []api.LogEntry) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	ctx := context.Background()
 	var values []string
 	var args []any
 	for i, entry := range entries {

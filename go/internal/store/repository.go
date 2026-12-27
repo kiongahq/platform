@@ -61,6 +61,8 @@ type Repository interface {
 	// actor is the audit actor.
 	RetryRun(string, string, string) (api.PipelineRun, error)
 	SetRunEngine(string, string) (api.PipelineRun, error)
+	// UpdateRunStep returns ErrStaleReport with the unchanged run for a report
+	// older than what the run records.
 	UpdateRunStep(string, api.UpdateRunStepRequest, string) (api.PipelineRun, error)
 	// UnfinishedEngineRuns returns the queued and running runs submitted to
 	// the pipeline engine, ordered by id.

@@ -289,6 +289,12 @@ type PipelineStep struct {
 	WorkloadKind string `json:"workload_kind,omitempty"`
 	WorkloadID   string `json:"workload_id,omitempty"`
 	ImageDigest  string `json:"image_digest,omitempty"`
+	// ReportedAt is when the latest accepted report happened, by the
+	// reporter's clock. Older reports are refused.
+	ReportedAt *time.Time `json:"reported_at,omitempty"`
+	// Unreported marks an end the gateway wrote because the run ended without
+	// a result for this step. A real report replaces it.
+	Unreported bool `json:"unreported,omitempty"`
 }
 
 type RunLog struct {

@@ -57,7 +57,8 @@ func markEnded(run *api.PipelineRun, at time.Time) {
 // closeEngineRun applies end to run and reports whether it did. The caller
 // holds the run's lock. Steps with a result keep it. A step that had started
 // becomes failed and one that never reported becomes skipped with no progress,
-// so neither reads as success; when the run was cancelled both are skipped.
+// so neither reads as success; when the run was cancelled both are skipped. Those
+// steps are marked unreported, and a real report that arrives later replaces them.
 func closeEngineRun(run *api.PipelineRun, end EngineClose, now time.Time) bool {
 	if !unfinishedRun(*run) || run.EngineRunID != end.EngineRunID || !run.UpdatedAt.Equal(end.SeenAt) {
 		return false
@@ -69,7 +70,7 @@ func closeEngineRun(run *api.PipelineRun, end EngineClose, now time.Time) bool {
 		case "succeeded", "failed", "skipped":
 			continue
 		}
-		step.Status, step.Progress = "skipped", 0
+		step.Status, step.Progress, step.Unreported = "skipped", 0, true
 		step.Message = "No result for this step reached Kionga before the run ended."
 		if started {
 			ended := now
@@ -95,10 +96,10 @@ func closeEngineRun(run *api.PipelineRun, end EngineClose, now time.Time) bool {
 func (s *Store) UnfinishedEngineRuns(ctx context.Context) ([]api.PipelineRun, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := []api.PipelineRun{}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	out := []api.PipelineRun{}
 	for _, run := range s.data.Runs {
 		if unfinishedRun(run) && run.EngineRunID != "" && run.ExecutionMode == "prefect" {
 			out = append(out, clonePipelineRun(run))
@@ -116,10 +117,10 @@ func (s *Store) CloseEngineRun(ctx context.Context, runID string, end EngineClos
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.data.Runs {
 	if err := ctx.Err(); err != nil {
 		return api.PipelineRun{}, false, err
 	}
+	for i := range s.data.Runs {
 		if s.data.Runs[i].ID != runID {
 			continue
 		}

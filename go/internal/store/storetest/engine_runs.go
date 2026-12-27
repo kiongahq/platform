@@ -108,7 +108,7 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 		t.Fatalf("reported steps: %+v", got)
 	}
 	for _, name := range []string{"evaluate", "register-model"} {
-		if step := got[name]; step.Status != "skipped" || step.Progress != 0 || step.Message == "" {
+		if step := got[name]; step.Status != "skipped" || step.Progress != 0 || step.Message == "" || !step.Unreported {
 			t.Fatalf("a step without a result: %+v", step)
 		}
 	}
@@ -133,7 +133,7 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 		t.Fatalf("retry: %+v", retry)
 	}
 	for _, step := range retry.Steps {
-		if step.Status != "pending" || step.Message != "" || step.StartedAt != nil || step.EndedAt != nil || step.Image == "" {
+		if step.Status != "pending" || step.Message != "" || step.StartedAt != nil || step.EndedAt != nil || step.Unreported || step.ReportedAt != nil || step.Image == "" {
 			t.Fatalf("retry kept the previous outcome: %+v", step)
 		}
 	}

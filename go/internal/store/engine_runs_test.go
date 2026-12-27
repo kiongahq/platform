@@ -20,15 +20,25 @@ func TestEngineRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.EngineRuns(t, repo, project.ID)
+	t.Run("step reports", func(t *testing.T) { storetest.StepReports(t, repo, project.ID) })
+	t.Run("retry provenance", func(t *testing.T) { storetest.RetryProvenance(t, repo, project.ID) })
+	t.Run("cancel", func(t *testing.T) { storetest.CancelRuns(t, repo, project.ID) })
 
 	// The end time and reason survive a restart.
 	reopened, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	kept := 0
 	for _, run := range reopened.Runs() {
-		if run.ProjectID == project.ID && run.Status == "failed" && (run.EndedAt == nil || len(run.Logs) < 2) {
+		if run.EndReason != "" {
+			kept++
+		}
+		if run.ProjectID == project.ID && run.Status == "failed" && run.EndReason != "" && (run.EndedAt == nil || len(run.Logs) < 2) {
 			t.Fatalf("closed run lost its end after a restart: %+v", run)
 		}
+	}
+	if kept == 0 {
+		t.Fatal("no closed run kept its reason after a restart")
 	}
 }

@@ -100,6 +100,35 @@ func TestPostgresEngineRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.EngineRuns(t, repository, project.ID)
+	t.Run("step reports", func(t *testing.T) { storetest.StepReports(t, repository, project.ID) })
+	t.Run("retry provenance", func(t *testing.T) { storetest.RetryProvenance(t, repository, project.ID) })
+	t.Run("cancel", func(t *testing.T) { storetest.CancelRuns(t, repository, project.ID) })
+
+	// A call whose deadline has passed reads and changes nothing.
+	run, err := repository.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: project.ID, Name: "late"}, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run, err = repository.SetRunEngine(run.ID, "flow-late"); err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := repository.UnfinishedEngineRuns(ended); err == nil {
+		t.Error("runs were listed after the deadline")
+	}
+	if _, err := repository.ConnectionsContext(ended); err == nil {
+		t.Error("connections were read after the deadline")
+	}
+	if _, ok, err := repository.CloseEngineRun(ended, run.ID, store.EngineClose{EngineRunID: run.EngineRunID, SeenAt: run.UpdatedAt, Status: "failed", EngineState: "FAILED", Reason: "late"}, "watch"); ok || err == nil {
+		t.Errorf("a run was closed after the deadline: %v %v", ok, err)
+	}
+	if _, err := repository.UpdateDocumentContext(ended, "scheduler_lease", "late", func(json.RawMessage) (any, error) { return map[string]any{}, nil }, "", "watch"); err == nil {
+		t.Error("a lease was written after the deadline")
+	}
+	if got, err := repository.Run(run.ID); err != nil || got.Status != "queued" {
+		t.Errorf("run %s %v", got.Status, err)
+	}
 }
 
 func TestPostgresIAMPolicies(t *testing.T) {

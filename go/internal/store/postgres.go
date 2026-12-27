@@ -448,13 +448,7 @@ func (p *Postgres) Run(runID string) (api.PipelineRun, error) {
 }
 func (p *Postgres) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 	return mutate(p, "pipeline_run", runID, func(run *api.PipelineRun) error {
-		if run.Status == "succeeded" || run.Status == "failed" || run.Status == "cancelled" {
-			return errors.New("completed runs cannot be cancelled")
-		}
-		run.Status, run.UpdatedAt = "cancelled", time.Now().UTC()
-		markEnded(run, run.UpdatedAt)
-		run.Logs = append(run.Logs, api.RunLog{Timestamp: run.UpdatedAt, Level: "warning", Message: "Run cancelled by " + by})
-		return nil
+		return cancelRun(run, by, time.Now().UTC())
 	}, "pipeline.cancelled", actor, nil)
 }
 func (p *Postgres) RetryRun(runID, owner, actor string) (api.PipelineRun, error) {
@@ -464,7 +458,7 @@ func (p *Postgres) RetryRun(runID, owner, actor string) (api.PipelineRun, error)
 	}
 	now := time.Now().UTC()
 	run := api.PipelineRun{ID: id("run"), ProjectID: previous.ProjectID, Name: previous.Name, ParentRunID: previous.ID, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: previous.DefinitionID, ExecutionMode: previous.ExecutionMode, Parameters: previous.Parameters, Steps: resetSteps(previous.Steps), Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Retry created from " + previous.ID}}}
-	run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, owner
+	run.Trigger, run.Provenance, run.OwnerSubject = "retry", cloneProvenance(previous.Provenance), owner
 	return run, p.insertRun(run, "pipeline.retried", actor, map[string]any{"parent_run_id": previous.ID})
 }
 
@@ -486,7 +480,9 @@ func (p *Postgres) UpdateRunStep(runID string, req api.UpdateRunStepRequest, act
 		return api.PipelineRun{}, fmt.Errorf("invalid step status %q", req.Status)
 	}
 	return mutate(p, "pipeline_run", runID, func(run *api.PipelineRun) error {
-		recordStepReport(run, req, time.Now().UTC())
+		if !recordStepReport(run, req, time.Now().UTC()) {
+			return ErrStaleReport
+		}
 		return nil
 	}, "pipeline.step_reported", actor, map[string]any{"step": req.Step, "status": req.Status})
 }
@@ -715,14 +711,14 @@ func (p *Postgres) write(kind, resourceID string, value any, action, actor strin
 	return tx.Commit(ctx)
 }
 
-	return mutateContext(context.Background(), p, kind, resourceID, fn, action, actor, metadata)
-}
-
-func mutateContext[T any](ctx context.Context, p *Postgres, kind, resourceID string, fn func(*T) error, action, actor string, metadata map[string]any) (T, error) {
 // mutate is write with a row lock: fn sees the current value and returns
 // the next one, so concurrent reporters (parallel pipeline nodes) cannot
 // overwrite each other's changes.
 func mutate[T any](p *Postgres, kind, resourceID string, fn func(*T) error, action, actor string, metadata map[string]any) (T, error) {
+	return mutateContext(context.Background(), p, kind, resourceID, fn, action, actor, metadata)
+}
+
+func mutateContext[T any](ctx context.Context, p *Postgres, kind, resourceID string, fn func(*T) error, action, actor string, metadata map[string]any) (T, error) {
 	var value T
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
