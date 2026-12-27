@@ -320,6 +320,49 @@ test("a late answer about one flow never appears in the dialog of another", asyn
   assert.ok(view.queryByRole("dialog", { name: "Flow B", hidden: true }), "restoring A does not close B");
 });
 
+test("restoring a revision closes the document that was open below the flow", async () => {
+  gateway({
+    ...FLOWS,
+    "GET /api/v1/pipelines/definitions/a/yaml": { yaml: "name: flow-a" },
+    "POST /api/v1/pipelines/definitions/a/revisions/1/rollback": {},
+  });
+  const view = page("pipelines");
+  const first = await openFlow(view, "Flow A");
+  fireEvent.click(button(first, "View YAML"));
+  await waitFor(() => assert.match(view.getByRole("dialog", { hidden: true }).textContent!, /name: flow-a/));
+  fireEvent.click(button(first, "Restore revision"));
+  await waitFor(() => assert.equal(view.queryAllByRole("dialog", { hidden: true }).length, 0));
+  const second = await openFlow(view, "Flow B");
+  assert.doesNotMatch(view.getByRole("dialog", { hidden: true }).textContent!, /flow-a/);
+  assert.equal(second.queryAllByRole("button", { name: "Download YAML", hidden: true }).length, 0);
+});
+
+test("a revision row shows what its newest action reported", async () => {
+  const read = held();
+  gateway({
+    ...FLOWS,
+    "GET /api/v1/pipelines/definitions/a/revisions/1": read.answer,
+    "POST /api/v1/pipelines/definitions/a/revisions/1/rollback": refused("Restore refused", 409),
+  });
+  const view = page("pipelines");
+  const dialog = await openFlow(view, "Flow A");
+  const errors = () => dialog.queryAllByRole("alert", { hidden: true }).map((item) => item.textContent);
+  const restore = async () => {
+    fireEvent.click(button(dialog, "Restore revision"));
+    await waitFor(() => assert.deepEqual(errors(), ["Restore refused"]));
+  };
+  await restore();
+  fireEvent.click(button(dialog, "View revision"));
+  await waitFor(() => assert.equal(read.asked.length, 1));
+  read.asked[0](refused("Revision not found", 404));
+  await waitFor(() => assert.deepEqual(errors(), ["Revision not found"]));
+  await restore();
+  fireEvent.click(button(dialog, "View revision"));
+  await waitFor(() => assert.equal(read.asked.length, 2));
+  read.asked[1]({ note: "first" });
+  await waitFor(() => assert.deepEqual(errors(), []));
+});
+
 test("answers that arrive out of order stay with the revision they are about", async () => {
   const one = held(), two = held();
   gateway({

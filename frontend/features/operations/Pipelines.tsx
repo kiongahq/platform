@@ -126,17 +126,17 @@ export function Pipelines({
     revisions.reload();
     run.reload();
   }, subject);
-  // Reads one document of a definition. Nothing on the page changes with it.
-  const reader = useAction(undefined, subject);
   const read = (path: string, place: string) =>
-    void reader
-      .run(
-        () => request(`/api/v1/pipelines/definitions/${path}`),
-        "Loaded.",
-        place,
-        setRevision,
-      )
-      .catch(() => {});
+    void action.read(
+      () => request(`/api/v1/pipelines/definitions/${path}`),
+      place,
+      setRevision,
+    );
+  // The document below a flow is a part of that flow, so both close together.
+  function closeDefinition() {
+    setDefinition(null);
+    setRevision(undefined);
+  }
   return (
     <>
       {action.feedback}
@@ -471,10 +471,7 @@ export function Pipelines({
       {definition && (
         <Modal
           title={definition.name}
-          onClose={() => {
-            setDefinition(null);
-            setRevision(undefined);
-          }}
+          onClose={closeDefinition}
         >
           <Facts
             value={{
@@ -546,10 +543,7 @@ export function Pipelines({
           <State {...revisions} retry={revisions.reload}>
             <Table
               rows={items(revisions.data)}
-              note={({ revision }) =>
-                action.feedbackAt(`revision:${revision}`) ||
-                reader.feedbackAt(`revision:${revision}`)
-              }
+              note={({ revision }) => action.feedbackAt(`revision:${revision}`)}
               columns={[
                 { key: "revision", label: "Revision" },
                 { key: "message", label: "Message" },
@@ -563,6 +557,7 @@ export function Pipelines({
               actions={(row) => (
                 <>
                   <button
+                    disabled={action.busy}
                     onClick={() =>
                       read(
                         `${encode(definition.id)}/revisions/${row.revision}`,
@@ -589,7 +584,7 @@ export function Pipelines({
                               ),
                             "Revision restored.",
                             `revision:${row.revision}`,
-                            () => setDefinition(null),
+                            closeDefinition,
                           )
                           .catch(() => {});
                     }}
@@ -628,7 +623,7 @@ export function Pipelines({
           >
             View YAML
           </button>
-          {reader.feedbackAt("yaml")}
+          {action.feedbackAt("yaml")}
         </Modal>
       )}
       {runConfig && (
