@@ -190,6 +190,26 @@ test("the logo opens the first page that the person can use", async () => {
   }
 });
 
+test("a new project is in the project box without a reload", async () => {
+  const projects = [{ id: "p1", name: "First" }];
+  const fixtures = { "/api/v1/project-options": { items: projects }, "/api/v1/projects": { items: [] } };
+  const view = shell("projects", { me: { ...ADMIN, permissions: { projects_write: true } }, fixtures });
+  const names = () => Array.from(view.container.querySelectorAll("#project-context option")).map((option) => option.textContent);
+  await waitFor(() => assert.deepEqual(names(), ["All assigned projects", "First"]));
+  const read = globalThis.fetch;
+  globalThis.fetch = async (input, options) => {
+    if (options?.method !== "POST") return read(input, options);
+    projects.push({ id: "p2", name: "Second" });
+    return new Response(JSON.stringify({ id: "p2" }), { status: 201 });
+  };
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+  fireEvent.click(await view.findByRole("button", { name: "New project" }));
+  fireEvent.change(await view.findByLabelText(/Project name/), { target: { value: "Second" } });
+  fireEvent.click(view.getByRole("button", { name: "Create project", hidden: true }));
+  await waitFor(() => assert.deepEqual(names(), ["All assigned projects", "First", "Second"]));
+});
+
 test("a read-only account gets no link to a workspace that the gateway refuses to open", async () => {
   for (const [role, count] of [["engineer", 2], ["viewer", 0]] as const) {
     const view = shell("settings", { me: { ...ADMIN, roles: [role], permissions: {} } });

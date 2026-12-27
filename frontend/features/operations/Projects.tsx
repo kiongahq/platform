@@ -440,7 +440,8 @@ export function Projects(props: OperationsProps) {
                       },
                     );
                     setCreating(false);
-                    query.reload();
+                    // The page header and the account hold project lists as well.
+                    window.dispatchEvent(new window.Event("kionga:refresh"));
                     onNavigate("projects", created.id);
                   }}
                 />
