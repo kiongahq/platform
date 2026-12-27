@@ -99,3 +99,28 @@ test('connection actions stay in place when the table is wider than its frame', 
     for (const button of await table.getByRole('button').all()) await reachable(button, await boxOf(table));
   }
 });
+
+test('the feature view search stands clear of the card below it', async ({page}) => {
+  await answer(page, '/api/v1/features/views', {items: []});
+  await signIn(page, ADMIN, '/console/features');
+  const search = await boxOf(page.getByLabel('Search feature views'));
+  const card = await boxOf(page.locator('section.panel').filter({has: page.getByRole('heading', {name: 'Feature views'})}));
+  const gap = card.y - (search.y + search.height);
+  expect(gap, 'the field does not touch the card').toBeGreaterThanOrEqual(12);
+  expect(gap, 'the field belongs to the card').toBeLessThanOrEqual(40);
+});
+
+test('a long model name wraps, so the registry fits its frame with every action in reach', async ({page}, testInfo) => {
+  test.skip(testInfo.project.name === 'narrow', 'This checks a window between phone and desktop width.');
+  const model = (id, name, uri) => ({id, name, version: '3', stage: 'staging', gate_status: 'passed', deployment_status: 'not_deployed', artifact_uri: uri, metrics: {accuracy: 0.9134}});
+  await page.setViewportSize({width: 930, height: 800});
+  await answer(page, '/api/v1/models', {items: [
+    model('m1', 'churn_scorer', 's3://models/churn/3'),
+    model('m2', 'distilbert-base-uncased-finetuned-sst-2-english', 'hf://distilbert/sst-2'),
+  ]});
+  await signIn(page, ADMIN, '/console/models');
+  const table = page.locator('section').filter({has: page.getByRole('heading', {name: 'Registry'})}).locator('.table-wrap').first();
+  await expect(table.getByRole('row')).toHaveCount(3);
+  expect(await overflow(table), 'the table fits its frame').toBeLessThanOrEqual(1);
+  for (const button of await table.getByRole('button').all()) await reachable(button, await boxOf(table));
+});

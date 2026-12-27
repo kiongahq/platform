@@ -112,7 +112,10 @@ test("the browser tab of every console page has the name the menu uses", async (
   assert.match(readFileSync(join(CONSOLE, "../../layout.tsx"), "utf8"), /template: "%s \| Kionga"/);
 });
 
-test("the feature view search stands clear of the card below it", async () => {
+// This DOM has no layout. The next two tests prove that the markup and a rule for it
+// exist, not how the page looks: another rule could still win. The browser spec
+// tests/e2e/console-usability.spec.cjs measures the rendered pages.
+test("the feature view search is a field above a card, and the stylesheet has a gap for that", async () => {
   const view = page("features");
   const field = (await view.findByLabelText("Search feature views")).closest("label")!;
   assert.ok(field.classList.contains("field"));
@@ -121,7 +124,7 @@ test("the feature view search stands clear of the card below it", async () => {
   assert.match(css, /\.field \+ \.panel[^{]*\{ margin-top: var\(--space-5\); \}/);
 });
 
-test("a model name opens the model and wraps, so the registry fits beside it", async () => {
+test("a model name opens the model, and the stylesheet lets such names wrap", async () => {
   const name = "distilbert-base-uncased-finetuned-sst-2-english";
   answer = (path) => path === "/api/v1/models"
     ? { items: [{ id: "m1", name, version: "1", stage: "staging", gate_status: "passed", deployment_status: "not_deployed", artifact_uri: "s3://m/1" }] }
