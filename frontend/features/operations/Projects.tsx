@@ -38,7 +38,12 @@ const scratchProject: RecordData = {
   frameworks: [], accelerators: ["cpu", "single-gpu", "multi-gpu"], recommended_profile: "starter", required_services: [],
 };
 
+/** The list, or one project. Each project has a page of its own, so its plan, command,
+ * dialogs, messages and late answers leave with it. */
 export function Projects(props: OperationsProps) {
+  return <ProjectPage key={props.resource} {...props} />;
+}
+function ProjectPage(props: OperationsProps) {
   const { identity, project, resource, onNavigate } = props;
   const query = useResource("/api/v1/projects"),
     templates = useResource("/api/v1/project-templates"),
@@ -60,8 +65,8 @@ export function Projects(props: OperationsProps) {
       // A scaffold that starts after its dialog was closed still shows here.
       jobs.reload();
     },
-    // The project or its open dialog. What was asked elsewhere opens nothing here.
-    `${resource}|${plan ? "plan" : repo ? "repository" : creating ? "new" : ""}`,
+    // The open dialog. What was asked elsewhere opens nothing here.
+    plan ? "plan" : repo ? "repository" : creating ? "new" : "",
   );
   const entry =
     selected.data || items(query.data).find((item) => item.id === resource);
@@ -164,6 +169,7 @@ export function Projects(props: OperationsProps) {
       ) : (
         <State
           loading={selected.loading}
+          data={selected.data}
           error={selected.error}
           retry={selected.reload}
         >
@@ -325,6 +331,7 @@ export function Projects(props: OperationsProps) {
         <Modal title="New project" onClose={() => setCreating(false)}>
           <State
             loading={template?.id !== "none" && templates.loading}
+            data={templates.data}
             error={template?.id !== "none" ? templates.error : undefined}
             retry={templates.reload}
           >
