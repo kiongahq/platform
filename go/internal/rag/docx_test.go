@@ -200,6 +200,8 @@ func TestDocxAlternateContent(t *testing.T) {
 		"blank in a cell":      {"<w:tbl><w:tr><w:tc>" + docxParagraph("a") + "</w:tc><w:tc>" + block(choice("<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"), fallback(docxParagraph("b"))) + "</w:tc></w:tr></w:tbl>", "a | b"},
 		"only a blank table":   {block(choice("<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>")), ""},
 		"blank between words":  {"<w:p><w:r><w:t>left</w:t></w:r>" + block(choice("<w:r><w:br/></w:r>")) + "<w:r><w:t>right</w:t></w:r></w:p>", "left right"},
+		"blank, then nothing":  {"<w:p><w:r><w:t>left</w:t></w:r>" + block(choice("<w:r><w:br/></w:r>"), fallback("")) + "<w:r><w:t>right</w:t></w:r></w:p>", "left right"},
+		"large blank inside":   {block(choice(docxParagraph("Introduction") + block(choice(spaces), fallback(docxParagraph("Returns"))))), "Introduction Returns"},
 		"large blank first":    {block(choice(spaces), fallback(docxParagraph("words"))), "words"},
 		"other namespace":      {"<a:Fallback>" + docxParagraph("kept") + "</a:Fallback>", "kept"},
 	} {

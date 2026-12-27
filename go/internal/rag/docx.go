@@ -220,8 +220,9 @@ func readDocxPart(archive *zip.Reader, size int, name string, visit func(xml.Tok
 
 // docxChoice is the state in which an alternate-content block started.
 type docxChoice struct {
-	start  int
-	filled bool
+	start   int
+	filled  bool
+	dropped bool // something blank was
 }
 
 // docxBody collects text from document/body only.
@@ -262,11 +263,11 @@ func (b *docxBody) token(token xml.Token) error {
 		// first one that has text, and nothing of the ones before it.
 		if alternate(item.Name) {
 			if last := len(b.choices) - 1; name == "AlternateContent" {
-				b.choices = append(b.choices, docxChoice{b.text.Len(), b.filled})
+				b.choices = append(b.choices, docxChoice{start: b.text.Len(), filled: b.filled})
 			} else if last >= 0 && b.visible > b.choices[last].start {
 				b.skip = 1
 			} else if last >= 0 {
-				b.dropBlank(b.choices[last])
+				b.dropBlank(&b.choices[last])
 			}
 			return nil
 		}
@@ -309,9 +310,10 @@ func (b *docxBody) token(token xml.Token) error {
 		}
 		if last := len(b.choices) - 1; last >= 0 && alternate(item.Name) && item.Name.Local == "AlternateContent" {
 			// Every version was blank: leave a space, so words stay apart.
-			if open := b.choices[last]; b.visible <= open.start && b.text.Len() > open.start {
-				b.dropBlank(open)
-				b.text.WriteByte(' ')
+			if open := &b.choices[last]; b.visible <= open.start {
+				if b.dropBlank(open); open.dropped {
+					b.text.WriteByte(' ')
+				}
 			}
 			b.choices = b.choices[:last]
 		}
@@ -338,14 +340,22 @@ func (b *docxBody) token(token xml.Token) error {
 	}
 	// A blank version may still be dropped, so it does not count yet. The size
 	// of the part limits what it can hold.
-	if b.text.Len() > maxSourceBytes && (len(b.choices) == 0 || b.visible > b.choices[0].start) {
+	size := b.text.Len()
+	for _, open := range b.choices {
+		if b.visible <= open.start {
+			size = open.start
+			break
+		}
+	}
+	if size > maxSourceBytes {
 		return errDocxLimit
 	}
 	return nil
 }
 
 // dropBlank forgets what was collected since an alternate-content block started.
-func (b *docxBody) dropBlank(from docxChoice) {
+func (b *docxBody) dropBlank(from *docxChoice) {
+	from.dropped = from.dropped || b.text.Len() > from.start
 	b.text.Truncate(from.start)
 	b.filled = from.filled
 }
