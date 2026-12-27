@@ -595,6 +595,54 @@ test("a validation answers only for the design it was asked about", async () => 
   await view.findByText("Runnable");
 });
 
+test("a late refusal about one design is not shown as one of another", async () => {
+  const cases = held();
+  const { view, shown, choose } = designs({ "PUT /api/v1/agent-designs/d1/fixtures": cases.answer });
+  await shown("d1");
+  fireEvent.click(view.getByRole("tab", { name: "Tests" }));
+  fireEvent.click(await view.findByRole("button", { name: "Save test cases" }));
+  await waitFor(() => assert.equal(cases.asked.length, 1));
+  await choose("d2");
+  assert.equal(view.getByRole("tab", { name: "Tests" }).getAttribute("aria-selected"), "true", "the open panel stays");
+  cases.asked[0](refused("Too many test cases"));
+  await waitFor(() => assert.equal(view.queryAllByText(/Too many test cases/).length, 1));
+  assert.equal(view.getByText(/Too many test cases/).textContent, "An action you started earlier did not succeed: Too many test cases");
+});
+
+test("a run of one design does not start in the playground of another", async () => {
+  const start = held();
+  const { view, shown, choose } = designs({ "POST /api/v1/agent-designs/d1/runs": start.answer });
+  await shown("d1");
+  const message = () => view.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+  fireEvent.change(message(), { target: { value: "Hello" } });
+  fireEvent.submit(message().closest("form")!);
+  await waitFor(() => assert.equal(start.asked.length, 1));
+  await choose("d2");
+  start.asked[0]({ id: "run-of-d1" });
+  await settle();
+  assert.doesNotMatch(view.container.querySelector(".designer-studio")!.textContent!, /Hello|Working/);
+});
+
+test("the studio keeps the evaluation that was asked for last", async () => {
+  const evaluation = held();
+  const row = (id: string) => ({ id, status: "completed", completed: 0, case_count: 0 });
+  const { view, shown } = designs({
+    "GET /api/v1/agent-designs/d1/evaluations": { items: [row("e1"), row("e2")] },
+    "GET /api/v1/agent-evaluations/e1": evaluation.answer,
+    "GET /api/v1/agent-evaluations/e2": row("e2"),
+  });
+  await shown("d1");
+  fireEvent.click(view.getByRole("tab", { name: "Evaluations" }));
+  const views = await view.findAllByRole("button", { name: "View" });
+  fireEvent.click(views[0]);
+  await waitFor(() => assert.equal(evaluation.asked.length, 1));
+  fireEvent.click(views[1]);
+  await view.findByRole("heading", { name: "Evaluation e2" });
+  evaluation.asked[0](row("e1"));
+  await settle();
+  assert.equal(view.queryAllByRole("heading", { name: "Evaluation e2" }).length, 1);
+});
+
 /** One control for each shared way to report a failure. */
 function Actor({ kind, task }: { kind: string; task: () => Promise<unknown> }) {
   const action = useAction(), notes = usePlacedFeedback();

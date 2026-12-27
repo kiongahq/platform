@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import React from "react";
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { AgentDesigner } from "../features/designer/AgentDesigner";
 import { Logs } from "../features/operations/Logs";
 import { OperationsView } from "../features/operations/OperationsView";
 import { accountViews, groups, pageTitle } from "../lib/navigation";
@@ -28,14 +29,19 @@ const page = (view: string) => {
   ready();
   return render(<OperationsView view={view} identity={admin} project="" resource="" onNavigate={() => {}} />);
 };
+const designer = () => {
+  ready();
+  return render(<AgentDesigner view="agent-designer" identity={admin} project="" resource="" onNavigate={() => {}} />);
+};
 afterEach(() => { cleanup(); answer = () => ({ items: [] }); });
 
-test("the tabs on Logs and Access show the selected one and follow the arrow keys", async () => {
+test("the tabs on Logs, Access and the designer show the selected one and follow the arrow keys", async () => {
   for (const [name, first, second, last] of [
     ["logs", "Service logs", "Agent team events", "Agent team events"],
     ["access", "Users", "Groups", "Simulator"],
+    ["agent-designer", "Playground", "Validation", "Settings"],
   ]) {
-    const view = page(name);
+    const view = name === "agent-designer" ? designer() : page(name);
     const list = await view.findByRole("tablist");
     const selected = () => {
       const tabs = within(list).getAllByRole("tab");

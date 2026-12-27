@@ -1,9 +1,11 @@
 "use client";
 import {Select} from "@/components/ui/Select";
 import {CodeEditor} from "@/components/ui/CodeEditor";
+import { TabPanel, Tabs } from "@/components/ui/Tabs";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import { useOnScreen } from "@/lib/lateFailure";
 import { eventLabel } from "@/lib/labels";
 import { items, type Entity } from "@/lib/types";
 import {
@@ -29,17 +31,7 @@ export function validExtraction(output: string) {
   } catch { return false; }
 }
 
-export function DesignStudio({
-  draft,
-  dirty,
-  writable,
-  validation,
-  validateNote,
-  onValidate,
-  onIssueNode,
-  onSettingsChange,
-  onNodeStatus,
-}: {
+type StudioProps = {
   draft: GraphDraft;
   dirty: boolean;
   writable: boolean;
@@ -49,10 +41,54 @@ export function DesignStudio({
   onIssueNode: (id: string) => void;
   onSettingsChange: (settings: Entity) => void;
   onNodeStatus: (id: string, status: string, port?: string) => void;
-}) {
+};
+const PANEL = "design-panel";
+const tabs = [
+  "playground",
+  "validation",
+  "tests",
+  "evaluations",
+  "versions",
+  "operations",
+  "settings",
+];
+/** Each design has a studio of its own, so its runs, forms, messages and late
+ * answers leave with it. Only the open panel and the voice carry over. */
+export function DesignStudio(props: StudioProps) {
   const [tab, setTab] = useState("playground"),
-    [voice, setVoice] = useState<Voice>("steady"),
-    [error, setError] = useState(""),
+    [voice, setVoice] = useState<Voice>("steady");
+  return (
+    <Studio
+      key={props.draft.id || ""}
+      {...props}
+      tab={tab}
+      setTab={setTab}
+      voice={voice}
+      setVoice={setVoice}
+    />
+  );
+}
+function Studio({
+  draft,
+  dirty,
+  writable,
+  validation,
+  validateNote,
+  onValidate,
+  onIssueNode,
+  onSettingsChange,
+  onNodeStatus,
+  tab,
+  setTab,
+  voice,
+  setVoice,
+}: StudioProps & {
+  tab: string;
+  setTab: (tab: string) => void;
+  voice: Voice;
+  setVoice: (voice: Voice) => void;
+}) {
+  const [error, setError] = useState(""),
     [message, setMessage] = useState(""),
     [run, setRun] = useState<Entity | null>(null),
     [events, setEvents] = useState<Entity[]>([]),
@@ -69,7 +105,9 @@ export function DesignStudio({
     [requireEvaluation, setRequireEvaluation] = useState(true);
   // What a run or an evaluation reports by itself shows above the panel. An
   // action inside a panel reports beside its own button.
-  const notes = usePlacedFeedback();
+  const notes = usePlacedFeedback(),
+    onScreen = useOnScreen(),
+    lastRead = useRef(0);
   const casesPanel = useRef<HTMLDivElement>(null);
   const path = draft.id
     ? `/api/v1/agent-designs/${encodeURIComponent(draft.id)}`
@@ -89,23 +127,7 @@ export function DesignStudio({
     lastInput = useRef("");
   useEffect(() => {
     onNodeStatus("", "");
-    setDelta("");
-    setEvents([]);
-    setTurns([]);
-    setPendingDeploy(null);
-    setRun(null);
-    setHistory([]);
-    setSession("");
-    setEvaluation(null);
-    setCompare([]);
-    setComparison(null);
-    setCaseDraft(null);
-    setLast(null);
-    setOpsAgent("");
-    setError("");
-    setMessage("");
-    notes.clear();
-  }, [draft.id]);
+  }, []);
   useEffect(() => {
     if (fixtures.data) setCaseDraft(structuredClone(fixtures.data));
   }, [fixtures.data]);
@@ -261,6 +283,19 @@ export function DesignStudio({
       return null;
     }
   }
+  /** Opens something without changing it. Only the answer asked for last counts. */
+  async function read<T>(at: string, task: () => Promise<T>, show: (value: T) => void) {
+    const id = ++lastRead.current;
+    setError("");
+    setMessage("");
+    notes.clear();
+    try {
+      const value = await task();
+      if (lastRead.current === id) show(value);
+    } catch (e) {
+      if (lastRead.current === id && onScreen.current) notes.fail(at, errorMessage(e));
+    }
+  }
   async function start(values: Entity) {
     if (!ready) throw new Error("Save your changes before running a design.");
     const sessionID = session || `play-${crypto.randomUUID()}`;
@@ -288,15 +323,6 @@ export function DesignStudio({
       node.kind === "prompt" && String(node.config?.template).includes("Reply with only a JSON object with keys name, order_number and action"));
     setRun(value);
   }
-  const tabs = [
-    "playground",
-    "validation",
-    "tests",
-    "evaluations",
-    "versions",
-    "operations",
-    "settings",
-  ];
   const activeRun = run && !events.some(event => ["run.completed", "run.failed", "run.cancelled"].includes(event.type));
   const pending = activeRun ? events.filter(
     (event) =>
@@ -333,21 +359,13 @@ export function DesignStudio({
           </div>
         ))}
       </dl>
-      <div className="tabs" role="tablist" aria-label="Agent studio panels">
-        {tabs.map((value) => (
-          <button
-            key={value}
-            role="tab"
-            id={`design-tab-${value}`}
-            data-design-tab={value}
-            aria-selected={tab === value}
-            aria-controls={`design-panel-${value}`}
-            onClick={() => setTab(value)}
-          >
-            {value[0].toUpperCase() + value.slice(1)}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        label="Agent studio panels"
+        panel={PANEL}
+        tabs={tabs.map((value) => [value, value[0].toUpperCase() + value.slice(1)])}
+        value={tab}
+        onChange={setTab}
+      />
       {blocker && <p role="note">{blocker}</p>}
       <Feedback error={error} message={message} />
       {pendingDeploy && <Modal title={`Deploy version ${pendingDeploy.version}?`} onClose={() => setPendingDeploy(null)}>
@@ -369,12 +387,7 @@ export function DesignStudio({
           Save the design to run, evaluate or publish its current revision.
         </p>
       )}
-      <div
-        id={`design-panel-${tab}`}
-        role="tabpanel"
-        aria-labelledby={`design-tab-${tab}`}
-        data-design-panel={tab}
-      >
+      <TabPanel id={PANEL} value={tab}>
         {tab === "playground" && (
           <>
             {turns.some(turn => turn.role === "Agent" && turn.text) && (
@@ -781,12 +794,13 @@ export function DesignStudio({
                   <>
                   <button
                     onClick={() =>
-                      void execute("evaluation:" + item.id, async () =>
-                        setEvaluation(
-                          await request<Entity>(
+                      void read(
+                        "evaluation:" + item.id,
+                        () =>
+                          request<Entity>(
                             `/api/v1/agent-evaluations/${item.id}`,
                           ),
-                        ),
+                        setEvaluation,
                       )
                     }
                   >
@@ -800,14 +814,15 @@ export function DesignStudio({
             {compare.length === 2 && (
               <button
                 onClick={() =>
-                  void execute("compare", async () =>
-                    setComparison(
-                      await Promise.all(
+                  void read(
+                    "compare",
+                    () =>
+                      Promise.all(
                         compare.map((id) =>
                           request<Entity>(`/api/v1/agent-evaluations/${id}`),
                         ),
                       ),
-                    ),
+                    setComparison,
                   )
                 }
               >
@@ -1068,7 +1083,7 @@ export function DesignStudio({
             ))}
           </div>
         )}
-      </div>
+      </TabPanel>
     </section>
   );
 }
