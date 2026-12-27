@@ -292,7 +292,10 @@ For a synthetic trial, start with a blank task on an adaptive team and
 choose **Use example steps and criteria**. The example requests a draft
 and a revised label after rejection. Model behavior can vary. Choose
 **Start run** and follow **Report checks** for schema and judge decisions,
-repair attempts and verification. The gateway permits up to two repairs
+repair attempts and the outcome. A step without a judge ends with **Format
+checked**. That means the required fields were present, and nothing reviewed
+the answer. A judged step ends with **Format and judge checks passed**. The
+gateway permits up to two repairs
 for failed checks. Exhaustion fails the run. Messages and manual resume
 are locked. The plan applies to this run only. The event history gives
 pass or fail decisions and does not expose numeric model scores.

@@ -33,7 +33,7 @@ export function CheckedSteps({team, members, steps, change, sample, busy, judge}
           <label htmlFor={step.id+"-task"}>Step instructions</label>
           <textarea id={step.id+"-task"} rows={3} value={step.task} onChange={e => patch({task:e.target.value})}/>
         </div>
-        {!swarm && index > 0 && <div>Wait for verified reports from
+        {!swarm && index > 0 && <div>Wait for reports that passed their checks from
           {steps.slice(0,index).map((prev,i) => <label key={prev.id}>
             <input type="checkbox" checked={step.dependencies.includes(prev.id)} onChange={e => patch({dependencies:e.target.checked ? [...step.dependencies,prev.id] : step.dependencies.filter(id => id !== prev.id)})}/> Step {i+1}
           </label>)}
@@ -44,6 +44,7 @@ export function CheckedSteps({team, members, steps, change, sample, busy, judge}
           <small>Separate up to 32 names with commas. The report must contain exactly these fields.</small>
         </div>
         <label><input type="checkbox" checked={step.judge} disabled={!!noJudge && !step.judge} aria-describedby={noJudge ? "no-judge" : undefined} onChange={e => patch({judge:e.target.checked})}/> Judge this report</label>
+        {!step.judge && <small>Only the format is checked. Nothing reviews what the answer says.</small>}
         {step.judge && <>
           <div className="field">
             <label htmlFor={step.id+"-rubric"}>Judge criteria</label>
@@ -63,6 +64,9 @@ export function CheckedSteps({team, members, steps, change, sample, busy, judge}
   </>;
 }
 
+/** Names the checks that ran. A step without a judge only had its format checked. */
+export const passedLabel = (judged: boolean) => judged ? "Format and judge checks passed" : "Format checked";
+
 function describe(event: RunEvent) {
   const check = event.check_index === 1 ? "Judge" : event.check_index === 0 ? "Schema" : "Check";
   switch (event.type) {
@@ -71,7 +75,6 @@ function describe(event: RunEvent) {
     case "step.check_passed": return check + " passed";
     case "step.verify_failed": return check + " failed";
     case "step.repairing": return "Repair requested";
-    case "step.verified": return "Verified";
     case "step.failed": return "Failed";
     default: return event.type;
   }
@@ -132,10 +135,12 @@ export function CheckProgress({events, status, judgments, failures}: {failures?:
       {Array.from(rows, ([key, history]) => {
         const j = scores.get(key);
         const judged = !!j || history.some(e => e.type === "step.check_passed" && e.check_index === 1);
-        const errors = new Set(reasons.get(key) || history.flatMap(e => e.error ? [e.error.message + " (" + e.error.code + ")"] : []));
+        // The failed check and the stop that follows it both carry an error. The last one is the outcome.
+        const last = history.findLast(e => e.error)?.error;
+        const errors = new Set(reasons.get(key) || (last ? [last.message + " (" + last.code + ")"] : []));
         return <div key={key}>
         <strong>{key}</strong>
-        <p>{history.map(e => e.type === "step.verified" && !judged ? "Format checked" : describe(e)).join(" → ")}</p>
+        <p>{history.map(e => e.type === "step.verified" ? passedLabel(judged) : describe(e)).join(" → ")}</p>
         {j && <p>Judge score {j.score} / 1 · Threshold {j.threshold} · {j.tokens} judge tokens · {j.outcome === "passed" ? "Passed" : j.score >= j.threshold ? "Previously rejected identical report" : "Below threshold"}</p>}
         {ended && history.length > 0 && !["step.verified", "step.failed", "step.repairing"].includes(history.at(-1)!.type) &&
           <p>Run {status}. No verification result recorded for this attempt.</p>}

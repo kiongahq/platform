@@ -1256,7 +1256,7 @@ test("a checked start disables side effects, validates criteria and sends a seal
   assert.deepEqual(body.plan[0].checks[1], { kind: "judge", rubric: "Use revised label", threshold: 0.8 });
 });
 
-test("report history distinguishes failed judge, repair and verified second attempt", () => {
+test("report history distinguishes failed judge, repair and a passing second attempt", () => {
   const view = render(<CheckProgress status="succeeded" judgments={[{step:"a",attempt:1,score:0.1,threshold:0.8,outcome:"check_failed",tokens:55}]} events={[
     { seq: 1, type: "step.check_passed", attempt: 1, step_id: "a", check_index: 0 },
     { seq: 2, type: "step.verify_failed", attempt: 1, step_id: "a", check_index: 1 },
@@ -1266,7 +1266,7 @@ test("report history distinguishes failed judge, repair and verified second atte
   ]}/>);
   ok(view.getByText(/Judge score 0.1 .*Threshold 0.8 .*55 judge tokens .*Below threshold/));
   ok(view.getByText("Schema passed → Judge failed → Repair requested"));
-  ok(view.getByText("Judge passed → Verified"));
+  ok(view.getByText("Judge passed → Format and judge checks passed"));
 });
 
 test("run limits count code points and all serialized request bytes", () => {
@@ -1521,5 +1521,28 @@ test("format checks never imply a judge decision and attempts have one heading",
   ]}/>);
   view.getByText("Schema passed → Format checked");
   assert.equal(view.getAllByText(/b · Attempt 1/).length,1);
-  view.getByText("Verified");
+  view.getByText("Format and judge checks passed");
+  assert.equal(view.queryByText(/Verified/), null, "the label names the checks that ran");
+});
+
+test("the plan editor says that a step without a judge only has its format checked", async () => {
+  const team = { ...blankTeam("p1"), id: "t", members: ["writer"] };
+  gateway(on("GET", "/api/v1/agent-definitions", { items: [{ ...blankDefinition("p1"), id: "writer", name: "writer" }] }));
+  const view = render(<StartRunDialog team={team} onClose={() => {}} onStarted={() => {}} />);
+  fireEvent.click(view.getByLabelText("Checked plan with automatic healing"));
+  await view.findByText(/Only the format is checked/);
+  fireEvent.click(view.getByLabelText("Judge this report"));
+  assert.equal(view.queryByText(/Only the format is checked/), null);
+});
+
+test("a failed attempt shows one heading and one error while its reason is still loading", () => {
+  const error = (message: string) => ({ code: "verification_failed", message });
+  const view = render(<CheckProgress status="running" events={[
+    { seq: 1, type: "step.check_passed", attempt: 3, step_id: "a", check_index: 0 },
+    { seq: 2, type: "step.verify_failed", attempt: 3, step_id: "a", check_index: 1, error: error("Report verification did not pass.") },
+    { seq: 3, type: "step.failed", attempt: 3, step_id: "a", error: error("A report did not pass its checks within the allowed attempts.") },
+  ]}/>);
+  assert.equal(view.getAllByText(/a · Attempt 3/).length, 1);
+  assert.equal(view.getAllByText(/verification_failed/).length, 1);
+  view.getByText(/within the allowed attempts/);
 });
