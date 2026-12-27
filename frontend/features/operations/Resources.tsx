@@ -41,10 +41,12 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
     <State {...query} retry={query.reload}>
       {(data?.pipeline_status === "unhealthy" || data?.missing_connections?.includes("Pipeline Engine")) && <section className="panel" style={{marginBottom:"1rem"}} aria-label="Training prerequisites">
         <h2>Pipeline training needs setup</h2>
-        <p>Connect Prefect or Kubernetes before starting a training pipeline. Agent trials and checked plans use a separate runner.</p>
-        {data.pipeline_status === "unhealthy" && <p>The pipeline connection has not been verified. Check its address and test it again.</p>}
-        {!!data.missing_connections?.length && <p>Missing platform connections · {data.missing_connections.join(", ")}</p>}
-        {has(identity, "platform") && <button onClick={() => onNavigate("platform")}>Review connections</button>}
+        <p>{can(identity, "connections_write") ? "Connect Prefect or Kubernetes before starting a training pipeline." : "Pipeline training is not available yet. Ask an administrator to connect an engine."} Agent trials and checked plans use a separate runner.</p>
+        {can(identity, "connections_write") && <>
+          {data.pipeline_status === "unhealthy" && <p>The pipeline connection has not been verified. Check its address and test it again.</p>}
+          {!!data.missing_connections?.length && <p>Missing platform connections · {data.missing_connections.join(", ")}</p>}
+          <button onClick={() => onNavigate("platform")}>Review connections</button>
+        </>}
       </section>}
       <div className="stat-row">
         {[

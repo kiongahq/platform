@@ -1065,12 +1065,26 @@ test("overview omits system health and platform actions for a restricted project
   assert.equal(calls.some(c => c.path.includes("/components/health")), false);
 });
 
+const failedPipelines = { projects: 1, pipeline_status: "unhealthy", missing_connections: ["Experiment Tracker", "Object Store"] };
 test("failed pipeline connections retain actionable setup guidance", async () => {
-  setup({ "/api/v1/dashboard?project_id=p1": { projects: 1, pipeline_status: "unhealthy" } });
-  const view = app("overview", { identity: { ...identity, roles: ["user"], services: ["overview", "platform"] } });
+  setup({ "/api/v1/dashboard?project_id=p1": failedPipelines });
+  const view = app("overview", { identity: { ...identity, permissions: { connections_write: true }, services: ["overview", "platform"] } });
   await view.findByText(/pipeline connection has not been verified/);
+  view.getByText(/Connect Prefect or Kubernetes before starting a training pipeline/);
+  view.getByText(/Missing platform connections · Experiment Tracker, Object Store/);
+  view.getByText(/Agent trials and checked plans use a separate runner/);
   view.getByRole("button", {name:"Review connections"});
 });
+
+for (const role of ["viewer", "user"])
+  test(`the training setup card gives a ${role} no administrator steps`, async () => {
+    setup({ "/api/v1/dashboard?project_id=p1": failedPipelines });
+    const view = app("overview", { identity: { ...identity, roles: [role], permissions: { connections_write: false }, services: ["overview", "platform"] } });
+    await view.findByText(/not available yet. Ask an administrator to connect an engine. Agent trials and checked plans use a separate runner/);
+    for (const text of [/Connect Prefect/, /Missing platform connections/, /has not been verified/])
+      assert.equal(view.queryByText(text), null);
+    assert.equal(view.queryByRole("button", { name: "Review connections" }), null);
+  });
 
 test("agent log source uses authorized project runs and shows metadata only", async () => {
   setup({
