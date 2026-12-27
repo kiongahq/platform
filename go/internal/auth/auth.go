@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/kiongahq/platform/internal/store"
 )
 
 // Platform roles, most to least privileged. "service" is the machine identity
@@ -324,6 +325,12 @@ func (v *Verifier) verifyClaims(ctx context.Context, raw string) (*Claims, error
 	}, options...)
 	if err != nil || !token.Valid {
 		return nil, errors.New("token validation failed")
+	}
+	// Profiles are stored without surrounding spaces. Such a subject would
+	// never be found suspended, and must not be taken for the person whose
+	// name is left when the spaces go.
+	if claims.Subject != store.CanonicalSubject(claims.Subject) {
+		return nil, errors.New("subject starts or ends with a space")
 	}
 	if v.config.SingleTenantIssuer && claims.Tenant == "" {
 		claims.Tenant = v.config.Tenant

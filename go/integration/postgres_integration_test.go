@@ -136,7 +136,9 @@ func TestPostgresRevokesTokensWhenAccessIsWithdrawn(t *testing.T) {
 	}
 	defer repository.Close()
 	storetest.TokenRevocation(t, repository, fmt.Sprint(time.Now().UnixNano()))
-	storetest.AccessChecks(t, repository, fmt.Sprint(time.Now().UnixNano()))
+	// The store of a race names its sessions, so it can be seen waiting.
+	race := newTokenRace(t)
+	storetest.AccessChecks(t, race.db, fmt.Sprint(time.Now().UnixNano()), func() bool { return waitsFor(waitSubject)(race.blocked()) })
 }
 
 func TestPostgresConnections(t *testing.T) {

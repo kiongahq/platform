@@ -87,7 +87,7 @@ func (s *Store) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest
 	subject = access.Subject
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := runAccessChecks(clone(s.data.UserAccess), checks); err != nil {
+	if err := runAccessChecks(StoredProfiles{Access: clone(s.data.UserAccess)}, checks); err != nil {
 		return api.UserAccess{}, unavailable(err)
 	}
 	now := time.Now().UTC()
@@ -113,11 +113,12 @@ func (s *Store) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest
 }
 
 func (s *Store) DeleteUserAccess(subject, actor string, checks ...AccessCheck) error {
+	subject = CanonicalSubject(subject)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.UserAccess {
 		if s.data.UserAccess[i].Subject == subject {
-			if err := runAccessChecks(clone(s.data.UserAccess), checks); err != nil {
+			if err := runAccessChecks(StoredProfiles{Access: clone(s.data.UserAccess)}, checks); err != nil {
 				return unavailable(err)
 			}
 			s.data.UserAccess = append(s.data.UserAccess[:i], s.data.UserAccess[i+1:]...)

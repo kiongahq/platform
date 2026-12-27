@@ -89,7 +89,10 @@ func TokenRevocation(t *testing.T, repo store.Repository, suffix string) {
 // stored, that its refusal comes back unchanged with nothing written, and
 // that of many people who each suspend the next one at the same moment, a
 // rule that one must remain is never broken.
-func AccessChecks(t *testing.T, repo store.Repository, suffix string) {
+//
+// waiting reports whether one other change is blocked on the store's lock at
+// this moment. Only the caller can tell: it depends on the store.
+func AccessChecks(t *testing.T, repo store.Repository, suffix string, waiting func() bool) {
 	t.Helper()
 	const people = 6
 	names := make([]string, people)
@@ -110,8 +113,8 @@ func AccessChecks(t *testing.T, repo store.Repository, suffix string) {
 		return count
 	}
 	refused := errors.New("one must remain")
-	keepOne := func(profiles []api.UserAccess) error {
-		if enabled(profiles) < 2 {
+	keepOne := func(profiles store.StoredProfiles) error {
+		if enabled(profiles.Access) < 2 {
 			return refused
 		}
 		return nil
@@ -128,13 +131,20 @@ func AccessChecks(t *testing.T, repo store.Repository, suffix string) {
 	}
 	// Another change waits until the checked one is written.
 	other := make(chan error, 1)
-	if _, err := repo.UpsertUserAccess(names[0], grant, "ring", func([]api.UserAccess) error {
+	if _, err := repo.UpsertUserAccess(names[0], grant, "ring", func(store.StoredProfiles) error {
 		go func() { _, err := repo.UpsertUserAccess(names[1], grant, "ring"); other <- err }()
-		select {
-		case err := <-other:
-			other <- err
-			t.Error("a profile changed between the check and the write of another change")
-		case <-time.After(50 * time.Millisecond):
+		deadline := time.After(10 * time.Second)
+		for !waiting() {
+			select {
+			case err := <-other:
+				other <- err
+				t.Error("a profile changed between the check and the write of another change")
+				return nil
+			case <-deadline:
+				t.Error("the other change neither finished nor waits for this one")
+				return nil
+			case <-time.After(time.Millisecond):
+			}
 		}
 		return nil
 	}); err != nil {
@@ -167,7 +177,7 @@ func AccessChecks(t *testing.T, repo store.Repository, suffix string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.DeleteUserAccess(name, "ring", func([]api.UserAccess) error { return refused }); err != refused {
+		if err := repo.DeleteUserAccess(name, "ring", func(store.StoredProfiles) error { return refused }); err != refused {
 			t.Errorf("refused removal: %v", err)
 		}
 		if after, err := repo.AccessFor(name); err != nil || after.Disabled != access.Disabled || !after.UpdatedAt.Equal(access.UpdatedAt) {
@@ -175,7 +185,7 @@ func AccessChecks(t *testing.T, repo store.Repository, suffix string) {
 		}
 	}
 	missing := "missing-" + suffix
-	if err := repo.DeleteUserAccess(missing, "ring", func([]api.UserAccess) error { return refused }); !errors.Is(err, store.ErrNotFound) {
+	if err := repo.DeleteUserAccess(missing, "ring", func(store.StoredProfiles) error { return refused }); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("remove a missing profile: %v, want ErrNotFound", err)
 	}
 	// The subject is stored trimmed, so it must be found trimmed.
@@ -188,7 +198,10 @@ func AccessChecks(t *testing.T, repo store.Repository, suffix string) {
 	if access, err := repo.AccessFor(missing); err != nil || !access.Disabled {
 		t.Errorf("profile of a padded subject: %+v %v", access, err)
 	}
-	for _, name := range append(names, missing) {
+	if err := repo.DeleteUserAccess(" "+missing+" ", "ring"); err != nil {
+		t.Errorf("remove the profile of a padded subject: %v", err)
+	}
+	for _, name := range names {
 		if err := repo.DeleteUserAccess(name, "cleanup"); err != nil {
 			t.Error(err)
 		}

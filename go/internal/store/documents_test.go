@@ -54,7 +54,7 @@ func TestScaffoldJobDocuments(t *testing.T) {
 
 func TestFileStoreRevokesTokensWhenAccessIsWithdrawn(t *testing.T) {
 	storetest.TokenRevocation(t, store.New(filepath.Join(t.TempDir(), "state.json")), "file")
-	storetest.AccessChecks(t, store.New(filepath.Join(t.TempDir(), "state.json")), "file")
+	storetest.AccessChecks(t, store.New(filepath.Join(t.TempDir(), "state.json")), "file", func() bool { return store.LockWaiters("UpsertUserAccess") == 1 })
 }
 
 func TestStoreRuntimeGuard(t *testing.T) {

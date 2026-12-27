@@ -290,14 +290,17 @@ func (s *Server) resourceProfiles(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": profiles, "total": len(profiles)})
 }
 
+// pathSubject is the person an administration route is about, spelled as the
+// store does, so that every rule decides on the person who is changed.
+func pathSubject(r *http.Request) string { return store.CanonicalSubject(r.PathValue("subject")) }
+
 func (s *Server) upsertUserAccess(w http.ResponseWriter, r *http.Request) {
 	var req api.UpsertUserAccessRequest
 	if err := decode(r, &req); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
-	// The store trims the subject, so every rule here has to see it trimmed.
-	subject, removes := strings.TrimSpace(r.PathValue("subject")), req.Role != auth.RoleAdmin || req.Disabled
+	subject, removes := pathSubject(r), req.Role != auth.RoleAdmin || req.Disabled
 	if decision := s.authorize(r, policy.UserManage, policy.UserResource(subject)); !decision.Allowed {
 		writeDenied(w, decision)
 		return
@@ -306,7 +309,7 @@ func (s *Server) upsertUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "administrators cannot demote or suspend themselves")
 		return
 	}
-	access, err := s.store.UpsertUserAccess(subject, req, actor(r), administratorCheck(principal(r), subject, removes))
+	access, err := s.store.UpsertUserAccess(subject, req, actor(r), administratorCheck(profileChange{caller: principal(r), target: subject, removes: removes}))
 	if err != nil {
 		writeAccessError(w, err)
 		return
@@ -315,15 +318,16 @@ func (s *Server) upsertUserAccess(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteUserAccess(w http.ResponseWriter, r *http.Request) {
-	if decision := s.authorize(r, policy.UserManage, policy.UserResource(r.PathValue("subject"))); !decision.Allowed {
+	subject := pathSubject(r)
+	if decision := s.authorize(r, policy.UserManage, policy.UserResource(subject)); !decision.Allowed {
 		writeDenied(w, decision)
 		return
 	}
-	if r.PathValue("subject") == principal(r).Subject {
+	if subject == principal(r).Subject {
 		writeError(w, http.StatusBadRequest, "invalid_request", "administrators cannot remove their own access")
 		return
 	}
-	if err := s.store.DeleteUserAccess(r.PathValue("subject"), actor(r), administratorCheck(principal(r), r.PathValue("subject"), true)); err != nil {
+	if err := s.store.DeleteUserAccess(subject, actor(r), administratorCheck(profileChange{caller: principal(r), target: subject, removes: true})); err != nil {
 		writeAccessError(w, err)
 		return
 	}

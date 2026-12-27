@@ -3,6 +3,8 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +13,29 @@ import (
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/pkg/api"
 )
+
+// LockWaiters counts the goroutines that are blocked on the file store's lock
+// inside the named method. A test that needs a call to be waiting asks for this
+// rather than for some time to pass.
+func LockWaiters(method string) int {
+	stacks := make([]byte, 1<<16)
+	for {
+		if n := runtime.Stack(stacks, true); n < len(stacks) {
+			stacks = stacks[:n]
+			break
+		}
+		stacks = make([]byte, 2*len(stacks))
+	}
+	count := 0
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		// The first line gives the state: "goroutine 7 [sync.RWMutex.Lock]:".
+		state, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(state, "[sync.") && strings.Contains(stack, "sync.(*RWMutex).Lock(") && strings.Contains(stack, "(*Store)."+method+"(") {
+			count++
+		}
+	}
+	return count
+}
 
 // Every change to a profile first takes the lock on all profiles and then the
 // lock on the subject; creating a token takes only the second. All do so
@@ -81,17 +106,23 @@ func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
 	refused := errors.New("the last one")
 	const broken = `{"role":7}`
 	profile := func(subject string) string { return `{"subject":"` + subject + `","role":"admin"}` }
+	listed := func(id, payload string) string { return `{"id":"` + id + `","payload":` + payload + `}` }
+	ada, bea := listed("ada", profile("ada")), listed("bea", profile("bea"))
 	for name, test := range map[string]struct {
 		single, list []string
+		unreadable   []string
 		failure      string
 		verdict      error
 		want         error
 		checked      bool
 	}{
-		"allowed":            {single: []string{profile("ada")}, list: []string{profile("ada"), profile("bea")}, checked: true},
-		"refused":            {single: []string{profile("ada")}, list: []string{profile("ada")}, verdict: refused, want: refused, checked: true},
-		"unreadable list":    {single: []string{profile("ada")}, failure: "the database system is shutting down", want: ErrUnavailable},
-		"unreadable subject": {single: []string{broken}, list: []string{profile("bea")}, want: ErrUnavailable},
+		"allowed": {single: []string{profile("ada")}, list: []string{ada, bea}, checked: true},
+		// The record's ID is what sign-in finds, whatever the payload says.
+		"named by the record": {single: []string{profile("ada")}, list: []string{ada, listed("bea", profile("eve"))}, checked: true},
+		"unreadable other":    {single: []string{profile("ada")}, list: []string{ada, bea, listed("cleo", broken)}, unreadable: []string{"cleo"}, checked: true},
+		"refused":             {single: []string{profile("ada")}, list: []string{ada}, verdict: refused, want: refused, checked: true},
+		"unreadable list":     {single: []string{profile("ada")}, failure: "the database system is shutting down", want: ErrUnavailable},
+		"unreadable subject":  {single: []string{broken}, list: []string{bea}, want: ErrUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, server := newScriptedPostgres(t, func(sql string) ([]string, string) {
@@ -112,11 +143,15 @@ func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
 			} {
 				server.taken()
 				calls, before := 0, []string{}
-				err := change(func(profiles []api.UserAccess) error {
+				err := change(func(profiles StoredProfiles) error {
 					calls++
 					before = server.taken()
-					if len(profiles) != len(test.list) {
-						t.Errorf("%s: the check got %+v, want %d profiles", what, profiles, len(test.list))
+					readable := []string{}
+					for _, access := range profiles.Access {
+						readable = append(readable, access.Subject)
+					}
+					if want := []string{"ada", "bea"}[:len(test.list)-len(test.unreadable)]; !slices.Equal(readable, want) || !slices.Equal(profiles.Unreadable, test.unreadable) {
+						t.Errorf("%s: the check got %v and unreadable %v, want %v and %v", what, readable, profiles.Unreadable, want, test.unreadable)
 					}
 					return test.verdict
 				})
@@ -190,8 +225,8 @@ func TestFileStoreFirstSuspensionRevokesATokenBeingCreated(t *testing.T) {
 	s := New()
 	for round := 0; round < 100; round++ {
 		subject := id("directory-admin")
-		// Both calls are normally waiting for the store when it is released, so
-		// each round is a real race. The result must hold in either order.
+		// Both calls wait for the store when it is released, so each round is a
+		// real race. The result must hold in either order.
 		s.mu.Lock()
 		var created api.CreatedAPIToken
 		var createErr, suspendErr error
@@ -205,7 +240,12 @@ func TestFileStoreFirstSuspensionRevokesATokenBeingCreated(t *testing.T) {
 			defer calls.Done()
 			_, suspendErr = s.UpsertUserAccess(subject, api.UpsertUserAccessRequest{Role: "admin", Disabled: true}, "admin")
 		}()
-		time.Sleep(time.Millisecond)
+		for deadline := time.Now().Add(10 * time.Second); LockWaiters("CreateAPIToken") != 1 || LockWaiters("UpsertUserAccess") != 1; time.Sleep(50 * time.Microsecond) {
+			if time.Now().After(deadline) {
+				s.mu.Unlock()
+				t.Fatalf("round %d: the two calls do not both wait for the store", round)
+			}
+		}
 		s.mu.Unlock()
 		calls.Wait()
 		if suspendErr != nil {

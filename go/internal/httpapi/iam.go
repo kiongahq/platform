@@ -122,8 +122,9 @@ func (s *Server) principalForSubject(subject string) (auth.Principal, string, er
 	return auth.Principal{Subject: subject, Roles: []string{auth.RoleUser}}, "unprovisioned", nil
 }
 
+// bootstrapUsername is the subject of the local bootstrap account.
 func bootstrapUsername() string {
-	if name := os.Getenv("KIONGA_LOCAL_USERNAME"); name != "" {
+	if name := store.CanonicalSubject(os.Getenv("KIONGA_LOCAL_USERNAME")); name != "" {
 		return name
 	}
 	return "admin"
@@ -134,7 +135,7 @@ func bootstrapUsername() string {
 // policy:Read on that user.
 func (s *Server) subjectAuthorizer(w http.ResponseWriter, r *http.Request, base policy.Context) (*authorizer, string, bool) {
 	caller := principal(r)
-	target := strings.TrimSpace(r.URL.Query().Get("principal"))
+	target := store.CanonicalSubject(r.URL.Query().Get("principal"))
 	if target == "" || target == caller.Subject {
 		return newAuthorizer(s.store, caller, base), "session", true
 	}
@@ -646,47 +647,86 @@ func writeEscalation(w http.ResponseWriter, issues policy.Issues, decision polic
 // errLastAdmin reports a change that would leave no enabled administrator.
 var errLastAdmin = errors.New("this is the last enabled administrator; promote another administrator first")
 
-// administratorCheck decides on a change to target's access profile while no
-// other profile can change. removes says whether target will not be an
-// enabled administrator afterwards.
+// errMaybeLastAdmin reports the same about someone whose role only the
+// identity provider knows.
+var errMaybeLastAdmin = errors.New("no administrator with an access profile would remain, and this person has no profile, so they may be an administrator through the identity provider; give someone an administrator profile first")
+
+// profileChange is a change to an access profile that is about to be written.
+type profileChange struct {
+	caller auth.Principal
+	// target is whose profile changes, spelled as the store does.
+	target string
+	// removes says that target will not be an enabled administrator
+	// afterwards.
+	removes bool
+	// signedInAsUser says that the identity provider has just signed target in
+	// without making them an administrator.
+	signedInAsUser bool
+}
+
+// administratorCheck decides on a change to an access profile while no other
+// profile can change.
 //
 // It refuses a caller whose own access changed after they signed in: of two
 // administrators who take each other's access away, the second no longer has
-// the access they are using. It then refuses to take away the last
-// administrator. These count as remaining, all as stored now:
+// the access they are using.
+//
+// It then refuses to take the administrator role away from anyone while the
+// gateway knows no administrator who keeps it, unless it knows that target is
+// not one. Who asks makes no difference. These are known administrators, all
+// as stored now:
 //   - everyone with an enabled administrator profile;
 //   - the local bootstrap administrator while they have no profile, since
 //     their role then comes from the gateway's settings;
 //   - the caller while they have no profile, if their sign-in makes them an
 //     administrator. An identity-provider administrator is only known to the
-//     gateway while they are making a request, so no other can be counted.
-func administratorCheck(caller auth.Principal, target string, removes bool) store.AccessCheck {
-	return func(profiles []api.UserAccess) error {
+//     gateway while they are making a request.
+//
+// With single sign-on, anyone without a profile may therefore be an
+// administrator that the gateway does not know.
+//
+// A profile that does not decode is neither: it makes nobody an
+// administrator, and nobody someone without a profile.
+func administratorCheck(change profileChange) store.AccessCheck {
+	return func(profiles store.StoredProfiles) error {
 		stored := map[string]api.UserAccess{}
-		for _, access := range profiles {
+		for _, access := range profiles.Access {
 			// The first record of a subject is the one that sign-in finds.
 			if _, seen := stored[access.Subject]; !seen {
 				stored[access.Subject] = access
 			}
 		}
+		unreadable := func(subject string) bool { return slices.Contains(profiles.Unreadable, subject) }
+		caller, target := change.caller, change.target
+		if unreadable(caller.Subject) || unreadable(target) {
+			return store.ErrUnavailable
+		}
 		own, provisioned := stored[caller.Subject]
 		if provisioned && (own.Disabled || !slices.Contains(caller.Roles, own.Role)) || !provisioned && caller.Provisioned {
 			return store.ErrAccessWithdrawn
 		}
-		if !removes {
+		if !change.removes {
 			return nil
 		}
 		administrator := func(subject string) bool {
 			if access, ok := stored[subject]; ok {
 				return access.Role == auth.RoleAdmin && !access.Disabled
 			}
-			if role := os.Getenv("KIONGA_LOCAL_ROLE"); localAccountsEnabled() && subject == bootstrapUsername() && (role == "" || role == auth.RoleAdmin) {
+			if unreadable(subject) {
+				return false
+			}
+			if subject == bootstrapUsername() && bootstrapIsAdministrator() {
 				return true
 			}
 			return subject != "" && subject == caller.Subject && slices.Contains(caller.Roles, auth.RoleAdmin) && !caller.Disabled
 		}
+		refused := errLastAdmin
 		if !administrator(target) {
-			return nil
+			_, hasProfile := stored[target]
+			if hasProfile || change.signedInAsUser || os.Getenv("OIDC_ISSUER") == "" {
+				return nil
+			}
+			refused = errMaybeLastAdmin
 		}
 		for subject := range stored {
 			if subject != target && administrator(subject) {
@@ -698,15 +738,24 @@ func administratorCheck(caller auth.Principal, target string, removes bool) stor
 				return nil
 			}
 		}
-		return errLastAdmin
+		return refused
 	}
+}
+
+// bootstrapIsAdministrator reports whether the local bootstrap account can
+// sign in as an administrator while it has no profile. Next to single sign-on
+// it exists only with a password of its own.
+func bootstrapIsAdministrator() bool {
+	role := os.Getenv("KIONGA_LOCAL_ROLE")
+	return localAccountsEnabled() && (role == "" || role == auth.RoleAdmin) &&
+		(os.Getenv("OIDC_ISSUER") == "" || os.Getenv("KIONGA_LOCAL_PASSWORD") != "")
 }
 
 // writeAccessError answers a change to an access profile that was refused or
 // failed.
 func writeAccessError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, errLastAdmin):
+	case errors.Is(err, errLastAdmin), errors.Is(err, errMaybeLastAdmin):
 		writeError(w, http.StatusConflict, "last_admin", err.Error())
 	case errors.Is(err, store.ErrAccessWithdrawn):
 		writeError(w, http.StatusForbidden, "access_withdrawn", err.Error())

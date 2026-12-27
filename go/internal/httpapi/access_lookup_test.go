@@ -440,7 +440,13 @@ func TestAdministratorCheckCounts(t *testing.T) {
 		"a bootstrap viewer does not":                {local, "viewer", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), operator("olga")}, false, errLastAdmin},
 		"a bootstrap with a profile goes by it":      {local, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), viewer("admin"), operator("olga")}, false, errLastAdmin},
 		"the bootstrap administrator is the last":    {local, "", stored("olga", auth.RoleOperator), "admin", []api.UserAccess{operator("olga")}, false, errLastAdmin},
-		"a new person is nobody's last":              {sso, "", stored("olga", auth.RoleOperator), "new", []api.UserAccess{operator("olga")}, false, nil},
+		"without single sign-on they are nobody":     {local, "viewer", stored("olga", auth.RoleOperator), "new", []api.UserAccess{operator("olga")}, false, nil},
+		"a person the directory may make one":        {sso, "", stored("olga", auth.RoleOperator), "ida", []api.UserAccess{operator("olga")}, false, errMaybeLastAdmin},
+		"the same next to an administrator profile":  {sso, "", stored("olga", auth.RoleOperator), "ida", []api.UserAccess{admin("ada"), operator("olga")}, false, nil},
+		"next to a suspended administrator":          {sso, "", stored("olga", auth.RoleOperator), "ida", []api.UserAccess{suspended("ada"), operator("olga")}, false, errMaybeLastAdmin},
+		"next to the bootstrap administrator":        {both, "", stored("olga", auth.RoleOperator), "ida", []api.UserAccess{operator("olga")}, false, nil},
+		"next to a calling directory administrator":  {sso, "", auth.Principal{Subject: "ivo", Roles: []string{auth.RoleAdmin}}, "ida", nil, false, nil},
+		"a profile says they are not one":            {sso, "", stored("olga", auth.RoleOperator), "vic", []api.UserAccess{viewer("vic"), operator("olga")}, false, nil},
 		"the caller was suspended":                   {sso, "", stored("bea", auth.RoleAdmin), "ada", []api.UserAccess{admin("ada"), suspended("bea"), admin("cleo")}, false, store.ErrAccessWithdrawn},
 		"the caller was demoted":                     {sso, "", stored("bea", auth.RoleAdmin), "ada", []api.UserAccess{admin("ada"), viewer("bea"), admin("cleo")}, false, store.ErrAccessWithdrawn},
 		"the caller was removed":                     {sso, "", stored("bea", auth.RoleAdmin), "ada", []api.UserAccess{admin("ada"), admin("cleo")}, false, store.ErrAccessWithdrawn},
@@ -449,18 +455,19 @@ func TestAdministratorCheckCounts(t *testing.T) {
 		"granting needs no other administrator":      {sso, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{operator("olga")}, true, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			issuer, login := "https://idp.example.com", ""
+			issuer, login, password := "https://idp.example.com", "", ""
 			if test.signIn == local {
 				issuer = ""
 			}
 			if test.signIn == both {
-				login = "true"
+				login, password = "true", "break-glass-password"
 			}
 			t.Setenv("OIDC_ISSUER", issuer)
 			t.Setenv("KIONGA_LOCAL_LOGIN", login)
 			t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
+			t.Setenv("KIONGA_LOCAL_PASSWORD", password)
 			t.Setenv("KIONGA_LOCAL_ROLE", test.localRole)
-			if err := administratorCheck(test.caller, test.target, !test.grant)(test.profiles); !errors.Is(err, test.want) || test.want == nil && err != nil {
+			if err := administratorCheck(profileChange{caller: test.caller, target: test.target, removes: !test.grant})(store.StoredProfiles{Access: test.profiles}); !errors.Is(err, test.want) || test.want == nil && err != nil {
 				t.Errorf("got %v, want %v", err, test.want)
 			}
 		})
@@ -469,6 +476,153 @@ func TestAdministratorCheckCounts(t *testing.T) {
 
 // An administrator decides on a person while that person signs up. The
 // decision stands.
+// An administrator without a profile is known only while they act. After they
+// suspended the last administrator with one, nobody else may suspend them.
+func TestLastKnownAdministratorIsKept(t *testing.T) {
+	t.Setenv("OIDC_ISSUER", "https://idp.example.com")
+	t.Setenv("KIONGA_LOCAL_LOGIN", "")
+	for name, body := range map[string]string{"suspend": `{"role":"admin","disabled":true}`, "demote": `{"role":"viewer"}`} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := newLookupFixture(t)
+			f.profile("ada", auth.RoleAdmin, false)
+			f.profile("olga", auth.RoleOperator, false)
+			put := func(caller, role, target, body string) *httptest.ResponseRecorder {
+				return f.signedIn(caller, role, http.MethodPut, "/api/v1/admin/users/"+target, body)
+			}
+			if response := put("bea", auth.RoleAdmin, "ada", body); response.Code != http.StatusOK {
+				t.Fatalf("a directory administrator on the last profile = %d: %s", response.Code, response.Body.String())
+			}
+			response := put("olga", auth.RoleOperator, "bea", body)
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "last_admin") || !strings.Contains(response.Body.String(), "give someone an administrator profile first") {
+				t.Errorf("an operator on the directory administrator = %d: %s", response.Code, response.Body.String())
+			}
+			if access, err := f.repository.AccessFor("bea"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("no administrator is left: %+v %v", access, err)
+			}
+			// The advice in the message works.
+			if response := put("olga", auth.RoleOperator, "cleo", `{"role":"admin"}`); response.Code != http.StatusOK {
+				t.Fatalf("a new administrator = %d: %s", response.Code, response.Body.String())
+			}
+			if response := put("olga", auth.RoleOperator, "bea", body); response.Code != http.StatusOK {
+				t.Errorf("with another administrator = %d: %s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+// Nobody may rely on a profile that does not decode, and nobody may take its
+// owner for a person without a profile.
+func TestUnreadableProfilesAreNotAdministrators(t *testing.T) {
+	ada, olga := api.UserAccess{Subject: "ada", Role: auth.RoleAdmin}, api.UserAccess{Subject: "olga", Role: auth.RoleOperator}
+	operator := auth.Principal{Subject: "olga", Roles: []string{auth.RoleOperator}, Provisioned: true}
+	for name, test := range map[string]struct {
+		login, password string
+		caller          auth.Principal
+		target          string
+		unreadable      []string
+		want            error
+	}{
+		"the bootstrap administrator":              {"true", "break-glass-password", operator, "ada", []string{"admin"}, errLastAdmin},
+		"the bootstrap administrator, readable":    {"true", "break-glass-password", operator, "ada", nil, nil},
+		"a bootstrap account that cannot sign in":  {"true", "", operator, "ada", nil, errLastAdmin},
+		"somebody else":                            {"", "", operator, "ada", []string{"bea"}, errLastAdmin},
+		"the person who is changed":                {"", "", operator, "bea", []string{"bea"}, store.ErrUnavailable},
+		"a directory administrator who is calling": {"", "", auth.Principal{Subject: "ida", Roles: []string{auth.RoleAdmin}}, "ada", []string{"ida"}, store.ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("OIDC_ISSUER", "https://idp.example.com")
+			t.Setenv("KIONGA_LOCAL_LOGIN", test.login)
+			t.Setenv("KIONGA_LOCAL_PASSWORD", test.password)
+			t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
+			t.Setenv("KIONGA_LOCAL_ROLE", "")
+			err := administratorCheck(profileChange{caller: test.caller, target: test.target, removes: true})(store.StoredProfiles{Access: []api.UserAccess{ada, olga}, Unreadable: test.unreadable})
+			if !errors.Is(err, test.want) || test.want == nil && err != nil {
+				t.Errorf("got %v, want %v", err, test.want)
+			}
+		})
+	}
+}
+
+// Every route about one person means the person that the store changes.
+func TestAdministrationUsesTheStoredSpelling(t *testing.T) {
+	t.Setenv("OIDC_ISSUER", "")
+	f, _ := newLookupFixture(t)
+	f.profile("ada", auth.RoleAdmin, false)
+	f.profile("bea", auth.RoleAdmin, false)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		return f.signedIn("ada", auth.RoleAdmin, method, "/api/v1/admin/users/"+path, body)
+	}
+	for name, response := range map[string]*httptest.ResponseRecorder{
+		"demote themself": call(http.MethodPut, "%20ada%20", `{"role":"viewer"}`),
+		"remove themself": call(http.MethodDelete, "%20ada%20", ""),
+	} {
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d: %s", name, response.Code, response.Body.String())
+		}
+	}
+	if response := call(http.MethodPut, "%20bea/local-password", `{"password":"a-long-enough-password"}`); response.Code != http.StatusOK || !store.LocalAccountExists(f.repository, "bea") {
+		t.Errorf("set a password = %d: %s", response.Code, response.Body.String())
+	}
+	if response := call(http.MethodDelete, "bea%20/local-password", ""); response.Code != http.StatusNoContent || store.LocalAccountExists(f.repository, "bea") {
+		t.Errorf("remove a password = %d: %s", response.Code, response.Body.String())
+	}
+	if response := call(http.MethodDelete, "%20bea", ""); response.Code != http.StatusNoContent {
+		t.Errorf("remove a profile = %d: %s", response.Code, response.Body.String())
+	}
+	if _, err := f.repository.AccessFor("bea"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the profile is still there: %v", err)
+	}
+	t.Setenv("KIONGA_LOCAL_USERNAME", " root ")
+	if name := bootstrapUsername(); name != "root" {
+		t.Errorf("the bootstrap administrator is called %q", name)
+	}
+}
+
+// The store writes a profile without surrounding spaces. Signing up as
+// " ada " must not write over the profile of ada, or make one for them.
+func TestSignupDoesNotWriteAnotherPersonsProfile(t *testing.T) {
+	for _, mode := range []string{"open", "approval"} {
+		for _, exists := range []bool{true, false} {
+			data := store.New()
+			if exists {
+				if _, err := data.UpsertUserAccess("ada", api.UpsertUserAccessRequest{Role: auth.RoleAdmin}, "root"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			person := newcomer("github")
+			person.Subject = " ada "
+			if outcome, err := mustPolicy(t, mode, "").SignUp(data, person); outcome != SignupSkipped || err == nil {
+				t.Errorf("%s sign-up = %s, %v; want it skipped with an error", mode, outcome, err)
+			}
+			access, err := data.AccessFor("ada")
+			if exists && (err != nil || access.Role != auth.RoleAdmin) || !exists && !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("%s sign-up changed another person's profile: %+v %v", mode, access, err)
+			}
+			if requests, err := data.AccessRequests(); err != nil || len(requests) != 0 {
+				t.Errorf("%s sign-up asked for access: %+v %v", mode, requests, err)
+			}
+		}
+	}
+}
+
+// Open sign-up goes on when the gateway knows no administrator: the sign-in
+// has just said that this person is none.
+func TestSignupDoesNotNeedAKnownAdministrator(t *testing.T) {
+	t.Setenv("OIDC_ISSUER", "https://idp.example.com")
+	t.Setenv("KIONGA_LOCAL_LOGIN", "true")
+	t.Setenv("KIONGA_LOCAL_PASSWORD", "break-glass-password")
+	t.Setenv("KIONGA_LOCAL_ROLE", "")
+	person := newcomer("github")
+	t.Setenv("KIONGA_LOCAL_USERNAME", person.Subject)
+	if outcome, err := mustPolicy(t, "open", "").SignUp(store.New(), person); outcome != SignupSkipped || !errors.Is(err, errLastAdmin) {
+		t.Errorf("sign-up over the bootstrap administrator = %s, %v", outcome, err)
+	}
+	t.Setenv("KIONGA_LOCAL_LOGIN", "")
+	if outcome, err := mustPolicy(t, "open", "").SignUp(store.New(), person); outcome != SignupProvisioned || err != nil {
+		t.Errorf("sign-up without a known administrator = %s, %v", outcome, err)
+	}
+}
+
 func TestSignupDoesNotReplaceAProfileMadeMeanwhile(t *testing.T) {
 	subject := newcomer("github").Subject
 	for name, decision := range map[string]api.UpsertUserAccessRequest{"administrator": {Role: auth.RoleAdmin}, "suspended": {Role: auth.RoleUser, Disabled: true}} {

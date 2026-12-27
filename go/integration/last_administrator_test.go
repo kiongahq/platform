@@ -65,6 +65,43 @@ func TestPostgresAdministratorsRemovingEachOtherLeaveOne(t *testing.T) {
 	}
 }
 
+// The rule about the last administrator holds for people whose role the store
+// does not know, and does not count a profile that does not decode.
+func TestPostgresLastKnownAdministratorIsKept(t *testing.T) {
+	t.Setenv("OIDC_ISSUER", "https://idp.example.com")
+	t.Setenv("KIONGA_LOCAL_LOGIN", "true")
+	t.Setenv("KIONGA_LOCAL_PASSWORD", "break-glass-password")
+	t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
+	t.Setenv("KIONGA_LOCAL_ROLE", "")
+	r := newTokenRace(t)
+	for person, role := range map[string]string{"ada": auth.RoleAdmin, "olga": auth.RoleOperator, "admin": auth.RoleAdmin} {
+		if _, err := r.db.UpsertUserAccess(person, api.UpsertUserAccessRequest{Role: role}, "setup"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.holder.Exec(r.ctx, `UPDATE platform_resources SET payload='{"role":7}' WHERE tenant_id=$1 AND kind='user_access' AND id='admin'`, r.name); err != nil {
+		t.Fatal(err)
+	}
+	handler := httpapi.New(r.db, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}})
+	suspend := func(caller, role, target string) int {
+		request := httptest.NewRequest(http.MethodPut, "/api/v1/admin/users/"+target, strings.NewReader(`{"role":"admin","disabled":true}`))
+		request.Header.Set("Content-Type", "application/json")
+		request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: caller, Roles: []string{role}, Credential: auth.CredentialSSOSession}))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response.Code
+	}
+	if code := suspend("olga", auth.RoleUser, "ada"); code != http.StatusConflict {
+		t.Errorf("the unreadable bootstrap administrator counts: %d, want 409", code)
+	}
+	if code := suspend("bea", auth.RoleAdmin, "ada"); code != http.StatusOK {
+		t.Errorf("a directory administrator suspends the last profile: %d, want 200", code)
+	}
+	if code := suspend("olga", auth.RoleUser, "bea"); code != http.StatusConflict {
+		t.Errorf("the directory administrator is suspended: %d, want 409", code)
+	}
+}
+
 // A team run holds a profile's row while a suspension, a new token and a
 // change to somebody else pile up behind it. They all finish: every one takes
 // its locks in the same order.

@@ -88,22 +88,38 @@ investigating a decision.
 Suspending, demoting or removing the last administrator is refused with status
 409. The gateway makes one change to an access profile at a time in the whole
 installation, and decides on the profiles as they are stored at that moment.
-These count as administrators:
+After the change, at least one administrator that the gateway knows must
+remain, whoever makes the change. These are known administrators:
 
 - everyone with an access profile that has the administrator role and is not
   suspended
 - the local administrator from the gateway's settings, while local sign-in is on
-  and that account has no access profile
+  and that account has no access profile. Next to single sign-on it needs
+  `KIONGA_LOCAL_PASSWORD` too.
 - the person making the change, if the identity provider makes them an
-  administrator and they have no access profile. The gateway knows other
-  identity-provider administrators only once they have a profile, so it cannot
-  count them.
+  administrator and they have no access profile
+
+The gateway does not know which other people the identity provider makes
+administrators. With single sign-on, someone without an access profile may be
+one. Giving them a profile that is suspended or has another role is therefore
+refused too while no other known administrator remains. The message says what to
+do: give someone an administrator profile first. Without a known administrator,
+an operator cannot provision new people either. An identity-provider
+administrator can, and so can open sign-up, because the sign-in has just said
+that the person is a user.
+
+A profile that cannot be read counts for nobody. Its owner is not an
+administrator, and is not a person without a profile.
 
 Two administrators may act on each other at the same moment. The first change
 goes through. The second is refused with status 403, because the person making
 it no longer has the access they signed in with. If you rely on
 identity-provider administrators, give at least one of them an administrator
 profile as well.
+
+Subjects are stored without spaces around them, and the administration routes
+read them the same way. A sign-in whose subject starts or ends with a space is
+refused: it is not the person whose name is left without the space.
 
 The rule goes by role. A policy that denies an administrator an action does not
 change the count.

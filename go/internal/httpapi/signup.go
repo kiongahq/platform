@@ -101,6 +101,11 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 	if p.Mode == SignupOff || principal.Subject == "" {
 		return SignupSkipped, nil
 	}
+	// The profile would be stored under another subject than the one that
+	// signed in, which may be somebody else's.
+	if principal.Subject != store.CanonicalSubject(principal.Subject) {
+		return SignupSkipped, errSubjectSpelling
+	}
 	// A directory group already granted a role above user: a stored profile
 	// would replace it (the RBAC resolver prefers stored profiles) and demote
 	// the person. A plain user role still needs a profile for services.
@@ -146,13 +151,13 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 		_, err := repository.UpsertUserAccess(principal.Subject, api.UpsertUserAccessRequest{
 			Email: principal.Email, Role: auth.RoleUser, Services: p.Services,
 			Compute: api.ComputeGrant{Profile: p.Profile},
-		}, "signup:"+source, func(profiles []api.UserAccess) error {
+		}, "signup:"+source, func(profiles store.StoredProfiles) error {
 			// An administrator may have decided on this person since the
 			// profile was looked up above.
-			if slices.ContainsFunc(profiles, func(access api.UserAccess) bool { return access.Subject == principal.Subject }) {
+			if slices.ContainsFunc(profiles.Access, func(access api.UserAccess) bool { return access.Subject == principal.Subject }) {
 				return errAlreadyProvisioned
 			}
-			return administratorCheck(auth.Principal{}, principal.Subject, true)(profiles)
+			return administratorCheck(profileChange{target: principal.Subject, removes: true, signedInAsUser: true})(profiles)
 		})
 		if errors.Is(err, errAlreadyProvisioned) {
 			return SignupSkipped, nil
@@ -164,6 +169,8 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 	}
 	return SignupSkipped, nil
 }
+
+var errSubjectSpelling = errors.New("the identity provider's subject starts or ends with a space")
 
 var errAlreadyProvisioned = errors.New("this person already has an access profile")
 

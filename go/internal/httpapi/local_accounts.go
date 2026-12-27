@@ -44,11 +44,7 @@ func localBootstrapAdmin(value auth.Principal) bool {
 	if !localAccountsEnabled() || value.Credential == auth.CredentialSSOSession || value.Credential == auth.CredentialOIDCToken {
 		return false
 	}
-	bootstrap := os.Getenv("KIONGA_LOCAL_USERNAME")
-	if bootstrap == "" {
-		bootstrap = "admin"
-	}
-	return value.Subject == bootstrap
+	return value.Subject == bootstrapUsername()
 }
 
 // withoutPassword returns which subjects cannot sign in for want of a
@@ -82,7 +78,7 @@ func (s *Server) setLocalPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "oidc_enabled", "Passwords are managed by the identity provider when OIDC is configured.")
 		return
 	}
-	subject := r.PathValue("subject")
+	subject := pathSubject(r)
 	if decision := s.authorize(r, policy.UserManage, policy.UserResource(subject)); !decision.Allowed {
 		writeDenied(w, decision)
 		return
@@ -109,11 +105,12 @@ func (s *Server) setLocalPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteLocalPassword(w http.ResponseWriter, r *http.Request) {
-	if decision := s.authorize(r, policy.UserManage, policy.UserResource(r.PathValue("subject"))); !decision.Allowed {
+	subject := pathSubject(r)
+	if decision := s.authorize(r, policy.UserManage, policy.UserResource(subject)); !decision.Allowed {
 		writeDenied(w, decision)
 		return
 	}
-	err := s.store.DeleteDocument(store.LocalAccountKind, r.PathValue("subject"), "local_account.deleted", actor(r))
+	err := s.store.DeleteDocument(store.LocalAccountKind, subject, "local_account.deleted", actor(r))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "This user has no local password.")
 		return

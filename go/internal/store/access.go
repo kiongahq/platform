@@ -129,12 +129,21 @@ func applyResourceProfile(req *api.UpsertUserAccessRequest) error {
 // "service" role is an in-platform machine identity and is not in this list.
 var UserRoles = []string{"user", "viewer", "engineer", "operator", "admin"}
 
+// StoredProfiles is every access profile as stored at one moment.
+type StoredProfiles struct {
+	Access []api.UserAccess
+	// Unreadable names the people who have a profile that does not decode.
+	// They are not people without a profile: nobody knows what theirs says.
+	// The file store has none, since it does not open a file it cannot read.
+	Unreadable []string
+}
+
 // AccessCheck decides whether a change to an access profile may go ahead. It
 // gets every profile as stored at that moment. No other change to a profile
 // runs between the check and the write, on any gateway, so a rule over
 // several people ("one administrator must remain") holds. The check runs
 // under the store's locks: it must not call the store.
-type AccessCheck func(profiles []api.UserAccess) error
+type AccessCheck func(profiles StoredProfiles) error
 
 // refusal carries the answer of a check out of a transaction unchanged, so it
 // is not mistaken for a storage failure.
@@ -142,7 +151,7 @@ type refusal struct{ error }
 
 func (r refusal) Unwrap() error { return r.error }
 
-func runAccessChecks(profiles []api.UserAccess, checks []AccessCheck) error {
+func runAccessChecks(profiles StoredProfiles, checks []AccessCheck) error {
 	for _, check := range checks {
 		if err := check(profiles); err != nil {
 			return refusal{err}
@@ -151,8 +160,14 @@ func runAccessChecks(profiles []api.UserAccess, checks []AccessCheck) error {
 	return nil
 }
 
+// CanonicalSubject is the one spelling of a subject that profiles are stored
+// under. Whoever compares a subject with a stored one, or decides on a change
+// to a profile, must use it too: a rule that looks at " ada" while the store
+// writes "ada" decides on the wrong person.
+func CanonicalSubject(subject string) string { return strings.TrimSpace(subject) }
+
 func validateAccess(subject string, req api.UpsertUserAccessRequest) (api.UserAccess, error) {
-	subject = strings.TrimSpace(subject)
+	subject = CanonicalSubject(subject)
 	if subject == "" {
 		return api.UserAccess{}, errors.New("subject is required")
 	}

@@ -284,23 +284,34 @@ func (p *Postgres) changeProfile(subject string, mustExist bool, checks []Access
 }
 
 // profilesTx reads every profile inside changeProfile. The record's ID is
-// what sign-in looks up, so it is the subject. A record that does not decode
-// is left out: nobody may rely on that person.
-func (p *Postgres) profilesTx(ctx context.Context, tx pgx.Tx) ([]api.UserAccess, error) {
-	rows, err := tx.Query(ctx, `SELECT payload || jsonb_build_object('subject', id) FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' ORDER BY id`, p.tenant)
+// what sign-in looks up, so it is the subject. It is selected next to the
+// payload, so a record that does not decode still says whose it is.
+func (p *Postgres) profilesTx(ctx context.Context, tx pgx.Tx) (StoredProfiles, error) {
+	rows, err := tx.Query(ctx, `SELECT jsonb_build_object('id', id, 'payload', payload) FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' ORDER BY id`, p.tenant)
 	if err != nil {
-		return nil, err
+		return StoredProfiles{}, err
 	}
 	defer rows.Close()
-	profiles := []api.UserAccess{}
+	profiles := StoredProfiles{}
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
-			return nil, err
+			return StoredProfiles{}, err
 		}
-		if access, err := decodeStoredValue[api.UserAccess](raw); err == nil {
-			profiles = append(profiles, access)
+		record, err := decodeStoredValue[struct {
+			ID      string          `json:"id"`
+			Payload json.RawMessage `json:"payload"`
+		}](raw)
+		if err != nil {
+			return StoredProfiles{}, err
 		}
+		access, err := decodeStoredValue[api.UserAccess](record.Payload)
+		if err != nil {
+			profiles.Unreadable = append(profiles.Unreadable, record.ID)
+			continue
+		}
+		access.Subject = record.ID
+		profiles.Access = append(profiles.Access, access)
 	}
 	return profiles, rows.Err()
 }
@@ -466,6 +477,7 @@ func (p *Postgres) revokeSubjectTokensTx(ctx context.Context, tx pgx.Tx, subject
 }
 
 func (p *Postgres) DeleteUserAccess(subject, actor string, checks ...AccessCheck) error {
+	subject = CanonicalSubject(subject)
 	return p.changeProfile(subject, true, checks, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2`, p.tenant, subject)
 		if err != nil {
