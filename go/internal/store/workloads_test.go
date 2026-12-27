@@ -40,6 +40,60 @@ func TestProjectRepositoryRejectsEmbeddedCredentials(t *testing.T) {
 	}
 }
 
+func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
+	repository := New()
+	for address, provider := range map[string]string{
+		"https://github.com/acme/model":                 "github",
+		"https://GitHub.com/acme/model.git/":            "github",
+		"git@github.com:acme/model.git":                 "github",
+		"https://gitlab.com/group/team/model":           "gitlab",
+		"https://bitbucket.org/acme/model":              "bitbucket",
+		"https://git.example.com:8443/model.git":        "git",
+		"git@git.example.com:/srv/git/model.git":        "git",
+		"https://dev.azure.com/acme/shop/_git/model":    "git",
+		"https://git.example.com/mirrors/github.com/ab": "git",
+		"https://github.com.example.net/acme/model":     "git",
+	} {
+		project, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user")
+		if err != nil {
+			t.Errorf("%s was refused: %v", address, err)
+			continue
+		}
+		if project.Repository.Provider != provider {
+			t.Errorf("%s has provider %q, want %q", address, project.Repository.Provider, provider)
+		}
+	}
+	before, err := repository.Project("prj-demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{
+		"", "acme/model", "github.com/acme/model", "http://github.com/acme/model", "https://",
+		"https://github.com", "https://github.com/", "https://github.com/acme", "https://git.example.com",
+		"https://github.com/acme/.git", "https://github.com/acme//model", "https://github.com/acme/..",
+		"https://github.com/acme/model/tree/main", "https://gitlab.com/acme/model/-/tree/main",
+		"https://github.com/acme/model?tab=readme", "https://github.com/acme/model#readme", "https://github.com/acme/my model",
+		"https://token@github.com/acme/model", "git@github.com", "git@github.com:", "git@github.com:acme", "git@:acme/model",
+	} {
+		if _, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user"); err == nil {
+			t.Errorf("%q was accepted", address)
+		}
+		if address == "" {
+			continue // A project can be created without a repository.
+		}
+		if _, err := repository.CreateProject(api.CreateProjectRequest{Name: "With a repository", Template: "blank", RepositoryURL: address}, "user"); err == nil {
+			t.Errorf("a project was created with %q", address)
+		}
+	}
+	after, err := repository.Project("prj-demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *after.Repository != *before.Repository {
+		t.Errorf("a refused address changed the project: %#v", after.Repository)
+	}
+}
+
 func TestPipelineDefinitionCreatesRunFromValidatedDAG(t *testing.T) {
 	repository := New()
 	definition, err := repository.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{

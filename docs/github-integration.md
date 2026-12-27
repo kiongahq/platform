@@ -57,5 +57,12 @@ Repository discovery is bounded to 1,000 repositories per connection. Larger
 accounts should install the App on a selected set of repositories.
 
 For an individual project, use **Connect repository** and choose from GitHub or
-enter its repository URL and default branch manually. Checkout and source changes
-remain actions performed through the project's workspace and Git tooling.
+enter its repository URL and default branch manually. The project page then shows
+the address as a link, with the branch. To replace it, use **Change repository**.
+
+The address must name a repository, such as `https://github.com/owner/name` or
+`git@github.com:owner/name.git`. The platform refuses a host on its own, a page
+inside a repository, such as `/owner/name/tree/main`, and an address with
+credentials in it. It checks the form of the address only. It does not contact the
+host, so a repository that does not exist is saved as well. Checkout and source
+changes remain actions performed through the project's workspace and Git tooling.

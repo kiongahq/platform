@@ -247,33 +247,68 @@ func NormalizeAgentRecord(agent *api.Agent) {
 	}
 }
 
+// gitHosts are the public hosts whose address layout is known. A repository
+// there has at least two path parts, its owner and its name. Only GitLab allows
+// more, for groups inside groups.
+var gitHosts = map[string]struct {
+	provider string
+	nested   bool
+}{
+	"github.com":        {provider: "github"},
+	"www.github.com":    {provider: "github"},
+	"bitbucket.org":     {provider: "bitbucket"},
+	"www.bitbucket.org": {provider: "bitbucket"},
+	"gitlab.com":        {provider: "gitlab", nested: true},
+	"www.gitlab.com":    {provider: "gitlab", nested: true},
+}
+
+const gitAddressExample = "such as https://github.com/owner/name"
+
+// validateGitRepository checks the form of the address only. It contacts no
+// host, so a repository that does not exist, or is private, is accepted.
 func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitRepository, error) {
-	raw := strings.TrimSpace(req.URL)
+	raw := strings.TrimRight(strings.TrimSpace(req.URL), "/")
 	if raw == "" {
 		return api.GitRepository{}, errors.New("repository URL is required")
 	}
-	provider := "git"
-	if strings.HasPrefix(raw, "git@") {
-		if !strings.Contains(raw, ":") || strings.ContainsAny(raw, "\n\r\t ") {
-			return api.GitRepository{}, errors.New("invalid SSH repository URL")
+	if strings.ContainsAny(raw, "\n\r\t \\") {
+		return api.GitRepository{}, errors.New("repository URL must not contain spaces or backslashes")
+	}
+	var host, path string
+	if address, ssh := strings.CutPrefix(raw, "git@"); ssh {
+		host, path, _ = strings.Cut(address, ":")
+		if host == "" || path == "" || strings.ContainsAny(host, "/@") || strings.ContainsAny(path, "?#@") {
+			return api.GitRepository{}, errors.New("invalid SSH repository URL, use a form such as git@github.com:owner/name.git")
 		}
 	} else {
 		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-			return api.GitRepository{}, errors.New("repository URL must use HTTPS or the git@host:path SSH form")
+		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
+			return api.GitRepository{}, errors.New("repository URL must be a full HTTPS address, " + gitAddressExample + ", or the git@host:path SSH form")
 		}
 		if parsed.User != nil {
 			return api.GitRepository{}, errors.New("repository credentials must not be embedded in the URL")
 		}
+		if parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(raw, "#") {
+			return api.GitRepository{}, errors.New("repository URL must not contain ? or #, use the address of the repository itself, " + gitAddressExample)
+		}
+		host, path = parsed.Hostname(), parsed.Path
 	}
-	lower := strings.ToLower(raw)
-	switch {
-	case strings.Contains(lower, "github.com"):
-		provider = "github"
-	case strings.Contains(lower, "gitlab.com"):
-		provider = "gitlab"
-	case strings.Contains(lower, "bitbucket.org"):
-		provider = "bitbucket"
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for _, part := range parts {
+		if name := strings.TrimSuffix(part, ".git"); name == "" || name == "." || name == ".." {
+			return api.GitRepository{}, errors.New("repository URL does not name a repository, use an address " + gitAddressExample)
+		}
+	}
+	provider := "git"
+	if known, ok := gitHosts[strings.ToLower(host)]; ok {
+		provider = known.provider
+		if len(parts) < 2 {
+			return api.GitRepository{}, errors.New("repository URL must name the owner and the repository, " + gitAddressExample)
+		}
+		// A page inside a repository, such as /owner/name/tree/main, cannot be cloned.
+		if len(parts) > 2 && (!known.nested || slices.Contains(parts, "-")) {
+			return api.GitRepository{}, errors.New("repository URL points to a page inside a repository, use the address of the repository itself, " + gitAddressExample)
+		}
 	}
 	branch := strings.TrimSpace(req.DefaultBranch)
 	if branch == "" {
