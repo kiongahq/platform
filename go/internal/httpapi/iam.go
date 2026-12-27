@@ -651,7 +651,12 @@ var errLastAdmin = errors.New("this is the last enabled administrator; promote a
 // identity provider knows.
 var errMaybeLastAdmin = errors.New("no administrator with an access profile would remain, and this person has no profile, so they may be an administrator through the identity provider; give someone an administrator profile first")
 
-// profileChange is a change to an access profile that is about to be written.
+// errLastLogin reports a change after which every administrator that is left
+// has no way to sign in.
+var errLastLogin = errors.New("no administrator who can sign in would remain; first make sure that another administrator has a local password")
+
+// profileChange is a change to an access profile, or the removal of a local
+// password, that is about to be written.
 type profileChange struct {
 	caller auth.Principal
 	// target is whose profile changes, spelled as the store does.
@@ -659,13 +664,16 @@ type profileChange struct {
 	// removes says that target will not be an enabled administrator
 	// afterwards.
 	removes bool
+	// removesPassword says that target loses their local password and keeps
+	// their profile.
+	removesPassword bool
 	// signedInAsUser says that the identity provider has just signed target in
 	// without making them an administrator.
 	signedInAsUser bool
 }
 
-// administratorCheck decides on a change to an access profile while no other
-// profile can change.
+// administratorCheck decides on a change to an access profile, or on the
+// removal of a local password, while no other such change can be made.
 //
 // It refuses a caller whose own access changed after they signed in: of two
 // administrators who take each other's access away, the second no longer has
@@ -684,6 +692,12 @@ type profileChange struct {
 //
 // With single sign-on, anyone without a profile may therefore be an
 // administrator that the gateway does not know.
+//
+// Without single sign-on a password is the only way in. An administrator then
+// remains only if they also have a local password. The bootstrap account signs
+// in with the password from the settings, so it needs no other. With single
+// sign-on the identity provider signs people in, whatever passwords are
+// stored, so a password does not matter and may always be removed.
 //
 // A profile that does not decode is neither: it makes nobody an
 // administrator, and nobody someone without a profile.
@@ -705,7 +719,7 @@ func administratorCheck(change profileChange) store.AccessCheck {
 		if provisioned && (own.Disabled || !slices.Contains(caller.Roles, own.Role)) || !provisioned && caller.Provisioned {
 			return store.ErrAccessWithdrawn
 		}
-		if !change.removes {
+		if !change.removes && !change.removesPassword {
 			return nil
 		}
 		administrator := func(subject string) bool {
@@ -720,23 +734,37 @@ func administratorCheck(change profileChange) store.AccessCheck {
 			}
 			return subject != "" && subject == caller.Subject && slices.Contains(caller.Roles, auth.RoleAdmin) && !caller.Disabled
 		}
+		singleSignOn := os.Getenv("OIDC_ISSUER") != ""
+		canSignIn := func(subject string) bool {
+			return singleSignOn || subject == bootstrapUsername() || slices.Contains(profiles.Passwords, subject)
+		}
 		refused := errLastAdmin
-		if !administrator(target) {
+		switch {
+		case change.removesPassword:
+			// These people do not sign in with it, or are no administrators.
+			if singleSignOn || target == bootstrapUsername() || !administrator(target) || !canSignIn(target) {
+				return nil
+			}
+			refused = errLastLogin
+		case !administrator(target):
 			_, hasProfile := stored[target]
-			if hasProfile || change.signedInAsUser || os.Getenv("OIDC_ISSUER") == "" {
+			if hasProfile || change.signedInAsUser || !singleSignOn {
 				return nil
 			}
 			refused = errMaybeLastAdmin
 		}
+		others := []string{bootstrapUsername(), caller.Subject}
 		for subject := range stored {
-			if subject != target && administrator(subject) {
-				return nil
-			}
+			others = append(others, subject)
 		}
-		for _, subject := range []string{bootstrapUsername(), caller.Subject} {
-			if subject != target && administrator(subject) {
+		for _, subject := range others {
+			if subject == target || !administrator(subject) {
+				continue
+			}
+			if canSignIn(subject) {
 				return nil
 			}
+			refused = errLastLogin
 		}
 		return refused
 	}
@@ -755,7 +783,7 @@ func bootstrapIsAdministrator() bool {
 // failed.
 func writeAccessError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, errLastAdmin), errors.Is(err, errMaybeLastAdmin):
+	case errors.Is(err, errLastAdmin), errors.Is(err, errMaybeLastAdmin), errors.Is(err, errLastLogin):
 		writeError(w, http.StatusConflict, "last_admin", err.Error())
 	case errors.Is(err, store.ErrAccessWithdrawn):
 		writeError(w, http.StatusForbidden, "access_withdrawn", err.Error())

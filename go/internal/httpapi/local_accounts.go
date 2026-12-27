@@ -110,13 +110,13 @@ func (s *Server) deleteLocalPassword(w http.ResponseWriter, r *http.Request) {
 		writeDenied(w, decision)
 		return
 	}
-	err := s.store.DeleteDocument(store.LocalAccountKind, subject, "local_account.deleted", actor(r))
+	err := s.store.DeleteLocalPassword(subject, actor(r), administratorCheck(profileChange{caller: principal(r), target: subject, removesPassword: true}))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "This user has no local password.")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "delete_failed", err.Error())
+		writeAccessError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

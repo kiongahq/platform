@@ -48,6 +48,10 @@ nobody can sign in with that account until one is set. With single sign-on
 configured the gateway cannot know which subjects the identity provider has, so
 the list says nothing.
 
+`DELETE /api/v1/admin/users/{subject}/local-password` removes a password. It is
+refused when nobody could sign in as an administrator afterwards, see
+[The last administrator](#the-last-administrator).
+
 ### Reading the Access simulator
 
 The simulator (`GET /api/v1/iam/explain`) answers in two parts. `decision` is the
@@ -100,8 +104,9 @@ investigating a decision.
 Suspending, demoting or removing the last administrator is refused with status
 409. The gateway makes one change to an access profile at a time in the whole
 installation, and decides on the profiles as they are stored at that moment.
-After the change, at least one administrator that the gateway knows must
-remain, whoever makes the change. These are known administrators:
+After the change, at least one administrator that the gateway knows, and who can
+sign in, must remain, whoever makes the change. Removing a local password is
+such a change too. These are known administrators:
 
 - everyone with an access profile that has the administrator role and is not
   suspended
@@ -110,6 +115,20 @@ remain, whoever makes the change. These are known administrators:
   `KIONGA_LOCAL_PASSWORD` too.
 - the person making the change, if the identity provider makes them an
   administrator and they have no access profile
+
+Who can sign in depends on the installation:
+
+- Without single sign-on, an administrator with an access profile counts only
+  while they also have a local password. The local administrator from the
+  settings signs in with the configured password and needs no other.
+- With single sign-on, the identity provider signs people in. An administrator
+  profile counts without a local password, also when local sign-in is on next to
+  it, and removing a password is never refused for this reason.
+
+Without single sign-on, two changes are therefore refused with status 409: the
+removal of the password of the last administrator who can sign in, and the
+suspension, demotion or removal of an administrator when those who remain have
+no password. Set a password for another administrator first.
 
 The gateway does not know which other people the identity provider makes
 administrators. With single sign-on, someone without an access profile may be

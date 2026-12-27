@@ -23,6 +23,10 @@ type Repository interface {
 	// written. Every request that may take access away has to pass a check.
 	UpsertUserAccess(string, api.UpsertUserAccessRequest, string, ...AccessCheck) (api.UserAccess, error)
 	DeleteUserAccess(string, string, ...AccessCheck) error
+	// DeleteLocalPassword removes a subject's password login in the same way:
+	// it runs one after the other with the changes to profiles. ErrNotFound
+	// means that the checks passed and there is no password.
+	DeleteLocalPassword(string, string, ...AccessCheck) error
 	AccessRequests() ([]api.AccessRequest, error)
 	AccessRequestsFor(string) ([]api.AccessRequest, error)
 	CreateAccessRequest(string, string, api.CreateAccessRequest) (api.AccessRequest, error)

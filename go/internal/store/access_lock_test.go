@@ -54,6 +54,8 @@ func TestPostgresAccessChangesTakeTheirLocksFirst(t *testing.T) {
 		"grant":          {func(subject string) error { _, err := db.UpsertUserAccess(subject, grant, "admin"); return err }, true},
 		"suspend":        {func(subject string) error { _, err := db.UpsertUserAccess(subject, suspension, "admin"); return err }, true},
 		"remove":         {func(subject string) error { return db.DeleteUserAccess(subject, "admin") }, true},
+		// The rule about the last administrator who can sign in needs both.
+		"remove a password": {func(subject string) error { return db.DeleteLocalPassword(subject, "admin") }, true},
 	}
 	shared, locks := map[string]bool{}, map[string]map[string]bool{}
 	for _, subject := range []string{"owner", "other"} {
@@ -100,18 +102,22 @@ func TestPostgresAccessChangesTakeTheirLocksFirst(t *testing.T) {
 	}
 }
 
-// The checks see the profiles as read after the locks and before the write.
-// When they refuse, or the profiles cannot be read, nothing is written.
+// The checks see the profiles and passwords as read after the locks and
+// before the write. When they refuse, or these cannot be read, nothing is
+// written.
 func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
 	refused := errors.New("the last one")
 	const broken = `{"role":7}`
 	profile := func(subject string) string { return `{"subject":"` + subject + `","role":"admin"}` }
 	listed := func(id, payload string) string { return `{"id":"` + id + `","payload":` + payload + `}` }
 	ada, bea := listed("ada", profile("ada")), listed("bea", profile("bea"))
+	// Sign-in accepts neither an account without a hash nor a broken one.
+	accounts := []string{listed("ada", `{"subject":"eve","password_hash":"x"}`), listed("bea", `{"subject":"bea"}`), listed("cleo", `{"password_hash":7}`)}
 	for name, test := range map[string]struct {
 		single, list []string
 		unreadable   []string
 		failure      string
+		passwords    string // why these cannot be read
 		verdict      error
 		want         error
 		checked      bool
@@ -122,11 +128,14 @@ func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
 		"unreadable other":    {single: []string{profile("ada")}, list: []string{ada, bea, listed("cleo", broken)}, unreadable: []string{"cleo"}, checked: true},
 		"refused":             {single: []string{profile("ada")}, list: []string{ada}, verdict: refused, want: refused, checked: true},
 		"unreadable list":     {single: []string{profile("ada")}, failure: "the database system is shutting down", want: ErrUnavailable},
+		"unreadable accounts": {single: []string{profile("ada")}, list: []string{ada, bea}, passwords: "the database system is shutting down", want: ErrUnavailable},
 		"unreadable subject":  {single: []string{broken}, list: []string{bea}, want: ErrUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, server := newScriptedPostgres(t, func(sql string) ([]string, string) {
 				switch {
+				case strings.Contains(sql, "jsonb_build_object") && strings.Contains(sql, "'local_account'"):
+					return accounts, test.passwords
 				case strings.Contains(sql, "jsonb_build_object"):
 					return test.list, test.failure
 				case strings.Contains(sql, "kind='user_access'") && strings.HasPrefix(sql, "SELECT"):
@@ -139,7 +148,8 @@ func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
 					_, err := db.UpsertUserAccess("ada", api.UpsertUserAccessRequest{Role: "admin", Disabled: true}, "bea", check)
 					return err
 				},
-				"remove": func(check AccessCheck) error { return db.DeleteUserAccess("ada", "bea", check) },
+				"remove":            func(check AccessCheck) error { return db.DeleteUserAccess("ada", "bea", check) },
+				"remove a password": func(check AccessCheck) error { return db.DeleteLocalPassword("ada", "bea", check) },
 			} {
 				server.taken()
 				calls, before := 0, []string{}
@@ -153,6 +163,9 @@ func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
 					if want := []string{"ada", "bea"}[:len(test.list)-len(test.unreadable)]; !slices.Equal(readable, want) || !slices.Equal(profiles.Unreadable, test.unreadable) {
 						t.Errorf("%s: the check got %v and unreadable %v, want %v and %v", what, readable, profiles.Unreadable, want, test.unreadable)
 					}
+					if !slices.Equal(profiles.Passwords, []string{"ada"}) {
+						t.Errorf("%s: the check got the passwords of %v, want ada", what, profiles.Passwords)
+					}
 					return test.verdict
 				})
 				after := server.taken()
@@ -165,8 +178,8 @@ func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
 				if calls == 1 != test.checked {
 					t.Errorf("%s: %d checks", what, calls)
 				}
-				if test.checked && (len(before) != 5 || !strings.Contains(before[1], "pg_advisory") || !strings.Contains(before[2], "pg_advisory") || !strings.Contains(before[4], "jsonb_build_object")) {
-					t.Errorf("%s: before the check ran %q, want both locks and then the profiles", what, before)
+				if test.checked && (len(before) != 6 || !strings.Contains(before[1], "pg_advisory") || !strings.Contains(before[2], "pg_advisory") || !strings.Contains(before[4], "'user_access'") || !strings.Contains(before[5], "'local_account'")) {
+					t.Errorf("%s: before the check ran %q, want both locks and then the profiles and the passwords", what, before)
 				}
 				if test.checked {
 					before = nil

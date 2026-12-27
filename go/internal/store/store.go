@@ -87,7 +87,7 @@ func (s *Store) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest
 	subject = access.Subject
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := runAccessChecks(StoredProfiles{Access: clone(s.data.UserAccess)}, checks); err != nil {
+	if err := runAccessChecks(s.storedProfiles(), checks); err != nil {
 		return api.UserAccess{}, unavailable(err)
 	}
 	now := time.Now().UTC()
@@ -118,7 +118,7 @@ func (s *Store) DeleteUserAccess(subject, actor string, checks ...AccessCheck) e
 	defer s.mu.Unlock()
 	for i := range s.data.UserAccess {
 		if s.data.UserAccess[i].Subject == subject {
-			if err := runAccessChecks(StoredProfiles{Access: clone(s.data.UserAccess)}, checks); err != nil {
+			if err := runAccessChecks(s.storedProfiles(), checks); err != nil {
 				return unavailable(err)
 			}
 			s.data.UserAccess = append(s.data.UserAccess[:i], s.data.UserAccess[i+1:]...)
@@ -128,6 +128,17 @@ func (s *Store) DeleteUserAccess(subject, actor string, checks ...AccessCheck) e
 		}
 	}
 	return ErrNotFound
+}
+
+// storedProfiles requires s.mu.
+func (s *Store) storedProfiles() StoredProfiles {
+	profiles := StoredProfiles{Access: clone(s.data.UserAccess)}
+	for subject, account := range s.data.Documents[LocalAccountKind] {
+		if acceptsPassword(account.Payload) {
+			profiles.Passwords = append(profiles.Passwords, subject)
+		}
+	}
+	return profiles
 }
 
 type Store struct {

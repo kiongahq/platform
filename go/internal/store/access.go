@@ -129,20 +129,26 @@ func applyResourceProfile(req *api.UpsertUserAccessRequest) error {
 // "service" role is an in-platform machine identity and is not in this list.
 var UserRoles = []string{"user", "viewer", "engineer", "operator", "admin"}
 
-// StoredProfiles is every access profile as stored at one moment.
+// StoredProfiles is every access profile as stored at one moment, and who has
+// a password to sign in with.
 type StoredProfiles struct {
 	Access []api.UserAccess
+	// Passwords names the people who have a local password that sign-in
+	// accepts, with or without a profile.
+	Passwords []string
 	// Unreadable names the people who have a profile that does not decode.
 	// They are not people without a profile: nobody knows what theirs says.
 	// The file store has none, since it does not open a file it cannot read.
 	Unreadable []string
 }
 
-// AccessCheck decides whether a change to an access profile may go ahead. It
-// gets every profile as stored at that moment. No other change to a profile
-// runs between the check and the write, on any gateway, so a rule over
-// several people ("one administrator must remain") holds. The check runs
-// under the store's locks: it must not call the store.
+// AccessCheck decides whether a change to an access profile, or the removal of
+// a local password, may go ahead. It gets every profile and password as stored
+// at that moment. No other such change runs between the check and the write,
+// on any gateway, so a rule over several people ("one administrator who can
+// sign in must remain") holds. A password may be set in between: that only
+// adds a way in. The check runs under the store's locks: it must not call the
+// store.
 type AccessCheck func(profiles StoredProfiles) error
 
 // refusal carries the answer of a check out of a transaction unchanged, so it

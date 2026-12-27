@@ -256,7 +256,8 @@ const allProfilesLock = "/user_access"
 
 func subjectLock(subject string) string { return allProfilesLock + "/" + subject }
 
-// changeProfile writes or removes an access profile. All of these changes in
+// changeProfile writes or removes an access profile, or removes the password
+// that its owner signs in with. All of these changes in
 // a tenant run one after the other, so what the checks see is still true when
 // the change commits: two administrators who suspend each other at the same
 // moment are two changes to different people, and the second one sees the
@@ -283,37 +284,55 @@ func (p *Postgres) changeProfile(subject string, mustExist bool, checks []Access
 	})
 }
 
-// profilesTx reads every profile inside changeProfile. The record's ID is
-// what sign-in looks up, so it is the subject. It is selected next to the
-// payload, so a record that does not decode still says whose it is.
+// profilesTx reads every profile and password inside changeProfile. The
+// record's ID is what sign-in looks up, so it is the subject.
 func (p *Postgres) profilesTx(ctx context.Context, tx pgx.Tx) (StoredProfiles, error) {
-	rows, err := tx.Query(ctx, `SELECT jsonb_build_object('id', id, 'payload', payload) FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' ORDER BY id`, p.tenant)
-	if err != nil {
+	profiles := StoredProfiles{}
+	if err := p.eachRecordTx(ctx, tx, "user_access", func(subject string, payload json.RawMessage) {
+		access, err := decodeStoredValue[api.UserAccess](payload)
+		if err != nil {
+			profiles.Unreadable = append(profiles.Unreadable, subject)
+			return
+		}
+		access.Subject = subject
+		profiles.Access = append(profiles.Access, access)
+	}); err != nil {
 		return StoredProfiles{}, err
 	}
+	if err := p.eachRecordTx(ctx, tx, LocalAccountKind, func(subject string, payload json.RawMessage) {
+		if acceptsPassword(payload) {
+			profiles.Passwords = append(profiles.Passwords, subject)
+		}
+	}); err != nil {
+		return StoredProfiles{}, err
+	}
+	return profiles, nil
+}
+
+// eachRecordTx calls visit with the ID and the payload of every record of a
+// kind. The ID is selected next to the payload, so a record that does not
+// decode still says whose it is.
+func (p *Postgres) eachRecordTx(ctx context.Context, tx pgx.Tx, kind string, visit func(id string, payload json.RawMessage)) error {
+	rows, err := tx.Query(ctx, `SELECT jsonb_build_object('id', id, 'payload', payload) FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY id`, p.tenant, kind)
+	if err != nil {
+		return err
+	}
 	defer rows.Close()
-	profiles := StoredProfiles{}
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
-			return StoredProfiles{}, err
+			return err
 		}
 		record, err := decodeStoredValue[struct {
 			ID      string          `json:"id"`
 			Payload json.RawMessage `json:"payload"`
 		}](raw)
 		if err != nil {
-			return StoredProfiles{}, err
+			return err
 		}
-		access, err := decodeStoredValue[api.UserAccess](record.Payload)
-		if err != nil {
-			profiles.Unreadable = append(profiles.Unreadable, record.ID)
-			continue
-		}
-		access.Subject = record.ID
-		profiles.Access = append(profiles.Access, access)
+		visit(record.ID, record.Payload)
 	}
-	return profiles, rows.Err()
+	return rows.Err()
 }
 
 // accessForTx reads a profile inside changeAccess.

@@ -58,6 +58,16 @@ func (s *lookupStore) DeleteUserAccess(subject, actor string, checks ...store.Ac
 	return s.Repository.DeleteUserAccess(subject, actor, checks...)
 }
 
+func (s *lookupStore) DeleteLocalPassword(subject, actor string, checks ...store.AccessCheck) error {
+	if s.beforeChange != nil {
+		s.beforeChange()
+	}
+	if s.changeErr != nil {
+		return s.changeErr
+	}
+	return s.Repository.DeleteLocalPassword(subject, actor, checks...)
+}
+
 func (s *lookupStore) CreateAPIToken(subject string, req api.CreateAPITokenRequest) (api.CreatedAPIToken, error) {
 	if s.beforeCreate != nil {
 		s.beforeCreate()
@@ -274,6 +284,17 @@ func (f tokenFixture) profile(subject, role string, disabled bool) {
 	}
 }
 
+// password gives subject a password login. The hash matches no password: these
+// tests ask whether there is one.
+func (f tokenFixture) password(subject string) {
+	f.t.Helper()
+	if _, err := store.UpdateDoc(f.repository, store.LocalAccountKind, subject, func(store.LocalAccount, bool) (store.LocalAccount, error) {
+		return store.LocalAccount{Subject: subject, PasswordHash: "x"}, nil
+	}, "test", "root"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // expectUnavailable checks for an answer that invites a retry and does not say
 // what failed.
 func expectUnavailable(t *testing.T, what string, response *httptest.ResponseRecorder) {
@@ -356,6 +377,7 @@ func TestAdministratorsRemovingEachOtherLeaveOne(t *testing.T) {
 					for i, person := range test.people {
 						if test.profiles[i] {
 							f.profile(person, auth.RoleAdmin, false)
+							f.password(person)
 						}
 					}
 					var arrived sync.WaitGroup
@@ -541,6 +563,168 @@ func TestUnreadableProfilesAreNotAdministrators(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Without single sign-on an administrator who has no password cannot sign in,
+// so they are not the one who remains. The bootstrap administrator signs in
+// with the password from the settings.
+func TestAdministratorsWhoCannotSignInDoNotRemain(t *testing.T) {
+	profile := func(subject, role string) api.UserAccess { return api.UserAccess{Subject: subject, Role: role} }
+	ada, bea, olga := profile("ada", auth.RoleAdmin), profile("bea", auth.RoleAdmin), profile("olga", auth.RoleOperator)
+	admin, viewer := profile("admin", auth.RoleAdmin), profile("admin", auth.RoleViewer)
+	suspended := profile("admin", auth.RoleAdmin)
+	suspended.Disabled = true
+	operator := auth.Principal{Subject: "olga", Roles: []string{auth.RoleOperator}, Provisioned: true}
+	const idp = "https://idp.example.com"
+	for name, test := range map[string]struct {
+		issuer    string
+		password  bool // the change removes the password, not the role
+		target    string
+		profiles  []api.UserAccess
+		passwords []string
+		want      error
+	}{
+		"password: the last login":                       {"", true, "ada", []api.UserAccess{ada, suspended, olga}, []string{"ada", "olga"}, errLastLogin},
+		"password: the other one has none":               {"", true, "ada", []api.UserAccess{ada, bea, viewer, olga}, []string{"ada"}, errLastLogin},
+		"password: the other one has one":                {"", true, "ada", []api.UserAccess{ada, bea, viewer, olga}, []string{"ada", "bea"}, nil},
+		"password: the bootstrap administrator remains":  {"", true, "ada", []api.UserAccess{ada, olga}, []string{"ada"}, nil},
+		"password: also with an administrator profile":   {"", true, "ada", []api.UserAccess{ada, admin, olga}, []string{"ada"}, nil},
+		"password: of somebody else":                     {"", true, "olga", []api.UserAccess{ada, viewer, olga}, []string{"ada", "olga"}, nil},
+		"password: of somebody without a profile":        {"", true, "eve", []api.UserAccess{ada, viewer, olga}, []string{"eve"}, nil},
+		"password: a stored one of the bootstrap":        {"", true, "admin", []api.UserAccess{admin, olga}, []string{"admin"}, nil},
+		"password: there is none":                        {"", true, "ada", []api.UserAccess{ada, viewer, olga}, nil, nil},
+		"password: with single sign-on":                  {idp, true, "ada", []api.UserAccess{ada, olga}, []string{"ada"}, nil},
+		"role: the other one has no password":            {"", false, "admin", []api.UserAccess{admin, ada, olga}, []string{"olga"}, errLastLogin},
+		"role: the other one has a password":             {"", false, "admin", []api.UserAccess{admin, ada, olga}, []string{"ada"}, nil},
+		"role: the bootstrap administrator remains":      {"", false, "ada", []api.UserAccess{admin, ada, olga}, []string{"ada"}, nil},
+		"role: nobody else is one":                       {"", false, "ada", []api.UserAccess{viewer, ada, olga}, []string{"ada", "olga"}, errLastAdmin},
+		"role: single sign-on needs no password":         {idp, false, "ada", []api.UserAccess{ada, bea, olga}, nil, nil},
+		"role: neither had a password":                   {"", false, "ada", []api.UserAccess{viewer, ada, bea, olga}, nil, errLastLogin},
+		"role: an administrator who could not sign in":   {"", false, "ada", []api.UserAccess{viewer, ada, bea, olga}, []string{"bea"}, nil},
+		"role: a bootstrap without a profile, no login":  {"", false, "admin", []api.UserAccess{ada, olga}, nil, errLastLogin},
+		"role: a bootstrap without a profile, one login": {"", false, "admin", []api.UserAccess{ada, olga}, []string{"ada"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("OIDC_ISSUER", test.issuer)
+			t.Setenv("KIONGA_LOCAL_LOGIN", "")
+			t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
+			t.Setenv("KIONGA_LOCAL_PASSWORD", "")
+			t.Setenv("KIONGA_LOCAL_ROLE", "")
+			err := administratorCheck(profileChange{caller: operator, target: test.target, removes: !test.password, removesPassword: test.password})(store.StoredProfiles{Access: test.profiles, Passwords: test.passwords})
+			if !errors.Is(err, test.want) || test.want == nil && err != nil {
+				t.Errorf("got %v, want %v", err, test.want)
+			}
+		})
+	}
+	t.Setenv("OIDC_ISSUER", "")
+	withdrawn := auth.Principal{Subject: "bea", Roles: []string{auth.RoleAdmin}, Provisioned: true}
+	if err := administratorCheck(profileChange{caller: withdrawn, target: "olga", removesPassword: true})(store.StoredProfiles{Access: []api.UserAccess{ada, olga}}); !errors.Is(err, store.ErrAccessWithdrawn) {
+		t.Errorf("a removed administrator removes a password: %v", err)
+	}
+}
+
+// The bootstrap account is suspended and the password of the other
+// administrator removed, one after the other and at the same moment. Somebody
+// who can sign in as an administrator is always left.
+func TestLastAdministratorLoginIsKept(t *testing.T) {
+	const change = "/api/v1/admin/users/"
+	type step struct{ method, path, body string }
+	suspend := step{http.MethodPut, change + "admin", `{"role":"admin","disabled":true}`}
+	remove := step{http.MethodDelete, change + "ada/local-password", ""}
+	setup := func(t *testing.T, issuer string) (tokenFixture, *lookupStore, func(string, step) *httptest.ResponseRecorder) {
+		t.Setenv("OIDC_ISSUER", issuer)
+		t.Setenv("KIONGA_LOCAL_LOGIN", "true")
+		t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
+		t.Setenv("KIONGA_LOCAL_PASSWORD", "")
+		t.Setenv("KIONGA_LOCAL_ROLE", "")
+		f, lookup := newLookupFixture(t)
+		f.profile("admin", auth.RoleAdmin, false)
+		f.profile("ada", auth.RoleAdmin, false)
+		f.profile("bea", auth.RoleAdmin, false)
+		f.profile("olga", auth.RoleOperator, false)
+		f.password("ada")
+		f.password("olga")
+		return f, lookup, func(caller string, s step) *httptest.ResponseRecorder {
+			return f.signedIn(caller, auth.RoleUser, s.method, s.path, s.body)
+		}
+	}
+	refused := func(t *testing.T, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if body := response.Body.String(); response.Code != http.StatusConflict || !strings.Contains(body, "last_admin") || !strings.Contains(body, "another administrator has a local password") {
+			t.Errorf("the second change = %d: %s", response.Code, body)
+		}
+	}
+	for name, steps := range map[string][2]step{"suspend, then remove": {suspend, remove}, "remove, then suspend": {remove, suspend}} {
+		for _, caller := range []string{"ada", "olga"} {
+			t.Run(name+" by "+caller, func(t *testing.T) {
+				f, _, do := setup(t, "")
+				if response := do(caller, steps[0]); response.Code >= 300 {
+					t.Fatalf("the first change = %d: %s", response.Code, response.Body.String())
+				}
+				refused(t, do(caller, steps[1]))
+				access, err := f.repository.AccessFor("admin")
+				if err != nil || access.Disabled && !store.LocalAccountExists(f.repository, "ada") {
+					t.Errorf("no administrator can sign in: %+v %v", access, err)
+				}
+				// The advice in the message works.
+				if response := do(caller, step{http.MethodPut, change + "bea/local-password", `{"password":"a-long-enough-password"}`}); response.Code != http.StatusOK {
+					t.Fatalf("set a password = %d: %s", response.Code, response.Body.String())
+				}
+				if response := do(caller, steps[1]); response.Code >= 300 {
+					t.Errorf("with another login = %d: %s", response.Code, response.Body.String())
+				}
+			})
+		}
+	}
+	t.Run("at the same moment", func(t *testing.T) {
+		for range 10 {
+			f, lookup, do := setup(t, "")
+			var arrived sync.WaitGroup
+			arrived.Add(2)
+			lookup.beforeChange = func() { arrived.Done(); arrived.Wait() }
+			codes := make(chan int, 2)
+			for _, s := range []step{suspend, remove} {
+				go func() { codes <- do("olga", s).Code }()
+			}
+			first, second := <-codes, <-codes
+			if (first == http.StatusConflict) == (second == http.StatusConflict) {
+				t.Fatalf("%d and %d, want one refusal", first, second)
+			}
+			if access, err := f.repository.AccessFor("admin"); err != nil || access.Disabled && !store.LocalAccountExists(f.repository, "ada") {
+				t.Fatalf("no administrator can sign in: %+v %v", access, err)
+			}
+		}
+	})
+	t.Run("other passwords can go", func(t *testing.T) {
+		f, _, do := setup(t, "")
+		for _, person := range []string{"olga", "ada"} { // the bootstrap administrator remains
+			if response := do("ada", step{http.MethodDelete, change + person + "/local-password", ""}); response.Code != http.StatusNoContent || store.LocalAccountExists(f.repository, person) {
+				t.Errorf("%s = %d: %s", person, response.Code, response.Body.String())
+			}
+		}
+		if response := do("ada", remove); response.Code != http.StatusNotFound {
+			t.Errorf("a missing password = %d: %s", response.Code, response.Body.String())
+		}
+	})
+	t.Run("single sign-on", func(t *testing.T) {
+		f, _, do := setup(t, "https://idp.example.com")
+		for _, s := range []step{suspend, {http.MethodDelete, change + "bea", ""}, remove} {
+			if response := do("ada", s); response.Code >= 300 {
+				t.Errorf("%s %s = %d: %s", s.method, s.path, response.Code, response.Body.String())
+			}
+		}
+		if store.LocalAccountExists(f.repository, "ada") {
+			t.Error("the password is still there")
+		}
+	})
+	t.Run("the store fails", func(t *testing.T) {
+		f, lookup, do := setup(t, "")
+		lookup.changeErr = errors.Join(store.ErrUnavailable, errLookup)
+		expectUnavailable(t, "remove a password", do("ada", remove))
+		if !store.LocalAccountExists(f.repository, "ada") {
+			t.Error("the password is gone")
+		}
+	})
 }
 
 // Every route about one person means the person that the store changes.

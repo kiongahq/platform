@@ -1,11 +1,14 @@
 package store
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -78,6 +81,34 @@ func VerifyLocalPassword(docs Documents, subject, password string) bool {
 	}
 	return bcrypt.CompareHashAndPassword([]byte(account.PasswordHash), []byte(password)) == nil
 }
+
+// acceptsPassword reports whether VerifyLocalPassword can succeed for a stored
+// account.
+func acceptsPassword(raw json.RawMessage) bool {
+	var account LocalAccount
+	return json.Unmarshal(raw, &account) == nil && account.PasswordHash != ""
+}
+
+func (s *Store) DeleteLocalPassword(subject, actor string, checks ...AccessCheck) error {
+	subject = CanonicalSubject(subject)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := runAccessChecks(s.storedProfiles(), checks); err != nil {
+		return unavailable(err)
+	}
+	return unavailable(s.deleteDocument(LocalAccountKind, subject, passwordDeleted, actor))
+}
+
+// DeleteLocalPassword takes the locks of a profile change before the row of
+// the account. SetLocalPassword holds that row, but never waits for them.
+func (p *Postgres) DeleteLocalPassword(subject, actor string, checks ...AccessCheck) error {
+	subject = CanonicalSubject(subject)
+	return p.changeProfile(subject, false, checks, func(ctx context.Context, tx pgx.Tx) error {
+		return p.deleteDocumentTx(ctx, tx, LocalAccountKind, subject, passwordDeleted, actor)
+	})
+}
+
+const passwordDeleted = "local_account.deleted" // #nosec G101 -- an audit action
 
 // LocalAccountExists reports whether a password login exists for subject.
 func LocalAccountExists(docs Documents, subject string) bool {

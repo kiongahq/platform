@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/httpapi"
+	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -126,4 +128,54 @@ func TestPostgresAccessChangesDoNotDeadlock(t *testing.T) {
 		t.Errorf("another person's grant: %v", err)
 	}
 	r.tokens(0)
+}
+
+// Without single sign-on, one administrator is suspended while the other one's
+// password is removed. Whichever comes first, the second change is refused:
+// somebody who can sign in as an administrator remains.
+func TestPostgresLastAdministratorLoginIsKept(t *testing.T) {
+	t.Setenv("OIDC_ISSUER", "")
+	t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
+	t.Setenv("KIONGA_LOCAL_ROLE", "")
+	for _, suspendFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("suspend first %v", suspendFirst), func(t *testing.T) {
+			r := newTokenRace(t)
+			for person, role := range map[string]string{"admin": auth.RoleAdmin, "ada": auth.RoleAdmin, "olga": auth.RoleOperator} {
+				if _, err := r.db.UpsertUserAccess(person, api.UpsertUserAccessRequest{Role: role}, "setup"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.SetLocalPassword(r.db, "ada", "a-long-enough-password", "setup"); err != nil {
+				t.Fatal(err)
+			}
+			handler := httpapi.New(r.db, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}})
+			call := func(method, path, body string) func() error {
+				return func() error {
+					request := httptest.NewRequest(method, "/api/v1/admin/users/"+path, strings.NewReader(body))
+					request.Header.Set("Content-Type", "application/json")
+					request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "olga", Roles: []string{auth.RoleUser}, Credential: auth.CredentialLocalSession}))
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					if response.Code >= 300 {
+						return fmt.Errorf("%d %s", response.Code, response.Body.String())
+					}
+					return nil
+				}
+			}
+			changes := []func() error{call(http.MethodPut, "admin", `{"role":"admin","disabled":true}`), call(http.MethodDelete, "ada/local-password", "")}
+			if !suspendFirst {
+				slices.Reverse(changes)
+			}
+			r.pauseAudit()
+			first := r.start("the first change", changes[0], waitsFor(waitTable))
+			second := r.start("the second change", changes[1], waitsFor(waitSubject, waitTable))
+			r.release()
+			if err := r.wait(first); err != nil {
+				t.Errorf("the first change: %v", err)
+			}
+			if err := r.wait(second); err == nil || !strings.HasPrefix(err.Error(), "409 ") {
+				t.Errorf("the second change: %v, want 409", err)
+			}
+		})
+	}
 }
