@@ -17,6 +17,7 @@ import {
 import { request } from "@/lib/api";
 import { fieldLabel, isStateField, statusText } from "@/lib/labels";
 import { Feedback, useHeldFocus } from "@/features/shared/View";
+import { markShown, reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
 export type OperationsProps = {
@@ -276,7 +277,8 @@ export function Form({
   onChange?: (value: RecordData) => void;
   children?: ReactNode;
 }) {
-  const formId = useId();
+  const formId = useId(),
+    onScreen = useOnScreen();
   const [values, setValues] = useState<RecordData>(initial),
     [error, setError] = useState(""),
     [details, setDetails] = useState<RecordData[]>([]),
@@ -320,6 +322,7 @@ export function Form({
       await onSubmit(parsed);
     } catch (e) {
       const failure = e as any;
+      if (!onScreen.current) reportLateFailure(failure);
       setError(failure.message);
       setDetails(failure.body?.details || failure.details || []);
     } finally {
@@ -572,13 +575,16 @@ const NO_ERRORS: Record<string, string> = {};
  *
  * Give `run` the place of the control, such as a table row's id. Its failure then
  * shows only where the page puts `feedbackAt(place)`. A place keeps the result of
- * the action started there last, so an older answer that arrives late is dropped.
- * Disable controls that share a place while `busy`.
+ * the action started there last. Disable controls that share a place while `busy`.
+ *
+ * Use `read` to open something without changing it. It shares the places, reports
+ * only a failure, and says nothing once the person has left.
  *
  * `subject` names what the controls act on, such as the item a dialog shows. Once
- * it changes, placed errors are gone, and a late failure is reported in `feedback`
- * as one from before. Use `done` for a result that changes the page: it is called
- * only for the last such action, and only while its subject is still on screen.
+ * it changes, or the component is gone, placed errors are gone. A failure of `run`
+ * that has no place left goes to the notice above the page. Use `done` for a result that changes
+ * the page: it is called only for the last such action, and only while its subject
+ * is still on screen.
  */
 export function useAction(reload?: () => void, subject = "") {
   const [errors, setErrors] = useState(NO_ERRORS),
@@ -586,7 +592,8 @@ export function useAction(reload?: () => void, subject = "") {
     [pending, setPending] = useState<{ id: number; subject: string }[]>([]);
   const started = useRef(0),
     lastAt = useRef(new Map<string, number>()),
-    lastDone = useRef(0),
+    lastRunAt = useRef(new Map<string, number>()),
+    lastDone = useRef({ run: 0, read: 0 }),
     onScreen = useRef<string | null>(null);
   const busy = pending.some((item) => item.subject === subject);
   useHeldFocus(busy);
@@ -597,42 +604,66 @@ export function useAction(reload?: () => void, subject = "") {
       setErrors(NO_ERRORS);
     };
   }, [subject]);
+  function begin(kind: "run" | "read", at: string, done: unknown) {
+    const id = ++started.current;
+    lastAt.current.set(at, id);
+    if (kind === "run") lastRunAt.current.set(at, id);
+    if (done) lastDone.current[kind] = id;
+    setErrors(({ [at]: _, ...rest }) => rest);
+    return id;
+  }
+  function show(failure: unknown, at: string) {
+    const error = (failure as Error).message;
+    markShown(failure);
+    if (at) setErrors((old) => ({ ...old, [at]: error }));
+    else setPage((old) => ({ ...old, error }));
+  }
   async function run<T = any>(
     action: () => Promise<T>,
     success = "Saved.",
     at = "",
     done?: (result: T) => void,
   ): Promise<T> {
-    const id = ++started.current;
-    lastAt.current.set(at, id);
-    if (done) lastDone.current = id;
-    setErrors(({ [at]: _, ...rest }) => rest);
+    const id = begin("run", at, done);
     setPage({ error: "", message: "" });
     setPending((old) => [...old, { id, subject }]);
     try {
       const result = await action();
       setPage((old) => ({ ...old, message: success }));
       reload?.();
-      if (lastDone.current === id && onScreen.current === subject)
+      if (lastDone.current.run === id && onScreen.current === subject)
         done?.(result);
       return result;
     } catch (failure) {
-      const error = (failure as Error).message;
-      if (!at) setPage((old) => ({ ...old, error }));
-      else if (onScreen.current !== subject)
-        setPage((old) => ({
-          ...old,
-          error: `An action you started earlier did not succeed: ${error}`,
-        }));
-      else if (lastAt.current.get(at) === id)
-        setErrors((old) => ({ ...old, [at]: error }));
+      if (
+        onScreen.current === subject &&
+        (!at || lastRunAt.current.get(at) === id)
+      )
+        show(failure, at);
+      else reportLateFailure(failure);
       throw failure;
     } finally {
       setPending((old) => old.filter((item) => item.id !== id));
     }
   }
+  async function read<T = any>(
+    action: () => Promise<T>,
+    at: string,
+    done: (result: T) => void,
+  ): Promise<void> {
+    const id = begin("read", at, done);
+    try {
+      const result = await action();
+      if (lastDone.current.read === id && onScreen.current === subject)
+        done(result);
+    } catch (failure) {
+      if (lastAt.current.get(at) === id && onScreen.current === subject)
+        show(failure, at);
+    }
+  }
   return {
     run,
+    read,
     busy,
     feedbackAt: (at: string) =>
       errors[at] ? <Feedback error={errors[at]} /> : null,

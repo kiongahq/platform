@@ -257,17 +257,14 @@ export function Projects(props: OperationsProps) {
                         !["workbench", "ide"].some((tool) => opensWorkspace(identity, tool))
                       }
                       onClick={() =>
-                        void action
-                          .run(
-                            () =>
-                              request<RecordData>(
-                                `/api/v1/projects/${encode(entry.id)}/scaffold-plan`,
-                              ),
-                            "Scaffold plan loaded.",
-                            "scaffold",
-                            setPlan,
-                          )
-                          .catch(() => {})
+                        void action.read(
+                          () =>
+                            request<RecordData>(
+                              `/api/v1/projects/${encode(entry.id)}/scaffold-plan`,
+                            ),
+                          "scaffold",
+                          setPlan,
+                        )
                       }
                     >
                       Run in workspace

@@ -19,6 +19,15 @@ const router: any = { push: (url: string) => pushed.push(url), replace: () => {}
 let media: Record<string, boolean> = {};
 class QuietEvents { onmessage: unknown = null; close() {} addEventListener() {} removeEventListener() {} }
 
+const consoleAt = (view: string) => (
+  <AppRouterContext.Provider value={router}>
+    <PathnameContext.Provider value={location.pathname}>
+      <SearchParamsContext.Provider value={new URLSearchParams(location.search)}>
+        <ConsolePage view={view} />
+      </SearchParamsContext.Provider>
+    </PathnameContext.Provider>
+  </AppRouterContext.Provider>
+);
 function shell(view: string, { me = ADMIN, fixtures = {}, stored = {}, site = {}, search = "" }: { search?: string; me?: any; fixtures?: Record<string, unknown>; stored?: Record<string, string>; site?: any } = {}) {
   pushed.length = 0;
   fetched.length = 0;
@@ -36,15 +45,7 @@ function shell(view: string, { me = ADMIN, fixtures = {}, stored = {}, site = {}
     const body = path === "/api/v1/me" ? me : path === "/api/v1/site" ? site : fixtures[path] ?? { items: [] };
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   };
-  return render(
-    <AppRouterContext.Provider value={router}>
-      <PathnameContext.Provider value={location.pathname}>
-        <SearchParamsContext.Provider value={new URLSearchParams(location.search)}>
-          <ConsolePage view={view} />
-        </SearchParamsContext.Provider>
-      </PathnameContext.Provider>
-    </AppRouterContext.Provider>,
-  );
+  return render(consoleAt(view));
 }
 const navigation = (view: ReturnType<typeof render>) => within(view.getByRole("navigation", { name: "Platform" }));
 afterEach(() => { cleanup(); media = {}; });
@@ -216,5 +217,31 @@ test("a read-only account gets no link to a workspace that the gateway refuses t
     await navigation(view).findByRole("link", { name: "Projects" });
     assert.equal(view.container.querySelectorAll(".workspace-links a[href^='/workspace']").length, count, role);
     cleanup();
+  }
+});
+
+test("a deletion that is refused after the person has moved on is still reported", async () => {
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.confirm = () => true;
+  const view = shell("access", { search: "?tab=groups", fixtures: { "/api/v1/admin/iam/groups": { items: [{ id: "g1", name: "Analysts" }] } } });
+  const read = globalThis.fetch;
+  let refuse = (_: Response) => {};
+  globalThis.fetch = (input, options) => options?.method === "DELETE" ? new Promise((give) => { refuse = give; }) : read(input, options);
+  const leaves = [
+    () => fireEvent.click(view.getByRole("tab", { name: "Users" })),
+    () => view.rerender(consoleAt("projects")),
+  ];
+  for (const [index, leave] of leaves.entries()) {
+    if (index) { fireEvent.click(view.getByRole("tab", { name: "Groups" })); }
+    const row = (await view.findByText("Analysts")).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Delete" }));
+    await waitFor(() => assert.ok(within(row).getByRole("button", { name: "Delete" }).matches(":disabled")));
+    leave();
+    await waitFor(() => assert.equal(view.queryByText("Analysts")?.textContent, undefined));
+    refuse(new Response(JSON.stringify({ message: "Detach the policies of g1 first" }), { status: 409 }));
+    const notice = await view.findByText("An action you started earlier did not succeed: Detach the policies of g1 first");
+    assert.equal(notice.parentElement!.getAttribute("role"), "alert");
+    fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
+    assert.equal(view.queryByText(/Detach the policies/)?.textContent, undefined);
   }
 });

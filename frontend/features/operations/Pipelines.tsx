@@ -5,6 +5,7 @@ import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
+import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { Logs } from "./Logs";
 import { ExecutionGraph } from "./ExecutionGraph";
 import {
@@ -754,6 +755,7 @@ function RunConfiguration({
     setCheckedKey(result.allowed ? JSON.stringify(payload) : "");
     return result;
   }
+  const onScreen = useOnScreen();
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
@@ -770,6 +772,7 @@ function RunConfiguration({
       });
       onSaved(run.id);
     } catch (error) {
+      if (!onScreen.current) reportLateFailure(error);
       setError((error as Error).message);
     } finally {
       setBusy(false);

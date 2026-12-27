@@ -3,12 +3,15 @@ import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { LateFailures } from "../components/layout/LateFailures";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
 import { OperationsView } from "../features/operations/OperationsView";
 import { PipelineEditor } from "../features/pipelines/PipelineEditor";
 import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
 import { TeamForm } from "../features/teams/TeamsView";
 import { blankDefinition, blankTeam } from "../features/teams/validation";
+import { Form, useAction } from "../features/operations/shared";
+import { ActionForm, usePlacedFeedback } from "../features/shared/View";
 import type { Identity } from "../lib/types";
 
 const admin: Identity = {
@@ -38,7 +41,7 @@ function gateway(answers: Record<string, Answer>) {
   };
 }
 const page = (view: string, resource = "") =>
-  render(<OperationsView view={view} identity={admin} project="" resource={resource} onNavigate={() => {}} />);
+  render(<><LateFailures /><OperationsView view={view} identity={admin} project="" resource={resource} onNavigate={() => {}} /></>);
 /** The message is an announced error and follows this control closely in the page. */
 function beside(message: HTMLElement, control: HTMLElement) {
   assert.equal(message.getAttribute("role"), "alert");
@@ -412,4 +415,39 @@ test("loading the latest design clears the failure of the first attempt", async 
   load.asked[1](refused("Gateway unavailable", 503));
   await settle();
   assert.equal(header.textContent, "", "a late failure of an older attempt says nothing");
+});
+
+/** One control for each shared way to report a failure. */
+function Actor({ kind, task }: { kind: string; task: () => Promise<unknown> }) {
+  const action = useAction(), notes = usePlacedFeedback();
+  if (kind === "Form") return <Form fields={[]} submit="Go" onSubmit={task} />;
+  if (kind === "ActionForm") return <ActionForm fields={[{ name: "name", label: "Name" }]} submit="Go" onSubmit={task} />;
+  const start = {
+    "useAction": () => action.run(task, "Done.", "row").catch(() => {}),
+    "useAction.read": () => action.read(task, "row", () => {}),
+    "usePlacedFeedback": () => task().catch((failure) => notes.fail("row", failure.message)),
+  }[kind]!;
+  return <><button onClick={() => void start()}>Go</button>{action.feedbackAt("row")}{notes.at("row")}</>;
+}
+test("a refusal is reported once, whether its control is still on screen or not", async () => {
+  for (const kind of ["useAction", "Form", "ActionForm", "usePlacedFeedback", "useAction.read"])
+    for (const leaves of [false, true]) {
+      let refuse = (_: Error) => {};
+      const task = () => new Promise((_, reject) => { refuse = reject; });
+      const at = (part: React.ReactNode) => <><LateFailures />{part}</>;
+      const view = render(at(<Actor kind={kind} task={task} />));
+      fireEvent.click(view.getByRole("button", { name: "Go" }));
+      await settle();
+      if (leaves) view.rerender(at(null));
+      refuse(new Error("Refused by the gateway"));
+      await settle();
+      const alerts = view.queryAllByRole("alert").map((item) => item.textContent);
+      const late = "An action you started earlier did not succeed: Refused by the gatewayDismiss";
+      assert.deepEqual(alerts, !leaves ? ["Refused by the gateway"] : kind === "useAction.read" ? [] : [late], `${kind}, left: ${leaves}`);
+      if (leaves && alerts.length) {
+        fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
+        assert.equal(view.queryAllByRole("alert").length, 0);
+      }
+      cleanup();
+    }
 });

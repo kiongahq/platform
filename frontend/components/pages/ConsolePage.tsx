@@ -4,6 +4,7 @@ import { readConsolePreferences } from "@/lib/preferences";
 import { Select } from "@/components/ui/Select";
 import { ServiceHealth, useServiceHealth } from "@/components/layout/ServiceHealth";
 import { SessionNotice } from "@/components/layout/SessionNotice";
+import { LateFailures } from "@/components/layout/LateFailures";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -487,6 +488,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           </header>
           <main className="app-main" inert={isMobile && navOpen} id="main">
             <SessionNotice />
+            <LateFailures />
             <header className="page-header console-page-header">
               <div>
                 <h1 id="page-title">{title}</h1>

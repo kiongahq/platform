@@ -5,6 +5,7 @@ import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { useEffect, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
+import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { serviceLabel } from "@/lib/navigation";
 import {
   csv,
@@ -571,20 +572,17 @@ function IAM({ tab }: { tab: string }) {
                       <button
                         disabled={action.busy}
                         onClick={() =>
-                          void action
-                            .run(
-                              () =>
-                                request<RecordData>(
-                                  `/api/v1/admin/iam/policies/${encode(row.id)}/revisions`,
-                                ),
-                              "History loaded.",
-                              row.id,
-                              (value) => {
-                                setSelectedPolicy(row);
-                                setHistory(items(value));
-                              },
-                            )
-                            .catch(() => {})
+                          void action.read(
+                            () =>
+                              request<RecordData>(
+                                `/api/v1/admin/iam/policies/${encode(row.id)}/revisions`,
+                              ),
+                            row.id,
+                            (value) => {
+                              setSelectedPolicy(row);
+                              setHistory(items(value));
+                            },
+                          )
                         }
                       >
                         History
@@ -898,6 +896,7 @@ function PolicyEditor({
     [error, setError] = useState(""),
     [details, setDetails] = useState<RecordData[]>([]),
     [busy, setBusy] = useState(false);
+  const onScreen = useOnScreen();
   function changeMode(next: string) {
     setError("");
     try {
@@ -940,6 +939,7 @@ function PolicyEditor({
       onSaved();
     } catch (error) {
       const failure = error as any;
+      if (!onScreen.current) reportLateFailure(failure);
       setError(failure.message);
       setDetails(failure.body?.details || failure.details || []);
     } finally {

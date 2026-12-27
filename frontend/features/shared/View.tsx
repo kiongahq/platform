@@ -13,6 +13,7 @@ import {
   type FormEvent,
 } from "react";
 import { APIError, errorMessage } from "@/lib/api";
+import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { statusText } from "@/lib/labels";
 import type { Entity, Identity } from "@/lib/types";
 export type ViewProps = {
@@ -40,14 +41,18 @@ export function Feedback({
   ) : null;
 }
 /** Messages shown beside the action they are about. Each place on a page holds
- * its own, so one part never hides or clears what another part reported. */
+ * its own, so one part never hides or clears what another part reported. Once the
+ * page is gone, a failure goes to the notice above every page. */
 export function usePlacedFeedback() {
+  const onScreen = useOnScreen();
   const [notes, setNotes] = useState<
     Record<string, { error?: string; message?: string } | undefined>
   >({});
   return {
     fail: (place: string, error: string) =>
-      setNotes((old) => ({ ...old, [place]: { error } })),
+      onScreen.current
+        ? setNotes((old) => ({ ...old, [place]: { error } }))
+        : reportLateFailure(error),
     say: (place: string, message: string) =>
       setNotes((old) => ({ ...old, [place]: { message } })),
     /** Without a place, clears every message. */
@@ -173,6 +178,7 @@ export function ActionForm({
     [error, setError] = useState(""),
     [success, setSuccess] = useState("");
   const [errors, setErrors] = useState<Entity>({});
+  const onScreen = useOnScreen();
   /** Drop what the last save said about a field as soon as that field changes. */
   function edited(event: FormEvent<HTMLFormElement>) {
     const { name } = event.target as HTMLInputElement;
@@ -210,6 +216,7 @@ export function ActionForm({
       await onSubmit(value);
       setSuccess("Saved.");
     } catch (failure) {
+      if (!onScreen.current) reportLateFailure(failure);
       setError(errorMessage(failure));
       if (failure instanceof APIError)
         setErrors(failure.body.fields || failure.body.details || {});
