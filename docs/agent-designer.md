@@ -7,7 +7,9 @@ This guide follows one agent from an empty canvas to a published version in the
 
 Choose a starter or select **Add input and output**, then connect components.
 A component you select in the list lands in free space in view; you can also drag
-it to a place of your choice. Select **Save revision**. Each save makes a new revision. **Revision history**
+it to a place of your choice. To remove a node or a connection, select it and
+press Delete or choose **Delete selection**; **Undo** brings it back.
+Select **Save revision**. Each save makes a new revision. **Revision history**
 keeps the last 20 earlier revisions; a save beyond that drops the oldest one.
 Published versions are stored separately and are not dropped.
 

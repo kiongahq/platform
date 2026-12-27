@@ -137,6 +137,42 @@ test("a clicked component lands in free space in view, also when the view is ful
   }
 });
 
+test("a selected connection is removed with the button and the Delete key, and undo restores it", async () => {
+  const view = await emptyDesigner();
+  fireEvent.click(view.getByRole("button", { name: "Add input and output" }));
+  const canvas = view.getByLabelText("Agent graph canvas");
+  const button = view.getByRole("button", { name: "Delete selection" }) as HTMLButtonElement;
+  const summary = () => view.container.querySelector("#design-graph-summary")!.textContent;
+  const line = () => waitFor(() => {
+    const edge = view.container.querySelector(".react-flow__edge");
+    assert.ok(edge, "the connection is not drawn");
+    return edge;
+  });
+  assert.equal(button.disabled, true);
+
+  fireEvent.click(await line());
+  await waitFor(() => assert.equal(button.disabled, false));
+  assert.ok((await line()).classList.contains("selected"));
+  fireEvent.click(button);
+  assert.match(summary()!, /2 nodes \/ 0 connections/);
+  assert.equal(button.disabled, true);
+  assert.equal(document.activeElement, canvas, "the canvas lost its keyboard shortcuts");
+  fireEvent.keyDown(canvas, { key: "z", ctrlKey: true });
+  assert.match(summary()!, /2 nodes \/ 1 connections/);
+
+  fireEvent.keyDown(await line(), { key: "Enter" });
+  await waitFor(() => assert.equal(button.disabled, false));
+  fireEvent.keyDown(await line(), { key: "Delete" });
+  assert.match(summary()!, /2 nodes \/ 0 connections/);
+  fireEvent.click(view.getByRole("button", { name: "Undo" }));
+
+  // Selecting a node drops the connection, so Delete never removes both.
+  fireEvent.click(await line());
+  await waitFor(() => assert.equal(button.disabled, false));
+  fireEvent.click(view.container.querySelector('[data-design-select="input"]')!);
+  await waitFor(async () => assert.ok(!(await line()).classList.contains("selected")));
+});
+
 test("the minimap is drawn at the size of its frame", () => {
   const view = render(<GraphCanvas label="Graph" nodes={row("map", 240)} edges={[]} />);
   const frame = view.container.querySelector<HTMLElement>(".react-flow__minimap")!, drawing = frame.querySelector("svg")!;

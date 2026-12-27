@@ -32,6 +32,8 @@ import { ModelPersonality } from "./ModelPersonality";
 function blankGraph(project = ""): GraphDraft {
   return { ...starterGraph(project), nodes: [], edges: [] };
 }
+const edgeID = (edge: GraphEdge, index: number) =>
+  `${edge.from}-${edge.to}-${edge.from_port || "out"}-${index}`;
 type History = { draft: GraphDraft; past: GraphDraft[]; future: GraphDraft[] };
 function history(
   state: History,
@@ -84,7 +86,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     [baseline, setBaseline] = useState(
       JSON.stringify(graphPayload(blankGraph(project))),
     ),
-    [selected, setSelected] = useState<string[]>([]),
+    [selected, setSelectedNodes] = useState<string[]>([]),
+    [selectedEdges, setSelectedEdges] = useState<string[]>([]),
     [connecting, setConnecting] = useState<{ id: string; port: string } | null>(
       null,
     ),
@@ -161,6 +164,11 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         : node.kind === "output"
           ? []
           : ["out"]);
+  // Nodes or connections are selected, never both.
+  const setSelected = (ids: string[]) => {
+    setSelectedNodes(ids);
+    setSelectedEdges([]);
+  };
   const update = (next: GraphDraft, record = true) =>
     dispatch({ type: "change", draft: next, record });
   function open(next: GraphDraft, changed = false) {
@@ -246,7 +254,18 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     });
     return () => abort.abort();
   }, [identity.subject]);
+  const chosenEdges = draft.edges.filter((edge, index) => selectedEdges.includes(edgeID(edge, index)));
+  function disconnect(removed: GraphEdge[]) {
+    update({ ...draft, edges: draft.edges.filter((edge) => !removed.includes(edge)) });
+    setSelectedEdges([]);
+  }
   function remove() {
+    // What had the focus goes away. Keep the canvas keys, such as undo, working.
+    scroller.current?.focus({ preventScroll: true });
+    if (chosenEdges.length) {
+      disconnect(chosenEdges);
+      return;
+    }
     const ids = new Set(
       selected.filter(
         (id) =>
@@ -753,7 +772,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               <button disabled={!writable || !copied.current} onClick={paste}>
                 Paste nodes
               </button>
-              <button disabled={!writable || !selected.length} onClick={remove}>
+              <button disabled={!writable || !(selected.length || chosenEdges.length)} onClick={remove}>
                 Delete selection
               </button>
               <button
@@ -947,7 +966,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                   zoom={zoom}
                   onZoom={setZoom}
                   snap={snap}
-                  onSelect={setSelected}
+                  onSelect={(ids) =>
+                    ids.length ? setSelected(ids) : setSelectedNodes([])
+                  }
+                  onSelectEdges={(ids) => {
+                    if (ids.length) setSelectedNodes([]);
+                    setSelectedEdges(ids);
+                  }}
                   onDragStart={() => update(current.current, true)}
                   onPositions={(positions) =>
                     update(
@@ -974,7 +999,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     setContext({ id, x: event.clientX, y: event.clientY });
                   }}
                   edges={draft.edges.map((edge, index) => ({
-                    id: `${edge.from}-${edge.to}-${edge.from_port || "out"}-${index}`,
+                    id: edgeID(edge, index),
+                    selected: chosenEdges.includes(edge),
                     from: edge.from,
                     to: edge.to,
                     port: edge.from_port || "out",
@@ -1242,12 +1268,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                         <button
                           disabled={!writable}
                           aria-label={`Remove connection ${edge.from} to ${edge.to}`}
-                          onClick={() =>
-                            update({
-                              ...draft,
-                              edges: draft.edges.filter((e) => e !== edge),
-                            })
-                          }
+                          onClick={() => disconnect([edge])}
                         >
                           Remove
                         </button>

@@ -42,6 +42,7 @@ export type CanvasEdge = {
   port?: string;
   label?: string;
   status?: string;
+  selected?: boolean;
 };
 export type GraphCanvasHandle = {
   fit: () => void;
@@ -89,6 +90,8 @@ export const GraphCanvas = forwardRef<
     zoom?: number;
     onZoom?: (zoom: number) => void;
     onSelect?: (ids: string[]) => void;
+    /** Leave out where connections cannot be changed. They are then not selectable. */
+    onSelectEdges?: (ids: string[]) => void;
     onPositions?: (positions: Record<string, { x: number; y: number }>) => void;
     onDragStart?: () => void;
     onConnect?: (from: string, to: string, port: string) => void;
@@ -107,6 +110,7 @@ export const GraphCanvas = forwardRef<
     zoom,
     onZoom,
     onSelect,
+    onSelectEdges,
     onPositions,
     onDragStart,
     onConnect,
@@ -146,6 +150,8 @@ export const GraphCanvas = forwardRef<
       edges.map((edge) => ({
         id: edge.id,
         className: edge.status === "running" ? "design-edge edge-active" : "design-edge",
+        selected: edge.selected,
+        selectable: !!onSelectEdges,
         source: edge.from,
         target: edge.to,
         sourceHandle: edge.port,
@@ -155,16 +161,17 @@ export const GraphCanvas = forwardRef<
         labelStyle: { fill: "var(--color-ink)" },
         labelBgStyle: { fill: "var(--color-paper)" },
         style: {
-          stroke:
-            edge.status === "succeeded"
+          stroke: edge.selected
+            ? "var(--color-accent)"
+            : edge.status === "succeeded"
               ? "var(--color-success)"
               : edge.status === "failed"
                 ? "var(--color-danger)"
                 : "var(--color-muted)",
-          strokeWidth: 1.5,
+          strokeWidth: edge.selected ? 3 : 1.5,
         },
       })),
-    [edges],
+    [edges, !onSelectEdges],
   );
   const surface = useRef<HTMLDivElement>(null);
   const keepVisible = (id: string, position: { x: number; y: number }) => {
@@ -293,7 +300,18 @@ export const GraphCanvas = forwardRef<
         }}
         onMoveEnd={(_, viewport) => onZoom?.(viewport.zoom)}
         onNodeClick={(_, node) => onSelect?.([node.id])}
-        onPaneClick={() => onSelect?.([])}
+        onPaneClick={() => {
+          onSelect?.([]);
+          onSelectEdges?.([]);
+        }}
+        onEdgesChange={(changes) => {
+          const selection = changes.filter((change) => change.type === "select");
+          if (!selection.length) return;
+          const next = new Set(edges.filter((edge) => edge.selected).map((edge) => edge.id));
+          for (const change of selection)
+            change.selected ? next.add(change.id) : next.delete(change.id);
+          onSelectEdges?.([...next]);
+        }}
         onNodeContextMenu={(event, node) => {
           event.preventDefault();
           onContext?.(event, node.id);
