@@ -304,6 +304,13 @@ func writeUnreadable(w http.ResponseWriter, code, message string, err error) {
 	writeError(w, http.StatusServiceUnavailable, code, message)
 }
 
+// writeStoreFailure reports a change that could not be saved. The cause goes
+// to the log, not to the caller.
+func writeStoreFailure(w http.ResponseWriter, code, message string, err error) {
+	log.Printf("agent designer: %s: %v", code, err)
+	writeError(w, http.StatusInternalServerError, code, message)
+}
+
 // versionsOf returns every version of a design, the highest number first.
 func versionsOf(docs allDocuments, designID string) ([]agentVersion, error) {
 	items, err := docsOfDesign[agentVersion](docs, agentVersionKind, designID)
@@ -672,7 +679,11 @@ func (s *Server) saveDesignFixtures(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "revision_conflict", "Test cases changed elsewhere; reload before saving.")
 		return
 	}
-	writeMutation(w, saved, err, 200)
+	if err != nil {
+		writeStoreFailure(w, "save_failed", "The test cases could not be saved. Try again.", err)
+		return
+	}
+	writeJSON(w, 200, saved)
 }
 
 func validateFixtureCases(cases []fixtureCase) []string {

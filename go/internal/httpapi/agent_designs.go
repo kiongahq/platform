@@ -297,7 +297,7 @@ func (s *Server) createAgentDesign(w http.ResponseWriter, r *http.Request) {
 		return item, nil
 	}, "agent_design.created", actor(r))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		writeStoreFailure(w, "save_failed", "The design could not be saved. Try again.", err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, saved.upgraded())
@@ -350,7 +350,7 @@ func (s *Server) saveAgentDesign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		writeStoreFailure(w, "save_failed", "The design could not be saved. Try again.", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, saved.upgraded())

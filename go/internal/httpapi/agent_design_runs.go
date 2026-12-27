@@ -261,8 +261,12 @@ func writeRunError(w http.ResponseWriter, status int, err error) {
 		writeJSON(w, status, body)
 		return
 	}
-	writeError(w, status, "run_failed", err.Error())
+	log.Printf("agent designer: run_failed: %v", err)
+	writeError(w, status, "run_failed", runNotStarted)
 }
+
+// runNotStarted is what a person reads when the cause belongs in the log.
+const runNotStarted = "The run could not be started. Try again."
 
 // runCaller is who starts a run: the principal whose access every resource
 // call is checked against, and the audit actor.
@@ -708,7 +712,7 @@ func (s *Server) cancelDesignRun(w http.ResponseWriter, r *http.Request) {
 		return current, nil
 	}, "agent_design_run.cancelled", actor(r))
 	if err != nil && !errors.Is(err, store.ErrSkipWrite) {
-		writeError(w, 500, "cancel_failed", err.Error())
+		writeStoreFailure(w, "cancel_failed", "The run could not be cancelled. Try again.", err)
 		return
 	}
 	runner.cancel(run.ID)

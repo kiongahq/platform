@@ -258,7 +258,7 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		return evaluation, nil
 	}, "agent_evaluation.started", actor(r))
 	if err != nil {
-		writeError(w, 500, "evaluation_failed", err.Error())
+		writeStoreFailure(w, "evaluation_failed", "The evaluation could not be started. Try again.", err)
 		return
 	}
 	s.pruneEvaluations(r.Context(), design.ID, actor(r))
@@ -281,9 +281,11 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 		result := item
 		if err != nil {
 			var startErr *runStartError
-			message := err.Error()
+			message := runNotStarted
 			if errors.As(err, &startErr) {
 				message = startErr.message
+			} else {
+				log.Printf("agent evaluation %s: %v", evaluation.ID, err)
 			}
 			result.Status, result.Failures = "failed", []string{"run_failed: " + message}
 		} else {
@@ -454,7 +456,7 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 		return current, nil
 	}, "agent_evaluation.cancelled", actor(r))
 	if err != nil && !errors.Is(err, store.ErrSkipWrite) {
-		writeError(w, 500, "cancel_failed", err.Error())
+		writeStoreFailure(w, "cancel_failed", "The evaluation could not be cancelled. Try again.", err)
 		return
 	}
 	if updated.ID == "" {

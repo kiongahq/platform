@@ -351,6 +351,10 @@ func (s *Server) reviewCase(w http.ResponseWriter, r *http.Request) {
 		current.summarizeJudging()
 		return current, nil
 	}, "agent_evaluation.case_reviewed", actor(r))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeStoreFailure(w, "save_failed", "The review could not be saved. Try again.", err)
+		return
+	}
 	writeMutation(w, updated, err, 200)
 }
 

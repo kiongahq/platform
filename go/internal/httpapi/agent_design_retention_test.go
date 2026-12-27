@@ -311,3 +311,53 @@ func TestEvaluationCleanupEndsWithItsCaller(t *testing.T) {
 	}
 	s.waitEvaluation(decodeInto[agentEvaluation](t, response).ID)
 }
+
+// failingWrites refuses to save one kind, with an error that must stay private.
+type failingWrites struct {
+	store.Repository
+	kind string
+}
+
+func (f failingWrites) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if kind == f.kind {
+		return nil, errors.New("failed to connect to user=kionga host=10.0.0.7")
+	}
+	return f.Repository.UpdateDocument(kind, id, fn, action, actor)
+}
+
+func TestDesignerDoesNotDiscloseStorageErrors(t *testing.T) {
+	s := newStudio(t)
+	design := s.create(runnableDesign)
+	path := "/api/v1/agent-designs/" + design.ID
+	now, running := time.Now(), "agr-"+strings.Repeat("e", 24)
+	s.put(agentEvaluationKind, "age-1", agentEvaluation{ID: "age-1", DesignID: design.ID, ProjectID: design.ProjectID, Status: "running", Cases: []evaluationCase{{fixtureCase: fixtureCase{ID: "greets"}}}, CreatedAt: now})
+	s.put(designRunKind, running, designRun{ID: running, DesignID: design.ID, ProjectID: design.ProjectID, Subject: "user-1", Status: "running", CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	for name, test := range map[string]struct{ kind, method, path, body, code string }{
+		"start an evaluation":  {agentEvaluationKind, "POST", path + "/evaluations", `{"cases":[{"id":"greets","input":"hello","expected":{}}]}`, "evaluation_failed"},
+		"cancel an evaluation": {agentEvaluationKind, "POST", "/api/v1/agent-evaluations/age-1/cancel", "", "cancel_failed"},
+		"review a case":        {agentEvaluationKind, "POST", "/api/v1/agent-evaluations/age-1/cases/greets/review", `{"status":"accepted"}`, "save_failed"},
+		"save test cases":      {agentFixturesKind, "PUT", path + "/fixtures", `{"revision":0,"cases":[{"id":"greets","input":"hello","expected":{}}]}`, "save_failed"},
+		"start a run":          {designRunKind, "POST", path + "/runs", `{"input":"hello"}`, "run_failed"},
+		"cancel a run":         {designRunKind, "POST", path + "/runs/" + running + "/cancel", "", "cancel_failed"},
+		"create a design":      {agentDesignKind, "POST", "/api/v1/agent-designs", runnableDesign, "save_failed"},
+		"save a design":        {agentDesignKind, "PUT", path, strings.Replace(runnableDesign, `"revision":0`, `"revision":1`, 1), "save_failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.api = New(failingWrites{s.repo, test.kind}, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}})
+			response := s.do(test.method, test.path, test.body)
+			if response.Code != 500 || !strings.Contains(response.Body.String(), test.code) || !strings.Contains(response.Body.String(), "Try again.") {
+				t.Errorf("%d %s", response.Code, response.Body.String())
+			}
+			if strings.Contains(response.Body.String(), "10.0.0.7") {
+				t.Errorf("the response discloses the storage error: %s", response.Body.String())
+			}
+		})
+	}
+
+	// An evaluation whose runs cannot be saved keeps the reason of each case.
+	s.api = New(failingWrites{s.repo, designRunKind}, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}})
+	result, _ := json.Marshal(s.evaluate(design.ID, `{"cases":[{"id":"greets","input":"hello","expected":{}}]}`))
+	if !strings.Contains(string(result), "run_failed: "+runNotStarted) || strings.Contains(string(result), "10.0.0.7") {
+		t.Errorf("evaluation: %s", result)
+	}
+}
