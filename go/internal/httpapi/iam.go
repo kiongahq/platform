@@ -612,29 +612,55 @@ func writeEscalation(w http.ResponseWriter, issues policy.Issues, decision polic
 // errLastAdmin reports a change that would leave no enabled administrator.
 var errLastAdmin = errors.New("this is the last enabled administrator; promote another administrator first")
 
+// refuseLastAdmin answers the request, and returns true, when it would take
+// away the last enabled administrator or when that could not be checked.
+func (s *Server) refuseLastAdmin(w http.ResponseWriter, r *http.Request, target string) bool {
+	last, err := s.wouldRemoveLastAdmin(r, target)
+	if err != nil {
+		writeUnavailable(w, "checking for another administrator", err)
+		return true
+	}
+	if last {
+		writeError(w, http.StatusConflict, "last_admin", errLastAdmin.Error())
+	}
+	return last
+}
+
 // wouldRemoveLastAdmin reports whether demoting, suspending or deleting
 // target leaves no enabled administrator. The acting administrator and,
 // in local sign-in mode, the unprovisioned bootstrap administrator count.
-func (s *Server) wouldRemoveLastAdmin(r *http.Request, target string) bool {
+// An error means a profile could not be read, so nobody was counted on the
+// strength of a missing answer; the caller must refuse the change.
+func (s *Server) wouldRemoveLastAdmin(r *http.Request, target string) (bool, error) {
 	current, err := s.store.AccessFor(target)
-	if err != nil || current.Role != auth.RoleAdmin || current.Disabled {
-		return false
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if current.Role != auth.RoleAdmin || current.Disabled {
+		return false, nil
 	}
 	caller := principal(r)
 	if caller.Subject != target && slices.Contains(caller.Roles, auth.RoleAdmin) && !caller.Disabled {
-		return false
+		return false, nil
 	}
 	for _, access := range s.store.UserAccess() {
 		if access.Subject != target && access.Role == auth.RoleAdmin && !access.Disabled {
-			return false
+			return false, nil
 		}
 	}
 	if localAccountsEnabled() && target != bootstrapUsername() {
-		if _, err := s.store.AccessFor(bootstrapUsername()); err != nil {
+		_, err := s.store.AccessFor(bootstrapUsername())
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+		if err != nil {
 			if role := os.Getenv("KIONGA_LOCAL_ROLE"); role == "" || role == auth.RoleAdmin {
-				return false
+				return false, nil
 			}
 		}
 	}
-	return true
+	return true, nil
 }

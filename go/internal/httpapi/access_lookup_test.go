@@ -22,6 +22,8 @@ type lookupStore struct {
 	store.Repository
 	before func()
 	err    error
+	// only limits err to one subject's profile.
+	only string
 	// beforeCreate runs after a token request was checked, before it is stored.
 	beforeCreate func()
 }
@@ -39,7 +41,7 @@ func (s *lookupStore) AccessFor(subject string) (api.UserAccess, error) {
 		s.before = nil
 		before()
 	}
-	if s.err != nil {
+	if s.err != nil && (s.only == "" || s.only == subject) {
 		return api.UserAccess{}, s.err
 	}
 	return s.Repository.AccessFor(subject)
@@ -185,5 +187,75 @@ func TestPolicyDeniesWhenProfileUnreadable(t *testing.T) {
 	a := newAuthorizer(&lookupStore{Repository: data, err: errLookup}, caller, policy.Context{})
 	if a.allowed(policy.PipelineRun, resource) || a.permitsDelegatedUse(policy.PipelineRun, resource) {
 		t.Fatal("allowed without knowing the caller's resource profile")
+	}
+}
+
+// signedIn sends a request as a person whose identity provider grants roles.
+func (f tokenFixture) signedIn(subject, role, method, path, body string) *httptest.ResponseRecorder {
+	request := newTestRequest(method, path, strings.NewReader(body))
+	request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: subject, Roles: []string{role}, Credential: auth.CredentialSSOSession}))
+	response := httptest.NewRecorder()
+	f.handler.ServeHTTP(response, request)
+	return response
+}
+
+func (f tokenFixture) profile(subject, role string, disabled bool) {
+	f.t.Helper()
+	if _, err := f.repository.UpsertUserAccess(subject, api.UpsertUserAccessRequest{Email: subject + "@example.com", Role: role, Services: tokenServices, Disabled: disabled}, "root"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// expectUnavailable checks for an answer that invites a retry and does not say
+// what failed.
+func expectUnavailable(t *testing.T, what string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("%s = %d (Cache-Control %q), want 503 no-store: %s", what, response.Code, response.Header().Get("Cache-Control"), response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), errLookup.Error()) {
+		t.Errorf("%s names the cause: %s", what, response.Body.String())
+	}
+}
+
+// An operator may not take away the last administrator. The bootstrap
+// administrator counts as another one only when they certainly have no
+// profile: here they have one that restricts them.
+func TestLastAdministratorCheckFailsClosed(t *testing.T) {
+	t.Setenv("OIDC_ISSUER", "")
+	t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
+	t.Setenv("KIONGA_LOCAL_ROLE", "")
+	f, lookup := newLookupFixture(t)
+	f.profile("last-admin", auth.RoleAdmin, false)
+	f.profile("admin", auth.RoleViewer, false)
+	f.profile("operator", auth.RoleOperator, false)
+	changes := map[string]func() *httptest.ResponseRecorder{
+		"demote": func() *httptest.ResponseRecorder {
+			return f.signedIn("operator", auth.RoleOperator, http.MethodPut, "/api/v1/admin/users/last-admin", `{"email":"last-admin@example.com","role":"viewer"}`)
+		},
+		"suspend": func() *httptest.ResponseRecorder {
+			return f.signedIn("operator", auth.RoleOperator, http.MethodPut, "/api/v1/admin/users/last-admin", `{"email":"last-admin@example.com","role":"admin","disabled":true}`)
+		},
+		"remove": func() *httptest.ResponseRecorder {
+			return f.signedIn("operator", auth.RoleOperator, http.MethodDelete, "/api/v1/admin/users/last-admin", "")
+		},
+	}
+	stillAdmin := func(what string) {
+		t.Helper()
+		if access, err := f.repository.AccessFor("last-admin"); err != nil || access.Role != auth.RoleAdmin || access.Disabled {
+			t.Fatalf("%s took the last administrator away: %+v %v", what, access, err)
+		}
+	}
+	for name, change := range changes {
+		for _, unread := range []string{"admin", "last-admin"} {
+			lookup.err, lookup.only = errLookup, unread
+			expectUnavailable(t, name+" with the profile of "+unread+" unreadable", change())
+			stillAdmin(name)
+		}
+		lookup.err = nil
+		if response := change(); response.Code != http.StatusConflict {
+			t.Errorf("%s = %d, want 409: %s", name, response.Code, response.Body.String())
+		}
+		stillAdmin(name)
 	}
 }

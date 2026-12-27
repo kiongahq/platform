@@ -271,8 +271,7 @@ func (s *Server) upsertUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "administrators cannot demote or suspend themselves")
 		return
 	}
-	if (req.Role != auth.RoleAdmin || req.Disabled) && s.wouldRemoveLastAdmin(r, r.PathValue("subject")) {
-		writeError(w, http.StatusConflict, "last_admin", errLastAdmin.Error())
+	if (req.Role != auth.RoleAdmin || req.Disabled) && s.refuseLastAdmin(w, r, r.PathValue("subject")) {
 		return
 	}
 	access, err := s.store.UpsertUserAccess(r.PathValue("subject"), req, actor(r))
@@ -292,8 +291,7 @@ func (s *Server) deleteUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "administrators cannot remove their own access")
 		return
 	}
-	if s.wouldRemoveLastAdmin(r, r.PathValue("subject")) {
-		writeError(w, http.StatusConflict, "last_admin", errLastAdmin.Error())
+	if s.refuseLastAdmin(w, r, r.PathValue("subject")) {
 		return
 	}
 	if err := s.store.DeleteUserAccess(r.PathValue("subject"), actor(r)); err != nil {
@@ -2103,6 +2101,15 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, api.APIError{Error: code, Message: message})
+}
+
+// writeUnavailable answers a request that failed because the platform's own
+// records could not be read or written, so the caller may try again. The cause
+// can name hosts and tables: it goes to the log, never to the caller.
+func writeUnavailable(w http.ResponseWriter, what string, err error) {
+	log.Printf("%s failed: %q", what, err.Error())
+	w.Header().Set("Cache-Control", "no-store")
+	writeError(w, http.StatusServiceUnavailable, "unavailable", "The platform could not read or save its records. Try again.")
 }
 
 // securityHeaders applies the browser hardening every response needs:
