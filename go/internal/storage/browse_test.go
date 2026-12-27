@@ -166,6 +166,10 @@ func TestProblemNamesTheCause(t *testing.T) {
 		{404, `<html><Code>NoSuchBucket</Code></html>`, "not_found"},
 		{404, `junk<Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
 		{404, `<Error><Code>NoSuchBucket</Code></Error>junk`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><!DOCTYPE Error>`, "not_found"},
+		{404, `<!DOCTYPE Error><Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><?xml version="1.0"?>`, "not_found"},
+		{404, `<?other?><Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
 	} {
 		if got := answer(test.status, test.body); got != test.want {
 			t.Errorf("%d %s: %s, want %s", test.status, test.body, got, test.want)

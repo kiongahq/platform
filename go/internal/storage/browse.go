@@ -133,7 +133,7 @@ const maxStoreError = 8 << 10
 func errorCode(raw []byte) string {
 	code, found := "", false
 	decoder := xml.NewDecoder(bytes.NewReader(raw))
-	for {
+	for first := true; ; first = false {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
 			return code
@@ -151,6 +151,13 @@ func errorCode(raw []byte) string {
 				return ""
 			}
 			code, found = body.Code, true
+		case xml.Directive:
+			return ""
+		case xml.ProcInst:
+			// Only the XML declaration, and only at the start.
+			if !first || item.Target != "xml" {
+				return ""
+			}
 		case xml.CharData:
 			if len(bytes.TrimSpace(item)) > 0 {
 				return ""
