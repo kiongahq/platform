@@ -75,7 +75,7 @@ test("the simulator does not say Allowed when a limit outside the policies refus
       ],
     },
   });
-  assert.equal(view.queryByText("Allowed"), null);
+  assert.ok(!view.queryByText("Allowed"));
   assert.ok(view.getByText("Refused by a limit"));
   assert.ok(view.getByText("Refused. The storage service is not assigned."));
   const limits = view.getByRole("list", { name: "Limits outside the policies" }).textContent || "";
@@ -96,7 +96,7 @@ test("the simulator tells apart the places where an action is allowed", async ()
       ],
     },
   });
-  assert.equal(view.queryByText("Allowed"), null);
+  assert.ok(!view.queryByText("Allowed"));
   assert.ok(view.getByText("Depends on where"));
   const limits = view.getByRole("list", { name: "Limits outside the policies" }).textContent || "";
   assert.match(limits, /Registered store Lake: allowed/);
@@ -105,7 +105,7 @@ test("the simulator tells apart the places where an action is allowed", async ()
 
 test("the simulator says so when the gateway reports the policies only", async () => {
   const view = await explain({ decision: { allowed: true } });
-  assert.equal(view.queryByText("Allowed"), null);
+  assert.ok(!view.queryByText("Allowed"));
   assert.ok(view.getByText("Allowed by policies"));
 });
 
@@ -124,10 +124,10 @@ test("saving access says what was saved and for whom", async () => {
   const status = await waitFor(() => view.getByText(/^Access saved for/));
   assert.equal(status.getAttribute("role"), "status");
   assert.equal(status.textContent, "Access saved for eve@example.com (eve): role engineer, no services, active. Password set.");
-  assert.equal(view.queryByRole("button", { name: "Save access" }), null);
+  assert.ok(!view.queryByRole("button", { name: "Save access" }));
   // The next dialog starts without the old message.
   fireEvent.click(view.getByRole("button", { name: "Provision user" }));
-  assert.equal(view.queryByText(/^Access saved for/), null);
+  assert.ok(!view.queryByText(/^Access saved for/));
 });
 
 test("a password that was refused does not hide that the access was saved", async () => {
@@ -147,7 +147,7 @@ test("nothing is reported as saved when the access was refused", async () => {
   );
   const alert = await waitFor(() => view.getByRole("alert"));
   assert.match(alert.textContent || "", /last enabled administrator/);
-  assert.equal(view.queryByText(/Access saved/), null);
+  assert.ok(!view.queryByText(/Access saved/));
 });
 
 test("an active account without a password is shown as unable to sign in", async () => {
@@ -166,6 +166,6 @@ test("an active account without a password is shown as unable to sign in", async
   const row = async (subject: string) =>
     (await waitFor(() => view.getAllByText(subject)[0])).closest("tr") as HTMLElement;
   assert.ok(within(await row("nopass")).getByText("No password set, so nobody can sign in"));
-  assert.equal(within(await row("fine")).queryByText(/No password/), null);
-  assert.equal(within(await row("gone")).queryByText(/No password/), null);
+  assert.ok(!within(await row("fine")).queryByText(/No password/));
+  assert.ok(!within(await row("gone")).queryByText(/No password/));
 });
