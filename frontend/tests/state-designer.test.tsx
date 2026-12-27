@@ -75,3 +75,31 @@ test("a check of the graph says when the design changed after it", async () => {
   fireEvent.click(view.getByRole("tab", { name: "Validation" }));
   assert.equal(view.queryAllByText(outdated).length, 1);
 });
+
+test("an imported graph does not replace what was typed while its file was read", async () => {
+  const read = held();
+  const { view, shown } = designs({});
+  await shown("d1");
+  const name = view.getByLabelText("Name") as HTMLInputElement;
+  fireEvent.change(view.container.querySelector('input[accept="application/json"]')!, { target: { files: [{ size: 10, text: read.answer }] } });
+  fireEvent.change(name, { target: { value: "typed" } });
+  read.asked[0](JSON.stringify({ nodes: [], edges: [] }));
+  await view.findByText("The design changed while the file was read. Import it again.");
+  assert.equal(name.value, "typed");
+});
+
+test("what was said about one deployment does not stand under the next", async () => {
+  const { view, shown } = designs({ "GET /api/v1/agents": { items: ["a1", "a2"].map((id) => ({ id, name: id, version: "1", design_id: "d1", canary_weight: 0 })) } });
+  await shown("d1");
+  fireEvent.click(view.getByRole("tab", { name: "Operations" }));
+  await view.findByRole("option", { name: "a2 1" });
+  const choose = (id: string) => fireEvent.change(view.getByLabelText("Deployment"), { target: { value: id } });
+  const refusal = "Canary weight must be a whole percentage from 0 to 100.";
+  choose("a1");
+  const weight = view.getByLabelText("Canary weight (%)");
+  fireEvent.change(weight, { target: { value: "400" } });
+  fireEvent.submit(weight.closest("form")!);
+  await view.findByText(refusal);
+  choose("a2");
+  assert.equal(view.queryAllByText(refusal).length, 0);
+});

@@ -133,7 +133,13 @@ test("a model name opens the model, and the stylesheet lets such names wrap", as
   answer = (path) => path === "/api/v1/models"
     ? { items: [{ id: "m1", name, version: "1", stage: "staging", gate_status: "passed", deployment_status: "not_deployed", artifact_uri: "s3://m/1" }] }
     : { items: [] };
-  const view = page("models");
+  ready();
+  // As in the console, the address decides which model is open.
+  function Models() {
+    const [resource, setResource] = React.useState("");
+    return <OperationsView view="models" identity={admin} project="" resource={resource} onNavigate={(_view, id = "") => setResource(id)} />;
+  }
+  const view = render(<Models />);
   const link = await view.findByRole("button", { name: `${name} v1` });
   assert.ok(link.classList.contains("text-button") && link.parentElement?.tagName === "TD");
   assert.ok(link.closest("tr")!.lastElementChild!.classList.contains("actions-column"));

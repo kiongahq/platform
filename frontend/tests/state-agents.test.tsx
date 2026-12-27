@@ -95,3 +95,16 @@ test("repositories chosen under one GitHub installation are not chosen under the
   const again = await view.findByRole("checkbox", { name: /repository-1/ });
   assert.equal((again as HTMLInputElement).checked, false, "the choice belonged to the other installation");
 });
+
+test("a flow that is not captured after its dialog was closed is reported", async () => {
+  const save = held();
+  gateway({ ...canvas, "GET /api/v1/langflow-workspaces/w1/flows": { items: [{ id: "f1", name: "Flow" }] }, "POST /api/v1/langflow-workspaces/w1/snapshots": save.answer });
+  const view = render(flowsAt("p1"));
+  fireEvent.click(await view.findByRole("button", { name: "Capture flow" }));
+  const dialog = within(await view.findByRole("dialog", { hidden: true }));
+  fireEvent.submit(dialog.getByLabelText("Saved flow").closest("form")!);
+  await waitFor(() => assert.equal(save.asked.length, 1));
+  fireEvent.click(dialog.getByRole("button", { name: /^Close/, hidden: true }));
+  save.asked[0](refused("The canvas is stopped", 409));
+  await view.findByText(LATE + "The canvas is stopped");
+});

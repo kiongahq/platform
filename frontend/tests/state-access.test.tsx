@@ -99,3 +99,16 @@ test("choosing a resource profile keeps what was typed about the account", async
   await waitFor(() => assert.ok(sent, "the account is saved"));
   assert.deepEqual([sent.email, sent.compute.profile, sent.compute.vcpus, sent.storage.size_gb], ["ada@example.com", "team", 4, 100]);
 });
+
+test("a policy takes no input while it is saved", async () => {
+  const save = held();
+  gateway({ ...CATALOG, "GET /api/v1/admin/iam/policies": { items: [] }, "POST /api/v1/admin/iam/policies": save.answer });
+  const view = page("access");
+  fireEvent.click(await view.findByRole("tab", { name: "Policies" }));
+  fireEvent.click(await view.findByRole("button", { name: /(Create|New) policy/ }));
+  const id = await view.findByLabelText("Policy ID");
+  fireEvent.submit(id.closest("form")!);
+  await waitFor(() => assert.equal(save.asked.length, 1));
+  assert.ok(id.matches(":disabled"), "nothing is typed that is not sent");
+  save.asked[0]({});
+});

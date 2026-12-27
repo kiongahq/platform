@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { StudioContext } from "../components/studio/StudioShell";
-import { AuthorsView, MediaView, PostsView } from "../components/studio/StudioViews";
+import { AuthorsView, MediaView, PostsView, SettingsView } from "../components/studio/StudioViews";
 import { PostEditor } from "../components/studio/PostEditor";
 import { freshPage, gateway, held, refused, settle } from "./console.gateway";
 
@@ -183,4 +183,30 @@ test("a refused publication names its post after the person left the editor", as
   publish.asked[0](refused("The slug is taken", 409));
   await settle();
   assert.deepEqual(said, ["My post: The slug is taken"]);
+});
+
+test("the blog settings take no input while they are saved", async () => {
+  const save = held();
+  gateway({ "GET /api/v1/editorial/settings": { title: "Blog", description: "" }, "PUT /api/v1/editorial/settings": save.answer });
+  const view = render(studio(<SettingsView />));
+  const headline = await view.findByLabelText("Blog headline");
+  fireEvent.submit(headline.closest("form")!);
+  await waitFor(() => assert.equal(save.asked.length, 1));
+  assert.ok(headline.matches(":disabled"), "nothing is typed that is not sent");
+  save.asked[0]({});
+  await waitFor(() => assert.equal(headline.matches(":disabled"), false));
+});
+
+test("an image that is uploaded after its article was closed says where it is", async () => {
+  const sent = uploads();
+  const { view } = await open({});
+  fireEvent.change(await view.findByLabelText("Upload article image"), { target: { files: [file("photo.png")] } });
+  await waitFor(() => assert.equal(sent.length, 1));
+  view.unmount();
+  // The editor is taken down shortly after its page.
+  await settle();
+  said.length = 0;
+  await act(async () => { sent[0].end(200, { file: { media_id: "m1" } }); });
+  await settle();
+  assert.deepEqual(said, ["The image is in the media library. Its article was closed before the image could be added."]);
 });

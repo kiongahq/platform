@@ -160,3 +160,17 @@ test("a job chosen in a flow is not replaced by a revision asked for before", as
   await settle();
   assert.equal(dialog.queryAllByText(/late-revision/).length, 0);
 });
+
+test("the values of a run take no input while it is checked and started", async () => {
+  const check = held();
+  gateway({ ...FLOWS, "GET /api/v1/project-options": { items: [{ id: "p1", name: "Project" }] }, "POST /api/v1/pipelines/preflight": check.answer });
+  const view = page("pipelines");
+  fireEvent.click(await view.findByRole("button", { name: "Run pipeline" }));
+  const dialog = await view.findByRole("dialog", { name: "Run pipeline", hidden: true });
+  const project = within(dialog).getByLabelText("Project");
+  fireEvent.submit(dialog.querySelector("form")!);
+  await waitFor(() => assert.equal(check.asked.length, 1));
+  assert.ok(project.matches(":disabled"), "the values stay those that are checked");
+  check.asked[0]({ allowed: false });
+  await waitFor(() => assert.equal(project.matches(":disabled"), false));
+});

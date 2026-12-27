@@ -119,3 +119,25 @@ test("an answer to one confirmation does not close the next, and its failure is 
   remove.asked[1](refused("Still in use", 409));
   await view.findByText(LATE + "Still in use");
 });
+
+test("a team template that is ready after its dialog was closed opens nothing", async () => {
+  const create = held();
+  const visited: string[] = [];
+  gateway({ ...PROJECT, "POST /api/v1/agent-definitions": create.answer });
+  const view = render(<><LateFailures /><TeamsView view="agent-teams" identity={admin} project="p1" resource="" onNavigate={(...to) => { visited.push(to.join("/")); }} /></>);
+  const start = async (asked: number) => {
+    fireEvent.click(await view.findByRole("button", { name: "Use template" }));
+    fireEvent.submit(button(view, "Create agents and open team").closest("form")!);
+    await waitFor(() => assert.equal(create.asked.length, asked));
+    fireEvent.click(button(view, "Close Use a team template"));
+  };
+  await start(1);
+  for (let given = 0; given < create.asked.length; given++) {
+    create.asked[given]({ id: `n${given}` });
+    await settle();
+  }
+  assert.deepEqual(visited, [], "the person is doing something else by now");
+  await start(create.asked.length + 1);
+  create.asked.at(-1)!(refused("The registry is offline", 503));
+  await view.findByText(LATE + "The registry is offline");
+});
