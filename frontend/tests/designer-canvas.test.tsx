@@ -26,7 +26,7 @@ test("a card without output ports keeps a row for its In label", () => {
 });
 
 test("node settings stand under the canvas on a tablet, and a short panel keeps the tabs in place", () => {
-  const tablet = css.match(/@media \(min-width: 641px\) and \(max-width: 1200px\) \{(.*)\}/)?.[1] || "";
+  const tablet = css.match(/@media \(width > 640px\) and \(width <= 1200px\) \{(.*)\}/)?.[1] || "";
   assert.match(tablet, /\.graph-palette \{ grid-row: 1 \/ span 2; \}/);
   assert.match(tablet, /\.graph-inspector \{ grid-column: 2; \}/);
   assert.doesNotMatch(css, /\.graph-inspector \{ grid-column: 1 \/ -1/);

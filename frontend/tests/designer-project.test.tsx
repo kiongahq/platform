@@ -16,10 +16,11 @@ const nodes = [
   { id: "output", kind: "output", name: "Reply", x: 460, y: 100, config: {} },
 ];
 const graph = { nodes, edges: [{ from: "input", to: "output" }] };
-let posts: number, saved: Record<string, unknown>[];
-async function designer(projects: string[], { filter = "", resource = "" } = {}) {
+let posts: number, saved: Record<string, unknown>[], listed: Promise<unknown> | undefined;
+async function designer(projects: string[], { filter = "", resource = "", wait = undefined as Promise<unknown> | undefined } = {}) {
   posts = 0;
   saved = [];
+  listed = wait;
   window.confirm = () => true;
   globalThis.fetch = async (input, init) => {
     const path = String(input).split("?")[0];
@@ -30,6 +31,7 @@ async function designer(projects: string[], { filter = "", resource = "" } = {})
     }
     if (path.endsWith("/project-options")) return Response.json({ items: projects.map((id) => ({ id, name: `Project ${id}` })) });
     if (path.endsWith("/templates")) return Response.json({ items: [{ id: "human-approval", name: "Human approval", graph }] });
+    if (path === "/api/v1/agent-designs") await listed;
     if (path === "/api/v1/agent-designs") return Response.json({ items: [{ ...graph, id: "d1", project_id: "p2", name: "Saved", description: "", revision: 1 }, ...saved] });
     return Response.json({ items: [] });
   };
@@ -37,8 +39,10 @@ async function designer(projects: string[], { filter = "", resource = "" } = {})
   const page = (project: string) => <AgentDesigner identity={identity} view="agent-designer" project={project} resource={resource} onNavigate={() => {}} />;
   const view = render(page(filter));
   const filterBy = (project: string) => view.rerender(page(project));
-  await view.findByRole("option", { name: "Human approval" });
-  await view.findByRole("option", { name: `Project ${projects[0]}` });
+  if (!wait) {
+    await view.findByRole("option", { name: "Human approval" });
+    await view.findByRole("option", { name: `Project ${projects[0]}` });
+  }
   const project = () => view.container.querySelector<HTMLSelectElement>("#design-project")!;
   const starter = async () => {
     fireEvent.change(view.container.querySelector("#design-template")!, { target: { value: "human-approval" } });
@@ -140,4 +144,51 @@ test("a project chosen for an empty design stays, and is no work that could be l
   } finally {
     window.confirm = asked;
   }
+});
+
+test("a page filter that changes while the designs still load is the one that counts", async () => {
+  let arrive = (_: unknown) => {};
+  const { project, filterBy, starter, save } = await designer(["p1", "p2"], { filter: "p1", wait: new Promise((resolve) => { arrive = resolve; }) });
+  filterBy("p2");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  arrive(null);
+  await waitFor(() => assert.equal(project().value, "p2"));
+  await starter();
+  assert.equal(await save(), "p2");
+});
+
+test("an import that takes long asks before it replaces what was done meanwhile", async () => {
+  const { view, project } = await designer(["p1", "p2"]);
+  const name = () => view.container.querySelector<HTMLInputElement>("#design-name")!;
+  const choose = () => {
+    let read = (_: string) => {};
+    const text = new Promise<string>((resolve) => { read = resolve; });
+    fireEvent.change(view.container.querySelector("input[type=file]")!, { target: { files: [{ name: "graph.json", size: 10, text: () => text }] } });
+    return () => { read(JSON.stringify({ name: "Imported", graph, ...graph })); return new Promise((resolve) => setTimeout(resolve, 20)); };
+  };
+  let questions = 0, answer = false;
+  window.confirm = () => { questions++; return answer; };
+  fireEvent.change(project(), { target: { value: "p1" } });
+  let finish = choose();
+  fireEvent.change(name(), { target: { value: "Mine" } });
+  fireEvent.change(project(), { target: { value: "p2" } });
+  await finish();
+  assert.equal(questions, 1);
+  assert.equal(name().value, "Mine", "the import replaced the work");
+  assert.equal(view.container.querySelectorAll(".design-node").length, 0);
+  answer = true;
+  finish = choose();
+  fireEvent.change(project(), { target: { value: "p1" } });
+  await finish();
+  assert.equal(questions, 2);
+  assert.equal(view.container.querySelectorAll(".design-node").length, 2);
+  assert.equal(project().value, "p1", "the import went to the project chosen before");
+  // A file that is read after the person left changes no address.
+  finish = choose();
+  const address = location.href;
+  cleanup();
+  history.replaceState(null, "", "/console/agents?resource=a1");
+  await finish();
+  assert.match(location.href, /resource=a1$/);
+  history.replaceState(null, "", address);
 });

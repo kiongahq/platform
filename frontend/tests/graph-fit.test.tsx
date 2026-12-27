@@ -138,6 +138,26 @@ test("Add input and output shows both nodes whole", async () => {
   await shown(view, 2);
 });
 
+test("the graph is whole in the expanded workspace and after leaving it", async () => {
+  const view = await emptyDesigner(), before = { ...pane };
+  const resized = (width: number, height: number) => {
+    Object.assign(pane, { width, height });
+    fireEvent(window, new window.Event("resize"));
+  };
+  try {
+    fireEvent.click(view.getByRole("button", { name: "Add input and output" }));
+    await shown(view, 2);
+    fireEvent.click(view.getByRole("button", { name: "Expand workspace" }));
+    resized(420, 300);
+    await shown(view, 2);
+    fireEvent.click(view.getByRole("button", { name: "Exit expanded view" }));
+    resized(340, 300);
+    await shown(view, 2);
+  } finally {
+    Object.assign(pane, before);
+  }
+});
+
 test("a clicked component lands in free space in view, also when the view is full", async () => {
   const view = await emptyDesigner();
   fireEvent.click(view.getByRole("button", { name: "Add input and output" }));
