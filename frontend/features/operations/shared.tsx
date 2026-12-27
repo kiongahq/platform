@@ -140,10 +140,13 @@ export function NotConfiguredPanel({
   title,
   value,
   identity,
+  onCheck,
 }: {
   title: string;
   value: NotConfigured;
   identity: Identity;
+  /** Reads the state again, for somebody who has just set it up. */
+  onCheck?: () => void;
 }) {
   const titleId = useId();
   return (
@@ -163,6 +166,11 @@ export function NotConfiguredPanel({
             </ol>
           </>
         )
+      )}
+      {onCheck && (
+        <button type="button" onClick={onCheck}>
+          Check again
+        </button>
       )}
     </section>
   );

@@ -134,6 +134,7 @@ func TestProjectTemplateLookupAndProjectConflict(t *testing.T) {
 }
 
 func TestAgentDeploymentRequiresRegisteredTools(t *testing.T) {
+	t.Setenv("AGENT_RUNTIME_URL", "http://agent-runtime:9000")
 	server := testServer()
 	unknown := httptest.NewRecorder()
 	server.ServeHTTP(unknown, newTestRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"project_id":"prj-demo","name":"support-agent","version":"1.0.0","image":"ghcr.io/acme/support:1.0.0","graph_module":"agents.support:build","tools":["knowledge-search"]}`)))

@@ -1758,7 +1758,10 @@ func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 		return !a.allowed(policy.AgentRead, policy.AgentResource(item.ProjectID, item.ID))
 	})
 	enrichAgentRuntimeReadiness(r.Context(), items)
-	writeJSON(w, http.StatusOK, api.Page[api.Agent]{Items: items, Total: len(items)})
+	writeJSON(w, http.StatusOK, struct {
+		api.Page[api.Agent]
+		Deployment agentDeployment `json:"deployment"`
+	}{api.Page[api.Agent]{Items: items, Total: len(items)}, agentDeployments(r)})
 }
 
 func (s *Server) deployAgent(w http.ResponseWriter, r *http.Request) {
@@ -1784,6 +1787,11 @@ func (s *Server) deployAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, tool := range req.Tools {
 		if !availableTools[tool] {
+	// Without a runtime the record would stay pending for good.
+	if agentDeploymentMode() == agentsNotDeployable {
+		writeNotConfigured(w, r, agentsNotSetUp, "", agentDeploymentSteps)
+		return
+	}
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "agent references an unregistered tool: "+tool)
 			return
 		}

@@ -307,13 +307,20 @@ func asInt64(value any) int64 {
 // up. Everybody reads message. Only people who can set it up are also sent
 // detail, which may name a gateway variable, and the steps.
 func writeNotConfigured(w http.ResponseWriter, r *http.Request, message, detail string, steps []string) {
+	message, steps = setupGuidance(r, message, detail, steps)
+	writeJSON(w, http.StatusConflict, map[string]any{"error": "not_configured", "message": message, "steps": steps})
+}
+
+// setupGuidance is what this person may read of a feature that is not set up.
+// See writeNotConfigured.
+func setupGuidance(r *http.Request, message, detail string, steps []string) (string, []string) {
 	if !managesConnections(principal(r)) {
-		detail, steps = "", []string{}
+		return message, []string{}
 	}
 	if detail != "" {
 		message += " " + detail
 	}
-	writeJSON(w, http.StatusConflict, map[string]any{"error": "not_configured", "message": message, "steps": steps})
+	return message, steps
 }
 
 var errKubernetesUnavailable = errors.New("the gateway cannot reach the Kubernetes API with its in-cluster service account")

@@ -51,6 +51,7 @@ func TestKubernetesExecutorIsAutomaticInCluster(t *testing.T) {
 }
 
 func TestAgentScalingIsValidatedAndRecorded(t *testing.T) {
+	t.Setenv("AGENT_RUNTIME_URL", "http://agent-runtime:9000")
 	harness := &kubeHarness{server: testServer()}
 	projectID := createTestProject(t, harness.server)
 	base := `{"project_id":"` + projectID + `","name":"support","version":"1","image":"ghcr.io/acme/agent:1","graph_module":"agents.support:graph","tools":[]`

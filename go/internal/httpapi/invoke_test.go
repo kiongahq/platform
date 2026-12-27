@@ -169,6 +169,7 @@ func TestInvokeAgentUnknownAgent(t *testing.T) {
 }
 
 func TestInvokeAgentRequiresMessage(t *testing.T) {
+	t.Setenv("AGENT_RUNTIME_URL", "http://agent-runtime:9000")
 	server := testServer()
 	agentID := deployTestAgent(t, server)
 	request := newTestRequest(http.MethodPost, "/api/v1/agents/"+agentID+"/invoke", strings.NewReader(`{"message":"  "}`))

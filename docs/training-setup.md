@@ -103,6 +103,7 @@ administrator, and the gateway does not send them the steps or variable names.
 | --- | --- |
 | **Storage** | No storage address is set and nothing answers at the default one. A set address that does not answer is reported as a fault instead. |
 | **Functions** | No OpenFaaS connection is in use and `OPENFAAS_URL` is not set. |
+| **Container agents** | The gateway is not in Kubernetes mode and `AGENT_RUNTIME_URL` is not set, so nothing would run an agent. With `AGENT_RUNTIME_URL`, as in the Compose stack, one shared runtime runs the graph factory of each agent. The form then says that no container is started. |
 | **JupyterLab**, **Browser IDE** | `KIONGA_JUPYTER_UPSTREAM` or `KIONGA_IDE_UPSTREAM` is not set on the gateway. |
 | **Realtime** | Kafka is not `ready`, or no terminal is available. The demo commands appear when both are known to be ready, so not for an account that may not read the state of Kafka. Kionga does not check the real-time processor. |
 
