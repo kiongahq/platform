@@ -183,3 +183,5 @@
 .design-start strong { font: 600 22px/1.2 var(--font-display); }
 .design-start p { max-width: min(82%, 32ch); font-size: 14px; margin: 0; }
 .design-start button { pointer-events: auto; margin-top: 6px; }
+/* The name keeps its room in the list of agents, and the description gives way. */
+@media (min-width: 641px) { #agent-definitions .persona-identity { min-width: 220px; } }

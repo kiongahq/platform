@@ -551,10 +551,11 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                 label: "Weights",
                 render: (row) => isHubModel(row) ? "On Hugging Face, not downloaded by Kionga" : "At the registered address",
               },
-              {
+              // Without any metric the column only takes room from the others.
+              ...(rows.some((row) => Object.keys(row.metrics || {}).length) ? [{
                 key: "metrics",
                 label: "Metrics",
-                render: (row) => (
+                render: (row: RecordData) => (
                   <dl>
                     {Object.entries(row.metrics || {}).map(([key, value]) => (
                       <div key={key}>
@@ -564,7 +565,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                     ))}
                   </dl>
                 ),
-              },
+              }] : []),
             ]}
             actions={(row) =>
               row.artifact_uri?.startsWith("hf://") ? (
@@ -670,8 +671,13 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
             {found.task && ` with task ${found.task}`}
           </p>
         )}
-        <Table
-          rows={found?.rows || []}
+        {!found ? (
+          <p className="empty-state">
+            Enter a repository or a phrase, or choose a task. The models that
+            Hugging Face finds are then listed here.
+          </p>
+        ) : <Table
+          rows={found.rows}
           columns={[
             { key: "id", label: "Repository" },
             { key: "pipeline_tag", label: "Task" },
@@ -702,7 +708,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
               </button>
             </>
           )}
-        />
+        />}
       </section>
       {selected && (
         <Modal

@@ -3,6 +3,8 @@ import { Icon } from "@/components/ui/Icon";
 import { storageHref } from "@/components/ui/StoragePath";
 import type { MouseEvent } from "react";
 import { CodeBlock } from "@/components/ui/CodeBlock";
+import { Revision } from "@/components/ui/Revision";
+import { valueLabel } from "@/lib/labels";
 import { useEffect, useState } from "react";
 import {
   date,
@@ -435,7 +437,7 @@ export function Catalog() {
   }, []);
   return (
     <>
-      <div className="tabs" aria-label="Catalog kind">
+      <div className="tabs" role="group" aria-label="Catalog kind">
         {["", "model", "feature", "agent", "tool", "prompt"].map((value) => (
           <button
             key={value}
@@ -449,7 +451,7 @@ export function Catalog() {
               historyReplace(url);
             }}
           >
-            {value || "All kinds"}
+            {value ? valueLabel(value) : "All kinds"}
           </button>
         ))}
       </div>
@@ -458,8 +460,12 @@ export function Catalog() {
           rows={items(query.data)}
           columns={[
             { key: "name", label: "Name" },
-            { key: "kind", label: "Kind" },
-            { key: "version", label: "Version" },
+            { key: "kind", label: "Kind", render: (row) => valueLabel(row.kind) },
+            {
+              key: "version",
+              label: "Version",
+              render: (row) => <Revision value={row.version} />,
+            },
             {
               key: "status",
               label: "Status",
