@@ -59,6 +59,9 @@ type agentVersion struct {
 	Evaluation      *versionEvaluation `json:"evaluation,omitempty"`
 	// Subflows embeds every nested version, pinned at publish time.
 	Subflows map[string]resolvedFlow `json:"subflows,omitempty"`
+	// Output is the reply rule version runs and evaluations check. It is not
+	// part of the artifact contract, so deployVersion leaves it out.
+	Output *outputRequirement `json:"output,omitempty"`
 }
 
 type fixtureCase struct {
@@ -91,7 +94,14 @@ func (s *Server) designerComponents(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) designerTemplates(w http.ResponseWriter, _ *http.Request) {
-	items := agentgraph.Templates()
+	type starter struct {
+		agentgraph.Template
+		Output *outputRequirement `json:"output,omitempty"`
+	}
+	items := []starter{}
+	for _, item := range agentgraph.Templates() {
+		items = append(items, starter{Template: item, Output: templateOutputs[item.ID]})
+	}
 	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 }
 
@@ -331,8 +341,8 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 404, "not_found", "evaluation not found")
 			return
 		}
-		if result.Status != "completed" || result.ContentSHA256 != hash {
-			writeError(w, 422, "quality_gate_failed", "The evaluation must be completed and must have evaluated exactly this graph.")
+		if result.Status != "completed" || !result.covers(hash, design.Output) {
+			writeError(w, 422, "quality_gate_failed", "The evaluation must be completed and must have evaluated exactly this graph and its required output.")
 			return
 		}
 		if !result.Passed {
@@ -341,36 +351,52 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 		}
 		evaluation = &versionEvaluation{ID: result.ID, PassRate: result.PassRate, Cases: len(result.Cases), Gate: result.Gate, Passed: true}
 	}
-	for _, existing := range versionsOf(s.store, design.ID) {
-		// The same graph can be published later with a passing evaluation.
-		// Preserve immutable artifacts and deduplicate retries of the same gate.
-		if existing.ContentSHA256 == hash && (evaluation == nil || (existing.Evaluation != nil && existing.Evaluation.ID == evaluation.ID)) {
-			writeJSON(w, 200, existing)
-			return
-		}
-	}
-	id, err := newOpaqueID("agv-")
-	if err != nil {
-		writeError(w, 500, "publish_failed", err.Error())
-		return
-	}
-	next := 1
-	if existing := versionsOf(s.store, design.ID); len(existing) > 0 {
-		next = existing[0].Version + 1
-	}
-	item := agentVersion{ArtifactVersion: 1, ID: id, DesignID: design.ID, ProjectID: design.ProjectID, Version: next, ContentSHA256: hash,
+	item := agentVersion{ArtifactVersion: 1, DesignID: design.ID, ProjectID: design.ProjectID, ContentSHA256: hash,
 		RegistryVersion: agentgraph.Default().Version, Graph: graph, SourceRevision: revision, Author: principal(r).Subject,
-		CreatedAt: time.Now().UTC(), Notes: strings.TrimSpace(req.Notes), Runtime: versionRuntime{GraphModule: nativeGraphModule, Image: nativeAgentImage()}, Evaluation: evaluation}
+		CreatedAt: time.Now().UTC(), Notes: strings.TrimSpace(req.Notes), Runtime: versionRuntime{GraphModule: nativeGraphModule, Image: nativeAgentImage()}, Evaluation: evaluation, Output: design.Output}
 	if len(flows) > 0 {
 		item.Subflows = flows
 	}
-	saved, err := store.UpdateDoc(s.store, agentVersionKind, id, func(_ agentVersion, exists bool) (agentVersion, error) {
-		if exists {
-			return agentVersion{}, store.ErrConflict
-		}
-		return item, nil
-	}, "agent_version.published", actor(r))
+	saved, created, err := s.storeVersion(item, actor(r))
+	if err == nil && !created {
+		writeJSON(w, 200, saved)
+		return
+	}
 	writeMutation(w, saved, err, 201)
+}
+
+// storeVersion saves item as the design's next version, or returns the
+// version that already holds the same behavior and evaluation. The ID comes
+// from the design and the version number, so of two publishes racing for one
+// number, on any replica, one is stored; the other looks again and finds it
+// or takes the next number.
+func (s *Server) storeVersion(item agentVersion, actorName string) (agentVersion, bool, error) {
+	for attempt := 0; attempt < 10; attempt++ {
+		item.Version = 1
+		for index, existing := range versionsOf(s.store, item.DesignID) {
+			if index == 0 {
+				item.Version = existing.Version + 1
+			}
+			// The same graph can be published later with a passing evaluation.
+			// Published versions never change, so that is a new version; a retry
+			// with the same evaluation is not.
+			if existing.ContentSHA256 == item.ContentSHA256 && existing.Output.equal(item.Output) &&
+				(item.Evaluation == nil || (existing.Evaluation != nil && existing.Evaluation.ID == item.Evaluation.ID)) {
+				return existing, false, nil
+			}
+		}
+		item.ID = "agv-" + hashToken(fmt.Sprintf("%s v%d", item.DesignID, item.Version))[:24]
+		saved, err := store.UpdateDoc(s.store, agentVersionKind, item.ID, func(_ agentVersion, exists bool) (agentVersion, error) {
+			if exists {
+				return agentVersion{}, store.ErrConflict
+			}
+			return item, nil
+		}, "agent_version.published", actorName)
+		if !errors.Is(err, store.ErrConflict) {
+			return saved, err == nil, err
+		}
+	}
+	return agentVersion{}, false, store.ErrConflict
 }
 
 func designDeploymentBlocker() string {
@@ -438,6 +464,7 @@ func (s *Server) deployVersion(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, map[string]any{"error": "graph_not_runnable", "message": "A resource this version uses is no longer available to the project.", "issues": issues})
 		return
 	}
+	version.Output = nil // not in the artifact contract; see agent_design_output.go
 	artifact, err := json.Marshal(version)
 	if err != nil {
 		writeError(w, 500, "deploy_failed", err.Error())
@@ -488,7 +515,7 @@ func (s *Server) runVersion(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	req.StopAfter = ""
+	req.StopAfter, req.output = "", version.Output
 	run, status, err := s.startDesignRun(r, design, version.Graph, version.SourceRevision, req, "version", version.ID, "")
 	if err != nil {
 		writeRunError(w, status, err)
@@ -634,7 +661,7 @@ func (s *Server) designerOverview(w http.ResponseWriter, r *http.Request) {
 		p95 = percentile(durations, 0.95)
 	}
 	writeJSON(w, 200, map[string]any{"window_hours": hours, "designs": designs, "versions": versions, "deployments": deployments,
-		"runs": runs, "success_rate": successRate, "p95_latency_ms": p95, "cost_usd": math.Round(cost*1e6) / 1e6})
+		"runs": runs, "success_rate": successRate, "p95_latency_ms": p95, "cost_usd": math.Round(cost*1e6) / 1e6, "deployment_blocker": designDeploymentBlocker()})
 }
 
 // percentile uses the nearest-rank method.

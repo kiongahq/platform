@@ -31,6 +31,7 @@ type designRevision struct {
 	Nodes         []designNode         `json:"nodes"`
 	Edges         []designEdge         `json:"edges"`
 	Settings      *agentgraph.Settings `json:"settings,omitempty"`
+	Output        *outputRequirement   `json:"output,omitempty"`
 	SavedAt       time.Time            `json:"saved_at"`
 }
 type agentDesign struct {
@@ -44,6 +45,7 @@ type agentDesign struct {
 	Nodes         []designNode         `json:"nodes"`
 	Edges         []designEdge         `json:"edges"`
 	Settings      *agentgraph.Settings `json:"settings,omitempty"`
+	Output        *outputRequirement   `json:"output,omitempty"`
 	History       []designRevision     `json:"history,omitempty"`
 	CreatedAt     time.Time            `json:"created_at"`
 	UpdatedAt     time.Time            `json:"updated_at"`
@@ -56,6 +58,7 @@ type saveDesignRequest struct {
 	Nodes       []designNode         `json:"nodes"`
 	Edges       []designEdge         `json:"edges"`
 	Settings    *agentgraph.Settings `json:"settings,omitempty"`
+	Output      *outputRequirement   `json:"output,omitempty"`
 }
 
 func (d agentDesign) graph() agentgraph.Graph {
@@ -102,7 +105,7 @@ func cloneNodes(nodes []designNode) []designNode {
 func normalizedRequest(req saveDesignRequest) (saveDesignRequest, agentgraph.Graph) {
 	graph := agentgraph.Graph{Name: req.Name, Description: req.Description, Nodes: cloneNodes(req.Nodes), Edges: append([]designEdge(nil), req.Edges...), Settings: req.Settings}
 	agentgraph.Default().Normalize(&graph)
-	req.Nodes, req.Edges, req.Settings = graph.Nodes, graph.Edges, graph.Settings
+	req.Nodes, req.Edges, req.Settings, req.Output = graph.Nodes, graph.Edges, graph.Settings, req.Output.normalized()
 	return req, graph
 }
 
@@ -211,7 +214,7 @@ func validateAgentDesign(req saveDesignRequest) []string {
 	if settings := req.Settings; settings != nil && (settings.MaxSteps < 0 || settings.MaxSteps > 200 || settings.TimeoutSeconds < 0 || settings.TimeoutSeconds > 300 || settings.MaxTokens < 0 || settings.MaxTokens > 1000000) {
 		issues = append(issues, "Run limits must be 1–200 steps, 1–300 seconds and 1–1,000,000 tokens.")
 	}
-	return issues
+	return append(issues, req.Output.normalized().issues()...)
 }
 
 // designPortIssue rejects explicit ports the components do not have. Type
@@ -285,7 +288,7 @@ func (s *Server) createAgentDesign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	item := agentDesign{ID: "agd-" + hex.EncodeToString(raw), ProjectID: req.ProjectID, OwnerSubject: principal(r).Subject, Name: strings.TrimSpace(req.Name), Description: strings.TrimSpace(req.Description), Revision: 1, SchemaVersion: agentgraph.SchemaVersion, Nodes: req.Nodes, Edges: req.Edges, Settings: req.Settings, CreatedAt: now, UpdatedAt: now}
+	item := agentDesign{ID: "agd-" + hex.EncodeToString(raw), ProjectID: req.ProjectID, OwnerSubject: principal(r).Subject, Name: strings.TrimSpace(req.Name), Description: strings.TrimSpace(req.Description), Revision: 1, SchemaVersion: agentgraph.SchemaVersion, Nodes: req.Nodes, Edges: req.Edges, Settings: req.Settings, Output: req.Output, CreatedAt: now, UpdatedAt: now}
 	saved, err := store.UpdateDoc(s.store, agentDesignKind, item.ID, func(_ agentDesign, exists bool) (agentDesign, error) {
 		if exists {
 			return agentDesign{}, store.ErrConflict
@@ -326,7 +329,7 @@ func (s *Server) saveAgentDesign(w http.ResponseWriter, r *http.Request) {
 		if current.Revision != req.Revision {
 			return agentDesign{}, store.ErrConflict
 		}
-		current.History = append(current.History, designRevision{Revision: current.Revision, SchemaVersion: current.SchemaVersion, Name: current.Name, Description: current.Description, Nodes: current.Nodes, Edges: current.Edges, Settings: current.Settings, SavedAt: current.UpdatedAt})
+		current.History = append(current.History, designRevision{Revision: current.Revision, SchemaVersion: current.SchemaVersion, Name: current.Name, Description: current.Description, Nodes: current.Nodes, Edges: current.Edges, Settings: current.Settings, Output: current.Output, SavedAt: current.UpdatedAt})
 		if len(current.History) > 20 {
 			current.History = current.History[len(current.History)-20:]
 		}
@@ -336,6 +339,7 @@ func (s *Server) saveAgentDesign(w http.ResponseWriter, r *http.Request) {
 		current.Nodes = req.Nodes
 		current.Edges = req.Edges
 		current.Settings = req.Settings
+		current.Output = req.Output
 		current.Revision++
 		current.UpdatedAt = time.Now().UTC()
 		return current, nil

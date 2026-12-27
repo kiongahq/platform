@@ -104,6 +104,9 @@ type designRun struct {
 	CreatedAt        time.Time         `json:"created_at"`
 	FinishedAt       *time.Time        `json:"finished_at,omitempty"`
 	ExpiresAt        time.Time         `json:"expires_at"`
+
+	// OutputRequirement is the rule the final reply is checked against.
+	OutputRequirement *outputRequirement `json:"output_requirement,omitempty"`
 }
 
 // view hides credentials and marks runs whose executor vanished (gateway
@@ -130,6 +133,9 @@ type runRequest struct {
 	History          []designTurn `json:"history"`
 	AllowSideEffects bool         `json:"allow_side_effects"`
 	StopAfter        string       `json:"stop_after"`
+
+	// output comes from the saved revision or version, never from the caller.
+	output *outputRequirement
 }
 
 // designRunner holds runner configuration and the cancel functions of runs
@@ -228,6 +234,7 @@ func (s *Server) createDesignRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	req.output = design.outputAt(revision)
 	run, status, err := s.startDesignRun(r, design, graph, revision, req, "playground", "", "")
 	if err != nil {
 		writeRunError(w, status, err)
@@ -352,7 +359,7 @@ func (s *Server) prepareDesignRun(caller runCaller, design agentDesign, graph ag
 	timeout := time.Duration(graph.Settings.TimeoutSeconds) * time.Second
 	run := designRun{ID: id, DesignID: design.ID, VersionID: versionID, EvaluationID: evaluationID, ProjectID: design.ProjectID, Subject: subject, Roles: caller.principal.Roles,
 		Mode: mode, Revision: revision, ContentSHA256: hash, Status: "running", TokenHash: hashToken(token), IdempotencyKey: caller.idempotencyKey,
-		Input: req.Input, SessionID: req.SessionID, StopAfter: req.StopAfter, AllowSideEffects: req.AllowSideEffects,
+		Input: req.Input, SessionID: req.SessionID, StopAfter: req.StopAfter, AllowSideEffects: req.AllowSideEffects, OutputRequirement: req.output,
 		Events: []json.RawMessage{}, CreatedAt: now, ExpiresAt: now.Add(timeout + 10*time.Second)}
 	saved, err := store.UpdateDoc(s.store, designRunKind, id, func(_ designRun, exists bool) (designRun, error) {
 		if exists {
@@ -540,6 +547,12 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 	close(stopWatch)
 	mu.Lock()
 	finished := final.Status != "running"
+	// A run stopped at a chosen node has no final reply to check.
+	if final.Status == "succeeded" && run.StopAfter == "" {
+		if issue := run.OutputRequirement.check(final.Output); issue != "" {
+			final.Status, final.Error = "failed", issue
+		}
+	}
 	mu.Unlock()
 	if !finished {
 		switch {

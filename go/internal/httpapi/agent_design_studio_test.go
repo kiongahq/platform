@@ -142,7 +142,11 @@ func (s *studio) fakeRunner(w http.ResponseWriter, r *http.Request) {
 	s.callbacks = append(s.callbacks, status)
 	s.mu.Unlock()
 	emit(map[string]any{"type": "node.completed", "node_id": "model", "kind": "model", "duration_ms": 5, "output_preview": "echo"})
-	emit(map[string]any{"type": "run.completed", "output": "echo: " + payload.Input, "duration_ms": 7,
+	output := "echo: " + payload.Input
+	if reply, ok := strings.CutPrefix(payload.Input, "reply:"); ok {
+		output = reply
+	}
+	emit(map[string]any{"type": "run.completed", "output": output, "duration_ms": 7,
 		"usage": map[string]any{"input_tokens": 3, "output_tokens": 2, "cost_usd": 0.0001}})
 }
 
