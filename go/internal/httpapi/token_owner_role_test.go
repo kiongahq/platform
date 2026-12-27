@@ -124,6 +124,86 @@ func TestAPITokenLosesWritesWhenOwnerBecomesViewer(t *testing.T) {
 	}
 }
 
+// The same key writes again once its owner may write again.
+func TestAPITokenWritesAgainWhenViewerBecomesWriter(t *testing.T) {
+	for _, role := range []string{auth.RoleUser, auth.RoleEngineer, auth.RoleOperator, auth.RoleAdmin} {
+		t.Run(role, func(t *testing.T) {
+			f := newTokenFixture(t)
+			f.setRole(auth.RoleViewer)
+			secret := f.createToken()
+			f.expectWrites(secret, false)
+			f.setRole(role)
+			f.expectReads(secret)
+			f.expectWrites(secret, true)
+		})
+	}
+}
+
+// A viewer may ask for access when signed in, so their key may too.
+func TestAPITokenOfViewerMayRequestAccess(t *testing.T) {
+	f := newTokenFixture(t)
+	f.setRole(auth.RoleViewer)
+	response := f.call(f.createToken(), http.MethodPost, "/api/v1/access-requests", `{"reason":"Need model registry access","requested_services":["models"]}`)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("access request = %d, want 201: %s", response.Code, response.Body.String())
+	}
+}
+
+// The bootstrap administrator signs in, has no profile, and makes a key. The
+// whole sign-in chain of the gateway is in front of the API.
+func TestBootstrapAdministratorTokenAndServiceCredential(t *testing.T) {
+	t.Setenv("KIONGA_LOCAL_ROLE", "")
+	t.Setenv("KIONGA_INTERNAL_TOKEN", "test-internal-token")
+	f, lookup := newLookupFixture(t)
+	static, _ := fs.Sub(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}}, ".")
+	signIn, err := auth.NewAuthenticator(nil, nil, auth.NewLocalSessionManager("admin", "test-password", f.repository), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.handler = auth.APITokenMiddleware(f.repository.ResolveAPIToken, signIn.Handler(New(lookup, static)))
+	login := httptest.NewRequest(http.MethodPost, "/auth/local/login", strings.NewReader("username=admin&password=test-password"))
+	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	signedIn := httptest.NewRecorder()
+	f.handler.ServeHTTP(signedIn, login)
+	cookies := signedIn.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatalf("sign-in = %d without a session: %s", signedIn.Code, signedIn.Header().Get("Location"))
+	}
+	request := newTestRequest(http.MethodPost, "/api/v1/settings/tokens", strings.NewReader(`{"name":"automation","services":["catalog"],"expires_in_days":30}`))
+	request.AddCookie(cookies[0])
+	response := httptest.NewRecorder()
+	f.handler.ServeHTTP(response, request)
+	var created api.CreatedAPIToken
+	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil || response.Code != http.StatusCreated {
+		t.Fatalf("create token = %d: %s", response.Code, response.Body.String())
+	}
+	registerTool := func(secret, name string, want int) {
+		t.Helper()
+		body := `{"name":"` + name + `","version":"1.0.0","description":"A tool registered through a token","input_schema":{"type":"object"}}`
+		if response := f.call(secret, http.MethodPost, "/api/v1/tools", body); response.Code != want {
+			t.Errorf("register %s = %d, want %d: %s", name, response.Code, want, response.Body.String())
+		}
+	}
+	registerTool(created.Secret, "bootstrap_tool", http.StatusCreated)
+	if response := f.call(created.Secret, http.MethodGet, "/api/v1/models", ""); response.Code != http.StatusForbidden {
+		t.Errorf("GET models outside the token's services = %d, want 403", response.Code)
+	}
+
+	// Platform services have no profile and are never looked up.
+	lookup.err = errLookup
+	registerTool("test-internal-token", "service_tool", http.StatusForbidden)
+	if response := f.call("test-internal-token", http.MethodPost, "/api/v1/models", `{"project_id":"prj-demo","name":"trained-model","version":"1","artifact_uri":"models:/trained-model/1","metrics":{"accuracy":0.9}}`); response.Code != http.StatusCreated {
+		t.Errorf("service registers a model = %d, want 201: %s", response.Code, response.Body.String())
+	}
+	lookup.err = nil
+
+	// Giving the bootstrap administrator a viewer profile limits the key.
+	if _, err := f.repository.UpsertUserAccess("admin", api.UpsertUserAccessRequest{Email: "admin@example.com", Role: auth.RoleViewer, Services: []string{"catalog"}}, "root"); err != nil {
+		t.Fatal(err)
+	}
+	registerTool(created.Secret, "late_tool", http.StatusForbidden)
+}
+
 // The policy layer agrees with the role gate: a viewer's token does not hold
 // write actions in the access explanation either, and keeps its reads.
 func TestAPITokenPolicyFollowsOwnerRole(t *testing.T) {

@@ -62,14 +62,17 @@ A key made in **Settings > API keys** can do only what all of these allow:
 - the owner's current services and projects
 - the owner's current role
 
-The gateway checks the owner's access profile on every request. A viewer's
-key is read-only. When someone becomes a viewer, their existing keys stop
+The gateway checks the owner's access profile on every request, and refuses
+the request with status 503 when the profile cannot be read. A viewer's key
+can read, and can submit an access request as the viewer can, but it cannot
+change anything else. When someone becomes a viewer, their existing keys stop
 writing at once and keep reading. If they get a writing role back, the same
 keys can write again. A key never gains rights from its owner's role: a key
 of an engineer or administrator still reaches only its own services, and no
 key can open workspaces, account settings or access administration.
 
-Suspending a user or removing their access profile revokes their keys. An
+Suspending a user or removing their access profile revokes their keys, and
+stops a key they are making at that moment. An
 administrator whose role comes only from the identity provider has no access
 profile, so the gateway cannot see a later role change there. Their keys keep
 the chosen services until they expire or are revoked. To limit or stop those
