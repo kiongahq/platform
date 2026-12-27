@@ -22,9 +22,10 @@ function LogLines({
     [loading, setLoading] = useState(false),
     [loaded, setLoaded] = useState(false),
     [error, setError] = useState("");
+  // Counts the pages read, so that the live tail opens again after each one.
+  const [pages, setPages] = useState(0);
   const newest = useRef(0);
-  // Lines that the live tail delivered since the last refresh was requested.
-  const arrived = useRef(new Set<number>());
+  const stopTail = useRef(() => {});
   const reading = useRef<AbortSignal>(undefined);
   function params(extra: RecordData = {}) {
     const { window: time, ...values } = filters;
@@ -46,7 +47,10 @@ function LogLines({
   async function load(earlier = false, signal?: AbortSignal) {
     setLoading(true);
     setError("");
-    if (!earlier) arrived.current = new Set();
+    // Lines still on their way were allowed before this read, and perhaps not
+    // after it. The tail starts again behind the new page, so none is lost.
+    if (!earlier) stopTail.current();
+    const reached = newest.current;
     try {
       const page = await request<RecordData>(
         `/api/v1/logs?${params({ order: "desc", limit: 200, ...(earlier ? { before } : {}) })}`,
@@ -55,16 +59,17 @@ function LogLines({
       if (signal?.aborted) return;
       const next = [...(page.items || [])].reverse();
       const last = next.at(-1)?.sequence || 0;
-      // The new page replaces every older line, because access or the time
-      // window may have changed. Only the live tail can be ahead of it.
-      setLines((old) =>
-        earlier
-          ? [...next, ...old]
-          : [...next, ...old.filter((item) => item.sequence > last && arrived.current.has(item.sequence))],
-      );
       setBefore(page.next_before || 0);
-      newest.current = Math.max(newest.current, last);
+      if (earlier) {
+        setLines((old) => [...next, ...old]);
+        return;
+      }
+      // The new page replaces every line, because access or the time window
+      // may have changed.
+      setLines(next);
+      newest.current = last || reached;
       setLoaded(true);
+      setPages((count) => count + 1);
     } catch (error) {
       if (!signal?.aborted) {
         setError((error as Error).message);
@@ -89,10 +94,16 @@ function LogLines({
     const stream = new EventSource(
       `/api/v1/logs/stream?${params({ after: newest.current })}`,
     );
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      stream.close();
+    };
+    stopTail.current = stop;
     stream.addEventListener("logs", (event) => {
+      if (stopped) return;
       try {
         const next = JSON.parse((event as MessageEvent).data);
-        next.forEach((entry: RecordData) => arrived.current.add(entry.sequence));
         setLines((old) => {
           const seen = new Set(old.map((item) => item.sequence));
           return [
@@ -105,10 +116,10 @@ function LogLines({
         setError("A log update could not be read.");
       }
     });
-    stream.onerror = () => setError("Live tail is reconnecting.");
-    stream.onopen = () => setError("");
-    return () => stream.close();
-  }, [live, loaded]);
+    stream.onerror = () => { if (!stopped) setError("Live tail is reconnecting."); };
+    stream.onopen = () => { if (!stopped) setError(""); };
+    return stop;
+  }, [live, loaded, pages]);
   return (
     <>
       <State

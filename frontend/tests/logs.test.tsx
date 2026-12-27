@@ -192,11 +192,17 @@ test("a new filter or project drops lines, paging and the live cursor at once", 
   assert.equal(Tail.all.length, 2);
   assert.match(Tail.all[1].url, /project_id=p2.*q=new.*after=9/);
 
-  // A refresh keeps lines that the tail delivered after the page was requested.
+  // A refresh starts the tail again behind its page, so a line that comes in
+  // between is read once more, with the access of now.
+  Tail.all[1].send(line(10, "live line"));
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
   await waitFor(() => assert.equal(waiting.length, 4));
-  Tail.all[1].send(line(10, "live line"));
+  assert.ok(Tail.all[1].closed);
   await reply(3, line(9, "current line"));
+  await waitFor(() => assert.equal(Tail.all.length, 3));
+  assert.match(Tail.all[2].url, /after=9(&|$)/);
+  assert.ok(!view.queryByText("live line"));
+  Tail.all[2].send(line(10, "live line"));
   view.getByText("live line");
   view.getByText("current line");
   view.getByText(/2 lines shown/);
@@ -216,12 +222,22 @@ test("a refresh drops lines that the new page no longer holds", async () => {
   // Access to pipeline B ends. The gateway still answers, without its lines.
   items = [line(50, "pipeline A")];
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  // Allowed when the gateway sent it, but delivered only now.
+  Tail.all[0].send(line(53, "pipeline B, delayed"));
   await view.findByText(/1 lines shown/);
+  Tail.all[0].send(line(54, "pipeline B, later still"));
+  await waitFor(() => assert.equal(Tail.all.length, 2));
+  assert.match(Tail.all[1].url, /after=50(&|$)/);
   view.getByText("pipeline A");
   assert.ok(!view.queryByText(/pipeline B/));
   items = [];
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
   await view.findByText(/0 lines shown/);
+  // Nothing may be read, so the cursor stays where it was.
+  await waitFor(() => assert.equal(Tail.all.length, 3));
+  assert.match(Tail.all[2].url, /after=50(&|$)/);
+  // Every closed tail is ignored, and only one is open.
+  assert.deepEqual(Tail.all.map(tail => tail.closed), [true, true, false]);
 });
 
 test("results of one design never show under another", async () => {
