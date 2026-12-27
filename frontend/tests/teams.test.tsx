@@ -11,8 +11,8 @@ import { SwarmProgress } from "../features/teams/Orchestration";
 import { RunView } from "../features/teams/RunView";
 import { checkedPlan, initialSteps, newStep, validateRunSize } from "../features/teams/checkedPlan";
 import { CheckProgress } from "../features/teams/CheckedSteps";
-import type { TeamRun, TeamWorker } from "../features/teams/types";
-import { activeTime, canResume, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
+import type { RunEvent, TeamRun, TeamWorker } from "../features/teams/types";
+import { activeTime, canResume, mergeEvents, noSourceRead, sandboxNotice, tokens, unframe } from "../features/teams/runState";
 import { StartRunDialog, TeamsView } from "../features/teams/TeamsView";
 import { TeamRunsView } from "../features/teams/TeamRunsView";
 import { blankDefinition, blankTeam, definitionPayload, validateDefinition, validateTeam } from "../features/teams/validation";
@@ -449,6 +449,49 @@ const stream = async () => {
   await waitFor(() => ok(FakeEventSource.last));
   return FakeEventSource.last!;
 };
+
+test("the final report says when no agent read a source, and only when the log proves it", async () => {
+  const log = (...tools: { tool: string; error?: any }[]) => [
+    { type: "run.started" },
+    ...tools.map((item) => ({ type: "worker.tool_result", ...item })),
+    { type: "run.finished", status: "succeeded" },
+  ].map((event, index) => ({ seq: index + 1, ...event }));
+  const searched = log({ tool: "spawn_worker" }, { tool: "knowledge_kb-1" }, { tool: "finish" });
+  // Only a failed run can be resumed. It goes on in the same log.
+  const attempt = (tool: string) => log({ tool }).map((event) => (event.type === "run.finished" ? { ...event, status: "failed" } : event));
+  const resumed = (first: string, second = "finish") => [...attempt(first), { type: "run.resumed" }, ...log({ tool: second }).slice(1)].map((event, index) => ({ ...event, seq: index + 1 }));
+  const checked = (tool: string) => [{ type: "run.started" }, { type: "plan.set" }, { type: "worker.tool_result", tool }, { type: "run.finished", status: "succeeded" }].map((event, index) => ({ seq: index + 1, ...event }));
+  const failed = { code: "tool_error", message: "Unavailable" };
+  for (const [name, events, status, says] of [
+    ["organised the team only", log({ tool: "spawn_worker" }, { tool: "finish" }), "succeeded", true],
+    ["the search failed", log({ tool: "knowledge_kb-1", error: failed }), "succeeded", true],
+    ["resumed without a source", resumed("spawn_worker"), "succeeded", true],
+    ["searched a knowledge base", searched, "succeeded", false],
+    ["searched before it was resumed", resumed("knowledge_kb-1"), "succeeded", false],
+    ["searched after it was resumed", resumed("spawn_worker", "knowledge_kb-1"), "succeeded", false],
+    // The run is read again on its own, so it can be ahead of its log.
+    ["only the failed attempt has arrived", attempt("spawn_worker"), "succeeded", false],
+    ["checked without a source", checked("finish"), "succeeded", true],
+    ["checked with a source", checked("knowledge_kb-1"), "succeeded", false],
+    ["read the file of a worker", log({ tool: "write_file" }, { tool: "read_worker_file" }), "succeeded", false],
+    ["read the changes of a worker", log({ tool: "worker_diff" }), "succeeded", false],
+    ["read its own changes", log({ tool: "git_diff" }), "succeeded", false],
+    ["the start of the log is gone", log({ tool: "finish" }).slice(1), "succeeded", false],
+    ["the search is missing from the log", searched.filter((event) => !("tool" in event) || event.tool !== "knowledge_kb-1"), "succeeded", false],
+    ["the end of the log is missing", log({ tool: "finish" }).slice(0, -1), "succeeded", false],
+    ["no log", [], "succeeded", false],
+    ["failed run", log(), "failed", false],
+  ] as const) {
+    liveRun({ run: { status, report: "Goods can be returned within 30 days." }, workers: [{ ...coordinator, status: "completed" }], events: [...events] });
+    const view = openRun();
+    await view.findByRole("heading", { name: "Final report" });
+    await view.findByText("Run finished");
+    assert.equal(!!view.queryByText(/^No agent read a source in this run\./), says, name);
+    view.unmount();
+  }
+  const run = { id: "atr-1", team_id: "atm-1", status: "running" } as TeamRun;
+  assert.equal(noSourceRead(run, log() as RunEvent[]), false, "a run that is still going can read one later");
+});
 
 test("the worker table follows stream events through retry, approval and completion", async () => {
   const state = liveRun();

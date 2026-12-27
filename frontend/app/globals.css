@@ -583,6 +583,7 @@ button, .button, .button-link { white-space: nowrap; }
 .team-approval .button-row { margin-top: 0; }
 .team-report { margin-block: var(--space-5); }
 .team-report h2 { margin-top: 0; }
+#team-run-no-source { margin: var(--space-4) 0 0; padding-top: var(--space-3); border-top: 1px solid var(--color-rule); }
 #team-workers td small { color: var(--color-muted); }
 .status[data-state="running"], .status[data-state="queued"] { color: var(--color-accent); }
 .status[data-state="waiting_retry"], .status[data-state="waiting_approval"], .status[data-state="cancelling"] { color: var(--color-warning); }

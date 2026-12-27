@@ -27,6 +27,7 @@ import {
   messagesClosed,
   resultLabel,
   runEnds,
+  noSourceRead,
   sandboxNotice,
   tokens,
   transcriptEntries,
@@ -120,6 +121,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
                 <h2 id="team-run-report-title">Final report</h2>
                 {coordinator?.display_name && <span className="persona-identity"><Portrait shape={coordinator.avatar} />{coordinator.display_name}</span>}
                 <ReportBody text={report} />
+                {live.connection === "finished" && noSourceRead(run, events) && <p className="team-muted" id="team-run-no-source">No agent read a source in this run. The report rests on the task and on what the model already knows. Check its facts before you use them.</p>}
                 <Speak text={report} voice={coordinator?.voice} avatar={coordinator?.avatar} label="Listen to final report" />
               </section>
             )}
