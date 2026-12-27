@@ -16,12 +16,13 @@ import (
 
 var errCut = errors.New("connection reset")
 
-// cutRows returns one row and then loses the connection. pgx reports that only
-// through Err, after Next said that there are no more rows.
+// cutRows returns one row, which may be damaged. Losing the connection after it
+// shows only in Err, once Next said that there are no more rows.
 type cutRows struct {
 	pgx.Rows
 	read bool
 	scan error
+	end  error
 }
 
 func (r *cutRows) Next() bool {
@@ -35,7 +36,7 @@ func (r *cutRows) Scan(dest ...any) error {
 	return r.scan
 }
 
-func (r *cutRows) Err() error                    { return errCut }
+func (r *cutRows) Err() error                    { return r.end }
 func (r *cutRows) Close()                        {}
 func (r *cutRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
 
@@ -52,7 +53,7 @@ func TestPostgresPartOfAListIsAnError(t *testing.T) {
 	for name, db := range map[string]cutQuery{
 		"the query fails":     {err: errCut},
 		"a row is damaged":    {rows: &cutRows{scan: errCut}},
-		"the list ends early": {rows: &cutRows{}},
+		"the list ends early": {rows: &cutRows{end: errCut}},
 	} {
 		got, err := p.readDocuments(t.Context(), db, PolicyAttachmentKind)
 		if len(got) != 0 || !errors.Is(err, ErrUnavailable) || !errors.Is(err, errCut) {

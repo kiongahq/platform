@@ -213,6 +213,29 @@ func TestRestoredPermissionLosesNoLine(t *testing.T) {
 	}
 }
 
+// A caller names the upper end of a page with before. One above the newest line
+// must not let in a line written after the policies were read.
+func TestLogPageKeepsItsEndForALaterCursor(t *testing.T) {
+	for _, attached := range []bool{false, true} {
+		for _, descending := range []bool{false, true} {
+			l := newLogPages(t)
+			if attached {
+				l.deny("something-else")
+			}
+			attach := l.denial(store.PrincipalUser)
+			l.write(l.run1, "", "open")
+			l.once("log:query", func() {
+				attach()
+				l.write(l.run1, l.def1, "secret")
+			})
+			filter := &api.LogFilter{ProjectIDs: []string{l.p1}, Before: 1 << 40, Limit: 5, Descending: descending}
+			if got, _, _ := l.page(filter); !same(got, "open") {
+				t.Errorf("policy=%v desc=%v: %v", attached, descending, got)
+			}
+		}
+	}
+}
+
 // logMoments are the points in a page at which another gateway can change
 // something: before each read that the page is made of.
 var logMoments = []string{"log:last", "read:" + store.GroupKind, "read:" + store.PolicyAttachmentKind, "log:owners", "log:query"}
@@ -573,8 +596,12 @@ func TestLogPageStopsWithItsRequest(t *testing.T) {
 			l.write(l.run1, "", "one")
 			ctx, cancel := context.WithCancel(l.request.Context())
 			l.once(call, cancel)
+			l.traced.trace()
 			if entries, next, err := l.server.logPage(l.request.WithContext(ctx), l.traced, api.LogFilter{Limit: 5}); !errors.Is(err, context.Canceled) || len(entries) != 0 || next != 0 {
 				t.Errorf("policy=%v, ended at %s: %+v, position %d, %v", attached, call, entries, next, err)
+			}
+			if calls, _ := l.traced.trace(); !strings.HasSuffix(calls, call) {
+				t.Errorf("policy=%v, ended at %s, but the page went on: %s", attached, call, calls)
 			}
 			cancel()
 		}
@@ -598,12 +625,17 @@ func TestLogPageMovesPastWhatItSearched(t *testing.T) {
 		if got, _, _ := l.page(filter); !same(got, "one") || filter.After != newest {
 			t.Errorf("policy=%v: %v up to %d, want %d", attached, got, filter.After, newest)
 		}
-		// A purge can leave the newest line below a reader's position.
 		if _, err := l.repo.PurgeLogs(time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		if got, _, _ := l.page(filter); len(got) != 0 || filter.After != newest {
 			t.Errorf("policy=%v, after a purge: %v up to %d", attached, got, filter.After)
+		}
+		// The newest line can also be below a reader's position: PostgreSQL has none
+		// after a purge, and the file store counts from the start again.
+		filter.After = newest + 5
+		if got, _, _ := l.page(filter); len(got) != 0 || filter.After != newest+5 {
+			t.Errorf("policy=%v, ahead of the log: %v up to %d, want %d", attached, got, filter.After, newest+5)
 		}
 	}
 }
