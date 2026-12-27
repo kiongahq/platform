@@ -957,6 +957,21 @@ test("overview omits system health and platform actions for a restricted project
   assert.equal(calls.some(c => c.path.includes("/components/health")), false);
 });
 
+test("overview offers the reusable agent starter only to accounts that can create agents", async () => {
+  const fixtures = { "/api/v1/dashboard?project_id=p1": { projects: 1 }, "/api/v1/team-runs": { items: [] } };
+  setup(fixtures);
+  const opened: string[][] = [];
+  const builder = { ...identity, permissions: { agents_write: true } };
+  const view = app("overview", { identity: builder, onNavigate: (...target: string[]) => opened.push(target) });
+  fireEvent.click(await view.findByRole("button", { name: "Create an agent" }));
+  assert.deepEqual(opened, [["agent-definitions", "start"]]);
+  cleanup();
+  setup(fixtures);
+  const reader = app("overview");
+  await reader.findByText("Recent team runs");
+  assert.equal(reader.queryAllByRole("button", { name: "Create an agent" }).length, 0);
+});
+
 test("failed pipeline connections retain actionable setup guidance", async () => {
   setup({ "/api/v1/dashboard?project_id=p1": { projects: 1, pipeline_status: "unhealthy" } });
   const view = app("overview", { identity: { ...identity, roles: ["user"], services: ["overview", "platform"] } });

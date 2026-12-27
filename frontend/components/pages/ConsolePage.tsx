@@ -27,6 +27,7 @@ import {
 } from "@/lib/types";
 import { DataState } from "@/features/shared/View";
 import { Icon } from "@/components/ui/Icon";
+import { AgentGuide } from "@/components/console/AgentGuide";
 import { ResourceSearch } from "@/components/console/ResourceSearch";
 import { OperationsView } from "@/features/operations/OperationsView";
 import { LangflowView } from "@/features/langflow/LangflowView";
@@ -52,12 +53,12 @@ const groups = [
     label: "Agents",
     views: [
       ["agent-definitions", "Reusable agents"],
-      ["agents", "Container agents"],
-      ["agent-designer", "Agent designer"],
-      ["rags", "RAGs"],
       ["agent-teams", "Agent teams"],
       ["team-runs", "Team runs"],
+      ["rags", "RAGs"],
+      ["agent-designer", "Agent designer"],
       ["langflow", "Langflow"],
+      ["agents", "Container agents"],
     ],
   },
   {
@@ -567,6 +568,9 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 </button>
               </div>
             </header>
+            {me.data && !resource && allowed(view) && (
+              <AgentGuide view={view} allowed={allowed} onNavigate={navigate} />
+            )}
             <DataState
               loading={me.loading && !me.data}
               error={me.error}

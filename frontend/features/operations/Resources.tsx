@@ -68,7 +68,12 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
       {showTeams && <section className="panel">
         <header className="page-header">
           <h2>Recent team runs</h2>
-          <button onClick={() => onNavigate("team-runs")}>View team runs</button>
+          <div className="heading-actions">
+            {can(identity, "agents_write") && (
+              <button onClick={() => onNavigate("agent-definitions", "start")}>Create an agent</button>
+            )}
+            <button onClick={() => onNavigate("team-runs")}>View team runs</button>
+          </div>
         </header>
         <State loading={runs.loading} error={runs.error} retry={runs.reload}>
           <Table rows={recent} columns={[

@@ -1,5 +1,22 @@
 # Create a reusable team member
 
+## Which agent page to use
+
+Start with **Reusable agents**. The other agent pages solve narrower problems.
+Each one shows this list under the page title, limited to the pages your account
+can open.
+
+| Page | What it is for |
+| --- | --- |
+| Reusable agents | A saved role with instructions, limits and granted tools. Nothing to build or deploy. |
+| Agent teams | Reusable agents working on one task, with tools, a workspace or several steps. |
+| RAGs | Answers from your own documents. A reusable agent can search one if you grant it. |
+| Agent designer | An agent drawn as a graph of steps and branches. Deploying a version needs Kubernetes. |
+| Langflow | A separate visual flow editor with its own workspace. |
+| Container agents | Your own agent code, already built as a container image. |
+
+## Create the agent
+
 Open **Reusable agents → Create an agent**. Select a project if one is
 not already selected. Write a goal or choose an example to replace it.
 Keep secrets out of the goal. The goal becomes the description shown to the
