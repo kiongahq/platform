@@ -188,13 +188,24 @@ func TestDocxAlternateContent(t *testing.T) {
 		"several choices":      {block(choice(docxParagraph("one")), choice(docxParagraph("two")), fallback(docxParagraph("three"))), "one"},
 		"inside another":       {block(choice(block(choice(drawing), fallback(docxParagraph("inner")))), fallback(docxParagraph("outer"))), "inner"},
 		"after a closed block": {block(choice(docxParagraph("one"))) + block(choice(drawing), fallback(docxParagraph("two"))), "one two"},
-		"empty table first":    {block(choice("<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"), fallback(docxParagraph("words"))), "| words"},
+		"empty table first":    {block(choice("<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"), fallback(docxParagraph("words"))), "words"},
+		"blank in a cell":      {"<w:tbl><w:tr><w:tc>" + docxParagraph("a") + "</w:tc><w:tc>" + block(choice("<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"), fallback(docxParagraph("b"))) + "</w:tc></w:tr></w:tbl>", "a | b"},
 		"other namespace":      {"<a:Fallback>" + docxParagraph("kept") + "</a:Fallback>", "kept"},
 	} {
 		got, err := DocxText(docxWith(t, docxParagraph("start")+tc[0]+docxParagraph("end")))
 		if text := strings.Join(strings.Fields(got), " "); err != nil || text != "start "+tc[1]+" end" {
 			t.Errorf("%s: %q %v", name, text, err)
 		}
+	}
+}
+
+func TestDocxAllowsAnyPrefixName(t *testing.T) {
+	types := strings.Replace(docxTypes, "<Types ", `<Types xmlns:PartName="urn:a" xmlns:ContentType="urn:b" `, 1)
+	if types == docxTypes {
+		t.Fatal("the fixture did not change")
+	}
+	if got, err := DocxText(docxBytes(t, "[Content_Types].xml", types, "word/document.xml", docxDocument(docxParagraph("x")))); got != "x" || err != nil {
+		t.Fatalf("%q %v", got, err)
 	}
 }
 

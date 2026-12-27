@@ -85,6 +85,7 @@ func csvRows(text string) (rows []string, blank int, problem string) {
 			record[i] = cmp.Or(record[i], "(empty)")
 			size += len(records[0][i]) + len(": ") + len(record[i]) + len("; ")
 		}
+		size -= len("; ") - len("\n") // the last cell ends the row
 		if size > maxSourceBytes {
 			return nil, 0, "repeating the column names on every row makes it larger than 256 KiB"
 		}

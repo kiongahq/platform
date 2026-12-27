@@ -51,7 +51,7 @@ CSV source changes to rows the next time its RAG is saved or reindexed.
 text, not the file. Paragraphs become lines and table cells are separated by
 `|`. Headers, footers, notes, comments, images and deleted text are left out.
 Where the file holds several versions of one item (alternate content), the first
-version with text counts.
+version with text counts, and nothing of the ones before it.
 Text formatted as hidden is kept. The older `.doc` format, macro-enabled
 documents and any file that contains a macro part (`vbaProject.bin`, or a part
 declared as one) are refused, and so is a content list with repeated or prefixed

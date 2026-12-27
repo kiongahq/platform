@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kiongahq/platform/internal/rag"
 )
@@ -133,9 +134,17 @@ func TestRAGReadsFewWordFilesAtOnce(t *testing.T) {
 		t.Fatalf("%d Word files can be read at once, the memory budget is for 2", cap(wordSlots))
 	}
 	// One place is taken: the second is free for a file. Both taken: refused.
-	wordSlots <- struct{}{}
+	take := func() {
+		t.Helper()
+		select {
+		case wordSlots <- struct{}{}:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a finished read kept its place")
+		}
+	}
+	take()
 	expectStatus(t, send(wordFile(t, "Returns")), 201, "second place")
-	wordSlots <- struct{}{}
+	take()
 	res := send(wordFile(t, "Refunds"))
 	<-wordSlots
 	<-wordSlots
@@ -145,28 +154,33 @@ func TestRAGReadsFewWordFilesAtOnce(t *testing.T) {
 	// Simultaneous requests read a file, wait their turn or lose the revision
 	// race. A refused file gives its place back.
 	good, bad := wordFile(t, "Refunds"), []byte("%PDF-1.7")
-	codes := make(chan int, 40)
+	type answer struct {
+		good bool
+		code int
+	}
+	codes := make(chan answer, 40)
 	var group sync.WaitGroup
 	for i := range cap(codes) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
 			if i%2 == 0 {
-				codes <- send(good).Code
+				codes <- answer{true, send(good).Code}
 			} else {
-				codes <- send(bad).Code
+				codes <- answer{false, send(bad).Code}
 			}
 		}()
 	}
 	group.Wait()
 	close(codes)
 	accepted := 0
-	for code := range codes {
-		if code == 201 {
+	for got := range codes {
+		if got.code == 201 {
 			accepted++
 		}
-		if code != 201 && code != 409 && code != 422 && code != 503 {
-			t.Error(code)
+		// Only the file decides between 201 or 409, and 422.
+		if got.code != 503 && (got.good && got.code != 201 && got.code != 409 || !got.good && got.code != 422) {
+			t.Errorf("%+v", got)
 		}
 	}
 	if accepted == 0 {

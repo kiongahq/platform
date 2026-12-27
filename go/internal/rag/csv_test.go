@@ -1,6 +1,7 @@
 package rag
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -99,6 +100,8 @@ func TestIrregularCSVStaysPlainText(t *testing.T) {
 // Long column names must not be copied for rows that are empty or do not fit.
 func TestCSVMemory(t *testing.T) {
 	long := strings.Repeat("x", 128<<10)
+	// The rows are read: 60,000 are left out, or the reason is their size.
+	want := map[string]string{"empty rows": "1 60000 ", "rows too long": "0 0 repeating the column names on every row makes it larger than 256 KiB"}
 	for name, text := range map[string]string{
 		"empty rows":    long + ",B" + strings.Repeat("\n,", 60000) + "\n1,2\n",
 		"rows too long": long + ",B" + strings.Repeat("\n1,2", 30000) + "\n",
@@ -108,12 +111,31 @@ func TestCSVMemory(t *testing.T) {
 		}
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		_, _, _ = csvRows(text)
+		rows, blank, problem := csvRows(text)
 		runtime.ReadMemStats(&after)
+		if got := fmt.Sprint(len(rows), " ", blank, " ", problem); got != want[name] {
+			t.Errorf("%s: %s", name, got)
+		}
 		used := after.TotalAlloc - before.TotalAlloc
 		t.Logf("%s: %d KiB allocated", name, used>>10)
 		if used > 64<<20 {
 			t.Errorf("%s: %d KiB allocated for a file of %d KiB", name, used>>10, len(text)>>10)
 		}
+	}
+}
+
+// The limit counts what is indexed: one line for each row, names repeated.
+func TestCSVSizeLimitIsExact(t *testing.T) {
+	for extra, want := range map[int]string{0: "", 1: "repeating the column names on every row makes it larger than 256 KiB"} {
+		text := "A" + strings.Repeat("\n"+strings.Repeat("x", 1020), 255) + "\n" + strings.Repeat("x", 1020+extra)
+		rows, _, problem := csvRows(text)
+		if problem != want || problem == "" && len(strings.Join(rows, "\n"))+1 != maxSourceBytes {
+			t.Errorf("%d bytes above the limit: %d rows, %q", extra, len(rows), problem)
+		}
+	}
+	// Separators stand between cells only.
+	cell := strings.Repeat("y", 507)
+	if rows, _, problem := csvRows("A,B" + strings.Repeat("\n"+cell+","+cell+"y", 256)); problem != "" || len(strings.Join(rows, "\n"))+1 != maxSourceBytes {
+		t.Error(problem)
 	}
 }

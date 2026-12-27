@@ -105,8 +105,8 @@ func declaration(start xml.StartElement) (kind, name string, err error) {
 	}
 	seen := map[string]bool{}
 	for _, item := range start.Attr {
-		if item.Name.Local != "ContentType" && item.Name.Local != "PartName" {
-			continue
+		if item.Name.Space == "xmlns" || item.Name.Local != "ContentType" && item.Name.Local != "PartName" {
+			continue // a prefix may have any name
 		}
 		if item.Name.Space != "" || seen[item.Name.Local] {
 			return "", "", errDocx
@@ -218,9 +218,15 @@ func readDocxPart(archive *zip.Reader, size int, name string, visit func(xml.Tok
 	}
 }
 
+// docxChoice is the state in which an alternate-content block started.
+type docxChoice struct {
+	start  int
+	filled bool
+}
+
 // docxBody collects text from document/body only.
 type docxBody struct {
-	text    strings.Builder
+	text    bytes.Buffer
 	depth   int
 	found   bool
 	inside  bool
@@ -228,8 +234,8 @@ type docxBody struct {
 	cells   int
 	filled  bool
 	reading bool
-	// Where the text of each open alternate-content block starts.
-	choices []int
+	// The open alternate-content blocks.
+	choices []docxChoice
 	// Where the last text that is not blank ends.
 	visible int
 }
@@ -253,12 +259,15 @@ func (b *docxBody) token(token xml.Token) error {
 		}
 		name := item.Name.Local
 		// Alternate content holds several versions of the same thing. Take the
-		// first one that has text.
+		// first one that has text, and nothing of the ones before it.
 		if alternate(item.Name) {
 			if last := len(b.choices) - 1; name == "AlternateContent" {
-				b.choices = append(b.choices, b.text.Len())
-			} else if last >= 0 && b.visible > b.choices[last] {
+				b.choices = append(b.choices, docxChoice{b.text.Len(), b.filled})
+			} else if last >= 0 && b.visible > b.choices[last].start {
 				b.skip = 1
+			} else if last >= 0 {
+				b.text.Truncate(b.choices[last].start)
+				b.filled = b.choices[last].filled
 			}
 			return nil
 		}
