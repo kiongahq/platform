@@ -238,7 +238,8 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 * { scrollbar-color: var(--color-rule-2) var(--color-paper-2); }
 /* Resource records and execution state. */
 .stack { display: grid; gap: var(--space-5); }
-form.stack + .empty-state { margin-top: var(--space-5); }
+form.stack + .empty-state, form + .panel { margin-top: var(--space-5); }
+.field + label, label + .form-grid { margin-top: var(--space-4); }
 .facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: var(--space-4); }
 .facts > div { padding-block: var(--space-3); border-bottom: 1px solid var(--color-rule); min-width: 0; }
 .facts dd { margin-bottom: 0; }
@@ -352,6 +353,7 @@ button, .button, .button-link { white-space: nowrap; }
 .toolbar > label, .toolbar > .field { margin: 0; min-width: min(150px,100%); }
 .toolbar { align-items: flex-end; }
 .toolbar > h2, .toolbar > h3 { margin: 0 auto 0 0; align-self: center; }
+.toolbar > .tabs, .toolbar > span, .toolbar > strong { margin-block: 0; align-self: center; }
 .form-grid, .detail-grid { align-items: start; }
 .form-grid > *, .panel > *, .resource-detail > *, .field { min-width: 0; }
 .field-caption { font-size: 14px; font-weight: 500; }
