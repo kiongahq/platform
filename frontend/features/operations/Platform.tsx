@@ -31,6 +31,8 @@ export function SetupGuide({ runtime }: { runtime?: string }) {
           The Helm chart in the Kionga deploy repository installs these services.
           The built-in training pipeline also needs Prefect and a pipeline
           runner. Then add each service under Add connection and select Test.
+          For Prefect, also select Use for new operations. A run needs an
+          active engine.
         </p>
       </details>
     );
@@ -55,8 +57,10 @@ export function SetupGuide({ runtime }: { runtime?: string }) {
         <dd>Trains the built-in sample model and serves it.</dd>
       </dl>
       <p>
-        Then add each service under Add connection and select Test. A gateway
-        started outside this stack needs addresses that it can reach.
+        Then add each service under Add connection and select Test. For
+        Prefect, also select Use for new operations. A run needs an active
+        engine. A gateway started outside this stack needs addresses that it
+        can reach.
       </p>
     </details>
   );

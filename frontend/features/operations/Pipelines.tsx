@@ -35,6 +35,13 @@ const triggerLabels: Record<string, string> = {
 };
 /** The example a new installation starts with. No engine executed it. */
 export const isSampleRun = (run?: RecordData | null) => run?.trigger === "sample";
+/** A run's steps. Those of the example carry no result, because none ran. */
+export const runSteps = (run: RecordData): RecordData[] =>
+  (run.steps || []).map((step: RecordData) =>
+    isSampleRun(run)
+      ? { ...step, status: "sample", started_at: null, ended_at: null }
+      : step,
+  );
 /** How a run started. Runs recorded before triggers existed show "Unknown". */
 export function triggerLabel(value: unknown): string {
   const key = typeof value === "string" ? value.trim() : "";
@@ -222,7 +229,7 @@ export function Pipelines({
               {
                 key: "progress",
                 label: "Progress",
-                render: (row) => (
+                render: (row) => isSampleRun(row) ? "" : (
                   <>
                     <progress
                       max={100}
@@ -255,7 +262,7 @@ export function Pipelines({
           <State {...run} retry={run.reload}>
             {run.data && (
               <>
-                <Status value={run.data.status} />
+                {!isSampleRun(run.data) && <Status value={run.data.status} />}
                 {isSampleRun(run.data) && (
                   <p role="note">
                     This is a sample record that shows what a run looks like.
@@ -274,18 +281,20 @@ export function Pipelines({
                     trigger: triggerLabel(run.data.trigger),
                     engine_run_id: run.data.engine_run_id,
                     execution_mode: run.data.execution_mode,
-                    progress: run.data.progress,
+                    progress: isSampleRun(run.data)
+                      ? undefined
+                      : run.data.progress,
                     provenance: run.data.provenance,
                   }}
                 />
                 <h3>Execution graph</h3>
                 <ExecutionGraph
-                  jobs={run.data.steps || []}
+                  jobs={runSteps(run.data)}
                   selected={step}
                   onSelect={setStep}
                 />
                 <Table
-                  rows={run.data.steps || []}
+                  rows={runSteps(run.data)}
                   columns={[
                     { key: "name", label: "Node" },
                     {
@@ -325,7 +334,7 @@ export function Pipelines({
                     </header>
                     <Facts
                       value={
-                        (run.data.steps || []).find(
+                        runSteps(run.data).find(
                           (item: RecordData) => item.name === step,
                         ) || {}
                       }

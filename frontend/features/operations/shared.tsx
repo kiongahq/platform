@@ -289,6 +289,15 @@ export function Form({
   };
   const helpFor = (field: Field) =>
     typeof field.help === "function" ? field.help(values) : field.help;
+  // The help sits inside the label, so name the input by the label text alone
+  // and give the help as its description.
+  const describe = (field: Field) =>
+    helpFor(field)
+      ? {
+          "aria-labelledby": `${formId}-${field.name}-label`,
+          "aria-describedby": `${formId}-${field.name}-help`,
+        }
+      : {};
   async function save(event: FormEvent) {
     event.preventDefault();
     setError("");
@@ -371,9 +380,10 @@ export function Form({
               className={field.type === "textarea" ? "field full" : "field"}
               key={field.name}
             >
-              <span>{field.label}</span>
+              <span id={`${formId}-${field.name}-label`}>{field.label}</span>
               {field.type === "select" ? (
                 <Select
+                  {...describe(field)}
                   name={field.name}
                   value={values[field.name] ?? ""}
                   required={field.required}
@@ -392,6 +402,7 @@ export function Form({
                 </Select>
               ) : field.type === "textarea" ? (
                 <textarea
+                  {...describe(field)}
                   name={field.name}
                   rows={field.rows || 5}
                   value={values[field.name] ?? ""}
@@ -403,6 +414,7 @@ export function Form({
                 />
               ) : field.type === "checkbox" ? (
                 <input
+                  {...describe(field)}
                   type="checkbox"
                   name={field.name}
                   checked={!!values[field.name]}
@@ -410,6 +422,7 @@ export function Form({
                 />
               ) : (
                 <input
+                  {...describe(field)}
                   type={field.type || "text"}
                   name={field.name}
                   value={values[field.name] ?? ""}
@@ -424,7 +437,11 @@ export function Form({
                   onChange={(event) => update(field.name, event.target.value)}
                 />
               )}{" "}
-              {helpFor(field) && <small>{helpFor(field)}</small>}
+              {helpFor(field) && (
+                <small id={`${formId}-${field.name}-help`}>
+                  {helpFor(field)}
+                </small>
+              )}
             </label>
           ),
         )}

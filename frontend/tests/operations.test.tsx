@@ -2,13 +2,13 @@ import { dom } from "./setup-dom";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
-import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
+import { render, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
 import { applicationFormValues, applicationRequest } from "../features/operations/Applications";
 import { functionTriggerOptions } from "../features/operations/Resources";
 import { ownerLabel } from "../features/operations/Pipelines";
 import { SetupGuide } from "../features/operations/Platform";
-import { addressHelp } from "../features/operations/InfrastructureConnectionDialog";
+import { addressHelp, InfrastructureConnectionDialog } from "../features/operations/InfrastructureConnectionDialog";
 import type { Identity } from "../lib/types";
 const identity: Identity = {
   subject: "admin",
@@ -521,22 +521,26 @@ test("an imported Hugging Face model says why it has no Deploy action", async ()
   }, "http://localhost/console/models");
   const view = app("models", { identity: appWriter });
   await waitFor(() => assert.ok(view.getByText(/loads MLflow models, not Hugging\s+Face repositories/)));
-  assert.equal(view.getAllByRole("button", { name: "Deploy" }).length, 1);
+  const deploy = (name: string) => within(view.getAllByRole("row").find((item) => item.textContent?.includes(name))!).queryByRole("button", { name: "Deploy" });
+  assert.equal(deploy("Imported"), null);
+  assert.ok(deploy("Trained"));
 });
 
 test("setup steps match the runtime, and only an administrator sees them", async () => {
   const compose = render(<SetupGuide runtime="compose" />);
   assert.ok(compose.getByText("make local-start"));
+  assert.match(compose.container.textContent || "", /Prefect, also select Use for new operations/);
   compose.unmount();
   const kubernetes = render(<SetupGuide runtime="kubernetes" />);
   assert.equal(kubernetes.queryByText(/make /), null);
   assert.ok(kubernetes.getByText(/Helm chart/));
+  assert.match(kubernetes.container.textContent || "", /Prefect, also select Use for new operations/);
   kubernetes.unmount();
   // A gateway that does not report its runtime gets no guess.
   const unknown = render(<SetupGuide />);
   assert.equal(unknown.container.textContent, "");
   unknown.unmount();
-  for (const role of ["admin", "engineer"]) {
+  for (const role of ["admin", "operator", "engineer"]) {
     setup({
       "/api/v1/components": { items: [] },
       "/api/v1/connections": { items: [] },
@@ -548,7 +552,7 @@ test("setup steps match the runtime, and only an administrator sees them", async
     });
     const view = app("platform", { identity: { ...identity, roles: [role] } });
     await waitFor(() => assert.ok(view.getByText("unhealthy")));
-    assert.equal(!!view.queryByText("Start the missing services"), role === "admin");
+    assert.equal(!!view.queryByText("Start the missing services"), role !== "engineer");
     view.unmount();
   }
 });
@@ -557,10 +561,17 @@ test("the connection form suggests addresses only for services that have a known
   assert.match(addressHelp("prefect"), /prefect-server:4200\/api.*localhost:4200\/api/);
   assert.match(addressHelp("mlflow"), /mlflow:5000.*localhost:15000/);
   assert.doesNotMatch(addressHelp("s3"), /http/);
+  const view = render(<InfrastructureConnectionDialog onClose={() => {}} onSaved={() => {}} />);
+  const address = view.getByRole("textbox", { name: "Service address", hidden: true });
+  const described = () => document.getElementById(address.getAttribute("aria-describedby")!)!.textContent;
+  for (const type of ["prefect", "s3", "mlflow"]) {
+    fireEvent.change(view.getByLabelText("Service"), { target: { value: type } });
+    assert.equal(described(), addressHelp(type));
+  }
 });
 
 test("the seeded sample run is never shown as a success", async () => {
-  const sample = { id: "run-demo", name: "training-pipeline", project_id: "p1", status: "succeeded", trigger: "sample", progress: 100, steps: [] };
+  const sample = { id: "run-demo", name: "training-pipeline", project_id: "p1", status: "succeeded", trigger: "sample", progress: 100, steps: ["prepare", "train"].map((name) => ({ name, status: "succeeded", attempt: 1, started_at: "2026-12-27T00:00:00Z" })) };
   const real = { ...sample, id: "run-1", name: "real run", trigger: "manual" };
   setup({
     "/api/v1/pipelines/runs": [sample, real],
@@ -572,7 +583,12 @@ test("the seeded sample run is never shown as a success", async () => {
   await waitFor(() => assert.match(view.getByRole("note").textContent || "", /sample record[^]*Nothing was executed/));
   const row = (name: string) => view.getAllByRole("row", { hidden: true }).find((item) => item.textContent?.includes(name))!;
   assert.match(row("training-pipeline").textContent || "", /Sample/);
-  assert.doesNotMatch(row("training-pipeline").textContent || "", /succeeded/i);
+  assert.doesNotMatch(row("training-pipeline").textContent || "", /succeeded|100/i);
+  const detail = view.getByRole("dialog", { hidden: true });
+  assert.match(detail.textContent || "", /prepare[^]*train/);
+  assert.doesNotMatch(detail.textContent || "", /succeeded|100/i);
+  fireEvent.click(within(detail).getAllByRole("button", { name: "Inspect node", hidden: true })[0]);
+  assert.doesNotMatch(detail.textContent || "", /succeeded/i);
   assert.match(row("real run").textContent || "", /succeeded/i);
 });
 

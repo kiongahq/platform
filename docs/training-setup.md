@@ -30,6 +30,15 @@ same list on the Platform page.
 With Kubernetes, use the Helm chart in the same repository. The built-in training
 pipeline also needs Prefect there.
 
+## Connect them
+
+For each service, open **Platform**, select **Add connection**, then **Test**.
+
+For Prefect there is one more step: select **Use for new operations**. A test
+only shows that Prefect answers. Runs start on the active engine, so without this
+step the run check still refuses. A gateway that was started with
+`PREFECT_API_URL` already has one.
+
 ## What the built-in pipeline trains on
 
 It generates its own sample rows. It does not read a project's datasets, and it

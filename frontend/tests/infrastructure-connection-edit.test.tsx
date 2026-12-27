@@ -128,12 +128,12 @@ test("Edit opens the dialog prefilled, saves through PUT and then re-runs the te
   assert.equal(service.value, "mlflow");
   assert.equal(service.disabled, false);
   assert.equal((form.getByLabelText("Connection name") as HTMLInputElement).value, "tracking");
-  assert.equal((form.getByLabelText(/^Service address/) as HTMLInputElement).value, "http://mlflow:5000/health");
+  assert.equal((form.getByLabelText("Service address") as HTMLInputElement).value, "http://mlflow:5000/health");
   const reference = form.getByLabelText(/^Credential reference/) as HTMLInputElement;
   assert.equal(reference.value, "env:KIONGA_PLATFORM_SECRET_MLFLOW");
   assert.equal(reference.type, "text");
   assert.equal(dialog.querySelector('input[type="password"]'), null);
-  fireEvent.change(form.getByLabelText(/^Service address/), { target: { value: "http://mlflow-2:5000/health" } });
+  fireEvent.change(form.getByLabelText("Service address"), { target: { value: "http://mlflow-2:5000/health" } });
   fireEvent.click(form.getByRole("button", { name: "Save and test" }));
   await waitFor(() => assert.ok(calls.some((c) => c.url.endsWith("/conn-1/test"))));
   const sent = writes(calls);
@@ -167,7 +167,7 @@ test("an active runtime keeps its service in the dialog and a refusal keeps the 
   assert.equal(service.value, "prefect");
   assert.equal(service.disabled, true);
   assert.ok(form.getByText(/active runtime, so its service cannot change/));
-  fireEvent.change(form.getByLabelText(/^Service address/), { target: { value: "http://prefect-2:4200/api" } });
+  fireEvent.change(form.getByLabelText("Service address"), { target: { value: "http://prefect-2:4200/api" } });
   fireEvent.click(form.getByRole("button", { name: "Save and test" }));
   await waitFor(() => assert.ok(form.getByText("Service could not be reached")));
   assert.equal(calls.filter((c) => c.url.endsWith("/test")).length, 0);
@@ -192,7 +192,7 @@ test("Add connection still creates through POST, and a failed test retries throu
   assert.equal((form.getByLabelText(/^Service(?! address)/) as HTMLSelectElement).value, "prefect");
   assert.equal((form.getByLabelText(/^Credential reference/) as HTMLInputElement).value, "none");
   fireEvent.change(form.getByLabelText("Connection name"), { target: { value: "events" } });
-  fireEvent.change(form.getByLabelText(/^Service address/), { target: { value: "http://prefect:4200/api" } });
+  fireEvent.change(form.getByLabelText("Service address"), { target: { value: "http://prefect:4200/api" } });
   fireEvent.click(form.getByRole("button", { name: "Save and test" }));
   await waitFor(() => assert.ok(form.getByText("gateway is down")));
   fireEvent.click(form.getByRole("button", { name: "Save and test" }));
