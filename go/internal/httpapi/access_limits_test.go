@@ -1,11 +1,14 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -45,7 +48,8 @@ func newLimitsFixture(t *testing.T) *limitsFixture {
 	must(err)
 	_, err = repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: "prj-demo", Name: "score", Image: "ghcr.io/acme/score:1"}, "root", "root")
 	must(err)
-	definition, err := repo.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: "prj-demo", Name: "flow", Version: "1", ExecutionMode: "prefect", Jobs: []api.PipelineJob{{Name: "a", Kind: "container", Image: "busybox"}}}, "root")
+	definition, err := repo.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: "prj-demo", Name: "flow", Version: "1", ExecutionMode: "prefect", Jobs: []api.PipelineJob{{Name: "a", Kind: "container", Image: "busybox"}},
+		Parameters: map[string]any{"a": 0}, Overridable: &api.Overridable{Parameters: []string{"a"}, Image: true, Resources: true}}, "root")
 	must(err)
 	run, err := repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: "prj-demo", Name: "train"}, "root")
 	must(err)
@@ -67,6 +71,8 @@ func newLimitsFixture(t *testing.T) *limitsFixture {
 		settings.Mode = "model"
 		return ragDocument{ID: "docs", ragConfig: ragConfig{Name: "Docs", ProjectID: "prj-demo", Bases: []string{"local-a"}, Settings: settings, Revision: 1}}, nil
 	}, "test", "root")
+	must(err)
+	_, err = repo.UpsertUserAccess("other", api.UpsertUserAccessRequest{Role: auth.RoleViewer}, "root")
 	must(err)
 	f.model, f.agent, f.definition, f.run, f.connection = model.ID, agent.ID, definition.ID, run.ID, connection.ID
 	static, _ := fs.Sub(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}}, ".")
@@ -101,7 +107,12 @@ func (f *limitsFixture) explain(caller, role, about, action, resource string) (a
 
 func (f *limitsFixture) attach(subject string, effect policy.Effect, actions ...string) {
 	f.t.Helper()
-	p := policy.Policy{ID: "extra", Name: "Extra", Statements: []policy.Statement{{Sid: "Extra", Effect: effect, Actions: actions, Resources: []string{"*"}}}}
+	f.attachAll(subject, []policy.Statement{{Sid: "Extra", Effect: effect, Actions: actions, Resources: []string{"*"}}})
+}
+
+func (f *limitsFixture) attachAll(subject string, statements []policy.Statement) {
+	f.t.Helper()
+	p := policy.Policy{ID: "extra", Name: "Extra", Statements: statements}
 	if _, err := store.CreatePolicy(f.repo, p, "root"); err != nil {
 		f.t.Fatal(err)
 	}
@@ -115,11 +126,51 @@ func (f *limitsFixture) attach(subject string, effect policy.Effect, actions ...
 // person may not see instead of refusing.
 type limitsRequest struct{ method, path, body, seen string }
 
-func (r limitsRequest) allowed(response *httptest.ResponseRecorder) bool {
-	if r.seen != "" {
-		return response.Code == http.StatusOK && strings.Contains(response.Body.String(), r.seen)
+// limitsDone is what the real route answers once every access check has
+// passed, where that is not 200: the status and, for an error of the runtime
+// behind the route, its code.
+var limitsDone = map[string]string{
+	"agent:Deploy, Deploy an agent":                           "202",
+	"feature:Write, Apply a feature view":                     "201",
+	"function:Delete, Delete a function":                      "204",
+	"function:Deploy, Deploy a function":                      "202",
+	"model:Deploy, Deploy a model":                            "409 not_configured",
+	"model:Predict, Model inference":                          "409 not_serving",
+	"model:Register, Register a model":                        "201",
+	"pipeline:OverrideImage, Start a run with overrides":      "202",
+	"pipeline:OverrideParameters, Start a run with overrides": "202",
+	"pipeline:OverrideResources, Start a run with overrides":  "202",
+	"pipeline:Run, Retry a run":                               "202",
+	"pipeline:Run, Start a run":                               "202",
+	"policy:Attach, Access administration":                    "201",
+	"policy:Write, Access administration":                     "201",
+	"project:Create, New project":                             "201",
+	"rag:UseKnowledge, Use a base in a RAG":                   "201",
+	"storage:List, Registered store Lake":                     "503 connection_unavailable",
+	"storage:Read, Registered store Lake":                     "503 connection_unavailable",
+}
+
+// allowed reads the answer of the real route. An answer that is neither the
+// expected one nor a refusal says nothing about access, so it is an error.
+func (r limitsRequest) allowed(done string, response *httptest.ResponseRecorder) (bool, error) {
+	if response.Code == http.StatusForbidden || response.Code == http.StatusNotFound {
+		return false, nil
 	}
-	return response.Code != http.StatusForbidden && response.Code != http.StatusNotFound
+	got := strconv.Itoa(response.Code)
+	if response.Code >= 400 {
+		var failure struct{ Error string }
+		if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
+			return false, err
+		}
+		got += " " + failure.Error
+	}
+	if done == "" {
+		done = "200"
+	}
+	if got != done {
+		return false, fmt.Errorf("answers %q, which is neither %q nor a refusal", got, done)
+	}
+	return r.seen == "" || strings.Contains(response.Body.String(), r.seen), nil
 }
 
 var limitsServices = []string{"overview", "projects", "pipelines", "models", "agents", "functions", "storage", "langflow", "catalog", "features", "workbench", "ide"}
@@ -139,7 +190,7 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 	}))
 	defer functions.Close()
 	for key, value := range map[string]string{
-		"STORAGE_PROXY_URL": proxy.URL, "OIDC_ISSUER": "", "OPENFAAS_URL": functions.URL, "AGENT_RUNTIME_URL": proxy.URL, "PREFECT_API_URL": "", "MLFLOW_URL": "",
+		"STORAGE_PROXY_URL": proxy.URL, "OIDC_ISSUER": "", "OPENFAAS_URL": functions.URL, "AGENT_RUNTIME_URL": proxy.URL, "PREFECT_API_URL": proxy.URL, "MLFLOW_URL": "",
 		"KIONGA_WORKSPACE_NAMESPACE": "", "KIONGA_ENVIRONMENT": "", "KIONGA_LOCAL_USERNAME": "", "KIONGA_LOCAL_LOGIN": "",
 		"KIONGA_JUPYTER_UPSTREAM": "http://127.0.0.1:1/{subject}", "KIONGA_IDE_UPSTREAM": "http://127.0.0.1:1/{subject}", "KIONGA_LANGFLOW_UPSTREAM": "http://127.0.0.1:1/{subject}",
 	} {
@@ -150,8 +201,8 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 		return `{"project_id":"prj-demo","name":"train"` + overrides + `}`
 	}
 	override := func(field string) func(*limitsFixture) (string, map[string]limitsRequest) {
-		return func(*limitsFixture) (string, map[string]limitsRequest) {
-			return policy.PipelineResource("prj-demo", "train"), map[string]limitsRequest{"Start a run with overrides": {post, "/api/v1/pipelines/submit", submit(`,"overrides":` + field), ""}}
+		return func(f *limitsFixture) (string, map[string]limitsRequest) {
+			return policy.PipelineResource("prj-demo", f.definition), map[string]limitsRequest{"Start a run with overrides": {post, "/api/v1/pipelines/submit", submit(`,"definition_id":"` + f.definition + `","overrides":` + field), ""}}
 		}
 	}
 	model := func(name, action, body string) func(*limitsFixture) (string, map[string]limitsRequest) {
@@ -184,7 +235,7 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 			return policy.ProjectResource("prj-demo"), map[string]limitsRequest{"Project": {get, "/api/v1/projects/prj-demo", "", ""}}
 		},
 		policy.ProjectCreate: func(*limitsFixture) (string, map[string]limitsRequest) {
-			return policy.ProjectResource("*"), map[string]limitsRequest{"New project": {post, "/api/v1/projects", `{"name":"Another","template":"none","requested_profile":"custom"}`, ""}}
+			return policy.ProjectResource("prj-demo"), map[string]limitsRequest{"New project": {post, "/api/v1/projects", `{"name":"Another","template":"none","requested_profile":"custom"}`, ""}}
 		},
 		policy.PipelineRead: func(f *limitsFixture) (string, map[string]limitsRequest) {
 			return policy.PipelineResource("prj-demo", f.definition), map[string]limitsRequest{"Pipeline": {get, "/api/v1/pipelines/definitions/" + f.definition, "", ""}}
@@ -202,7 +253,7 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 		},
 		policy.PipelineOverrideParameters: override(`{"parameters":{"a":1}}`),
 		policy.PipelineOverrideResources:  override(`{"nodes":{"a":{"resources":{"cpu":"1"}}}}`),
-		policy.PipelineOverrideImage:      override(`{"nodes":{"a":{"image":"busybox:2"}}}`),
+		policy.PipelineOverrideImage:      override(`{"nodes":{"a":{"image":"busybox@sha256:` + strings.Repeat("0", 64) + `"}}}`),
 		policy.LogsRead: func(f *limitsFixture) (string, map[string]limitsRequest) {
 			return policy.PipelineResource("prj-demo", "train"), map[string]limitsRequest{
 				"Run details": {get, "/api/v1/pipelines/runs/" + f.run, "", `"logs":[`},
@@ -212,8 +263,8 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 		policy.ModelRead: func(f *limitsFixture) (string, map[string]limitsRequest) {
 			return policy.ModelResource("prj-demo", f.model), map[string]limitsRequest{"Models": {get, "/api/v1/models", "", f.model}}
 		},
-		policy.ModelRegister: func(*limitsFixture) (string, map[string]limitsRequest) {
-			return policy.ModelResource("prj-demo", "*"), map[string]limitsRequest{"Register a model": {post, "/api/v1/models", `{"project_id":"prj-demo","name":"next","version":"1","artifact_uri":"models:/next/1"}`, ""}}
+		policy.ModelRegister: func(f *limitsFixture) (string, map[string]limitsRequest) {
+			return policy.ModelResource("prj-demo", f.model), map[string]limitsRequest{"Register a model": {post, "/api/v1/models", `{"project_id":"prj-demo","name":"next","version":"1","artifact_uri":"models:/next/1"}`, ""}}
 		},
 		policy.ModelPromote: model("Promote a model", "/promote", `{"stage":"staging"}`),
 		policy.ModelDeploy:  model("Deploy a model", "/deploy", `{}`),
@@ -221,15 +272,15 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 		policy.AgentRead: func(f *limitsFixture) (string, map[string]limitsRequest) {
 			return policy.AgentResource("prj-demo", f.agent), map[string]limitsRequest{"Agents": {get, "/api/v1/agents", "", f.agent}}
 		},
-		policy.AgentDeploy: func(*limitsFixture) (string, map[string]limitsRequest) {
-			return policy.AgentResource("prj-demo", "*"), map[string]limitsRequest{"Deploy an agent": {post, "/api/v1/agents",
+		policy.AgentDeploy: func(f *limitsFixture) (string, map[string]limitsRequest) {
+			return policy.AgentResource("prj-demo", f.agent), map[string]limitsRequest{"Deploy an agent": {post, "/api/v1/agents",
 				`{"project_id":"prj-demo","name":"small","version":"1","image":"ghcr.io/acme/small:1","graph_module":"app.graph:graph","llm_backend":"mock","tools":[],"resources":{"cpu":"100m","memory":"64Mi"}}`, ""}}
 		},
 		policy.AgentTraffic: func(f *limitsFixture) (string, map[string]limitsRequest) {
 			return policy.AgentResource("prj-demo", f.agent), map[string]limitsRequest{"Agent traffic": {put, "/api/v1/agents/" + f.agent + "/traffic", `{"canary_weight":10}`, ""}}
 		},
 		policy.AgentInvoke: func(f *limitsFixture) (string, map[string]limitsRequest) {
-			return policy.AgentResource("prj-demo", f.agent), map[string]limitsRequest{"Invoke an agent": {post, "/api/v1/agents/" + f.agent + "/invoke", `{}`, ""}}
+			return policy.AgentResource("prj-demo", f.agent), map[string]limitsRequest{"Invoke an agent": {post, "/api/v1/agents/" + f.agent + "/invoke", `{"message":"hello"}`, ""}}
 		},
 		policy.FunctionRead: func(*limitsFixture) (string, map[string]limitsRequest) {
 			return policy.FunctionResource("prj-demo", "score"), map[string]limitsRequest{"Functions": {get, "/api/v1/functions", "", "score"}}
@@ -245,8 +296,8 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 		},
 		policy.RAGRead:     ragCase("RAG", get, "", ""),
 		policy.RAGWrite:    ragCase("Change a RAG", put, "", ragBody+`1}`),
-		policy.RAGQuery:    ragCase("Preview evidence", post, "/preview", `{}`),
-		policy.RAGGenerate: ragCase("Answer with a model", post, "/query", `{}`),
+		policy.RAGQuery:    ragCase("Preview evidence", post, "/preview", `{"question":"What is churn?"}`),
+		policy.RAGGenerate: ragCase("Answer with a model", post, "/query", `{"question":"What is churn?"}`),
 		policy.RAGUseKnowledge: func(*limitsFixture) (string, map[string]limitsRequest) {
 			return policy.KnowledgeResource("prj-demo", "local-a"), map[string]limitsRequest{"Use a base in a RAG": {post, "/api/v1/rags", ragBody + `0}`, ""}}
 		},
@@ -271,7 +322,7 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 		policy.InfraProvision: func(f *limitsFixture) (string, map[string]limitsRequest) {
 			return policy.ConnectionResource(f.connection), map[string]limitsRequest{"Change a connection": {post, "/api/v1/connections/" + f.connection + "/test", "", ""}}
 		},
-		policy.PolicyRead:   admin(policy.PolicyResource("kionga-user"), get, "/api/v1/admin/iam/policies", ""),
+		policy.PolicyRead:   admin(policy.PolicyResource("kionga-user"), get, "/api/v1/admin/iam/policies/kionga-user", ""),
 		policy.PolicyWrite:  admin(policy.PolicyResource("more"), post, "/api/v1/admin/iam/policies", grant),
 		policy.PolicyAttach: admin(policy.PolicyResource("spare"), post, "/api/v1/admin/iam/attachments", `{"policy_id":"spare","principal_type":"user","principal_id":"other"}`),
 		policy.UserManage:   admin(policy.UserResource("other"), put, "/api/v1/admin/users/other", `{"role":"viewer"}`),
@@ -313,9 +364,9 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 		"operator": role(auth.RoleOperator),
 		"admin":    role(auth.RoleAdmin),
 	}
-	outcomes := map[string]int{}
+	outcomes, reached := map[string]int{}, map[string]bool{}
 	for name, access := range people {
-		for _, extra := range []string{"", "everything", "no reads"} {
+		for _, extra := range []string{"", "everything", "no reads", "not the resource asked about"} {
 			label := name
 			if extra != "" {
 				label += ", policy: " + extra
@@ -334,6 +385,13 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 						f.attach(limitsPerson, policy.Allow, "*")
 					case "no reads":
 						f.attach(limitsPerson, policy.Deny, policy.PipelineRead, policy.RAGRead)
+					case "not the resource asked about":
+						statements := []policy.Statement{}
+						for action, build := range cases {
+							resource, _ := build(f)
+							statements = append(statements, policy.Statement{Sid: "S" + strconv.Itoa(len(statements)), Effect: policy.Deny, Actions: []string{action}, Resources: []string{resource}})
+						}
+						f.attachAll(limitsPerson, statements)
 					}
 					return f
 				}
@@ -355,7 +413,15 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 							continue
 						}
 						response := fresh.call(limitsPerson, auth.RoleUser, request.method, request.path, request.body)
-						if real := request.allowed(response); real != route.Allowed {
+						real, err := request.allowed(limitsDone[action+", "+route.Name], response)
+						if err != nil {
+							t.Errorf("%s, %s: %s %s %v: %.300s", action, route.Name, request.method, request.path, err, response.Body.String())
+							continue
+						}
+						if real {
+							reached[action+", "+route.Name] = true
+						}
+						if real != route.Allowed {
 							t.Errorf("%s, %s: the simulator says %v, %s %s answers %d: %.200s\n%+v", action, route.Name, route.Allowed, request.method, request.path, response.Code, response.Body.String(), route.Limits)
 						}
 						if route.Allowed {
@@ -372,6 +438,15 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+	// A path or body with a mistake in it could be refused for everyone.
+	for action, build := range cases {
+		_, requests := build(newLimitsFixture(t))
+		for name := range requests {
+			if !reached[action+", "+name] {
+				t.Errorf("%s, %s: nobody got through, so a refusal proves nothing", action, name)
+			}
 		}
 	}
 	for _, outcome := range []string{outcomeAllowed, outcomeDenied, outcomeLimited, outcomePartly} {
@@ -441,4 +516,99 @@ func TestSimulatorDoesNotRevealWhatIsHidden(t *testing.T) {
 	if response := f.call(limitsPerson, auth.RoleUser, http.MethodGet, "/api/v1/iam/explain?principal=root&action=storage:Read&resource=*", ""); response.Code != http.StatusForbidden {
 		t.Errorf("a user explains another person's access: %d", response.Code)
 	}
+}
+
+// Registering a model and deploying an agent ask about any model or agent of
+// the project, and creating a project about any project. A grant on one of
+// them does not open the route, whatever the policies say about that one.
+func TestSimulatorAsksAboutTheResourceOfTheRoute(t *testing.T) {
+	f := newLimitsFixture(t)
+	s := &Server{store: f.repo}
+	for action, resources := range map[string][2]string{
+		policy.ModelRegister: {policy.ModelResource("prj-demo", "mdl-1"), policy.ModelResource("prj-demo", "*")},
+		policy.AgentDeploy:   {policy.AgentResource("prj-demo", "agt-1"), policy.AgentResource("prj-demo", "*")},
+		policy.ProjectCreate: {policy.ProjectResource("prj-demo"), policy.ProjectResource("*")},
+	} {
+		asked, used := resources[0], resources[1]
+		// An engineer passes every limit; only the policies differ.
+		person := newAuthorizer(f.repo, auth.Principal{Subject: limitsPerson, Roles: []string{auth.RoleEngineer}}, policy.Context{})
+		root := newAuthorizer(f.repo, auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}}, policy.Context{})
+		answer := func(granted, about string) accessAnswer {
+			person.bindings = []policy.Binding{{Source: "user:pat", Policy: policy.Policy{ID: "one", Name: "One", Statements: []policy.Statement{{Sid: "One", Effect: policy.Allow, Actions: []string{action}, Resources: []string{granted}}}}}}
+			return s.answerAccess(root, person, action, about, person.check(action, about))
+		}
+		one := answer(asked, asked)
+		if one.Outcome != outcomeLimited || one.Routes[0].Allowed || one.Routes[0].Resource != used || !strings.Contains(one.Note, used) || !strings.Contains(one.Summary, "the route needs more") {
+			t.Errorf("%s with a grant on %s alone: %+v", action, asked, one)
+		}
+		if all := answer(used, used); all.Outcome != outcomeAllowed || !all.Routes[0].Allowed || all.Note != "" {
+			t.Errorf("%s with a grant on %s: %+v", action, used, all)
+		}
+		if all := answer(used, asked); all.Outcome != outcomeAllowed || all.Routes[0].Resource != used {
+			t.Errorf("%s on %s with a grant on %s: %+v", action, asked, used, all)
+		}
+	}
+}
+
+// For someone the catalog hides an item from, the simulator gives the same
+// answer whether the item exists or not.
+func TestSimulatorDoesNotTellWhatTheCatalogHides(t *testing.T) {
+	const missing = "zzzz"
+	same := func(t *testing.T, f *limitsFixture, caller, role, about, action, known, unknown, name string) accessAnswer {
+		t.Helper()
+		answer, decision := f.explain(caller, role, about, action, known)
+		other, otherDecision := f.explain(caller, role, about, action, unknown)
+		blank := func(name string, values ...any) string {
+			return strings.ReplaceAll(mustJSON(t, values), name, "NAME")
+		}
+		if got, want := blank(name, answer, decision), blank(missing, other, otherDecision); got != want {
+			t.Errorf("the answers differ:\n%s\n%s", got, want)
+		}
+		return answer
+	}
+	everything := api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"}, Compute: api.ComputeGrant{Profile: "custom", MaxFunctions: 1}}
+	churn, unknown := policy.CatalogResource("model", "churn"), policy.CatalogResource("model", missing)
+	setup := func(t *testing.T, access api.UpsertUserAccessRequest, deny ...string) *limitsFixture {
+		f := newLimitsFixture(t)
+		if _, err := f.repo.UpsertUserAccess(limitsPerson, access, "root"); err != nil {
+			t.Fatal(err)
+		}
+		if len(deny) > 0 {
+			f.attach(limitsPerson, policy.Deny, deny...)
+		}
+		return f
+	}
+	t.Run("the policies deny the catalog", func(t *testing.T) {
+		f := setup(t, everything, policy.CatalogRead)
+		if answer := same(t, f, limitsPerson, auth.RoleUser, limitsPerson, policy.CatalogRead, churn, unknown, "churn"); answer.Outcome != outcomeDenied {
+			t.Errorf("outcome %q", answer.Outcome)
+		}
+	})
+	t.Run("the catalog can be read", func(t *testing.T) {
+		f := setup(t, everything)
+		if answer, _ := f.explain(limitsPerson, auth.RoleUser, limitsPerson, policy.CatalogRead, churn); answer.Outcome != outcomeAllowed {
+			t.Errorf("an item of the person's own catalog: %+v", answer)
+		}
+		if answer, _ := f.explain(limitsPerson, auth.RoleUser, limitsPerson, policy.CatalogRead, unknown); answer.Outcome != outcomeLimited {
+			t.Errorf("an item that does not exist: %+v", answer)
+		}
+	})
+	t.Run("the policies deny deploying functions", func(t *testing.T) {
+		same(t, setup(t, everything, policy.FunctionDeploy), limitsPerson, auth.RoleUser, limitsPerson, policy.FunctionDeploy,
+			policy.FunctionResource("prj-demo", "score"), policy.FunctionResource("prj-demo", missing), "score")
+	})
+	// Someone who may explain other people's access, but is no administrator,
+	// does not learn more about the catalog than their own shows.
+	t.Run("asking about somebody else", func(t *testing.T) {
+		f := setup(t, everything)
+		if _, err := f.repo.UpsertUserAccess("helpdesk", api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: []string{"overview", "catalog"}}, "root"); err != nil {
+			t.Fatal(err)
+		}
+		f.attach("helpdesk", policy.Allow, policy.PolicyRead)
+		same(t, f, "helpdesk", auth.RoleUser, limitsPerson, policy.CatalogRead, churn, unknown, "churn")
+		same(t, f, "helpdesk", auth.RoleUser, limitsPerson, policy.FunctionDeploy, policy.FunctionResource("prj-demo", "score"), policy.FunctionResource("prj-demo", missing), "score")
+		if answer, _ := f.explain("root", auth.RoleAdmin, limitsPerson, policy.CatalogRead, churn); answer.Outcome != outcomeAllowed {
+			t.Errorf("an administrator is not told: %+v", answer)
+		}
+	})
 }

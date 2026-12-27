@@ -59,7 +59,7 @@ passes and why. It calls the same functions as the routes.
 | --- | --- |
 | `allowed` | The policies and every limit allow it on every route |
 | `denied` | The policies refuse it |
-| `limited` | The policies allow it, but a limit refuses it on every route |
+| `limited` | The policies allow it on this resource, but every route is refused by a limit or needs more |
 | `partly` | It depends on the route, for example when the Storage page refuses a bucket that a registered store serves |
 | `not_enforced` | No route asks the policies about this action |
 
@@ -68,6 +68,18 @@ buckets. A registered store goes by the projects it is open to instead. Register
 stores that the person asking cannot open are left out of the answer, unless
 they are an administrator or operator. `on_request` names what depends on the
 request itself, such as the CPU and memory asked for, and is not simulated.
+
+Some routes always ask about the same resource. Registering a model asks about
+every model of the project (`kionga:project/<project>/model/*`), deploying an
+agent about every agent, and creating a project about every project. A grant on
+one model does not open the registration. The answer then follows the route:
+`resource` names what the route asks about, `limits` has the policy answer for
+it, and `note` says so.
+
+For a catalog item that the policies hide from the person, the answer does not
+say whether the item exists. Someone who may explain another person's access
+without being an administrator or operator is told only about items in their own
+catalog, and about functions they can read themselves.
 
 ## Changes and propagation
 

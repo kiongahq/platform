@@ -34,6 +34,9 @@ type accessRoute struct {
 	Route   string        `json:"route"`
 	Allowed bool          `json:"allowed"`
 	Limits  []accessLimit `json:"limits"`
+	// Resource is what the route asks the policies about, when that is not
+	// the resource of the question.
+	Resource string `json:"resource,omitempty"`
 	// OnRequest names what depends on the content of the request, which the
 	// simulator does not have.
 	OnRequest string `json:"on_request,omitempty"`
@@ -60,7 +63,9 @@ type accessAnswer struct {
 // accessQuestion collects the routes for one person, action and resource.
 type accessQuestion struct {
 	s        *Server
+	caller   *authorizer // who asks
 	a        *authorizer // the person asked about
+	action   string
 	resource string
 	decision policy.Decision
 }
@@ -69,8 +74,8 @@ type accessQuestion struct {
 // that uses the action. caller is who asks: a registered store that they
 // cannot see themselves is not mentioned to them.
 func (s *Server) answerAccess(caller, a *authorizer, action, resource string, decision policy.Decision) accessAnswer {
-	q := accessQuestion{s: s, a: a, resource: resource, decision: decision}
-	answer := accessAnswer{Routes: q.routes(caller, action)}
+	q := accessQuestion{s: s, caller: caller, a: a, action: action, resource: resource, decision: decision}
+	answer := accessAnswer{Routes: q.routes()}
 	switch action {
 	case policy.BlogWrite, policy.BlogPublish:
 		answer.Outcome, answer.Summary = outcomeNotEnforced, "Not decided by these policies. Membership of the editorial workspace decides who writes and publishes articles."
@@ -84,7 +89,12 @@ func (s *Server) answerAccess(caller, a *authorizer, action, resource string, de
 		}
 	}
 	var open, closed, reasons []string
+	refused := "The policies allow it, but a limit outside them does not. "
 	for _, route := range answer.Routes {
+		if route.Resource != "" {
+			answer.Note = route.Name + " is decided on " + route.Resource + ", whichever resource is asked about."
+			refused = "The policies allow it on " + resource + ", but the route needs more. "
+		}
 		if route.Allowed {
 			open = append(open, route.Name)
 			continue
@@ -103,7 +113,7 @@ func (s *Server) answerAccess(caller, a *authorizer, action, resource string, de
 	case len(open) > 0:
 		answer.Outcome, answer.Summary = outcomeAllowed, "Allowed. No limit outside the policies refuses it."
 	case decision.Allowed:
-		answer.Outcome, answer.Summary = outcomeLimited, "Refused. The policies allow it, but a limit outside them does not. "+strings.Join(reasons, " ")
+		answer.Outcome, answer.Summary = outcomeLimited, "Refused. "+refused+strings.Join(reasons, " ")
 	default:
 		answer.Outcome, answer.Summary = outcomeDenied, decision.Reason
 	}
@@ -115,6 +125,25 @@ func (s *Server) answerAccess(caller, a *authorizer, action, resource string, de
 func (q accessQuestion) route(name, method, path string, limits ...accessLimit) accessRoute {
 	route := accessRoute{Name: name, Route: method + " " + path, Limits: append([]accessLimit{q.gate(method, path)}, limits...)}
 	route.Allowed = q.decision.Allowed && passed(route.Limits)
+	return route
+}
+
+// on asks the same question about another resource, with the answer of the
+// policies as a limit. A route that always asks about "any model of the
+// project" does not care what they say about one model.
+func (q accessQuestion) on(resource string) (accessQuestion, accessLimit) {
+	q.resource, q.decision = resource, q.a.check(q.action, resource)
+	return q, accessLimit{Name: "Policies for " + resource, Passed: q.decision.Allowed, Reason: q.decision.Reason}
+}
+
+// routeOn is route for one that is decided on resource, whatever was asked.
+func (q accessQuestion) routeOn(resource, name, method, path string, limits ...accessLimit) accessRoute {
+	if resource == q.resource {
+		return q.route(name, method, path, limits...)
+	}
+	q, limit := q.on(resource)
+	route := q.route(name, method, path, append([]accessLimit{limit}, limits...)...)
+	route.Resource = resource
 	return route
 }
 
@@ -230,7 +259,8 @@ func (q accessQuestion) bucketLimit() accessLimit {
 
 // storageRoutes: the Storage page goes by the granted buckets, a registered
 // store by the projects it is open to.
-func (q accessQuestion) storageRoutes(caller *authorizer, page, registered string) []accessRoute {
+func (q accessQuestion) storageRoutes(page, registered string) []accessRoute {
+	caller := q.caller
 	routes := []accessRoute{q.route("Storage page", http.MethodGet, page, q.bucketLimit())}
 	for _, item := range store.ListDocs[api.StorageConnection](q.s.store, store.StorageConnectionKind) {
 		if item.Bucket != q.name() {
@@ -261,10 +291,11 @@ func (q accessQuestion) workspaceRoutes() []accessRoute {
 	}
 	routes := []accessRoute{}
 	for _, kind := range kinds {
-		limits := []accessLimit{}
+		q, limits := q, []accessLimit{}
 		if each {
-			q.decision = q.a.check(policy.WorkspaceOpen, policy.WorkspaceResource(q.project(), kind))
-			limits = append(limits, accessLimit{Name: "Policies for " + kind, Passed: q.decision.Allowed, Reason: q.decision.Reason})
+			var limit accessLimit
+			q, limit = q.on(policy.WorkspaceResource(q.project(), kind))
+			limits = append(limits, limit)
 		}
 		switch {
 		case kind != "langflow":
@@ -284,10 +315,11 @@ func (q accessQuestion) workspaceRoutes() []accessRoute {
 }
 
 // functionQuota mirrors deployFunction: replacing a function of the same
-// project takes no new capacity. Whether a function exists is said only
-// within the person's projects.
+// project takes no new capacity. Whether a function exists is said only where
+// the person may deploy it, and to someone who could look it up.
 func (q accessQuestion) functionQuota() accessLimit {
-	if existing, err := q.s.store.Function(q.name()); err == nil && existing.ProjectID == q.project() && projectAllowed(q.s.store, q.a.principal, q.project()) {
+	visible := q.callerSees(q.caller.allowed(policy.FunctionRead, q.resource) && projectAllowed(q.s.store, q.caller.principal, q.project()))
+	if existing, err := q.s.store.Function(q.name()); err == nil && q.decision.Allowed && visible && existing.ProjectID == q.project() && projectAllowed(q.s.store, q.a.principal, q.project()) {
 		return accessLimit{Name: "Function quota", Passed: true, Reason: "Replacing a function takes no new capacity."}
 	}
 	return quotaLimit("Function quota", enforceFunctionQuota(q.s.store, q.a.principal))
@@ -300,21 +332,38 @@ func (q accessQuestion) agentCapacity() accessLimit {
 	return quotaLimit("Agent capacity", enforceAgentResources(q.s.store, q.a.principal, smallest))
 }
 
-// catalogLimit looks the item up in the catalog as this person gets it.
-func (q accessQuestion) catalogLimit() accessLimit {
+// callerSees reports whether the caller may be told that the resource exists:
+// about themselves the policy decision settles it, about others they must be
+// an administrator or operator, or see the resource themselves.
+func (q accessQuestion) callerSees(own bool) bool {
+	return q.caller.principal.Subject == q.a.principal.Subject || privileged(q.caller.principal) || own
+}
+
+// catalogLimits looks the item up in the catalog as this person gets it. The
+// catalog leaves out what catalog:Read refuses, so for such an item nothing
+// is looked up and nothing is said: the answer would tell whether it exists.
+func (q accessQuestion) catalogLimits() []accessLimit {
+	if !q.decision.Allowed {
+		return nil
+	}
 	parts := strings.Split(strings.TrimPrefix(q.resource, policy.ResourcePrefix), "/")
 	limit := accessLimit{Name: "Catalog scope", Passed: true, Reason: "The item is in the catalog this person gets."}
 	if len(parts) != 3 || slices.Contains(parts, "*") {
 		limit.Reason = "The catalog leaves out models and agents of projects that are not assigned."
-		return limit
+		return []accessLimit{limit}
 	}
-	limit.Passed = slices.ContainsFunc(q.s.catalogItems(q.a), func(item api.CatalogItem) bool {
-		return policy.CatalogResource(item.Kind, item.Name) == q.resource
-	})
-	if !limit.Passed {
+	contains := func(a *authorizer) bool {
+		return slices.ContainsFunc(q.s.catalogItems(a), func(item api.CatalogItem) bool {
+			return policy.CatalogResource(item.Kind, item.Name) == q.resource
+		})
+	}
+	if !q.callerSees(q.caller.allowed(policy.CatalogRead, q.resource) && contains(q.caller)) {
+		return []accessLimit{{Name: limit.Name, Reason: "The item is not in your own catalog, so the simulator does not say whether it is in this person's."}}
+	}
+	if limit.Passed = contains(q.a); !limit.Passed {
 		limit.Reason = "The item does not exist, or belongs to a project that is not assigned."
 	}
-	return limit
+	return []accessLimit{limit}
 }
 
 const (
@@ -323,18 +372,25 @@ const (
 )
 
 // routes lists where an action is used, with the limits of each place.
-func (q accessQuestion) routes(caller *authorizer, action string) []accessRoute {
+func (q accessQuestion) routes() []accessRoute {
 	const get, post, put, del = http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete
 	project := q.projectLimit()
 	runs := func() accessLimit {
 		return quotaLimit("Concurrent runs", q.s.enforceRunQuota(q.a.principal))
 	}
+	// A question that names no project has no "any model of the project".
+	anyInProject := func(resource func(project, id string) string) string {
+		if q.project() == "" {
+			return q.resource
+		}
+		return resource(q.project(), "*")
+	}
 	with := func(first []accessLimit, more ...accessLimit) []accessLimit { return append(first, more...) }
-	switch action {
+	switch q.action {
 	case policy.ProjectRead:
 		return []accessRoute{q.route("Project", get, "/api/v1/projects/{id}")}
 	case policy.ProjectCreate:
-		return []accessRoute{q.route("New project", post, "/api/v1/projects", quotaLimit("Project quota", enforceProjectQuota(q.s.store, q.a.principal))).
+		return []accessRoute{q.routeOn(policy.ProjectResource("*"), "New project", post, "/api/v1/projects", quotaLimit("Project quota", enforceProjectQuota(q.s.store, q.a.principal))).
 			onRequest("The template's services and resource profile must be within the grant.")}
 	case policy.PipelineRead:
 		return []accessRoute{q.route("Pipeline", get, "/api/v1/pipelines/definitions/{id}")}
@@ -357,7 +413,7 @@ func (q accessQuestion) routes(caller *authorizer, action string) []accessRoute 
 	case policy.ModelRead:
 		return []accessRoute{q.route("Models", get, "/api/v1/models", project)}
 	case policy.ModelRegister:
-		return []accessRoute{q.route("Register a model", post, "/api/v1/models", project)}
+		return []accessRoute{q.routeOn(anyInProject(policy.ModelResource), "Register a model", post, "/api/v1/models", project)}
 	case policy.ModelPromote:
 		return []accessRoute{q.route("Promote a model", post, "/api/v1/models/{id}/promote", project)}
 	case policy.ModelDeploy:
@@ -367,7 +423,7 @@ func (q accessQuestion) routes(caller *authorizer, action string) []accessRoute 
 	case policy.AgentRead:
 		return []accessRoute{q.route("Agents", get, "/api/v1/agents", project)}
 	case policy.AgentDeploy:
-		return []accessRoute{q.route("Deploy an agent", post, "/api/v1/agents", project, q.agentCapacity()).onRequest(computeOnRequest)}
+		return []accessRoute{q.routeOn(anyInProject(policy.AgentResource), "Deploy an agent", post, "/api/v1/agents", project, q.agentCapacity()).onRequest(computeOnRequest)}
 	case policy.AgentTraffic:
 		return []accessRoute{q.route("Agent traffic", put, "/api/v1/agents/{id}/traffic", project)}
 	case policy.AgentInvoke:
@@ -391,11 +447,11 @@ func (q accessQuestion) routes(caller *authorizer, action string) []accessRoute 
 	case policy.RAGUseKnowledge:
 		return []accessRoute{q.route("Use a base in a RAG", post, "/api/v1/rags", with(q.alsoOn(policy.RAGResource(q.project(), "*"), policy.RAGWrite, policy.RAGRead), project)...)}
 	case policy.StorageList:
-		return q.storageRoutes(caller, "/api/v1/storage/objects", "/objects")
+		return q.storageRoutes("/api/v1/storage/objects", "/objects")
 	case policy.StorageRead:
-		return q.storageRoutes(caller, "/api/v1/storage/object", "/object")
+		return q.storageRoutes("/api/v1/storage/object", "/object")
 	case policy.CatalogRead:
-		return []accessRoute{q.route("Catalog", get, "/api/v1/catalog", q.catalogLimit())}
+		return []accessRoute{q.route("Catalog", get, "/api/v1/catalog", q.catalogLimits()...)}
 	case policy.WorkspaceOpen:
 		return q.workspaceRoutes()
 	case policy.FeatureRead:
@@ -405,11 +461,22 @@ func (q accessQuestion) routes(caller *authorizer, action string) []accessRoute 
 	case policy.InfraProvision:
 		return []accessRoute{q.route("Change a connection", post, "/api/v1/connections/{id}/test")}
 	case policy.PolicyRead:
-		if strings.HasPrefix(q.resource, policy.ResourcePrefix+"user/") {
+		const name = "Access administration"
+		switch {
+		case strings.HasPrefix(q.resource, policy.ResourcePrefix+"user/"):
 			return []accessRoute{q.route("Explain another person's access", get, "/api/v1/iam/explain")}
+		case q.resource == policy.GroupResource("*"):
+			return []accessRoute{q.route(name, get, "/api/v1/admin/iam/groups")}
+		case strings.HasPrefix(q.resource, policy.ResourcePrefix+"group/"):
+			return []accessRoute{q.route(name, get, "/api/v1/admin/iam/groups/{id}")}
+		case strings.HasPrefix(q.resource, policy.ResourcePrefix+"policy/") && q.resource != policy.PolicyResource("*"):
+			return []accessRoute{q.route(name, get, "/api/v1/admin/iam/policies/{id}")}
 		}
-		return []accessRoute{q.route("Access administration", get, "/api/v1/admin/iam/policies")}
+		return []accessRoute{q.routeOn(policy.PolicyResource("*"), name, get, "/api/v1/admin/iam/policies")}
 	case policy.PolicyWrite:
+		if strings.HasPrefix(q.resource, policy.ResourcePrefix+"group/") {
+			return []accessRoute{q.route("Access administration", post, "/api/v1/admin/iam/groups").onRequest(policyOnRequest)}
+		}
 		return []accessRoute{q.route("Access administration", post, "/api/v1/admin/iam/policies").onRequest(policyOnRequest)}
 	case policy.PolicyAttach:
 		return []accessRoute{q.route("Access administration", post, "/api/v1/admin/iam/attachments").onRequest(policyOnRequest)}
