@@ -30,6 +30,41 @@ const page = (view: string) => {
 };
 afterEach(() => { cleanup(); answer = () => ({ items: [] }); });
 
+test("the tabs on Logs and Access show the selected one and follow the arrow keys", async () => {
+  for (const [name, first, second, last] of [
+    ["logs", "Service logs", "Agent team events", "Agent team events"],
+    ["access", "Users", "Groups", "Simulator"],
+  ]) {
+    const view = page(name);
+    const list = await view.findByRole("tablist");
+    const selected = () => {
+      const tabs = within(list).getAllByRole("tab");
+      const [chosen, ...others] = tabs.filter((tab) => tab.getAttribute("aria-selected") === "true");
+      assert.equal(others.length, 0);
+      assert.deepEqual(tabs.filter((tab) => tab.tabIndex === 0), [chosen], "only the selected tab is in the Tab order");
+      const panel = view.getByRole("tabpanel");
+      assert.equal(chosen.getAttribute("aria-controls"), panel.id);
+      assert.equal(panel.getAttribute("aria-labelledby"), chosen.id);
+      return chosen.textContent;
+    };
+    const press = (key: string) => {
+      fireEvent.keyDown(document.activeElement!, { key });
+      assert.equal(document.activeElement?.textContent, selected(), "the keyboard moves with the selection");
+    };
+    assert.equal(selected(), first);
+    within(list).getByRole("tab", { name: first }).focus();
+    press("ArrowRight"); assert.equal(selected(), second);
+    press("ArrowLeft"); assert.equal(selected(), first);
+    press("ArrowLeft"); assert.equal(selected(), last);
+    press("ArrowRight"); assert.equal(selected(), first);
+    press("End"); assert.equal(selected(), last);
+    press("Home"); assert.equal(selected(), first);
+    fireEvent.click(within(list).getByRole("tab", { name: second }));
+    assert.equal(selected(), second);
+    cleanup();
+  }
+});
+
 const CONSOLE = join(import.meta.dirname, "../app/(app)/console");
 test("the browser tab of every console page has the name the menu uses", async () => {
   const menu = [...groups.flatMap((group) => group.views), ...accountViews];

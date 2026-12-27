@@ -1,5 +1,6 @@
 "use client";
 import {Select} from "@/components/ui/Select";
+import { TabPanel, Tabs } from "@/components/ui/Tabs";
 import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
@@ -248,12 +249,12 @@ export function ConsoleLogs({ identity, project, onNavigate }: OperationsProps) 
   const list = (runs.data?.items || []).filter(run => !project || run.project_id === project);
   const id = list.find(run => run.id === selected)?.id || list[0]?.id;
   const page = useQuery<EventPage>(active && id ? RUNS_PATH + "/" + encodeURIComponent(id) + "/events?after=-1" : null);
+  if (!permitted) return <Logs project={project} />;
+  const source = teams ? "teams" : "service";
   return <>
-    {permitted && <div className="tabs" aria-label="Log source">
-      <button aria-pressed={!teams} onClick={() => setTeams(false)}>Service logs</button>
-      <button aria-pressed={teams} onClick={() => setTeams(true)}>Agent team events</button>
-    </div>}
-    {!active ? <Logs project={project} /> :
+    <Tabs label="Log source" panel="logs-panel" tabs={[["service", "Service logs"], ["teams", "Agent team events"]]}
+      value={source} onChange={value => setTeams(value === "teams")}/>
+    <TabPanel id="logs-panel" value={source}>{!active ? <Logs project={project} /> :
       <section className="panel">
         <h2>Agent team events</h2>
         <State loading={runs.loading} error={runs.error} retry={runs.reload}>
@@ -279,6 +280,6 @@ export function ConsoleLogs({ identity, project, onNavigate }: OperationsProps) 
             </State>
           </>}
         </State>
-      </section>}
+      </section>}</TabPanel>
   </>;
 }

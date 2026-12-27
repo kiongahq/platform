@@ -1,4 +1,5 @@
 "use client";
+import { TabPanel, Tabs } from "@/components/ui/Tabs";
 import { AccessGuide } from "@/components/console/AccessGuide";
 import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
@@ -106,26 +107,22 @@ export function Access({ identity }: OperationsProps) {
   return (
     <>
       <AccessGuide />
-      <div className="tabs" role="tablist" aria-label="Access management">
-        {["users", "groups", "policies", "attachments", "simulator"].map(
-          (value) => (
-            <button
-              role="tab"
-              key={value}
-              aria-selected={value === tab}
-              onClick={() => {
-                setTab(value);
-                const url = new URL(location.href);
-                url.searchParams.set("tab", value);
-                history.replaceState(null, "", url);
-              }}
-            >
-              {value[0].toUpperCase() + value.slice(1)}
-            </button>
-          ),
+      <Tabs
+        label="Access management"
+        panel="access-panel"
+        tabs={["users", "groups", "policies", "attachments", "simulator"].map(
+          (value) => [value, value[0].toUpperCase() + value.slice(1)],
         )}
-      </div>
+        value={tab}
+        onChange={(value) => {
+          setTab(value);
+          const url = new URL(location.href);
+          url.searchParams.set("tab", value);
+          history.replaceState(null, "", url);
+        }}
+      />
       {action.feedback}
+      <TabPanel id="access-panel" value={tab}>
       {tab === "users" ? (
         <>
           <section className="panel">
@@ -272,6 +269,7 @@ export function Access({ identity }: OperationsProps) {
       ) : (
         <IAM tab={tab} />
       )}
+      </TabPanel>
       {edit && (
         <Modal
           title={edit.subject ? `Provision ${edit.subject}` : "Provision user"}
