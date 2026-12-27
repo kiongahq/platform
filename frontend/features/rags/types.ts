@@ -10,6 +10,7 @@ export type Settings = {
   user_prompt: string;
   blocked_terms: string[] | null;
 };
+export const chunkCount = (count: number, kind = "") => `${count} ${kind}${count === 1 ? "chunk" : "chunks"}`;
 export type Base = {id: string; name: string; project_id: string; backend: "local" | "pgvector" | "qdrant"};
 export type Source = {
   id: string; name: string; knowledge_base_id: string; revision: number;

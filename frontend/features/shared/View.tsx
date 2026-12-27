@@ -6,6 +6,7 @@ import { CodeEditor } from "@/components/ui/CodeEditor";
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -37,6 +38,48 @@ export function Feedback({
       {error || message}
     </p>
   ) : null;
+}
+/** Messages shown beside the action they are about. Each place on a page holds
+ * its own, so one part never hides or clears what another part reported. */
+export function usePlacedFeedback() {
+  const [notes, setNotes] = useState<
+    Record<string, { error?: string; message?: string } | undefined>
+  >({});
+  return {
+    fail: (place: string, error: string) =>
+      setNotes((old) => ({ ...old, [place]: { error } })),
+    say: (place: string, message: string) =>
+      setNotes((old) => ({ ...old, [place]: { message } })),
+    /** Without a place, clears every message. */
+    clear: (...places: string[]) =>
+      setNotes((old) =>
+        places.length
+          ? Object.fromEntries(
+              Object.entries(old).filter(([place]) => !places.includes(place)),
+            )
+          : {},
+      ),
+    at: (place: string) => <Feedback {...notes[place]} />,
+  };
+}
+export type PlacedFeedback = ReturnType<typeof usePlacedFeedback>;
+/** A control that is disabled while its action runs loses keyboard focus. Give
+ * it back afterwards, unless the person has moved on to something else. */
+export function useHeldFocus(busy: boolean) {
+  const held = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (busy) {
+      held.current = document.activeElement as HTMLElement | null;
+      return;
+    }
+    const control = held.current;
+    held.current = null;
+    if (
+      control?.isConnected &&
+      (!document.activeElement || document.activeElement === document.body)
+    )
+      control.focus({ preventScroll: true });
+  }, [busy]);
 }
 export function DataState({
   loading,
