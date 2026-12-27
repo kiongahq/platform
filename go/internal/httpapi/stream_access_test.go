@@ -335,7 +335,7 @@ func TestLogFilterWithoutProjectsMatchesNothing(t *testing.T) {
 }
 
 // A policy alone does not give access to a service, so losing the service must
-// clear its counts. Runs stay, because the overview's dashboard shows them.
+// clear its counts. Without pipelines, runs cover only what the dashboard shows.
 func TestDigestFollowsServices(t *testing.T) {
 	f := newIAMFixture(t)
 	allowEverywhere(t, f, policy.PipelineRead, policy.AgentRead, policy.ModelRead)
@@ -345,19 +345,30 @@ func TestDigestFollowsServices(t *testing.T) {
 	if _, err := f.repo.DeployAgent(api.DeployAgentRequest{ProjectID: f.p1, Name: "support", Version: "1", Image: "support:1", GraphModule: "support:graph", Autoscaling: api.AgentAutoscaling{MinReplicas: 1, MaxReplicas: 2}, Resources: api.AgentResources{CPU: "500m", Memory: "1Gi"}}, "root"); err != nil {
 		t.Fatal(err)
 	}
+	// The fixture has one run. An older one that changes last is off the dashboard.
+	for range dashboardRuns {
+		if _, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, Name: "train"}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldest, err := f.repo.UpdateRunStep(f.run1, api.UpdateRunStepRequest{Step: "prepare", Status: "running"}, "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := oldest.UpdatedAt.Format(time.RFC3339Nano)
 	for _, test := range []struct {
-		services       []string
-		agents, models int
+		services             []string
+		agents, models, runs int
 	}{
-		{[]string{"overview", "agents", "models"}, 1, 1},
-		{[]string{"overview", "agents"}, 1, 0},
-		{[]string{"overview", "models"}, 0, 1},
-		{[]string{"overview"}, 0, 0},
+		{[]string{"overview", "pipelines", "agents", "models"}, 1, 1, dashboardRuns + 1},
+		{[]string{"overview", "agents"}, 1, 0, dashboardRuns},
+		{[]string{"overview", "models"}, 0, 1, dashboardRuns},
+		{[]string{"overview"}, 0, 0, dashboardRuns},
 	} {
 		reader := auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Services: test.services, ProjectIDs: []string{f.p1}, Provisioned: true}
 		request := newTestRequest("GET", "/api/v1/events", nil)
 		digest := f.server.digestFor(f.server.authorizerFor(request.WithContext(auth.WithPrincipal(request.Context(), reader))))
-		if digest["agents"] != test.agents || digest["models"] != test.models || digest["runs"] != 1 {
+		if digest["agents"] != test.agents || digest["models"] != test.models || digest["runs"] != test.runs || digest["active_runs"] != dashboardRuns+1 || (digest["latest_run"] == changed) != (test.runs > dashboardRuns) {
 			t.Errorf("%v: %v", test.services, digest)
 		}
 	}

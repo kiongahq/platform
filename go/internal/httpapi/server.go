@@ -389,6 +389,9 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "kionga-gateway", "version": "0.1.0"})
 }
 
+// dashboardRuns is how many runs the overview shows.
+const dashboardRuns = 5
+
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	// The dashboard summarises other endpoints, so it applies their rules on
 	// top of the assignment and workspace scope it always had (the policy
@@ -431,10 +434,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			healthy++
 		}
 	}
-	if len(runs) > 5 {
-		runs = runs[:5]
-	}
-	runs = s.ownerLabelsFor(r).present(runs)
+	runs = s.ownerLabelsFor(r).present(runs[:min(len(runs), dashboardRuns)])
 	writeJSON(w, http.StatusOK, api.Dashboard{
 		PipelineStatus: pipelineStatus, MissingConnections: missing, Projects: len(projects), ActiveRuns: active, Healthy: healthy, Total: len(components),
 		RecentRuns: runs, OnboardingPct: readinessFor(s.store).Percent,
@@ -1057,8 +1057,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 // digestFor summarizes the mutable state the caller may read; identical
 // digests mean no refresh. Counts and timestamps cover only projects,
 // agents and features the caller can see, so the stream never reveals
-// activity elsewhere. Runs need only the overview service, as on the dashboard.
-// Agents and models also need their own.
+// activity elsewhere. Without the pipelines service, runs cover only what the
+// overview's dashboard shows. Agents and models need their own services.
 func (s *Server) digestFor(a *authorizer) map[string]any {
 	value := a.principal
 	allowed := allowedProjectIDs(s.store, value)
@@ -1066,11 +1066,16 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 	latestRun := ""
 	active := 0
 	for _, run := range runs {
-		if run.UpdatedAt.Format(time.RFC3339Nano) > latestRun {
-			latestRun = run.UpdatedAt.Format(time.RFC3339Nano)
-		}
 		if run.Status == "running" || run.Status == "queued" {
 			active++
+		}
+	}
+	if !auth.Allowed(value, http.MethodGet, "/api/v1/pipelines/runs") {
+		runs = runs[:min(len(runs), dashboardRuns)]
+	}
+	for _, run := range runs {
+		if run.UpdatedAt.Format(time.RFC3339Nano) > latestRun {
+			latestRun = run.UpdatedAt.Format(time.RFC3339Nano)
 		}
 	}
 	var agents []api.Agent
