@@ -50,9 +50,23 @@ of another allow. Deleting a grant alone does not implement a deny.
 
 Policies retain revisions and changes are audited. Group membership and policy
 attachments do not create nested inheritance. The last administrator cannot be
-removed through access management. Simulating another user's identity uses its
-provisioned profile; identity-provider-only roles may be absent from that preview,
-so compare the actual user's effective-policy view when investigating a decision.
+removed through access management, and a change that could remove one is refused
+with status 503 while the other profiles cannot be read. Simulating another
+user's identity uses its provisioned profile; identity-provider-only roles may
+be absent from that preview, so compare the actual user's effective-policy view
+when investigating a decision.
+
+### When access records cannot be read
+
+A failed read never gives access. While the gateway cannot read a profile,
+group, policy, access request or API key that decides a request, it refuses the
+request and changes nothing. The answer is normally status 503: send the same
+request again later. The cause is in the gateway log only. A workspace session
+stays valid, and open sign-up creates no profile until it can check for an
+earlier one.
+
+Published blog articles (`GET /api/v1/blogs` and `GET /api/v1/blogs/{slug}`)
+are open to everyone and do not depend on the reader's profile.
 
 ## Personal API keys
 
@@ -63,7 +77,8 @@ A key made in **Settings > API keys** can do only what all of these allow:
 - the owner's current role
 
 The gateway checks the owner's access profile on every request, and refuses
-the request with status 503 when the profile cannot be read. A viewer's key
+the request with status 503 when the profile or the keys cannot be read; 401
+means the key itself is unknown, expired or revoked. A viewer's key
 can read, and can submit an access request as the viewer can, but it cannot
 change anything else. When someone becomes a viewer, their existing keys stop
 writing at once and keep reading. If they get a writing role back, the same
@@ -72,8 +87,11 @@ of an engineer or administrator still reaches only its own services, and no
 key can open workspaces, account settings or access administration.
 
 Suspending a user or removing their access profile revokes their keys, and
-stops a key they are making at that moment. An
-administrator whose role comes only from the identity provider has no access
+stops a key they are making at that moment. This also holds the first time an
+administrator without an access profile is suspended. Revoked keys do not work
+again when the account is restored.
+
+An administrator whose role comes only from the identity provider has no access
 profile, so the gateway cannot see a later role change there. Their keys keep
 the chosen services until they expire or are revoked. To limit or stop those
 keys, give that person an access profile or suspend them.
