@@ -92,7 +92,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if err := s.Tick(ctx); err != nil && !errors.Is(err, errNotLeader) {
+		if err := s.Tick(ctx); err != nil && !errors.Is(err, ErrNotLeader) {
 			log.Printf("scheduler tick failed: %v", err)
 		}
 		select {
@@ -103,7 +103,8 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
-var errNotLeader = errors.New("another replica holds the scheduler lease")
+// ErrNotLeader is returned while another replica holds the lease.
+var ErrNotLeader = errors.New("another replica holds the lease")
 
 // Tick fires every due schedule once. It is safe to call concurrently from
 // several replicas.
@@ -206,12 +207,18 @@ func (s *Scheduler) acquireLease() error {
 	if ttl <= 0 {
 		ttl = 45 * time.Second
 	}
-	now := s.now()
-	_, err := store.UpdateDoc(s.Store, LeaseKind, leaseID, func(current lease, exists bool) (lease, error) {
-		if exists && current.Holder != s.Holder && current.ExpiresAt.After(now) {
-			return current, errNotLeader
+	return AcquireLease(s.Store, leaseID, s.Holder, s.now(), ttl)
+}
+
+// AcquireLease takes or renews the named lease for holder, or returns
+// ErrNotLeader while another holder's lease is live. Every background loop
+// that must run on one replica at a time shares it.
+func AcquireLease(docs store.DocumentUpdater, id, holder string, now time.Time, ttl time.Duration) error {
+	_, err := store.UpdateDoc(docs, LeaseKind, id, func(current lease, exists bool) (lease, error) {
+		if exists && current.Holder != holder && current.ExpiresAt.After(now) {
+			return current, ErrNotLeader
 		}
-		return lease{Holder: s.Holder, ExpiresAt: now.Add(ttl)}, nil
+		return lease{Holder: holder, ExpiresAt: now.Add(ttl)}, nil
 	}, "", "scheduler")
 	return err
 }

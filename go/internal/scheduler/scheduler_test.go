@@ -106,7 +106,7 @@ func TestOnlyTheLeaseHolderFiresAndSlotsNeverDoubleFire(t *testing.T) {
 	if err := first.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := second.Tick(context.Background()); !errors.Is(err, errNotLeader) {
+	if err := second.Tick(context.Background()); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("second replica not excluded: %v", err)
 	}
 	if err := first.Tick(context.Background()); err != nil {

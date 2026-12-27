@@ -77,3 +77,30 @@ func TestPrefectMissingDeploymentFailsClosed(t *testing.T) {
 		t.Fatal("expected deployment resolution error")
 	}
 }
+
+func TestPrefectFlowRunState(t *testing.T) {
+	answer, status := `{"id":"fr-9","state":{"type":"FAILED","name":"Failed","message":"boom"}}`, http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/flow_runs/fr-9" || r.Header.Get("Authorization") != "Bearer key" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	prefect := NewPrefect(server.URL+"/api", "key")
+	state, err := prefect.FlowRunState(context.Background(), "fr-9")
+	if err != nil || state.Type != "FAILED" || state.Message != "boom" {
+		t.Fatalf("state %+v %v", state, err)
+	}
+	for _, unclear := range []string{`{}`, `{"state":null}`, `{"state":{}}`, `<html>sign in</html>`} {
+		answer = unclear
+		if state, err := prefect.FlowRunState(context.Background(), "fr-9"); err == nil || HTTPStatus(err) != 0 {
+			t.Fatalf("%s read as %+v %v", unclear, state, err)
+		}
+	}
+	status = http.StatusNotFound
+	if _, err := prefect.FlowRunState(context.Background(), "fr-9"); HTTPStatus(err) != http.StatusNotFound {
+		t.Fatalf("missing flow run: %v", err)
+	}
+}
