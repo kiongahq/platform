@@ -158,7 +158,7 @@ func TestRAGReadsFewWordFilesAtOnce(t *testing.T) {
 		good bool
 		code int
 	}
-	codes := make(chan answer, 40)
+	codes := make(chan answer, 14) // the seven good files fit beside the first of eight sources
 	var group sync.WaitGroup
 	for i := range cap(codes) {
 		group.Add(1)

@@ -322,10 +322,10 @@ test("more than 1,000 lines are shown part by part, and the tail waits at the ne
 });
 
 test("earlier lines appear however many lines came in meanwhile", async () => {
-  // [clicks before, lines that come in, of a readable pipeline, first and last line shown then]
-  for (const [clicks, arrivals, readable, from, to] of [
-    [3, 300, true, 1, 900], [3, 200, true, 1, 900], [3, 199, true, 900, 1899], [0, 900, false, 501, 1500], [0, 50, false, 1351, 1700],
-  ] as [number, number, boolean, number, number][]) {
+  // [clicks before, lines that come in, of a readable pipeline, first and last line shown then, requests for them]
+  for (const [clicks, arrivals, readable, from, to, requests] of [
+    [3, 300, true, 1, 900, 2], [3, 200, true, 1, 900, 2], [3, 199, true, 900, 1899, 1], [0, 900, false, 501, 1500, 2], [0, 50, false, 1351, 1700, 1],
+  ] as [number, number, boolean, number, number, number][]) {
     Object.assign(globalThis, { EventSource: Tail });
     Tail.all = [];
     const entries = numbered("A", 1, 1700);
@@ -342,8 +342,10 @@ test("earlier lines appear however many lines came in meanwhile", async () => {
     const added = numbered(readable ? "A" : "B", 1701, 1700 + arrivals);
     entries.push(...added);
     Tail.all.at(-1)!.send(...logs.visible(added));
+    const before = logs.paths.length;
     fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
     await waitFor(() => assert.equal(shown()[0], "A" + from));
+    assert.equal(logs.paths.length - before, requests);
     assert.deepEqual(shown(), logs.visible(entries).slice(from - 1, to).map(row => row.message));
     cleanup();
   }
