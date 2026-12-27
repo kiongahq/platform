@@ -124,9 +124,12 @@ const (
 
 // datasetAccess is the one rule for who can see that a dataset exists. visible
 // is true when the caller can. reason is set when they have the project and
-// something else is missing.
+// something else is missing. Callers outside the dataset API rely on it too, so
+// it includes the role and service that open that API.
 func (s *Server) datasetAccess(a *authorizer, dataset projectDataset) (visible bool, reason string) {
 	switch {
+	case !auth.Allowed(a.principal, http.MethodGet, "/api/v1/datasets"):
+		return false, ""
 	case !projectAllowed(s.store, a.principal, dataset.ProjectID):
 		return false, ""
 	case !storageAllowed(s.store, a.principal, ""):
@@ -161,9 +164,6 @@ func (s *Server) visibleDatasets(a *authorizer) (items []projectDataset, withhel
 // datasetCatalog lists the same datasets in the Catalog, for people who can
 // open the dataset API.
 func (s *Server) datasetCatalog(a *authorizer) []api.CatalogItem {
-	if !auth.Allowed(a.principal, http.MethodGet, "/api/v1/datasets") {
-		return nil
-	}
 	datasets, _ := s.visibleDatasets(a)
 	items := make([]api.CatalogItem, 0, len(datasets))
 	for _, dataset := range datasets {
@@ -210,7 +210,7 @@ func (s *Server) datasetObjects(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "storage_unreachable", "The dataset's files could not be listed. Check storage setup and bucket access.")
 		return
 	}
-	writeJSON(w, http.StatusOK, dataset.only(listing))
+	writeJSON(w, http.StatusOK, dataset.only(listing, suffix))
 }
 
 func (s *Server) datasetObject(w http.ResponseWriter, r *http.Request) {
@@ -253,7 +253,7 @@ func findDataset(ctx context.Context, dataset projectDataset) (datasetLocation, 
 		return datasetLocation{State: "unverified"}, ""
 	}
 	location, first := datasetLocation{State: "empty"}, ""
-	listing = dataset.only(listing)
+	listing = dataset.only(listing, "")
 	location.Folders = len(listing.Prefixes)
 	for _, object := range listing.Objects {
 		if strings.HasSuffix(object.Key, "/") {
@@ -359,17 +359,19 @@ func (d projectDataset) holds(key string) bool {
 	return key != "" && len(key) <= 1024 && strings.HasPrefix(key, d.Prefix) && !strings.Contains(key, "..")
 }
 
-// only drops entries outside the dataset, whatever the store answered.
-func (d projectDataset) only(listing storage.Listing) storage.Listing {
+// only drops entries outside one folder of the dataset, whatever the store
+// answered.
+func (d projectDataset) only(listing storage.Listing, folder string) storage.Listing {
+	inside := func(key string) bool { return d.holds(key) && strings.HasPrefix(key, d.Prefix+folder) }
 	kept := storage.Listing{Bucket: listing.Bucket, Prefix: listing.Prefix, Objects: []storage.Object{}, Prefixes: []string{}}
 	for _, object := range listing.Objects {
-		if d.holds(object.Key) {
+		if inside(object.Key) {
 			kept.Objects = append(kept.Objects, object)
 		}
 	}
-	for _, folder := range listing.Prefixes {
-		if d.holds(folder) {
-			kept.Prefixes = append(kept.Prefixes, folder)
+	for _, prefix := range listing.Prefixes {
+		if inside(prefix) {
+			kept.Prefixes = append(kept.Prefixes, prefix)
 		}
 	}
 	return kept

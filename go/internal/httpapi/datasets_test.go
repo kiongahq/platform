@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/policy"
@@ -338,5 +339,82 @@ func TestDatasetLocationIgnoresObjectsOutsideThePrefix(t *testing.T) {
 	}
 	if got := f.admin("GET", "/api/v1/datasets/"+id+"/objects", ""); got.Code != 200 || strings.Contains(got.Body.String(), "private") {
 		t.Fatalf("browsing showed other files: %d %s", got.Code, got.Body)
+	}
+}
+
+// Browsing one folder shows that folder only, whatever a listing says.
+func TestDatasetBrowsingStaysInTheFolder(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(storage.Listing{Objects: []storage.Object{{Key: "orders/2025/old.csv"}, {Key: "orders/2026/new.csv"}}, Prefixes: []string{"orders/2025/q1/", "orders/2026/q1/"}})
+	}))
+	defer proxy.Close()
+	t.Setenv("STORAGE_PROXY_URL", proxy.URL)
+	f := newIAMFixture(t)
+	id, _ := registerDataset(t, f, f.p1, "orders", "team-data", "orders")
+	got := f.admin("GET", "/api/v1/datasets/"+id+"/objects?prefix=2026/", "")
+	if body := got.Body.String(); got.Code != 200 || strings.Contains(body, "2025") || !strings.Contains(body, "orders/2026/new.csv") || !strings.Contains(body, "orders/2026/q1/") {
+		t.Fatalf("%d %s", got.Code, body)
+	}
+}
+
+// Validating a design must not confirm a dataset to someone whose services do
+// not open datasets, even though the storage service lets them list the bucket.
+func TestAgentDesignsFollowTheDatasetService(t *testing.T) {
+	datasetStore(t, nil)
+	f := newIAMFixture(t)
+	id, _ := registerDataset(t, f, f.p1, "orders", "team-data", "orders")
+	if _, err := f.repo.UpsertUserAccess(f.userName, api.UpsertUserAccessRequest{Role: "user", Services: []string{"agents", "storage"}, ProjectIDs: []string{f.p1}, Storage: api.StorageGrant{SizeGB: 1, Buckets: []string{"team-data"}}}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	usable := func(services ...string) bool {
+		return (&Server{store: f.repo}).resourceCheckerFor(auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Provisioned: true, Services: services, ProjectIDs: []string{f.p1}}, f.p1)("dataset", id)
+	}
+	if usable("agents", "storage") || !usable("agents", "langflow") {
+		t.Fatal("the design check and the dataset API disagree")
+	}
+}
+
+// An agent run reads for a person, but not from their address. A deny for some
+// addresses cannot be checked there, so it applies.
+func TestAgentRunReadsKeepAddressDenies(t *testing.T) {
+	datasetStore(t, map[string]string{"orders/a.csv": "id\n1\n"})
+	f := newIAMFixture(t)
+	id, _ := registerDataset(t, f, f.p1, "orders", "team-data", "orders")
+	if _, err := f.repo.UpsertUserAccess(f.userName, api.UpsertUserAccessRequest{Role: "user", Services: []string{"langflow", "agents"}, ProjectIDs: []string{f.p1}, Storage: api.StorageGrant{SizeGB: 1, Buckets: []string{"team-data"}}}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	starter := auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Provisioned: true, Services: []string{"langflow", "agents"}, ProjectIDs: []string{f.p1}}
+	path, token := "/api/v1/datasets/"+id+"/object", strings.Repeat("t", 64)
+	run := "agr-" + strings.Repeat("c", 24)
+	if _, err := store.UpdateDoc(f.repo, designRunKind, run, func(designRun, bool) (designRun, error) {
+		return designRun{ID: run, ProjectID: f.p1, Subject: f.userName, Status: "running", TokenHash: hashToken(token), ExpiresAt: time.Now().Add(time.Hour)}, nil
+	}, "fixture", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	reads := map[string]func() bool{
+		"team run": func() bool {
+			return !f.server.internalCall(t.Context(), starter, f.server.datasetObject, "GET", path, map[string]string{"id": id}, url.Values{"key": {"orders/a.csv"}}, nil).failed
+		},
+		"designer run": func() bool {
+			request := newTestRequest("GET", path+"?key=orders/a.csv", nil)
+			request.RemoteAddr = "10.9.9.9:4000" // The runner's address.
+			request.Header.Set("X-Kionga-Run-ID", run)
+			request.Header.Set("X-Kionga-Run-Token", token)
+			response := httptest.NewRecorder()
+			DesignerRunIdentity(http.NotFoundHandler(), f.handler, f.repo).ServeHTTP(response, request)
+			return response.Code == 200
+		},
+	}
+	for name, read := range reads {
+		if !read() {
+			t.Fatalf("%s cannot read a dataset its starter can", name)
+		}
+	}
+	denied := createPolicy(t, f, `{"name":"Not from the office","statements":[{"effect":"deny","actions":["storage:Read"],"resources":["*"],"conditions":{"ip_cidr":["192.0.2.0/24"]}}]}`)
+	expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", mustJSON(t, map[string]string{"policy_id": denied.ID, "principal_type": "user", "principal_id": f.userName})), 201, "attach")
+	for name, read := range reads {
+		if read() {
+			t.Errorf("%s avoided an address deny", name)
+		}
 	}
 }
