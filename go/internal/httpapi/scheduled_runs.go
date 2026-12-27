@@ -37,7 +37,11 @@ func ownerPrincipal(data store.Repository, owner string) (auth.Principal, error)
 	if owner == "" {
 		return auth.Principal{}, errors.New("schedule has no owner; save the definition again to claim it")
 	}
-	if access, err := data.AccessFor(owner); err == nil {
+	access, err := data.AccessFor(owner)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return auth.Principal{}, errors.New("could not read the access profile of schedule owner " + owner)
+	}
+	if err == nil {
 		if access.Disabled {
 			return auth.Principal{}, errors.New("schedule owner " + owner + " is suspended")
 		}

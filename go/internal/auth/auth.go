@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -55,6 +56,8 @@ type Principal struct {
 	// set when they have an access profile. Allowed and the role baselines
 	// use them as an upper limit; they never add to what the token may do.
 	OwnerRoles []string
+	// TokenID is the verified API token's record, set only for that credential.
+	TokenID string
 }
 
 type contextKey struct{}
@@ -189,9 +192,25 @@ func RBAC(next http.Handler) http.Handler {
 	return RBACWithResolver(next, nil)
 }
 
-// AccessResolver returns the administrator-managed access profile for a
-// subject. A missing profile is deny-by-default for normal users.
-type AccessResolver func(string) (roles, services, projectIDs []string, disabled bool, ok bool)
+// AccessResolver returns the administrator-managed access profile of a
+// principal's subject. A missing profile is deny-by-default for normal users.
+// ok is false only when the subject certainly has no profile; a profile that
+// could not be read is an error, and the request is refused.
+type AccessResolver func(Principal) (roles, services, projectIDs []string, disabled bool, ok bool, err error)
+
+// ErrTokenWithdrawn is what an AccessResolver returns for an API token that was
+// revoked, together with its owner's profile, after the request presented it.
+var ErrTokenWithdrawn = errors.New("the API token was revoked")
+
+func denyUnresolved(w http.ResponseWriter, err error) {
+	w.Header().Set("Cache-Control", "no-store")
+	if errors.Is(err, ErrTokenWithdrawn) {
+		deny(w, http.StatusUnauthorized, "invalid API token")
+		return
+	}
+	log.Printf("access: reading an access profile failed, refusing the request: %q", err.Error())
+	deny(w, http.StatusServiceUnavailable, "could not check your access, try again")
+}
 
 func RBACWithResolver(next http.Handler, resolve AccessResolver) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +239,12 @@ func RBACWithResolver(next http.Handler, resolve AccessResolver) http.Handler {
 			// services and a changed role apply immediately. Owners without a
 			// profile are identity-provider administrators; their token keeps
 			// its own scopes (removing a profile revokes the subject's tokens).
-			if roles, services, _, disabled, found := resolve(principal.Subject); found {
+			roles, services, _, disabled, found, err := resolve(principal)
+			if err != nil {
+				denyUnresolved(w, err)
+				return
+			}
+			if found {
 				if disabled {
 					deny(w, http.StatusForbidden, "the owner of this API token is suspended")
 					return
@@ -234,7 +258,12 @@ func RBACWithResolver(next http.Handler, resolve AccessResolver) http.Handler {
 			}
 		}
 		if resolve != nil && principal.Subject != "" && !hasRole(principal, RoleService) && principal.Credential != "api_token" {
-			if roles, services, projectIDs, disabled, found := resolve(principal.Subject); found {
+			roles, services, projectIDs, disabled, found, err := resolve(principal)
+			if err != nil {
+				denyUnresolved(w, err)
+				return
+			}
+			if found {
 				principal.Roles, principal.Services, principal.ProjectIDs = roles, services, projectIDs
 				principal.Disabled, principal.Provisioned = disabled, true
 				r = r.WithContext(WithPrincipal(r.Context(), principal))

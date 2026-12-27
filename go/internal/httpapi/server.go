@@ -176,12 +176,21 @@ func NewWithTeamDrain(data store.Repository, static fs.FS, drain <-chan struct{}
 		register(server, mux)
 	}
 	mux.Handle("/", frontendHandler(static))
-	resolver := func(subject string) (roles, services, projectIDs []string, disabled bool, ok bool) {
-		access, err := data.AccessFor(subject)
-		if err != nil {
-			return nil, nil, nil, false, false
+	resolver := func(value auth.Principal) (roles, services, projectIDs []string, disabled bool, ok bool, err error) {
+		access, err := data.AccessFor(value.Subject)
+		if errors.Is(err, store.ErrNotFound) {
+			// Removing a profile revokes its owner's tokens in the same change,
+			// so a token that is still active never had an owner profile to lose.
+			// One that is not was read just before the removal.
+			if value.Credential == "api_token" && !server.tokenActive(value) {
+				return nil, nil, nil, false, false, auth.ErrTokenWithdrawn
+			}
+			return nil, nil, nil, false, false, nil
 		}
-		return []string{access.Role}, access.Services, access.ProjectIDs, access.Disabled, true
+		if err != nil {
+			return nil, nil, nil, false, false, err
+		}
+		return []string{access.Role}, access.Services, access.ProjectIDs, access.Disabled, true, nil
 	}
 	return logging(securityHeaders(blogGate(cors(crossOriginGuard(auth.RBACWithResolver(mux, resolver))))))
 }
@@ -363,6 +372,17 @@ func (s *Server) revokeAPIToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// tokenActive looks the verified token up by its record. Resolving the secret
+// again would write its last use on every check.
+func (s *Server) tokenActive(p auth.Principal) bool {
+	for _, token := range s.store.APITokensFor(p.Subject) {
+		if token.ID == p.TokenID {
+			return token.RevokedAt == nil && time.Now().Before(token.ExpiresAt)
+		}
+	}
+	return false
 }
 
 func tokenScopesAllowed(repository store.Repository, value auth.Principal, services, projectIDs []string) bool {

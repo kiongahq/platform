@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -37,6 +38,9 @@ type authorizer struct {
 	bindings  []policy.Binding
 	base      policy.Context
 	tags      map[string]map[string]string
+	// unavailable is set when the caller's profile could not be read. Policy
+	// conditions depend on it, so nothing is allowed.
+	unavailable bool
 }
 
 type contextOption func(*policy.Context)
@@ -61,9 +65,9 @@ func newAuthorizer(repository store.Repository, value auth.Principal, base polic
 		a.groups, a.bindings = groups, append(a.bindings, attached...)
 	}
 	if a.base.ResourceProfile == "" && value.Provisioned && !privileged(value) {
-		if access, err := repository.AccessFor(value.Subject); err == nil {
-			a.base.ResourceProfile = access.Compute.Profile
-		}
+		access, err := repository.AccessFor(value.Subject)
+		a.base.ResourceProfile = access.Compute.Profile
+		a.unavailable = err != nil && !errors.Is(err, store.ErrNotFound)
 	}
 	return a
 }
@@ -131,6 +135,9 @@ func withinOwnerRoles(statements []policy.Statement, roles []string, subject pol
 func (a *authorizer) check(action, resource string, options ...contextOption) policy.Decision {
 	if a.principal.Disabled {
 		return policy.Decision{Action: action, Resource: resource, DecidedBy: "account-suspended", Reason: "This account is suspended.", MatchedStatements: []policy.StatementRef{}, EvaluatedPolicies: []policy.PolicyRef{}}
+	}
+	if a.unavailable {
+		return policy.Decision{Action: action, Resource: resource, DecidedBy: "access-unavailable", Reason: "Your access could not be checked. Try again.", MatchedStatements: []policy.StatementRef{}, EvaluatedPolicies: []policy.PolicyRef{}}
 	}
 	ctx := a.base
 	ctx.ResourceTags = a.resourceTags(resource)

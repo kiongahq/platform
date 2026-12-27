@@ -38,8 +38,8 @@ func TestAPITokenMiddlewareCreatesScopedPrincipal(t *testing.T) {
 // marks the token revoked.
 func TestRBACRefusesTokenOfSuspendedOwnerAndNarrowsServices(t *testing.T) {
 	disabled := false
-	resolver := func(string) ([]string, []string, []string, bool, bool) {
-		return []string{RoleUser}, []string{"projects"}, nil, disabled, true
+	resolver := func(Principal) ([]string, []string, []string, bool, bool, error) {
+		return []string{RoleUser}, []string{"projects"}, nil, disabled, true, nil
 	}
 	var seen Principal
 	handler := RBACWithResolver(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +84,9 @@ func TestTokenIsLimitedToOwnerRoles(t *testing.T) {
 			owner := Principal{Subject: "alice", Roles: roles, Services: services, Provisioned: true}
 			reached := false
 			handler := RBACWithResolver(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }),
-				func(string) ([]string, []string, []string, bool, bool) { return roles, services, nil, false, true })
+				func(Principal) ([]string, []string, []string, bool, bool, error) {
+					return roles, services, nil, false, true, nil
+				})
 			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 				for _, path := range paths {
 					reached = false

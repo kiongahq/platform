@@ -1,0 +1,148 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/policy"
+	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
+)
+
+// lookupStore lets a test decide what happens when an access profile is read.
+type lookupStore struct {
+	store.Repository
+	before func()
+	err    error
+}
+
+func (s *lookupStore) AccessFor(subject string) (api.UserAccess, error) {
+	if s.before != nil {
+		before := s.before
+		s.before = nil
+		before()
+	}
+	if s.err != nil {
+		return api.UserAccess{}, s.err
+	}
+	return s.Repository.AccessFor(subject)
+}
+
+var errLookup = errors.New("connection refused")
+
+func newLookupFixture(t *testing.T) (tokenFixture, *lookupStore) {
+	t.Helper()
+	f := newTokenFixture(t)
+	lookup := &lookupStore{Repository: f.repository}
+	static, _ := fs.Sub(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}}, ".")
+	f.handler = auth.APITokenMiddleware(f.repository.ResolveAPIToken, New(lookup, static))
+	return f, lookup
+}
+
+// A profile that cannot be read is not a missing profile: the request is
+// refused, and works again once the profile can be read.
+func TestUnreadableProfileRefusesTheRequest(t *testing.T) {
+	f, lookup := newLookupFixture(t)
+	f.setRole(auth.RoleViewer)
+	secret := f.createToken()
+	session := func(method, path, body string) *httptest.ResponseRecorder {
+		request := newTestRequest(method, path, strings.NewReader(body))
+		// The identity provider still says administrator; the profile says viewer.
+		request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "owner", Roles: []string{auth.RoleAdmin}, Credential: auth.CredentialSSOSession}))
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, request)
+		return response
+	}
+	callers := map[string]func(method, path, body string) *httptest.ResponseRecorder{
+		"token":   func(method, path, body string) *httptest.ResponseRecorder { return f.call(secret, method, path, body) },
+		"session": session,
+	}
+	lookup.err = errLookup
+	for name, call := range callers {
+		for _, write := range tokenWrites {
+			if response := call(write.method, write.path, write.body); response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s: %s %s = %d (Cache-Control %q), want 503 no-store: %s", name, write.method, write.path, response.Code, response.Header().Get("Cache-Control"), response.Body.String())
+			}
+		}
+		if response := call(http.MethodGet, "/api/v1/projects", ""); response.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s: GET projects = %d, want 503", name, response.Code)
+		}
+	}
+	lookup.err = nil
+	f.expectReads(secret)
+	f.expectWrites(secret, false)
+}
+
+// The owner is removed after the token was accepted and before their profile is
+// read. The missing profile must not pass for an owner who never had one.
+func TestTokenRefusedWhenOwnerIsRemovedDuringTheRequest(t *testing.T) {
+	f, lookup := newLookupFixture(t)
+	f.setRole(auth.RoleViewer)
+	secret := f.createToken()
+	lookup.before = func() {
+		if err := f.repository.DeleteUserAccess("owner", "admin"); err != nil {
+			t.Error(err)
+		}
+	}
+	write := tokenWrites[len(tokenWrites)-1]
+	if response := f.call(secret, write.method, write.path, write.body); response.Code != http.StatusUnauthorized {
+		t.Fatalf("%s %s = %d, want 401: %s", write.method, write.path, response.Code, response.Body.String())
+	}
+}
+
+// A request that already passed the role gate keeps no projects once its
+// owner's profile is gone.
+func TestTokenKeepsNoProjectsAfterOwnerProfileIsRemoved(t *testing.T) {
+	data := store.New()
+	token := auth.Principal{Subject: "owner", Roles: []string{auth.RoleUser}, ProjectIDs: []string{"prj-demo"}, Provisioned: true, Credential: "api_token"}
+	if !projectAllowed(data, token, "prj-demo") {
+		t.Fatal("an owner who never had a profile keeps the token's projects")
+	}
+	token.OwnerRoles = []string{auth.RoleUser}
+	if projectAllowed(data, token, "prj-demo") {
+		t.Fatal("project still allowed after the owner's profile was removed")
+	}
+}
+
+// Work that runs without a request fails closed in the same way.
+func TestScheduleOwnerProfileUnreadable(t *testing.T) {
+	data := store.New()
+	definition := scheduledDefinition(t, data, "admin")
+	s := &Server{store: &lookupStore{Repository: data, err: errLookup}}
+	if _, err := s.submitScheduledRun(context.Background(), definition, time.Now()); err == nil || !strings.Contains(err.Error(), "could not read the access profile") {
+		t.Fatalf("schedule ran with an unreadable owner profile: %v", err)
+	}
+}
+
+func TestTeamRunNotStartedWhenProfileUnreadable(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	team := h.team([]string{h.definition("writer", nil)}, nil)
+	h.server.store = &lookupStore{Repository: h.repository, err: errLookup}
+	response := h.callAs(h.starter, http.MethodPost, "/api/v1/team-runs", mustJSON(t, map[string]any{"team_id": team, "input": "Do the work"}))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("start = %d, want 503: %s", response.Code, response.Body.String())
+	}
+}
+
+// Conditions on the resource profile cannot be judged without the profile, so
+// a deny that depends on them must not be skipped.
+func TestPolicyDeniesWhenProfileUnreadable(t *testing.T) {
+	data := store.New()
+	caller := auth.Principal{Subject: "owner", Roles: []string{auth.RoleEngineer}, Provisioned: true}
+	resource := policy.PipelineResource("prj-demo", "flow")
+	if a := newAuthorizer(&lookupStore{Repository: data}, caller, policy.Context{}); !a.allowed(policy.PipelineRun, resource) {
+		t.Fatal("a missing profile must not change the role baseline")
+	}
+	a := newAuthorizer(&lookupStore{Repository: data, err: errLookup}, caller, policy.Context{})
+	if a.allowed(policy.PipelineRun, resource) || a.permitsDelegatedUse(policy.PipelineRun, resource) {
+		t.Fatal("allowed without knowing the caller's resource profile")
+	}
+}

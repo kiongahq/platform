@@ -165,6 +165,9 @@ func TestOwnerRoleLimitKeepsBaselineOfWritingRoles(t *testing.T) {
 	token := auth.Principal{Subject: "owner", Roles: []string{auth.RoleUser}, Services: services, ProjectIDs: []string{"prj-demo"}, Provisioned: true, Credential: "api_token"}
 	unlimited := baselineBindings(repository, token)
 	for _, role := range []string{auth.RoleUser, auth.RoleEngineer, auth.RoleOperator, auth.RoleAdmin} {
+		if _, err := repository.UpsertUserAccess("owner", api.UpsertUserAccessRequest{Email: "owner@example.com", Role: role, Services: services, ProjectIDs: token.ProjectIDs}, "admin"); err != nil {
+			t.Fatal(err)
+		}
 		token.OwnerRoles = []string{role}
 		if limited := baselineBindings(repository, token); !reflect.DeepEqual(limited, unlimited) {
 			t.Errorf("%s: baseline changed\n got %+v\nwant %+v", role, limited, unlimited)

@@ -67,7 +67,7 @@ func allowedProjectIDs(repository store.Repository, value auth.Principal) map[st
 		allowed[id] = true
 	}
 	if value.Credential == "api_token" {
-		return tokenOwnerProjects(repository, value.Subject, allowed)
+		return tokenOwnerProjects(repository, value, allowed)
 	}
 	for _, project := range repository.Projects() {
 		if project.OwnerSubject == value.Subject {
@@ -80,10 +80,12 @@ func allowedProjectIDs(repository store.Repository, value auth.Principal) map[st
 // tokenOwnerProjects narrows the projects frozen into an API token to those
 // its owner can still reach: projects in the owner's current profile or owned
 // by them. Administrators and operators keep the token's own list; owners
-// without a profile (identity-provider administrators) do too.
-func tokenOwnerProjects(repository store.Repository, owner string, scoped map[string]bool) map[string]bool {
+// without a profile (identity-provider administrators) do too, unless the
+// profile was there when the request started.
+func tokenOwnerProjects(repository store.Repository, value auth.Principal, scoped map[string]bool) map[string]bool {
+	owner := value.Subject
 	access, err := repository.AccessFor(owner)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && (access.Role == auth.RoleAdmin || access.Role == auth.RoleOperator)) {
+	if (errors.Is(err, store.ErrNotFound) && value.OwnerRoles == nil) || (err == nil && (access.Role == auth.RoleAdmin || access.Role == auth.RoleOperator)) {
 		return scoped
 	}
 	if err != nil {
