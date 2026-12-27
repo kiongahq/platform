@@ -147,7 +147,8 @@ project label at invoke time and refuses it.
 
 Logs follow the run page. A log query and the live log stream return a run's
 entries only to someone who has both `pipeline:Read` and `logs:Read` on its
-pipeline. The answer to a step report, cancel, retry or submission leaves out
+pipeline. Hidden entries are left out before a page is cut, so its size and
+cursor do not tell whether a search matched one. The answer to a step report, cancel, retry or submission leaves out
 the run's logs without `logs:Read`, and everything but the run's identity and
 status without `pipeline:Read`.
 

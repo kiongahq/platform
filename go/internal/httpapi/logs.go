@@ -210,42 +210,6 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	return filter, 0, ""
 }
 
-// visibleLogs keeps entries the caller may read under policy: pipeline:Read
-// and logs:Read on the entry's pipeline, as on the run page. Assignment-based
-// project scoping already narrowed the query; this applies attached policies,
-// including explicit denies.
-func (s *Server) visibleLogs(r *http.Request, entries []api.LogEntry) []api.LogEntry {
-	a := s.authorizerFor(r)
-	resources, decided := map[string]string{}, map[string]bool{}
-	out := entries[:0]
-	for _, entry := range entries {
-		resource := policy.PipelineResource(entry.ProjectID, entry.PipelineID)
-		if entry.PipelineID == "" {
-			// A run without a definition is protected under its own name, which
-			// its entries do not carry.
-			known := false
-			if resource, known = resources[entry.RunID]; !known {
-				if run, err := s.store.Run(entry.RunID); err == nil {
-					resource = runResource(run)
-				}
-				resources[entry.RunID] = resource
-			}
-			if resource == "" {
-				continue // no run to check: the run page would show nothing
-			}
-		}
-		visible, known := decided[resource]
-		if !known {
-			visible = a.allowed(policy.PipelineRead, resource) && a.allowed(policy.LogsRead, resource)
-			decided[resource] = visible
-		}
-		if visible {
-			out = append(out, entry)
-		}
-	}
-	return out
-}
-
 func splitList(value string) []string {
 	var out []string
 	for _, item := range strings.Split(value, ",") {
@@ -267,19 +231,17 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, "invalid_request", message)
 		return
 	}
-	entries, err := logs.QueryLogs(filter)
+	if filter.Limit <= 0 || filter.Limit > store.MaxLogQuery {
+		filter.Limit = store.DefaultLogQuery
+	}
+	entries, err := s.logReaderFor(r, logs).page(filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
-	full := len(entries) == filter.Limit || (filter.Limit == 0 && len(entries) == 200)
-	var last int64
-	if len(entries) > 0 {
-		last = entries[len(entries)-1].Sequence
-	}
-	entries = s.visibleLogs(r, entries)
 	response := map[string]any{"items": entries}
-	if full {
+	if len(entries) == filter.Limit {
+		last := entries[len(entries)-1].Sequence
 		if filter.Descending {
 			response["next_before"] = last
 		} else {
@@ -308,7 +270,8 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	if last, err := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64); err == nil && last > filter.After {
 		filter.After = last
 	}
-	filter.Limit, filter.Descending = 200, false
+	filter.Limit, filter.Descending = store.DefaultLogQuery, false
+	reader := s.logReaderFor(r, logs)
 	if controller := http.NewResponseController(w); controller != nil {
 		_ = controller.SetWriteDeadline(time.Time{})
 	}
@@ -319,7 +282,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	heartbeat := time.Now()
 	for {
-		entries, err := logs.QueryLogs(filter)
+		entries, err := reader.page(filter)
 		if err != nil {
 			fmt.Fprintf(w, "event: error\ndata: %q\n\n", "log query failed")
 			flusher.Flush()
@@ -327,19 +290,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(entries) > 0 {
 			filter.After = entries[len(entries)-1].Sequence
-			page := len(entries)
-			entries = s.visibleLogs(r, entries)
-			if len(entries) == 0 {
-				if page == filter.Limit {
-					continue
-				}
-				goto wait
-			}
 			payload, _ := json.Marshal(entries)
 			fmt.Fprintf(w, "id: %d\nevent: logs\ndata: %s\n\n", filter.After, payload) // #nosec G705 -- JSON-encoded server-sent event
 			flusher.Flush()
 			heartbeat = time.Now()
-			if page == filter.Limit {
+			if len(entries) == filter.Limit {
 				continue // more are waiting; send the next page immediately
 			}
 		} else if time.Since(heartbeat) > 15*time.Second {
@@ -347,7 +302,6 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 			heartbeat = time.Now()
 		}
-	wait:
 		select {
 		case <-r.Context().Done():
 			return

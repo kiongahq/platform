@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -155,4 +157,164 @@ func TestLogsAndStepAnswersHideWhatTheRunPageHides(t *testing.T) {
 			})
 		}
 	}
+}
+
+// countedLogs counts the log queries behind one answer.
+type countedLogs struct {
+	*store.Store
+	queries int
+}
+
+func (c *countedLogs) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
+	c.queries++
+	return c.Store.QueryLogs(filter)
+}
+
+// A search must not tell whether a hidden line matches, by its cursor, its size
+// or the readable lines around it.
+func TestLogPagesDoNotRevealHiddenLines(t *testing.T) {
+	for _, action := range []string{"pipeline:Read", "logs:Read"} {
+		for _, saved := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s saved=%v", action, saved), func(t *testing.T) {
+				f := newIAMFixture(t)
+				counted := &countedLogs{Store: f.repo}
+				f.handler = New(counted, nil)
+				f.provision("eve", "engineer", []string{f.p1})
+				request := api.SubmitPipelineRequest{ProjectID: f.p1, Name: "hidden-flow"}
+				pipeline := "hidden-flow"
+				if saved {
+					request.DefinitionID, pipeline = f.def1, f.def1
+				}
+				var hidden []api.LogEntry
+				run := ""
+				for range 5 {
+					submitted, err := f.repo.SubmitPipeline(request, "admin")
+					if err != nil {
+						t.Fatal(err)
+					}
+					run = submitted.ID
+					for range 300 {
+						hidden = append(hidden, api.LogEntry{ProjectID: f.p1, PipelineID: submitted.DefinitionID, RunID: run, Source: "runner", Severity: "info", Message: "needle for customer-name"})
+					}
+				}
+				line := func(text string) api.LogEntry {
+					return api.LogEntry{ProjectID: f.p1, RunID: f.run1, Source: "runner", Severity: "info", Message: text}
+				}
+				entries := append([]api.LogEntry{line("needle first")}, hidden...)
+				entries = append(entries, line("needle last"))
+				if err := f.repo.AppendLogs(entries); err != nil {
+					t.Fatal(err)
+				}
+				denyOn(t, f, "hide-it", action, "kionga:project/"+f.p1+"/pipeline/"+pipeline, "eve")
+				ask := func(query string) string {
+					t.Helper()
+					counted.queries = 0
+					body := f.as("eve", []string{auth.RoleEngineer}, http.MethodGet, "/api/v1/logs?"+query, "").Body.String()
+					if counted.queries > 1 {
+						t.Errorf("%s took %d store queries", query, counted.queries)
+					}
+					return body
+				}
+				for _, scope := range []string{"run_id=" + run, "pipeline_id=" + pipeline, "project_id=" + f.p1, ""} {
+					for _, page := range []string{"", "&limit=1", "&limit=200", "&limit=1000", "&limit=1&order=desc", "&limit=5000"} {
+						matching, other := ask(scope+page+"&q=customer-name"), ask(scope+page+"&q=absent")
+						if matching != other {
+							t.Errorf("%s%s: a hidden match shows:\n%.300s\n%.300s", scope, page, matching, other)
+						}
+					}
+				}
+				// Readable lines before and after the hidden ones are all reached.
+				type answer struct {
+					Items  []api.LogEntry `json:"items"`
+					After  int64          `json:"next_after"`
+					Before int64          `json:"next_before"`
+				}
+				read := func(query string) (got answer) {
+					t.Helper()
+					if err := json.Unmarshal([]byte(ask(query)), &got); err != nil {
+						t.Fatal(err)
+					}
+					return got
+				}
+				first := read("q=needle&limit=1")
+				if len(first.Items) != 1 || first.Items[0].Message != "needle first" || first.After != first.Items[0].Sequence {
+					t.Fatalf("first page: %+v", first)
+				}
+				next := read(fmt.Sprintf("q=needle&limit=1&after=%d", first.After))
+				if len(next.Items) != 1 || next.Items[0].Message != "needle last" {
+					t.Fatalf("second page: %+v", next)
+				}
+				if rest := read(fmt.Sprintf("q=needle&limit=1&after=%d", next.After)); len(rest.Items) != 0 || rest.After != 0 {
+					t.Fatalf("last page: %+v", rest)
+				}
+				newest := read("q=needle&limit=1&order=desc")
+				if older := read(fmt.Sprintf("q=needle&limit=1&order=desc&before=%d", newest.Before)); len(older.Items) != 1 || older.Items[0].Message != "needle first" {
+					t.Fatalf("older page: %+v", older)
+				}
+				// The stream's event id is the cursor a client reconnects with. The
+				// first event holds both readable lines and none of the 1500 between.
+				_, text := streamed(t, f, "eve", "/api/v1/logs/stream?q=needle", "needle first")
+				if want := fmt.Sprintf("id: %d\n", next.After); !strings.HasPrefix(text, want) {
+					t.Fatalf("stream starts with %.80q, want %q", text, want)
+				}
+			})
+		}
+	}
+}
+
+// A stream remembers what is hidden. A run or a policy that appears later is
+// noticed, and the readable lines behind it still arrive.
+func TestLogReaderNoticesNewHiddenRuns(t *testing.T) {
+	f := newIAMFixture(t)
+	f.provision("eve", "engineer", []string{f.p1})
+	counted := &countedLogs{Store: f.repo}
+	server := &Server{store: counted}
+	request := newTestRequest(http.MethodGet, "/api/v1/logs/stream", nil)
+	request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}}))
+	reader := server.logReaderFor(request, counted)
+	filter := api.LogFilter{ProjectIDs: []string{f.p1}, Limit: 2}
+	expect := func(what string, queries int, want ...string) {
+		t.Helper()
+		counted.queries = 0
+		entries, err := reader.page(filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, entry := range entries {
+			got = append(got, entry.Message)
+			filter.After = entry.Sequence
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") || counted.queries > queries {
+			t.Fatalf("%s: %v after %d queries, want %v", what, got, counted.queries, want)
+		}
+	}
+	write := func(run, message string, times int) {
+		t.Helper()
+		for range times {
+			if err := f.repo.AppendLogs([]api.LogEntry{{ProjectID: f.p1, RunID: run, Source: "runner", Message: message}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hiddenRun := func() string {
+		t.Helper()
+		run, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, Name: "hidden-flow"}, "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.ID
+	}
+	write(f.run1, "one", 1)
+	expect("before any policy", 1, "one")
+	denyOn(t, f, "hide-it", "logs:Read", "kionga:project/"+f.p1+"/pipeline/hidden-flow", "eve")
+	for range 3 {
+		write(hiddenRun(), "secret", 300)
+	}
+	write(f.run1, "two", 1)
+	expect("after a new policy", 2, "two")
+	write(hiddenRun(), "secret", 300)
+	write(f.run1, "three", 3)
+	expect("after a new hidden run", 2, "three", "three")
+	expect("the next page", 1, "three")
 }

@@ -56,6 +56,28 @@ func Logs(t *testing.T, logs store.LogStore, runID string) {
 	if len(recent) != 5 {
 		t.Fatalf("since filter: %d", len(recent))
 	}
+	// What a reader may not see is left out before the page is cut.
+	saved := []api.LogEntry{
+		{Timestamp: base, ProjectID: "prj-a", PipelineID: "pipe-hidden", RunID: runID + "-saved", Source: "runner", Severity: "info", Message: "needle one"},
+		{Timestamp: base, ProjectID: "prj-b", PipelineID: "pipe-hidden", RunID: runID + "-saved", Source: "runner", Severity: "info", Message: "needle two"},
+		{Timestamp: base, ProjectID: "prj-a", RunID: runID + "-hidden", Source: "runner", Severity: "info", Message: "needle three"},
+		{Timestamp: base, ProjectID: "prj-a", PipelineID: "pipe-open", RunID: runID + "-hidden", Source: "runner", Severity: "info", Message: "needle four"},
+	}
+	if err := logs.AppendLogs(saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, descending := range []bool{false, true} {
+		hidden, err := logs.QueryLogs(api.LogFilter{Query: "needle", Limit: 2, Descending: descending,
+			HiddenPipelines: map[string]bool{"prj-a/pipe-hidden": true}, HiddenRuns: map[string]bool{runID + "-hidden": true}})
+		if err != nil || len(hidden) != 2 {
+			t.Fatalf("a page must fill up with readable entries: %+v %v", hidden, err)
+		}
+		for _, entry := range hidden {
+			if entry.Message != "needle two" && entry.Message != "needle four" {
+				t.Fatalf("hidden entry returned: %+v", entry)
+			}
+		}
+	}
 	if _, err := logs.PurgeLogs(time.Now().UTC().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}

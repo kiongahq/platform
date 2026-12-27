@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,12 +26,16 @@ type LogStore interface {
 	PurgeLogs(before time.Time) (int64, error)
 }
 
-// MaxLogQuery bounds one query page.
-const MaxLogQuery = 1000
+// MaxLogQuery bounds one query page; DefaultLogQuery is its size when the
+// filter asks for none, or for more than that.
+const (
+	MaxLogQuery     = 1000
+	DefaultLogQuery = 200
+)
 
 func normalizeFilter(filter api.LogFilter) api.LogFilter {
 	if filter.Limit <= 0 || filter.Limit > MaxLogQuery {
-		filter.Limit = 200
+		filter.Limit = DefaultLogQuery
 	}
 	return filter
 }
@@ -41,6 +47,8 @@ func matchesFilter(entry api.LogEntry, filter api.LogFilter) bool {
 	case len(filter.ProjectIDs) > 0 && !contains(filter.ProjectIDs, entry.ProjectID):
 	case filter.RunID != "" && entry.RunID != filter.RunID:
 	case filter.Node != "" && entry.Node != filter.Node:
+	case entry.PipelineID != "" && filter.HiddenPipelines[entry.ProjectID+"/"+entry.PipelineID]:
+	case entry.PipelineID == "" && filter.HiddenRuns[entry.RunID]:
 	case filter.PipelineID != "" && entry.PipelineID != filter.PipelineID:
 	case len(filter.Sources) > 0 && !contains(filter.Sources, entry.Source):
 	case len(filter.Severities) > 0 && !contains(filter.Severities, entry.Severity):
@@ -188,6 +196,12 @@ func (p *Postgres) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
 	}
 	if filter.PipelineID != "" {
 		add("pipeline_id = $%d", filter.PipelineID)
+	}
+	if len(filter.HiddenPipelines) > 0 {
+		add("NOT (project_id || '/' || pipeline_id = ANY($%d))", slices.Collect(maps.Keys(filter.HiddenPipelines)))
+	}
+	if len(filter.HiddenRuns) > 0 {
+		add("NOT (pipeline_id = '' AND run_id = ANY($%d))", slices.Collect(maps.Keys(filter.HiddenRuns)))
 	}
 	if len(filter.Sources) > 0 {
 		add("source = ANY($%d)", filter.Sources)

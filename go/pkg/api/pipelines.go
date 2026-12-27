@@ -58,6 +58,11 @@ type LogFilter struct {
 	Before     int64
 	Limit      int
 	Descending bool
+	// What the caller may not read is left out by the store itself, so that a
+	// page, its cursor and its size never depend on it. HiddenPipelines holds
+	// "project/pipeline"; HiddenRuns covers entries that name no pipeline.
+	HiddenPipelines map[string]bool
+	HiddenRuns      map[string]bool
 }
 
 // IngestLogsRequest is sent by runners: lines of one run, any nodes.
