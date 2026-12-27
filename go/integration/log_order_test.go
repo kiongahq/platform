@@ -27,7 +27,7 @@ func TestPostgresLogLinesBecomeVisibleInOrder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	tenant := fmt.Sprintf("log-order-%d", time.Now().UnixNano())
-	replica := func() *store.Postgres {
+	replica := func(tenant string) *store.Postgres {
 		repository, err := store.OpenPostgres(ctx, databaseURL, tenant)
 		if err != nil {
 			t.Fatal(err)
@@ -35,7 +35,9 @@ func TestPostgresLogLinesBecomeVisibleInOrder(t *testing.T) {
 		t.Cleanup(repository.Close)
 		return repository
 	}
-	first, second := replica(), replica()
+	// Opening a store runs the migrations, which wait for every open transaction
+	// on the table. So all of them are opened before the blocker starts one.
+	first, second, other := replica(tenant), replica(tenant), replica(tenant+"-other")
 	line := func(message string) api.LogEntry {
 		return api.LogEntry{Timestamp: time.Now().UTC(), ProjectID: "prj", RunID: "run", Source: "runner", Severity: "info", Message: message}
 	}
@@ -104,11 +106,6 @@ func TestPostgresLogLinesBecomeVisibleInOrder(t *testing.T) {
 	awaitWaits("the second append", secondDone, "advisory", "transactionid")
 
 	// Another tenant has its own order and does not wait.
-	other, err := store.OpenPostgres(ctx, databaseURL, tenant+"-other")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
 	if err := other.AppendLogsContext(ctx, []api.LogEntry{line("elsewhere")}); err != nil {
 		t.Fatal(err)
 	}
