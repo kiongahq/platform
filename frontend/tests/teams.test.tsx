@@ -451,13 +451,27 @@ const stream = async () => {
 };
 
 test("the final report says when no agent read a source, and only when the log proves it", async () => {
-  const log = (...tools: { tool: string; error?: any }[]) => [{ seq: 0, type: "run.started" }, ...tools.map((item, index) => ({ seq: index + 1, type: "worker.tool_result", ...item }))];
+  const log = (...tools: { tool: string; error?: any }[]) => [
+    { type: "run.started" },
+    ...tools.map((item) => ({ type: "worker.tool_result", ...item })),
+    { type: "run.finished", status: "succeeded" },
+  ].map((event, index) => ({ seq: index + 1, ...event }));
+  const searched = log({ tool: "spawn_worker" }, { tool: "knowledge_kb-1" }, { tool: "finish" });
+  // A resumed run goes on in the same log.
+  const resumed = (tool: string) => [...log({ tool }), { type: "run.resumed" }, ...log({ tool: "finish" }).slice(1)].map((event, index) => ({ ...event, seq: index + 1 }));
   const failed = { code: "tool_error", message: "Unavailable" };
   for (const [name, events, status, says] of [
     ["organised the team only", log({ tool: "spawn_worker" }, { tool: "finish" }), "succeeded", true],
     ["the search failed", log({ tool: "knowledge_kb-1", error: failed }), "succeeded", true],
-    ["searched a knowledge base", log({ tool: "spawn_worker" }, { tool: "knowledge_kb-1" }), "succeeded", false],
+    ["resumed without a source", resumed("spawn_worker"), "succeeded", true],
+    ["searched a knowledge base", searched, "succeeded", false],
+    ["searched before it was resumed", resumed("knowledge_kb-1"), "succeeded", false],
+    ["read the file of a worker", log({ tool: "write_file" }, { tool: "read_worker_file" }), "succeeded", false],
+    ["read the changes of a worker", log({ tool: "worker_diff" }), "succeeded", false],
+    ["read its own changes", log({ tool: "git_diff" }), "succeeded", false],
     ["the start of the log is gone", log({ tool: "finish" }).slice(1), "succeeded", false],
+    ["the search is missing from the log", searched.filter((event) => !("tool" in event) || event.tool !== "knowledge_kb-1"), "succeeded", false],
+    ["the end of the log is missing", log({ tool: "finish" }).slice(0, -1), "succeeded", false],
     ["no log", [], "succeeded", false],
     ["failed run", log(), "failed", false],
   ] as const) {

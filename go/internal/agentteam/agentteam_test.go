@@ -196,6 +196,9 @@ func TestSystemPromptOrderAndRules(t *testing.T) {
 		t.Fatalf("worker prompt:\n%s", worker)
 	}
 	for _, prompt := range []string{coordinator, worker} {
+		if !strings.Contains(prompt, `write "The sources do not say" and name it`) {
+			t.Errorf("an open question has no answer to give:\n%s", prompt)
+		}
 		if check, format := strings.Index(prompt, "Do not answer it with yes, no or a number"), strings.Index(prompt, "Report format, for your finish call"); check < 0 || format < check {
 			t.Errorf("open questions are not checked before the report format:\n%s", prompt)
 		}

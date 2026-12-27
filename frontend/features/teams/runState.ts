@@ -13,11 +13,15 @@ const TERMINAL_RUN = new Set(["succeeded", "failed", "cancelled"]);
 const MAX_EVENTS = 2000;
 export const isTerminalRun = (run?: Pick<TeamRun, "status"> | null) =>
   !!run && TERMINAL_RUN.has(run.status);
-// Tools that only organise the team or change files. Any other tool can bring something in.
-const NO_SOURCE = new Set(["spawn_worker", "send_message", "list_workers", "read_worker_file", "worker_diff", "finish", "write_file", "edit_file", "git_diff", "git_push"]);
-/** True when the whole log of a finished run shows no answer of a tool that reads. A log without its start proves nothing. */
+// Tools that only organise the team or change files. Any other tool can bring something in, also the file or diff of a worker.
+const NO_SOURCE = new Set(["spawn_worker", "send_message", "list_workers", "finish", "write_file", "edit_file", "git_push"]);
+/** The gateway numbers the events of a run without gaps, saves a tool's answer with its event, and ends with run.finished. */
+const wholeLog = (events: RunEvent[]) =>
+  events[0]?.type === "run.started" && events.at(-1)?.type === "run.finished" &&
+  events.every((event, index) => event.seq === events[0].seq + index);
+/** True when the whole log of a finished run shows no answer of a tool that reads. An incomplete log proves nothing. */
 export function noSourceRead(run: TeamRun, events: RunEvent[]) {
-  return run.status === "succeeded" && events[0]?.type === "run.started" &&
+  return run.status === "succeeded" && wholeLog(events) &&
     !events.some((event) => event.type === "worker.tool_result" && !event.error && !NO_SOURCE.has(event.tool || ""));
 }
 export const canCancel = (run?: TeamRun | null) => run?.status === "running";
