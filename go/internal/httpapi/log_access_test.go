@@ -223,7 +223,9 @@ func TestLogPageKeepsItsEndForALaterCursor(t *testing.T) {
 				l.deny("something-else")
 			}
 			attach := l.denial(store.PrincipalUser)
-			l.write(l.run1, "", "open")
+			// Both lines have the same owner: only the end of the page can keep the
+			// second one out.
+			l.write(l.run1, l.def1, "open")
 			l.once("log:query", func() {
 				attach()
 				l.write(l.run1, l.def1, "secret")
@@ -238,7 +240,7 @@ func TestLogPageKeepsItsEndForALaterCursor(t *testing.T) {
 
 // logMoments are the points in a page at which another gateway can change
 // something: before each read that the page is made of.
-var logMoments = []string{"log:last", "read:" + store.GroupKind, "read:" + store.PolicyAttachmentKind, "log:owners", "log:query"}
+var logMoments = []string{"log:last", "read:owners", "read:together", "log:owners", "log:query"}
 
 // once runs change ahead of the next call.
 func (l *logPages) once(call string, change func()) {
@@ -256,11 +258,12 @@ func TestLogPageKeepsALineBehindADenialMadeMeanwhile(t *testing.T) {
 	for _, principal := range []string{store.PrincipalUser, store.PrincipalGroup} {
 		for _, attached := range []bool{false, true} {
 			for _, moment := range logMoments {
-				if moment == "log:owners" && !attached {
+				if (moment == "log:owners" || moment == "read:owners") && !attached {
 					continue // without a policy there is no such call
 				}
 				t.Run(fmt.Sprintf("%s policy, attached before=%v, at %s", principal, attached, moment), func(t *testing.T) {
 					l := newLogPages(t)
+					l.provisioned()
 					if attached {
 						l.deny("something-else")
 					}
@@ -290,6 +293,11 @@ func TestLogPageKeepsALineBehindADenialMadeMeanwhile(t *testing.T) {
 			}
 		}
 	}
+}
+
+// provisioned gives eve an access profile, so the projects she owns count too.
+func (l *logPages) provisioned() {
+	l.request = l.request.WithContext(auth.WithPrincipal(l.request.Context(), auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}, Provisioned: true, ProjectIDs: []string{l.p1}}))
 }
 
 // denial prepares a policy that denies the saved pipeline's logs, and returns
@@ -326,11 +334,15 @@ func TestLogPageFailsWhenAccessCannotBeRead(t *testing.T) {
 		"the access profile":              {0, "access"},
 		"the project a condition is on":   {0, "project"},
 		"the runs that entries belong to": {0, "runs"},
+		"the owners of the projects":      {0, "owners"},
+		"the end of the log":              {0, "log:last"},
+		"the owners of the entries":       {0, "log:owners"},
+		"the entries":                     {0, "log:query"},
 	} {
 		for _, principal := range []string{store.PrincipalUser, store.PrincipalGroup} {
 			t.Run(name+", "+principal+" policy", func(t *testing.T) {
 				l := newLogPages(t)
-				l.request = l.request.WithContext(auth.WithPrincipal(l.request.Context(), auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}, Provisioned: true, ProjectIDs: []string{l.p1}}))
+				l.provisioned()
 				l.denial(principal)()
 				// Newer records, which a list that ends early still holds.
 				time.Sleep(time.Millisecond)
@@ -375,6 +387,101 @@ func TestLogPageFailsWhenAccessCannotBeRead(t *testing.T) {
 					t.Fatalf("after the store came back: %v", got)
 				}
 			})
+		}
+	}
+}
+
+// A denial that moves from a person to their group, or back, applies all the
+// time. It is found at whatever read of a page the move happens.
+func TestLogPageFindsADenialThatMoves(t *testing.T) {
+	for _, toGroup := range []bool{true, false} {
+		for at := 1; ; at++ {
+			l := newLogPages(t)
+			direct := l.denial(store.PrincipalUser)
+			members := func(names ...string) {
+				if _, err := store.SaveGroup(l.repo, store.Group{ID: "readers", Name: "Readers", Members: names}, false, "admin"); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, err := store.SaveGroup(l.repo, store.Group{ID: "readers", Name: "Readers"}, true, "admin"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Attach(l.repo, "hide-saved", store.PrincipalGroup, "readers", "admin"); err != nil {
+				t.Fatal(err)
+			}
+			if toGroup {
+				direct()
+			} else {
+				members("eve")
+			}
+			l.write(l.run1, l.def1, "secret")
+			reads, moved := 0, false
+			l.traced.before = func(string) {
+				if reads++; reads != at {
+					return
+				}
+				moved = true
+				if toGroup {
+					members("eve")
+					if err := store.Detach(l.repo, store.AttachmentID("hide-saved", store.PrincipalUser, "eve"), "admin"); err != nil {
+						t.Error(err)
+					}
+				} else {
+					direct()
+					members()
+				}
+			}
+			if got, calls, _ := l.page(&api.LogFilter{ProjectIDs: []string{l.p1}, Limit: 5}); len(got) != 0 {
+				t.Errorf("to the group=%v, moved at read %d of %s: %v", toGroup, at, calls, got)
+			}
+			if !moved {
+				if at < 4 {
+					t.Fatalf("a page took only %d reads", at-1)
+				}
+				break
+			}
+		}
+	}
+}
+
+// A project that eve owns is hers without being assigned. While the owners
+// cannot be read, neither a page nor a stream may pass over its lines.
+func TestLogsOfAnOwnedProjectAreNotPassedOver(t *testing.T) {
+	l := newLogPages(t)
+	owned, err := l.repo.CreateProject(api.CreateProjectRequest{Name: "Owned by eve", Template: "none", OwnerSubject: "eve"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{owned.ID, l.p1} {
+		if err := l.repo.AppendLogs([]api.LogEntry{{ProjectID: project, PipelineID: "flow", Source: "runner", Severity: "info", Message: "line of " + project}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	principal := auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}, Provisioned: true, ProjectIDs: []string{l.p1}}
+	handler := New(l.traced, nil)
+	read := func(path string, as auth.Principal) *httptest.ResponseRecorder {
+		// A stream that does not refuse would go on for ever.
+		ctx, cancel := context.WithTimeout(auth.WithPrincipal(t.Context(), as), 200*time.Millisecond)
+		defer cancel()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, newTestRequest(http.MethodGet, path, nil).WithContext(ctx))
+		return response
+	}
+	token := principal
+	token.Credential, token.ProjectIDs = "api_token", []string{l.p1, owned.ID}
+	workspace := principal
+	workspace.WorkspaceProjectID = owned.ID
+	for name, as := range map[string]auth.Principal{"signed in": principal, "with a token": token, "in a workspace": workspace} {
+		paths := []string{"/api/v1/logs", "/api/v1/logs?project_id=" + owned.ID, "/api/v1/logs/stream"}
+		for _, path := range paths {
+			l.traced.fail(0)
+			if response := read(path, as); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "line of "+owned.ID) {
+				t.Errorf("%s, %s: %d %s", name, path, response.Code, response.Body)
+			}
+			l.traced.fail(0, "owners")
+			if response := read(path, as); response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "line of") {
+				t.Errorf("%s, %s without the owners: %d %s", name, path, response.Code, response.Body)
+			}
 		}
 	}
 }

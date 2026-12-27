@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -49,52 +48,102 @@ func (q cutQuery) Query(context.Context, string, ...any) (pgx.Rows, error) { ret
 
 // A list that ends early is not a shorter list: what is missing may be a denial.
 func TestPostgresPartOfAListIsAnError(t *testing.T) {
-	p := &Postgres{tenant: "acme"}
 	for name, db := range map[string]cutQuery{
 		"the query fails":     {err: errCut},
 		"a row is damaged":    {rows: &cutRows{scan: errCut}},
 		"the list ends early": {rows: &cutRows{end: errCut}},
 	} {
-		got, err := p.readDocuments(t.Context(), db, PolicyAttachmentKind)
+		got, err := readJSON(t.Context(), db, "SELECT payload")
 		if len(got) != 0 || !errors.Is(err, ErrUnavailable) || !errors.Is(err, errCut) {
 			t.Errorf("%s: %d documents, %v; want ErrUnavailable", name, len(got), err)
 		}
 	}
 }
 
-// Each of the three reads behind a caller's policies can fail on its own.
-func TestPostgresPoliciesThatCannotBeRead(t *testing.T) {
-	document := func(value any) string {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
+func storedJSON(t *testing.T, kind, id string, payload any) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"kind": kind, "id": id, "payload": payload})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, principal := range []string{PrincipalUser, PrincipalGroup} {
-		id := map[string]string{PrincipalUser: "eve", PrincipalGroup: "team"}[principal]
-		failing := ""
-		db, _ := newScriptedPostgres(t, func(sql string) ([]string, string) {
-			if failing != "" && strings.Contains(sql, failing) {
-				return nil, "the database system is shutting down"
+	return string(raw)
+}
+
+// What decides a caller's access is read by one statement, so it is all from one
+// moment. When it fails, or holds a record that might deny something but cannot
+// be understood, the answer is an error that names the record.
+func TestPostgresPoliciesThatCannotBeRead(t *testing.T) {
+	type object = map[string]any
+	hide := object{"id": "hide", "statements": []object{{"sid": "Hide", "effect": "deny"}}}
+	team := object{"id": "team", "members": []string{"eve"}}
+	toEve := object{"policy_id": "hide", "principal_type": "user", "principal_id": "eve"}
+	toTeam := object{"policy_id": "hide", "principal_type": "group", "principal_id": "team"}
+	for name, test := range map[string]struct {
+		group, attachment, policy any
+		found                     int
+		damaged                   string
+	}{
+		"to the person":                   {team, toEve, hide, 1, ""},
+		"to the group":                    {team, toTeam, hide, 1, ""},
+		"to somebody else":                {team, object{"policy_id": "hide", "principal_type": "user", "principal_id": "bob"}, hide, 0, ""},
+		"to another group":                {team, object{"policy_id": "hide", "principal_type": "group", "principal_id": "eve"}, hide, 0, ""},
+		"of a deleted policy":             {team, object{"policy_id": "gone", "principal_type": "user", "principal_id": "eve"}, hide, 0, ""},
+		"a group with a damaged date":     {object{"members": []string{"eve"}, "updated_at": "yesterday"}, toTeam, hide, 1, ""},
+		"an attachment with such a date":  {team, object{"policy_id": "hide", "principal_type": "user", "principal_id": "eve", "created_at": 7}, hide, 1, ""},
+		"a policy damaged in its id":      {team, toEve, object{"id": 7}, 0, `policy "hide"`},
+		"a damaged policy of nobody":      {team, object{"policy_id": "gone", "principal_type": "user", "principal_id": "eve"}, object{"id": 7}, 0, ""},
+		"a group with damaged members":    {object{"id": "team", "members": "eve"}, toTeam, hide, 0, `group "team"`},
+		"an attachment without a person":  {team, object{"policy_id": "hide", "principal_type": "user"}, hide, 0, `policy_attachment "a"`},
+		"an attachment without a policy":  {team, object{"principal_type": "user", "principal_id": "eve"}, hide, 0, `policy_attachment "a"`},
+		"an attachment to a robot":        {team, object{"policy_id": "hide", "principal_type": "robot", "principal_id": "eve"}, hide, 0, `policy_attachment "a"`},
+		"an attachment with a wrong type": {team, object{"policy_id": 7, "principal_type": "user", "principal_id": "eve"}, hide, 0, `policy_attachment "a"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			failing := false
+			db, server := newScriptedPostgres(t, func(string) ([]string, string) {
+				if failing {
+					return nil, "the database system is shutting down"
+				}
+				return []string{storedJSON(t, GroupKind, "team", test.group), storedJSON(t, PolicyAttachmentKind, "a", test.attachment), storedJSON(t, PolicyKind, "hide", test.policy)}, ""
+			})
+			_, bindings, err := AttachedBindings(db, "eve")
+			if statements := server.taken(); len(statements) != 1 {
+				t.Errorf("read by %d statements: %v", len(statements), statements)
 			}
-			switch {
-			case strings.Contains(sql, "'group'"):
-				return []string{document(Group{ID: "team", Members: []string{"eve"}})}, ""
-			case strings.Contains(sql, "'policy_attachment'"):
-				return []string{document(PolicyAttachment{ID: "a", PolicyID: "hide", PrincipalType: principal, PrincipalID: id})}, ""
-			case strings.Contains(sql, "'policy'"):
-				return []string{document(policy.Policy{ID: "hide"})}, ""
+			if test.damaged != "" {
+				if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), test.damaged) || len(bindings) != 0 {
+					t.Errorf("%+v, %v; want ErrUnavailable that names %s", bindings, err, test.damaged)
+				}
+			} else if err != nil || len(bindings) != test.found {
+				t.Errorf("%+v, %v; want %d", bindings, err, test.found)
 			}
-			return nil, ""
+			failing = true
+			if _, bindings, err := AttachedBindings(db, "eve"); !errors.Is(err, ErrUnavailable) || len(bindings) != 0 {
+				t.Errorf("unreadable: %+v, %v; want ErrUnavailable", bindings, err)
+			}
 		})
-		if _, bindings, err := AttachedBindings(db, "eve"); err != nil || len(bindings) != 1 || bindings[0].Source != principal+":"+id {
-			t.Fatalf("%s: %+v %v", principal, bindings, err)
-		}
-		for _, failing = range []string{"'group'", "'policy_attachment'", "'policy'"} {
-			if _, bindings, err := AttachedBindings(db, "eve"); err == nil || errors.Is(err, ErrNotFound) || len(bindings) != 0 {
-				t.Errorf("%s policy, %s unreadable: %+v, %v; want an error", principal, failing, bindings, err)
-			}
+	}
+}
+
+func TestPostgresProjectOwnersAreAllOrAnError(t *testing.T) {
+	failure := ""
+	db, _ := newScriptedPostgres(t, func(string) ([]string, string) {
+		return []string{`{"id":"prj-a","owner":"eve"}`, `{"id":"prj-b","owner":""}`}, failure
+	})
+	if owners, err := db.ProjectOwners(t.Context()); err != nil || len(owners) != 2 || owners["prj-a"] != "eve" {
+		t.Errorf("%v %v", owners, err)
+	}
+	failure = "the database system is shutting down"
+	if owners, err := db.ProjectOwners(t.Context()); !errors.Is(err, ErrUnavailable) || len(owners) != 0 {
+		t.Errorf("%v %v; want ErrUnavailable", owners, err)
+	}
+	for name, read := range map[string]func() error{
+		"the last line": func() error { _, err := db.LastLog(t.Context()); return err },
+		"the owners":    func() error { _, err := db.LogOwners(t.Context(), api.LogFilter{}); return err },
+		"the lines":     func() error { _, err := db.QueryLogsContext(t.Context(), api.LogFilter{}); return err },
+	} {
+		if err := read(); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s: %v; want ErrUnavailable", name, err)
 		}
 	}
 }

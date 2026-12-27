@@ -320,25 +320,25 @@ const logOwnerRun = `CASE WHEN pipeline_id = '' THEN run_id ELSE '' END`
 // order, so an entry appended after this read has a higher one.
 func (p *Postgres) LastLog(ctx context.Context) (last int64, err error) {
 	err = p.pool.QueryRow(ctx, `SELECT COALESCE(max(sequence), 0) FROM log_entries WHERE tenant_id = $1`, p.tenant).Scan(&last)
-	return last, err
+	return last, unavailable(err)
 }
 
 func (p *Postgres) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, error) {
 	window := p.logWindow(filter)
 	rows, err := p.pool.Query(ctx, `SELECT DISTINCT project_id, pipeline_id, `+logOwnerRun+` FROM log_entries WHERE `+window.sql(), window.args...)
 	if err != nil {
-		return nil, err
+		return nil, unavailable(err)
 	}
 	defer rows.Close()
 	var owners []api.LogOwner
 	for rows.Next() {
 		var owner api.LogOwner
 		if err := rows.Scan(&owner.ProjectID, &owner.PipelineID, &owner.RunID); err != nil {
-			return nil, err
+			return nil, unavailable(err)
 		}
 		owners = append(owners, owner)
 	}
-	return owners, rows.Err()
+	return owners, unavailable(rows.Err())
 }
 
 func (p *Postgres) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
@@ -375,7 +375,7 @@ func (p *Postgres) QueryLogsContext(ctx context.Context, filter api.LogFilter) (
 	args := append(query.args, filter.Limit)
 	rows, err := p.pool.Query(ctx, `SELECT sequence,ts,project_id,pipeline_id,run_id,node,attempt,workload_kind,workload_id,source,severity,message,context FROM log_entries WHERE `+query.sql()+` ORDER BY sequence `+order+fmt.Sprintf(" LIMIT $%d", len(args)), args...)
 	if err != nil {
-		return nil, err
+		return nil, unavailable(err)
 	}
 	defer rows.Close()
 	out := []api.LogEntry{}
@@ -383,12 +383,12 @@ func (p *Postgres) QueryLogsContext(ctx context.Context, filter api.LogFilter) (
 		var entry api.LogEntry
 		var contextJSON []byte
 		if err := rows.Scan(&entry.Sequence, &entry.Timestamp, &entry.ProjectID, &entry.PipelineID, &entry.RunID, &entry.Node, &entry.Attempt, &entry.WorkloadKind, &entry.WorkloadID, &entry.Source, &entry.Severity, &entry.Message, &contextJSON); err != nil {
-			return nil, err
+			return nil, unavailable(err)
 		}
 		_ = json.Unmarshal(contextJSON, &entry.Context)
 		out = append(out, entry)
 	}
-	return out, rows.Err()
+	return out, unavailable(rows.Err())
 }
 
 func (p *Postgres) PurgeLogs(before time.Time) (int64, error) {

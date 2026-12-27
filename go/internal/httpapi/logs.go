@@ -187,7 +187,13 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	filter.Descending = q.Get("order") == "desc"
 
 	caller := principal(r)
-	allowed := allowedProjectIDs(s.store, caller)
+	// Without all projects a page would look complete, and a stream would move on
+	// past the lines of a missing one for good.
+	allowed, err := reachableProjects(r.Context(), s.store, caller)
+	if err != nil {
+		log.Printf("logs: reading the caller's projects failed: %q", err.Error())
+		return filter, http.StatusServiceUnavailable, logsUnavailable
+	}
 	if filter.RunID != "" {
 		runs, err := s.store.RunsByID(r.Context(), []string{filter.RunID})
 		if err != nil {
@@ -195,7 +201,7 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 			return filter, http.StatusServiceUnavailable, logsUnavailable
 		}
 		a := s.authorizerFor(r)
-		readable := len(runs) == 1 && projectAllowed(s.store, caller, runs[0].ProjectID) && a.allowed(policy.PipelineRead, runResource(runs[0]))
+		readable := len(runs) == 1 && (allowed == nil || allowed[runs[0].ProjectID]) && a.allowed(policy.PipelineRead, runResource(runs[0]))
 		if a.unavailable {
 			return filter, http.StatusServiceUnavailable, logsUnavailable
 		}
@@ -204,7 +210,7 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 		}
 	}
 	if project := q.Get("project_id"); project != "" {
-		if !projectAllowed(s.store, caller, project) {
+		if allowed != nil && !allowed[project] {
 			return filter, http.StatusNotFound, "project not found"
 		}
 		filter.ProjectIDs = []string{project}
@@ -256,12 +262,8 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 		filter.Limit = store.DefaultLogQuery
 	}
 	entries, _, err := s.logPage(r, logs, filter)
-	if errors.Is(err, store.ErrUnavailable) {
-		writeUnavailable(w, "reading a log page", err)
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		writeUnavailable(w, "reading a log page", err)
 		return
 	}
 	response := map[string]any{"items": entries}

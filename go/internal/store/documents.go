@@ -27,8 +27,20 @@ type Documents interface {
 	// ReadDocuments is ListDocuments, but returns ErrUnavailable when the
 	// documents could not all be read.
 	ReadDocuments(kind string) ([]json.RawMessage, error)
+	// ReadDocumentsTogether returns every document of the kinds as they were at
+	// one moment, or ErrUnavailable. Use it when a decision depends on several
+	// kinds: read one after the other, they can miss what moved between them.
+	ReadDocumentsTogether(kinds ...string) ([]Document, error)
 	// DeleteDocument removes a document or returns ErrNotFound.
 	DeleteDocument(kind, id, action, actor string) error
+}
+
+// Document is a stored document with its place. Unlike a field of the payload,
+// Kind and ID are always what it is stored under.
+type Document struct {
+	Kind    string          `json:"kind"`
+	ID      string          `json:"id"`
+	Payload json.RawMessage `json:"payload"`
 }
 
 // DocumentUpdater permits only transactional read-modify-write operations.
@@ -61,23 +73,11 @@ func GetDoc[T any](docs Documents, kind, id string) (T, error) {
 	return value, json.Unmarshal(raw, &value)
 }
 
-// ListDocs decodes every document of a kind, skipping undecodable rows.
+// ListDocs decodes every document of a kind, skipping undecodable rows. It must
+// not decide access: what it skips may be a denial.
 func ListDocs[T any](docs Documents, kind string) []T {
-	return decodeDocs[T](docs.ListDocuments(kind))
-}
-
-// ReadDocs is ListDocs, but returns the error of a failed read.
-func ReadDocs[T any](docs Documents, kind string) ([]T, error) {
-	raws, err := docs.ReadDocuments(kind)
-	if err != nil {
-		return nil, err
-	}
-	return decodeDocs[T](raws), nil
-}
-
-func decodeDocs[T any](raws []json.RawMessage) []T {
 	out := []T{}
-	for _, raw := range raws {
+	for _, raw := range docs.ListDocuments(kind) {
 		var value T
 		if json.Unmarshal(raw, &value) == nil {
 			out = append(out, value)
@@ -147,6 +147,18 @@ func (s *Store) GetDocument(kind, id string) (json.RawMessage, error) {
 
 func (s *Store) ReadDocuments(kind string) ([]json.RawMessage, error) {
 	return s.ListDocuments(kind), nil
+}
+
+func (s *Store) ReadDocumentsTogether(kinds ...string) ([]Document, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []Document{}
+	for _, kind := range kinds {
+		for id, doc := range s.data.Documents[kind] {
+			out = append(out, Document{Kind: kind, ID: id, Payload: append(json.RawMessage(nil), doc.Payload...)})
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) ListDocuments(kind string) []json.RawMessage {
@@ -305,13 +317,31 @@ func (p *Postgres) ListDocuments(kind string) []json.RawMessage {
 }
 
 func (p *Postgres) ReadDocuments(kind string) ([]json.RawMessage, error) {
-	return p.readDocuments(context.Background(), p.pool, kind)
+	return readJSON(context.Background(), p.pool, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
 }
 
-func (p *Postgres) readDocuments(ctx context.Context, db interface {
+// ReadDocumentsTogether is one statement, because PostgreSQL gives each
+// statement one moment of the whole database.
+func (p *Postgres) ReadDocumentsTogether(kinds ...string) ([]Document, error) {
+	rows, err := readJSON(context.Background(), p.pool, `SELECT jsonb_build_object('kind', kind, 'id', id, 'payload', payload) FROM platform_resources WHERE tenant_id=$1 AND kind = ANY($2)`, p.tenant, kinds)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Document, len(rows))
+	for i, row := range rows {
+		if err := json.Unmarshal(row, &out[i]); err != nil {
+			return nil, unavailable(err)
+		}
+	}
+	return out, nil
+}
+
+// readJSON returns the rows of a query with one JSON column. Part of the rows is
+// ErrUnavailable, not a shorter list.
+func readJSON(ctx context.Context, db interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, kind string) ([]json.RawMessage, error) {
-	rows, err := db.Query(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
+}, sql string, args ...any) ([]json.RawMessage, error) {
+	rows, err := db.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, unavailable(err)
 	}

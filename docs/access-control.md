@@ -163,8 +163,15 @@ so a line written after a denial was attached is not sent, not even once. After 
 denial is removed, a stream sends the lines written from then on. Lines written
 while the denial applied appear when the page is loaded again.
 
-If the policies, groups, access profile, project or runs that decide a page
-cannot be read, a log query answers 503 and an open stream ends with an `error`
+Groups, attachments and policies are read together, as they were at one moment. A
+denial that moves from a person to a group while a page is made is always found.
+If a stored group or attachment is damaged so that it does not say whom it is
+about, it may deny something to anyone. Everybody's access is refused with 503
+until it is repaired, and the gateway log names the record. A damaged policy
+refuses only the people it is attached to.
+
+If the policies, groups, access profile, projects, runs or entries that decide a
+page cannot be read, a log query answers 503 and an open stream ends with an `error`
 event. Neither moves the reader's position, so asking again, or connecting again
 with the last event id, continues where it stopped.
 

@@ -176,6 +176,15 @@ func (s *Store) Projects() []api.Project {
 	defer s.mu.RUnlock()
 	return clone(s.data.Projects)
 }
+func (s *Store) ProjectOwners(context.Context) (map[string]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	owners := make(map[string]string, len(s.data.Projects))
+	for _, project := range s.data.Projects {
+		owners[project.ID] = project.OwnerSubject
+	}
+	return owners, nil
+}
 func (s *Store) PipelineDefinitions() []api.PipelineDefinition {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

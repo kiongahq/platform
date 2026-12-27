@@ -32,6 +32,9 @@ type Repository interface {
 	UpsertBlogPost(string, api.UpsertBlogPostRequest, string) (api.BlogPost, error)
 	DeleteBlogPost(string, string) error
 	Projects() []api.Project
+	// ProjectOwners returns the owner of every project by project id, "" for
+	// none, or ErrUnavailable. Unlike Projects it is never only a part of them.
+	ProjectOwners(context.Context) (map[string]string, error)
 	Project(string) (api.Project, error)
 	SetProjectRepository(string, api.SetProjectRepositoryRequest, string) (api.Project, error)
 	Runs() []api.PipelineRun

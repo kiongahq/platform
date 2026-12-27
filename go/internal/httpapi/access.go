@@ -50,60 +50,70 @@ func projectScoped(value auth.Principal) bool {
 		(slices.Contains(value.Roles, auth.RoleEngineer) || slices.Contains(value.Roles, auth.RoleViewer))
 }
 
+// allowedProjectIDs is reachableProjects for a caller that has no way to report a
+// failed read. A project may then be missing, never one too many.
 func allowedProjectIDs(repository store.Repository, value auth.Principal) map[string]bool {
+	allowed, _ := reachableProjects(context.Background(), repository, value)
+	return allowed
+}
+
+// reachableProjects returns the projects a principal is limited to, or nil when
+// they may reach every project. With an error, projects can be missing.
+func reachableProjects(ctx context.Context, repository store.Repository, value auth.Principal) (map[string]bool, error) {
 	if value.WorkspaceProjectID != "" {
-		for _, project := range repository.Projects() {
-			if project.ID == value.WorkspaceProjectID && (slices.Contains(value.ProjectIDs, project.ID) || project.OwnerSubject == value.Subject || privileged(value)) {
-				return map[string]bool{project.ID: true}
-			}
+		id := value.WorkspaceProjectID
+		owners, err := repository.ProjectOwners(ctx)
+		if owner, exists := owners[id]; exists && (slices.Contains(value.ProjectIDs, id) || owner == value.Subject || privileged(value)) {
+			return map[string]bool{id: true}, err
 		}
-		return map[string]bool{}
+		return map[string]bool{}, err
 	}
 	if !projectScoped(value) {
-		return nil
+		return nil, nil
 	}
 	allowed := make(map[string]bool, len(value.ProjectIDs))
 	for _, id := range value.ProjectIDs {
 		allowed[id] = true
 	}
 	if value.Credential == "api_token" {
-		return tokenOwnerProjects(repository, value.Subject, allowed)
+		return tokenOwnerProjects(ctx, repository, value.Subject, allowed)
 	}
-	for _, project := range repository.Projects() {
-		if project.OwnerSubject == value.Subject {
-			allowed[project.ID] = true
+	return allowed, addOwned(ctx, repository, value.Subject, allowed)
+}
+
+func addOwned(ctx context.Context, repository store.Repository, subject string, projects map[string]bool) error {
+	owners, err := repository.ProjectOwners(ctx)
+	for id, owner := range owners {
+		if owner == subject {
+			projects[id] = true
 		}
 	}
-	return allowed
+	return err
 }
 
 // tokenOwnerProjects narrows the projects frozen into an API token to those
 // its owner can still reach: projects in the owner's current profile or owned
 // by them. Administrators and operators keep the token's own list; owners
 // without a profile (identity-provider administrators) do too.
-func tokenOwnerProjects(repository store.Repository, owner string, scoped map[string]bool) map[string]bool {
+func tokenOwnerProjects(ctx context.Context, repository store.Repository, owner string, scoped map[string]bool) (map[string]bool, error) {
 	access, err := repository.AccessFor(owner)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && (access.Role == auth.RoleAdmin || access.Role == auth.RoleOperator)) {
-		return scoped
+		return scoped, nil
 	}
 	if err != nil {
-		return map[string]bool{}
+		return map[string]bool{}, err
 	}
 	current := make(map[string]bool, len(access.ProjectIDs))
 	for _, id := range access.ProjectIDs {
 		current[id] = true
 	}
-	for _, project := range repository.Projects() {
-		if project.OwnerSubject == owner {
-			current[project.ID] = true
-		}
-	}
+	err = addOwned(ctx, repository, owner, current)
 	for id := range scoped {
 		if !current[id] {
 			delete(scoped, id)
 		}
 	}
-	return scoped
+	return scoped, err
 }
 
 func projectAllowed(repository store.Repository, value auth.Principal, projectID string) bool {

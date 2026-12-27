@@ -145,7 +145,7 @@ func principalSummary(a *authorizer, source string) map[string]any {
 	p := a.principal
 	return map[string]any{
 		"subject": p.Subject, "roles": p.Roles, "groups": a.groups, "services": p.Services,
-		"project_scope": projectScope(a.store, p), "disabled": p.Disabled, "provisioned": p.Provisioned, "source": source,
+		"project_scope": a.scope, "disabled": p.Disabled, "provisioned": p.Provisioned, "source": source,
 	}
 }
 

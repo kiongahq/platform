@@ -96,6 +96,21 @@ func (p *Postgres) Migrate(ctx context.Context) error {
 }
 
 func (p *Postgres) Projects() []api.Project { return list[api.Project](p, "project") }
+func (p *Postgres) ProjectOwners(ctx context.Context) (map[string]string, error) {
+	rows, err := readJSON(ctx, p.pool, `SELECT jsonb_build_object('id', id, 'owner', COALESCE(payload->>'owner_subject', '')) FROM platform_resources WHERE tenant_id=$1 AND kind='project'`, p.tenant)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[string]string, len(rows))
+	for _, row := range rows {
+		var project struct{ ID, Owner string }
+		if err := json.Unmarshal(row, &project); err != nil {
+			return nil, unavailable(err)
+		}
+		owners[project.ID] = project.Owner
+	}
+	return owners, nil
+}
 func (p *Postgres) Runs() []api.PipelineRun { return list[api.PipelineRun](p, "pipeline_run") }
 func (p *Postgres) PipelineDefinitions() []api.PipelineDefinition {
 	return list[api.PipelineDefinition](p, "pipeline_definition")

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -170,8 +171,8 @@ type tracedStore struct {
 	// before, when set, runs ahead of each log call and each list of documents,
 	// which it gets as "read:" and the kind.
 	before func(call string)
-	// failing holds what cannot be read: "runs", "access", "project" or a kind of
-	// document. A failed list ends after partial documents, which is all that a
+	// failing holds what cannot be read: "runs", "access", "project", "owners" of
+	// projects, "log:last", "log:owners", "log:query" or a kind of document. A failed list ends after partial documents, which is all that a
 	// caller of ListDocuments can see of it.
 	failing map[string]bool
 	partial int
@@ -236,6 +237,36 @@ func (c *tracedStore) ReadDocuments(kind string) ([]json.RawMessage, error) {
 	return c.Store.ReadDocuments(kind)
 }
 
+func (c *tracedStore) ReadDocumentsTogether(kinds ...string) ([]store.Document, error) {
+	if slices.Contains(kinds, store.GroupKind) {
+		c.note("policies")
+	}
+	c.reading("together")
+	for _, kind := range kinds {
+		if err := c.failure(kind); err != nil {
+			return nil, err
+		}
+	}
+	return c.Store.ReadDocumentsTogether(kinds...)
+}
+
+func (c *tracedStore) ProjectOwners(ctx context.Context) (map[string]string, error) {
+	c.reading("owners")
+	owners, err := c.Store.ProjectOwners(ctx)
+	if failure := c.failure("owners"); failure != nil {
+		return nil, failure
+	}
+	return owners, err
+}
+
+// Projects shows a failure only as a shorter list.
+func (c *tracedStore) Projects() []api.Project {
+	if c.failure("owners") != nil {
+		return nil
+	}
+	return c.Store.Projects()
+}
+
 func (c *tracedStore) ListDocuments(kind string) []json.RawMessage {
 	c.reading(kind)
 	items := c.Store.ListDocuments(kind)
@@ -268,6 +299,9 @@ func (c *tracedStore) Project(id string) (api.Project, error) {
 
 func (c *tracedStore) LastLog(ctx context.Context) (int64, error) {
 	c.note("log:last")
+	if err := c.failure("log:last"); err != nil {
+		return 0, err
+	}
 	return c.Store.LastLog(ctx)
 }
 
@@ -276,6 +310,9 @@ func (c *tracedStore) LogOwners(ctx context.Context, filter api.LogFilter) ([]ap
 	c.after = append(c.after, filter.After)
 	c.mu.Unlock()
 	c.note("log:owners")
+	if err := c.failure("log:owners"); err != nil {
+		return nil, err
+	}
 	return c.Store.LogOwners(ctx, filter)
 }
 
@@ -285,6 +322,9 @@ func (c *tracedStore) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
 
 func (c *tracedStore) QueryLogsContext(ctx context.Context, filter api.LogFilter) ([]api.LogEntry, error) {
 	c.note("log:query")
+	if err := c.failure("log:query"); err != nil {
+		return nil, err
+	}
 	return c.Store.QueryLogsContext(ctx, filter)
 }
 

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -690,6 +691,9 @@ func TestEngineTextIsNeverStored(t *testing.T) {
 				if err != nil {
 					return
 				}
+				// Answer only what was asked. Text that arrives before the request
+				// is written to the log by net/http itself, out of our hands.
+				_, _ = http.ReadRequest(bufio.NewReader(conn))
 				_, _ = conn.Write([]byte(parts[0] + "\r\n\r\n"))
 				_ = conn.Close()
 			}
