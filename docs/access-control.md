@@ -99,6 +99,11 @@ anyone else the condition counts as not met, both in `decision` and in `access`,
 and `note` says that the real answer can differ. This includes the projects of
 the models and agents in the catalog.
 
+Which projects a person reaches is part of their access. `principal.project_scope`
+lists the ones assigned to them and the ones they own, so whoever may read that
+access learns the ids of those projects, also of one they cannot open. The answer
+tells nothing else about such a project.
+
 A resource is read as the routes read it. `kionga:user/%20ada%20` and
 `kionga:user/%61da` are both `kionga:user/ada`, and `decision` names that one.
 

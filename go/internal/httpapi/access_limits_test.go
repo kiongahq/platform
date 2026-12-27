@@ -883,7 +883,7 @@ func TestSimulatorNamesStoresOnlyToWhoCanListThem(t *testing.T) {
 // taggedProject adds a project of owner with one model and one agent.
 func (f *limitsFixture) taggedProject(owner, model, agent string) string {
 	f.t.Helper()
-	project, err := f.repo.CreateProject(api.CreateProjectRequest{Name: "Tagged", Template: "none", OwnerSubject: owner}, "root")
+	project, err := f.repo.CreateProject(api.CreateProjectRequest{Name: "Tagged by " + owner, Template: "none", OwnerSubject: owner}, "root")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -1048,6 +1048,18 @@ func TestSimulatorReadsTheSameForHiddenAndMissing(t *testing.T) {
 				f.explain(caller, auth.RoleUser, limitsPerson, test.action, resource)
 				return reads.taken()
 			}
+			// The answer is the same too, but for the names in the question.
+			answered := func(resource string) string {
+				answer, decision := f.explain(caller, auth.RoleUser, limitsPerson, test.action, resource)
+				said := mustJSON(t, map[string]any{"answer": answer, "decision": decision})
+				for _, name := range []string{resource, hidden, "prj-zzzz", "finance-private", "elsewhere", "forecast", "churn", "score", "zzzz"} {
+					said = strings.ReplaceAll(said, name, "X")
+				}
+				return said
+			}
+			if known, unknown := answered(test.hidden), answered(test.missing); known != unknown {
+				t.Errorf("%s asks about %s: the hidden one answers\n%s\nand the missing one\n%s", caller, name, known, unknown)
+			}
 			known, unknown := taken(test.hidden), taken(test.missing)
 			if !slices.Equal(known, unknown) || len(known) == 0 {
 				t.Errorf("%s asks about %s: the hidden one reads\n%v\nand the missing one\n%v", caller, name, known, unknown)
@@ -1055,6 +1067,41 @@ func TestSimulatorReadsTheSameForHiddenAndMissing(t *testing.T) {
 			if slices.Contains(known, "project") == (name == "another kind") && !strings.HasPrefix(test.hidden, "kionga:catalog") && !strings.HasPrefix(test.hidden, "kionga:storage") {
 				t.Errorf("%s asks about %s: reads %v", caller, name, known)
 			}
+		}
+	}
+}
+
+// Which projects a person reaches is part of their access, owned ones too. The
+// answer lists them for everyone who may read that access, so it can say of
+// each that it is within reach. It tells nothing else about a project that the
+// person asking cannot open.
+func TestSimulatorTellsOnlyTheReachOfAnOwnedHiddenProject(t *testing.T) {
+	f := newLimitsFixture(t)
+	owned, other := f.taggedProject(limitsPerson, "forecast", "planner"), f.taggedProject("root", "forecast", "planner")
+	for _, subject := range []string{limitsPerson, "helpdesk"} {
+		if _, err := f.repo.UpsertUserAccess(subject, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"}}, "root"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.attach("helpdesk", policy.Allow, policy.PolicyRead)
+	for project, reached := range map[string]bool{owned: true, other: false, "prj-zzzz": false} {
+		query := url.Values{"action": {policy.PipelineRun}, "resource": {policy.PipelineResource(project, "flow")}, "principal": {limitsPerson}}
+		response := f.call("helpdesk", auth.RoleUser, http.MethodGet, "/api/v1/iam/explain?"+query.Encode(), "")
+		value := decodeBody[struct {
+			Principal struct {
+				Scope []string `json:"project_scope"`
+			} `json:"principal"`
+			Access accessAnswer `json:"access"`
+		}](t, response)
+		if slices.Contains(value.Principal.Scope, project) != reached {
+			t.Errorf("%s: the scope is %v", project, value.Principal.Scope)
+		}
+		within := strings.Contains(mustJSON(t, value.Access), "The project is within reach.")
+		if within != reached {
+			t.Errorf("%s: within reach is %v, but the scope says %v", project, within, reached)
+		}
+		if body := response.Body.String(); strings.Contains(body, "Tagged") || strings.Contains(body, "forecast") || strings.Contains(body, "planner") {
+			t.Errorf("%s: the answer tells more than the reach: %s", project, body)
 		}
 	}
 }

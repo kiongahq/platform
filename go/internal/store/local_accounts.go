@@ -87,10 +87,10 @@ func VerifyLocalPassword(docs Documents, subject, password string) bool {
 // account: its hash is one that bcrypt can verify. It takes the hash apart the
 // way bcrypt.CompareHashAndPassword does. That decodes the salt, and compares
 // the text of the checksum with one that it encodes itself, so only a checksum
-// that is its own encoding can match. Bits of the salt that decoding drops, and
+// that is the encoding of its 23 bytes can match. Bits of the salt that decoding drops, and
 // anything after the checksum, do not stop a sign-in and are not refused here.
 func (a LocalAccount) AcceptsPassword() bool {
-	const saltLength, checksumLength = 22, 31
+	const saltLength, checksumLength, checksumBytes = 22, 31, 23
 	if _, err := bcrypt.Cost([]byte(a.PasswordHash)); err != nil {
 		return false
 	}
@@ -104,7 +104,7 @@ func (a LocalAccount) AcceptsPassword() bool {
 	checksum := digits[saltLength:saltLength+checksumLength] + "="
 	_, saltErr := bcryptEncoding.DecodeString(digits[:saltLength] + "==")
 	decoded, err := bcryptEncoding.DecodeString(checksum)
-	return saltErr == nil && err == nil && bcryptEncoding.EncodeToString(decoded) == checksum
+	return saltErr == nil && err == nil && len(decoded) == checksumBytes && bcryptEncoding.EncodeToString(decoded) == checksum
 }
 
 // bcryptEncoding is the base64 variant inside a bcrypt hash, which leaves out

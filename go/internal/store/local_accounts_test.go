@@ -30,6 +30,9 @@ func TestOnlyAVerifiableHashAcceptsAPassword(t *testing.T) {
 		"an impossible cost":      {hash[:4] + "99" + hash[6:], false},
 		"a character out of base": {hash[:10] + "!" + hash[11:], false},
 		"an impossible checksum":  {hash[:len(hash)-1] + "B", false},
+		"a padded checksum":       {hash[:58] + ".=", false},
+		"a break in the checksum": {hash[:58] + "\n" + hash[59:], false},
+		"a break in the salt":     {hash[:20] + "\r" + hash[21:], false},
 		"a version of one digit":  {"$2$" + hash[4:], true},
 		"another separator":       {hash[:40] + "$" + hash[41:], false},
 	} {
