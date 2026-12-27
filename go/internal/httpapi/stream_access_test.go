@@ -675,3 +675,83 @@ func TestApplicationLogsEndWhenTheNameIsReused(t *testing.T) {
 		}
 	})
 }
+
+// Batches that pause for a check must still end on time and on shutdown.
+func TestPausedBatchesStillEnd(t *testing.T) {
+	previousCheck, previousLife := streamAccessCheck, streamLifetime
+	streamAccessCheck, streamLifetime = time.Nanosecond, 50*time.Millisecond
+	t.Cleanup(func() { streamAccessCheck, streamLifetime = previousCheck, previousLife })
+	for _, kind := range []string{"team run", "designer run"} {
+		t.Run(kind, func(t *testing.T) {
+			stream := streamKinds(t, store.New())[kind]()
+			stream.emit(beforeLoss)
+			for range 20 {
+				stream.emit("later")
+			}
+			// Every write takes as long as the stream may live.
+			writer := &slowWriter{ResponseRecorder: httptest.NewRecorder(), delay: 60 * time.Millisecond}
+			request := newTestRequest("GET", stream.path, nil)
+			request.Header.Set("Accept", "text/event-stream")
+			stream.handler.ServeHTTP(writer, request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "admin", Roles: []string{auth.RoleAdmin}})))
+			if writer.writes > 2 {
+				t.Fatalf("%d writes after the stream's lifetime", writer.writes)
+			}
+		})
+	}
+}
+
+type slowWriter struct {
+	*httptest.ResponseRecorder
+	delay     time.Duration
+	writes    int
+	deadlines []time.Time
+	fail      bool
+}
+
+func (w *slowWriter) WriteString(text string) (int, error) {
+	w.writes++
+	time.Sleep(w.delay)
+	if w.fail {
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseRecorder.WriteString(text)
+}
+
+func (w *slowWriter) SetWriteDeadline(at time.Time) error {
+	w.deadlines = append(w.deadlines, at)
+	return nil
+}
+
+func TestStreamSenderAlwaysClearsItsDeadline(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		writer := &slowWriter{ResponseRecorder: httptest.NewRecorder(), fail: fail}
+		if sent := streamSender(writer)("data"); sent == fail {
+			t.Errorf("fail %v: sent %v", fail, sent)
+		}
+		if len(writer.deadlines) != 2 || writer.deadlines[0].IsZero() || !writer.deadlines[1].IsZero() {
+			t.Errorf("fail %v: deadlines %v", fail, writer.deadlines)
+		}
+	}
+}
+
+// The stream shows the application the caller was allowed to open, even if the
+// name was reused before the first line.
+func TestApplicationLogsStayWithTheAuthorizedApplication(t *testing.T) {
+	data := store.New()
+	stream := streamKinds(t, data)["application logs"]()
+	opened, err := store.GetApplication(data, "billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened.CreatedAt = opened.CreatedAt.Add(-time.Hour) // The stored one replaced it.
+	stream.emit(afterLoss)
+	access, err := kubeAccessFactory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	(&Server{store: data}).streamApplicationLogs(recorder, newTestRequest("GET", stream.path+"&max_seconds=2", nil), access, opened, "", 10)
+	if body := recorder.Body.String(); strings.Contains(body, afterLoss) || !strings.Contains(body, "access to this application ended") {
+		t.Fatalf("%d %s", recorder.Code, body)
+	}
+}

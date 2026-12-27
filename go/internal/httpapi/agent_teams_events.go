@@ -259,7 +259,7 @@ func (s *Server) teamRunEventStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	after := eventCursor(r)
-	deadline := time.Now().Add(5 * time.Minute)
+	deadline := time.Now().Add(streamLifetime)
 	heartbeat := time.Now()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -290,6 +290,16 @@ func (s *Server) teamRunEventStream(w http.ResponseWriter, r *http.Request) {
 			heartbeat = time.Now()
 		}
 		if paused {
+			select {
+			case <-s.teamDrain:
+				return
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			if time.Now().After(deadline) {
+				return
+			}
 			continue
 		}
 		if current.SettledAt != nil && len(events) < teamEventRead {

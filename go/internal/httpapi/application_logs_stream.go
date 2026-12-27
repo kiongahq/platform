@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 // Log streaming: GET /api/v1/applications/{name}/logs?follow=true answers
@@ -155,7 +156,7 @@ func logSince(r *http.Request) (time.Time, error) {
 	return since, nil
 }
 
-func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, access *kubeAccess, name, container string, tail int64) {
+func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, access *kubeAccess, shown api.Application, container string, tail int64) {
 	cursor, resumed, err := logResumePoint(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -170,13 +171,7 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 		}
 		seconds = value
 	}
-	// Names can be reused, so remember which application this stream shows.
-	shown, err := store.GetApplication(s.store, name)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "not_found", "application not found")
-		return
-	}
-	pods, err := applicationPods(r.Context(), access, name)
+	pods, err := applicationPods(r.Context(), access, shown.Name)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "kubernetes_unavailable", "listing pods failed: "+err.Error())
 		return
@@ -294,7 +289,9 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 		}
 		live, ok := s.liveRequest(r)
 		if ok {
-			app, err := store.GetApplication(s.store, name)
+			// Names can be reused, so compare with the application that the
+			// caller was allowed to open.
+			app, err := store.GetApplication(s.store, shown.Name)
 			ok = err == nil && app.ProjectID == shown.ProjectID && app.CreatedAt.Equal(shown.CreatedAt) &&
 				projectAllowed(s.store, principal(live), app.ProjectID)
 		}

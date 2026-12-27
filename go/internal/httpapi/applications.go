@@ -462,7 +462,7 @@ func (s *Server) applicationLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	container := r.URL.Query().Get("container")
 	if follow := r.URL.Query().Get("follow"); follow == "true" || follow == "1" {
-		s.streamApplicationLogs(w, r, access, app.Name, container, tail)
+		s.streamApplicationLogs(w, r, access, app, container, tail)
 		return
 	}
 	since, err := logSince(r)

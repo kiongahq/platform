@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 func TestLogEntryParsesTimestampsAndSkipsWhatTheClientHas(t *testing.T) {
@@ -91,13 +92,14 @@ func (b *brokenWriter) Flush() {}
 
 // billingLogServer has the billing application, which an open log stream
 // looks up again to check access.
-func billingLogServer(t *testing.T) *Server {
+func billingLogServer(t *testing.T) (*Server, api.Application) {
 	t.Helper()
 	data := store.New()
-	if _, err := store.SaveApplication(data, normalizedApplication(t, "billing"), true, "admin", "", "admin"); err != nil {
+	app, err := store.SaveApplication(data, normalizedApplication(t, "billing"), true, "admin", "", "admin")
+	if err != nil {
 		t.Fatal(err)
 	}
-	return &Server{store: data}
+	return &Server{store: data}, app
 }
 
 func TestApplicationLogsFollowStopsWhenTheClientCannotBeWritten(t *testing.T) {
@@ -107,7 +109,8 @@ func TestApplicationLogsFollowStopsWhenTheClientCannotBeWritten(t *testing.T) {
 	request := newTestRequest(http.MethodGet, "/api/v1/applications/billing/logs?follow=true&max_seconds=3600", nil)
 	done := make(chan struct{})
 	go func() {
-		billingLogServer(t).streamApplicationLogs(writer, request, access, "billing", "", 10)
+		logs, app := billingLogServer(t)
+		logs.streamApplicationLogs(writer, request, access, app, "", 10)
 		close(done)
 	}()
 	select {

@@ -742,7 +742,7 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	deadline := time.Now().Add(5 * time.Minute)
+	deadline := time.Now().Add(streamLifetime)
 	heartbeat := time.Now()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -776,6 +776,9 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 			heartbeat = time.Now()
 		}
 		if paused {
+			if r.Context().Err() != nil || time.Now().After(deadline) {
+				return
+			}
 			continue
 		}
 		after = last

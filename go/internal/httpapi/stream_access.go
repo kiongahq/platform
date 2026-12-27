@@ -16,6 +16,10 @@ import (
 // caller's access again. Tests shorten it.
 var streamAccessCheck = 2 * time.Second
 
+// streamLifetime ends a run's event stream, and the client connects again.
+// Tests shorten it.
+var streamLifetime = 5 * time.Minute
+
 // streamSender returns a function that writes and flushes one piece of an open
 // stream. A client that stops reading fails the write after
 // streamWriteTimeout, so it cannot hold the handler or resume a stalled batch
@@ -28,13 +32,12 @@ func streamSender(w http.ResponseWriter) func(text string) bool {
 		return err == nil || errors.Is(err, http.ErrNotSupported)
 	}
 	return func(text string) bool {
+		defer deadline(time.Time{})
 		if !deadline(time.Now().Add(streamWriteTimeout)) {
 			return false
 		}
-		if _, err := io.WriteString(w, text); err != nil {
-			return false
-		}
-		return controller.Flush() == nil && deadline(time.Time{})
+		_, err := io.WriteString(w, text)
+		return err == nil && controller.Flush() == nil
 	}
 }
 
