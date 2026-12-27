@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -283,8 +284,12 @@ func newConnectionCluster() connectionCluster {
 }
 
 func connectionCommand(sequence int64, action, address string) KafkaRecord {
+	return timedConnectionCommand(sequence, "", action, address)
+}
+
+func timedConnectionCommand(sequence int64, occurred, action, address string) KafkaRecord {
 	resource, _ := json.Marshal(map[string]any{"name": "engine", "type": "prefect", "endpoint": address, "secret_ref": "env:ENGINE_KEY"})
-	value, _ := json.Marshal(LifecycleCommand{ID: "conn-1", Kind: "connection", Action: action, Resource: resource, Tenant: "team-a", Sequence: sequence})
+	value, _ := json.Marshal(LifecycleCommand{ID: "conn-1", Kind: "connection", Action: action, Resource: resource, Tenant: "team-a", Sequence: sequence, OccurredAt: occurred})
 	return KafkaRecord{Topic: "kionga.connection.commands", Value: value}
 }
 
@@ -357,8 +362,63 @@ func TestDispatcherIgnoresLateConnectionCommands(t *testing.T) {
 	}
 }
 
-// A command that read the copy before a newer one was written must not win by
-// being retried: it is judged again on what the cluster has then.
+// Commands that were saved before the database numbered them are ordered by the
+// time of the change. A numbered one is newer than all of them.
+func TestDispatcherOrdersCommandsWithoutANumberByTime(t *testing.T) {
+	const early, late = "2026-12-01T09:00:00.1Z", "2026-12-01T09:00:00.12Z" // not in the order of the text
+	first := timedConnectionCommand(0, early, "connection.created", "http://broken")
+	second := timedConnectionCommand(0, late, "connection.updated", "http://repaired")
+	numbered := timedConnectionCommand(12, early, "connection.updated", "http://numbered")
+	for name, tc := range map[string]struct {
+		commands []KafkaRecord
+		want     string
+	}{
+		"in order":                    {[]KafkaRecord{first, second}, "http://repaired"},
+		"in reverse":                  {[]KafkaRecord{second, first}, "http://repaired"},
+		"repeated":                    {[]KafkaRecord{second, second, first}, "http://repaired"},
+		"before a numbered one":       {[]KafkaRecord{first, second, numbered}, "http://numbered"},
+		"after a numbered one":        {[]KafkaRecord{numbered, second}, "http://numbered"},
+		"without a time":              {[]KafkaRecord{second, connectionCommand(0, "connection.updated", "http://last")}, "http://last"},
+		"with a time that is no time": {[]KafkaRecord{second, timedConnectionCommand(0, "yesterday", "connection.updated", "http://last")}, "http://last"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newConnectionCluster()
+			for _, command := range tc.commands {
+				if err := cluster.dispatcher.Dispatch(t.Context(), command); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := cluster.state(t); got != tc.want {
+				t.Fatalf("the cluster has %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Earlier releases let people choose the name of a copy. Another tenant that
+// names a connection like the copy of this one must not be in its way, because a
+// removal that finds no place for its mark can be undone by a late command.
+func TestDispatcherNameCannotBeTakenByAnotherConnection(t *testing.T) {
+	cluster := newConnectionCluster()
+	name := connectionObjectName("team-a", "conn-1")
+	taken := dnsName(name, "conn-9")
+	cluster.seed(t, taken, map[string]any{"kionga.dev/tenant": "team-b", "kionga.dev/resource-id": "conn-9"})
+	cluster.send(t, 20, "connection.removed", "http://old")
+	if err := cluster.resources.Delete(t.Context(), taken, metav1.DeleteOptions{}); err != nil { // team-b's own update replaces it
+		t.Fatal(err)
+	}
+	cluster.send(t, 12, "connection.updated", "http://old")
+	if got := cluster.state(t); got != "removed" {
+		t.Fatalf("the cluster has %q, want removed", got)
+	}
+	if problems := validation.IsDNS1123Subdomain(name); len(problems) != 0 {
+		t.Fatalf("a cluster refuses the name %q: %v", name, problems)
+	}
+}
+
+// A command that read the copy before another one was written is judged again on
+// what the cluster has then: it must not win over a newer one by being retried,
+// and it must not be lost to an older one.
 func TestDispatcherJudgesAConflictingConnectionCommandAgain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		seeded  bool // the copy exists before the late command
@@ -368,10 +428,12 @@ func TestDispatcherJudgesAConflictingConnectionCommandAgain(t *testing.T) {
 		refused error
 		want    string
 	}{
-		"update meets a repair":    {true, "update", 15, "connection.updated", apierrors.NewConflict(schema.GroupResource{}, "copy", errors.New("changed")), "http://newer"},
-		"update meets a removal":   {true, "update", 20, "connection.removed", apierrors.NewConflict(schema.GroupResource{}, "copy", errors.New("changed")), "removed"},
-		"creation meets a repair":  {false, "create", 15, "connection.updated", apierrors.NewAlreadyExists(schema.GroupResource{}, "copy"), "http://newer"},
-		"creation meets a removal": {false, "create", 20, "connection.removed", apierrors.NewAlreadyExists(schema.GroupResource{}, "copy"), "removed"},
+		"update meets a repair":     {true, "update", 15, "connection.updated", apierrors.NewConflict(schema.GroupResource{}, "copy", errors.New("changed")), "http://newer"},
+		"update meets a removal":    {true, "update", 20, "connection.removed", apierrors.NewConflict(schema.GroupResource{}, "copy", errors.New("changed")), "removed"},
+		"creation meets a repair":   {false, "create", 15, "connection.updated", apierrors.NewAlreadyExists(schema.GroupResource{}, "copy"), "http://newer"},
+		"creation meets a removal":  {false, "create", 20, "connection.removed", apierrors.NewAlreadyExists(schema.GroupResource{}, "copy"), "removed"},
+		"update meets an old one":   {true, "update", 12, "connection.updated", apierrors.NewConflict(schema.GroupResource{}, "copy", errors.New("changed")), "http://late"},
+		"creation meets an old one": {false, "create", 12, "connection.updated", apierrors.NewAlreadyExists(schema.GroupResource{}, "copy"), "http://late"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Another worker writes the newer state between the read and the
@@ -416,7 +478,7 @@ func TestDispatcherJudgesAConflictingConnectionCommandAgain(t *testing.T) {
 			worker.backoff = 0
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			if err := worker.ProcessBatch(ctx, []KafkaRecord{connectionCommand(12, "connection.updated", "http://late")}); err != nil {
+			if err := worker.ProcessBatch(ctx, []KafkaRecord{connectionCommand(13, "connection.updated", "http://late")}); err != nil {
 				t.Fatal(err)
 			}
 			if got := cluster.state(t); !met || got != tc.want {
@@ -427,7 +489,7 @@ func TestDispatcherJudgesAConflictingConnectionCommandAgain(t *testing.T) {
 }
 
 // Nothing but its labels says whose an object is, also at the name that the
-// worker calculated. Earlier releases let people choose the name.
+// worker calculated. Only somebody who writes to the cluster can put one there.
 func TestDispatcherKeepsForeignObjectsAtACalculatedName(t *testing.T) {
 	name := connectionObjectName("team-a", "conn-1")
 	for title, labels := range map[string]map[string]any{

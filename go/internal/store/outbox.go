@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log"
-	"strconv"
 	"time"
 )
 
@@ -90,28 +89,8 @@ func (w *OutboxWorker) Flush(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// numbered adds the event's place in the outbox to a command. Kafka does not
-// keep the order of commands over several partitions, and changes to one
-// connection get their numbers under a lock, so the consumer can tell which of
-// two commands is the newer one.
-func numbered(event OutboxEvent) json.RawMessage {
-	if event.Topic == "kionga.audit.operations" {
-		return event.Payload
-	}
-	var command map[string]json.RawMessage
-	if err := json.Unmarshal(event.Payload, &command); err != nil || command == nil {
-		return event.Payload
-	}
-	command["sequence"] = json.RawMessage(strconv.FormatInt(event.Sequence, 10))
-	payload, err := json.Marshal(command)
-	if err != nil {
-		return event.Payload
-	}
-	return payload
-}
-
 func (w *OutboxWorker) publish(ctx context.Context, event OutboxEvent) error {
-	publishErr := w.publisher.PublishConfirmed(ctx, event.Topic, numbered(event))
+	publishErr := w.publisher.PublishConfirmed(ctx, event.Topic, event.Payload)
 	if publishErr != nil {
 		// Report the first failure and powers of two without exposing
 		// broker responses or the audit payload.

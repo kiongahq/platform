@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	platformapi "github.com/kiongahq/platform/pkg/api"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -25,9 +26,11 @@ type LifecycleCommand struct {
 	Action   string          `json:"action"`
 	Resource json.RawMessage `json:"resource"`
 	Tenant   string          `json:"tenant"`
-	// Sequence orders the commands of one connection. Commands published by
-	// earlier releases have none.
-	Sequence int64 `json:"sequence"`
+	// Sequence orders the commands of one connection. The database numbers them
+	// when they are saved (migration 009). One that was saved before that has no
+	// number and is older than every numbered one. OccurredAt orders those.
+	Sequence   int64  `json:"sequence"`
+	OccurredAt string `json:"occurred_at"`
 }
 
 type Dispatcher struct {
@@ -154,6 +157,7 @@ const (
 	resourceIDLabel     = "kionga.dev/resource-id"
 	connectionNameNote  = "kionga.dev/connection-name"
 	commandSequenceNote = "kionga.dev/command-sequence"
+	commandTimeNote     = "kionga.dev/command-time"
 	removedNote         = "kionga.dev/removed"
 )
 
@@ -162,9 +166,10 @@ const (
 // Kafka can deliver a command late, twice or after a newer one: the topic has
 // several partitions, and a worker that lost its partition may still be
 // writing. So the copy keeps the sequence of the command it shows, and an older
-// command changes nothing. A removal leaves an empty copy that is marked as
-// removed. IDs are never used again, so nothing replaces it. Without it, a late
-// command would find no copy and bring the connection back.
+// update changes nothing. A removal is the last command of a connection, since
+// IDs are never used again, so it always counts. It leaves an empty copy that is
+// marked as removed, and nothing replaces that. Without it, a late command would
+// find no copy and bring the connection back.
 //
 // Every write names the resource version that the decision was made on. If the
 // copy changes in between, the write fails and the worker decides again.
@@ -187,8 +192,7 @@ func (d *Dispatcher) dispatchConnection(ctx context.Context, command LifecycleCo
 			return nil
 		}
 		removed = existing.GetAnnotations()[removedNote] == "true"
-		current, _ := strconv.ParseInt(existing.GetAnnotations()[commandSequenceNote], 10, 64)
-		if !removal && (removed || command.Sequence < current) {
+		if !removal && (removed || olderCommand(command, existing.GetAnnotations())) {
 			log.Printf("ignored a late %s of connection %s: the cluster has a newer state", command.Action, command.ID)
 			return nil
 		}
@@ -208,6 +212,17 @@ func (d *Dispatcher) dispatchConnection(ctx context.Context, command LifecycleCo
 	return deleteConnectionCopies(ctx, resources, command, name)
 }
 
+// olderCommand reports whether the copy with these notes shows a newer command.
+func olderCommand(command LifecycleCommand, notes map[string]string) bool {
+	current, _ := strconv.ParseInt(notes[commandSequenceNote], 10, 64)
+	if command.Sequence != 0 || current != 0 {
+		return command.Sequence < current
+	}
+	occurred, err := time.Parse(time.RFC3339Nano, command.OccurredAt)
+	shown, noteErr := time.Parse(time.RFC3339Nano, notes[commandTimeNote])
+	return err == nil && noteErr == nil && occurred.Before(shown)
+}
+
 // connectionObject is the cluster copy that a command asks for. The copy of a
 // removed connection keeps no address, credential reference or display name.
 func connectionObject(name, namespace string, command LifecycleCommand, resource map[string]any, removal bool) *unstructured.Unstructured {
@@ -216,6 +231,9 @@ func connectionObject(name, namespace string, command LifecycleCommand, resource
 		"spec": map[string]any{"type": resource["type"], "endpoint": resource["endpoint"], "secretRef": map[string]any{"name": resource["secret_ref"]}},
 	}}
 	notes := map[string]string{commandSequenceNote: strconv.FormatInt(command.Sequence, 10)}
+	if command.Sequence == 0 {
+		notes[commandTimeNote] = command.OccurredAt
+	}
 	if removal {
 		notes[removedNote] = "true"
 		object.Object["spec"] = map[string]any{"type": resource["type"], "secretRef": map[string]any{"name": "none"}}
@@ -232,9 +250,11 @@ func connectionObject(name, namespace string, command LifecycleCommand, resource
 // connectionObjectName names the cluster copy of a connection. Tenants can share
 // a namespace and give their connections the same name, and IDs are unique in
 // one tenant only. So the name comes from both the tenant and the ID, and it
-// stays when the connection is renamed.
+// stays when the connection is renamed. Earlier releases named the copy after
+// the connection, with letters, digits and hyphens only (dnsName). The dot keeps
+// these names apart, so nobody can take one by naming a connection like it.
 func connectionObjectName(tenant, id string) string {
-	return fmt.Sprintf("connection-%x", sha256.Sum256([]byte(tenant+"\x00"+id)))[:len("connection-")+32]
+	return fmt.Sprintf("connection.%x", sha256.Sum256([]byte(tenant+"\x00"+id)))[:len("connection.")+32]
 }
 
 // deleteConnectionCopies deletes the copies of the command's connection, except

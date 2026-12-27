@@ -100,7 +100,7 @@ func (p *commandProbe) PendingOutbox(context.Context, int) ([]OutboxEvent, error
 		return nil, nil
 	}
 	return []OutboxEvent{
-		{Sequence: 9007199254740993, Topic: "kionga.connection.commands", Payload: json.RawMessage(`{"id":"conn-1","resource":{"n":9007199254740993},"sequence":1}`)},
+		{Sequence: 7, Topic: "kionga.connection.commands", Payload: json.RawMessage(`{"id":"conn-1"}`)},
 		{Sequence: 8, Topic: "kionga.audit.operations", Payload: json.RawMessage(`{"id":"evt-1"}`)},
 	}, nil
 }
@@ -109,14 +109,15 @@ func (p *commandProbe) PublishConfirmed(_ context.Context, _ string, payload jso
 	return nil
 }
 
-// Consumers tell the newer of two commands by the number. Audit records go out
-// as they were stored.
-func TestOutboxNumbersCommands(t *testing.T) {
+// The database numbers the commands of connections. A gateway that added the
+// number while it sends would number a command that another release sends
+// without one, and the consumer would take the other's newer command for old.
+func TestOutboxSendsCommandsAsTheyWereSaved(t *testing.T) {
 	p := &commandProbe{}
 	if err := (&OutboxWorker{repository: p, publisher: p}).Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{`{"id":"conn-1","resource":{"n":9007199254740993},"sequence":9007199254740993}`, `{"id":"evt-1"}`}; !slices.Equal(p.sent, want) {
+	if want := []string{`{"id":"conn-1"}`, `{"id":"evt-1"}`}; !slices.Equal(p.sent, want) {
 		t.Fatalf("published %q, want %q", p.sent, want)
 	}
 }

@@ -107,8 +107,10 @@ it once the commands from before the removal have left the topic
 `kionga.connection.commands`, after seven days with Kafka's default retention.
 
 Each copy also has the annotation `kionga.dev/command-sequence`, and the worker
-ignores a command with a lower number. The numbers come from the platform's
-database. If you go back to an older backup of it, the worker may ignore changes
+ignores a command with a lower number. The platform's database gives each command
+its number when the change is saved, so you can run gateways of two releases
+during an upgrade. Commands from before the upgrade have no number. They count as
+older than all others, and `kionga.dev/command-time` orders them. If you go back to an older backup of it, the worker may ignore changes
 until the numbers catch up, and it logs each one. Delete the copy, then save the
 connection again.
 
