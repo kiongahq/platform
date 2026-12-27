@@ -283,7 +283,9 @@ label:has(> input[type="checkbox"]) > input, label:has(> input[type="radio"]) > 
 }
 
 button, .button, .button-link { white-space: nowrap; }
-.component-picker { display: grid; gap: var(--space-2); padding-block: var(--space-3); }
+/* A long name wraps inside its button. Kept on one line it would widen the list into the gap before the canvas. */
+.component-picker { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--space-2); padding-block: var(--space-3); }
+.component-picker button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
 @media (max-width: 640px) {
   #agent-designer .graph-palette { display: block; }
   #agent-designer .component-picker { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }

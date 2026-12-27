@@ -14,3 +14,9 @@ test("a card without output ports keeps a row for its In label", () => {
   const label = 11 * 1.55 + 2 * space(1) + 2;
   assert.ok(row + space(3) >= space(2) + label, `a row of ${row}px leaves the label over the node ID`);
 });
+
+test("long component names stay inside the list", () => {
+  assert.match(css, /\.component-picker \{[^}]*grid-template-columns: minmax\(0,1fr\)/);
+  const wraps = css.search(/\.component-picker button \{[^}]*white-space: normal/);
+  assert.ok(wraps > css.indexOf("button, .button, .button-link { white-space: nowrap; }"), "names are kept on one line");
+});
