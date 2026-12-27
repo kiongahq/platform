@@ -227,6 +227,8 @@ test("each RAG action reports its error beside itself and leaves the other messa
   await click("Save & reindex");
   assert.ok(standsWith(await alert("The name is already used."), view.getByRole("button",{name:"Save & reindex"})));
 
+  assert.ok(view.queryByText("The question matches a blocked term."), "a save that failed keeps the message about the question");
+
   fill("Question","another question");
   assert.ok(view.queryByText("The name is already used."), "editing the question keeps the message about the name");
   await click("Preview prompts");

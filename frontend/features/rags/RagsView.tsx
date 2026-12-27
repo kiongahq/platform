@@ -107,9 +107,12 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
     ? <><Feedback message={busy}/><progress aria-label={busy}/></> : notes.at(place);
   async function run(place: string, label: string, op: () => Promise<void>, refresh = true) {
     if (locked) return;
-    // An answer and a refused question both describe the last question asked.
-    setBusy(label); setBusyAt(place); notes.clear(place, "question"); show(undefined);
-    try { await op(); }
+    setBusy(label); setBusyAt(place); notes.clear(place); show(undefined);
+    try {
+      await op();
+      // New settings or sources can change what happened to the last question.
+      if (!place.startsWith("base")) notes.clear("question");
+    }
     catch (e) { notes.fail(place, errorMessage(e)); }
     finally { setBusy(""); if (refresh) reload(); }
   }
