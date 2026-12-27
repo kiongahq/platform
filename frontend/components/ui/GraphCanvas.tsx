@@ -46,6 +46,8 @@ export type CanvasEdge = {
 };
 export type GraphCanvasHandle = {
   fit: () => void;
+  /** Moves the canvas to one card, large enough to read. */
+  show: (id: string) => void;
   /** Free space for a new card in the part of the canvas that is on screen. */
   place: () => { x: number; y: number };
 };
@@ -236,7 +238,15 @@ export const GraphCanvas = forwardRef<
     ref,
     () => {
       const fit = () => setFitRequest((request) => request + 1);
-      return { fit, place: () => place(fit) };
+      const show = (id: string) => {
+        const node = nodes.find((item) => item.id === id);
+        if (!node || !api.current) return;
+        const { width, height } = sizes[id] || cardSize;
+        void api.current.setCenter(node.x + width / 2, node.y + height / 2, {
+          zoom: Math.max(api.current.getZoom(), 0.8),
+        });
+      };
+      return { fit, show, place: () => place(fit) };
     },
     [nodes, sizes],
   );

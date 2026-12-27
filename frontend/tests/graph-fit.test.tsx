@@ -62,6 +62,17 @@ test("a graph opens with every node inside the canvas, and so does the next one"
   await waitFor(() => assert.deepEqual(outside(view.container, second), []));
 });
 
+test("one card can be shown on its own, large enough to read", async () => {
+  const flow = createRef<GraphCanvasHandle>();
+  const far = row("far", 3000);
+  const view = render(<GraphCanvas ref={flow} label="Graph" nodes={far} edges={[]} />);
+  const scale = () => Number(view.container.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform.match(/scale\(([\d.]+)\)/)![1]);
+  await waitFor(() => assert.ok(scale() < 0.6, "the whole graph is small"));
+  act(() => flow.current!.show("far-3"));
+  await waitFor(() => assert.ok(!outside(view.container, far).includes("far-3") && scale() >= 0.8, `far-3 is outside or small: ${scale()}`));
+  act(() => flow.current!.show("gone"));
+});
+
 test("every starter opens with its whole graph in view, also when it reuses node IDs", async () => {
   const starter = (id: string, step: number) => ({
     id, name: id,

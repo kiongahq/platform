@@ -20,7 +20,7 @@ import {
   fromGraph,
   graphIssues,
   graphPayload,
-  checkedGraph,
+  graphIdentity,
   runState,
   type GraphDraft,
   type GraphNode,
@@ -145,6 +145,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   const generation = useRef(0);
   // Counts validations, so an earlier one that answers late replaces no later one.
   const validations = useRef(0);
+  const [identical] = useState(graphIdentity);
   useEffect(
     () => () => {
       generation.current++;
@@ -191,6 +192,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   function leave() {
     generation.current++;
     setError("");
+    setMessage("");
     setValidation(null);
     setConflict(null);
   }
@@ -387,6 +389,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         { method: draft.id ? "PUT" : "POST", body: graphPayload(draft) },
       );
       if (generation.current !== started) return;
+      identical.saved(draft, saved);
       const latest = current.current;
       const changed = JSON.stringify(graphPayload(latest)) !== submitted;
       dispatch({
@@ -416,11 +419,12 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     const started = generation.current,
       asked = ++validations.current;
     setError("");
-    const graph = checkedGraph(draft);
+    setMessage("");
+    const graph = identical.of(draft);
     const late = () => {
       if (generation.current !== started || validations.current !== asked)
         return true;
-      if (checkedGraph(current.current) === graph) return false;
+      if (identical.of(current.current) === graph) return false;
       setMessage("The graph changed while it was being checked. Validate it again.");
       return true;
     };
@@ -1373,16 +1377,22 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         <p id="design-graph-summary" role="status">
           {draft.nodes.length} nodes / {draft.edges.length} connections /{" "}
           {graphIssues(draft).join(" ") ||
-            `${draft.id && !dirty ? "Saved" : "Can be saved"}. ${runState(validation, validated === checkedGraph(draft))}`}
+            `${draft.id && !dirty ? "Saved" : "Can be saved"}. ${runState(validation, validated === identical.of(draft))}`}
         </p>
         <DesignStudio
           draft={draft}
           dirty={dirty}
           writable={writable}
           validation={validation}
-          validated={validated === checkedGraph(draft)}
+          validated={validated === identical.of(draft)}
           onValidate={validate}
-          onIssueNode={(id) => setSelected([id])}
+          onIssueNode={(id) => {
+            setSelected([id]);
+            // The canvas is far above the findings, so bring it back.
+            flow.current?.show(id);
+            scroller.current?.scrollIntoView?.({ block: "nearest" });
+            scroller.current?.focus({ preventScroll: true });
+          }}
           onSettingsChange={(settings) => update({ ...draft, settings })}
           onOutputChange={(output) => update({ ...draft, output })}
           nodeStatus={nodeStatus}

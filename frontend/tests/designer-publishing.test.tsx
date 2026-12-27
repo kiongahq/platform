@@ -6,7 +6,7 @@ import React, { useState } from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
 import { DesignStudio } from "../features/designer/DesignStudio";
-import { checkedGraph, fromGraph, graphPayload, type GraphDraft } from "../features/designer/graph";
+import { fromGraph, graphIdentity, graphPayload, type GraphDraft } from "../features/designer/graph";
 
 Object.assign(globalThis, { FormData: window.FormData });
 Object.assign(window.HTMLDialogElement.prototype, {
@@ -457,8 +457,13 @@ test("a validation answers only for the design it was asked about", async () => 
 
   // Saving what is being checked does not lose the answer either. One about a
   // graph that was corrected since, saved or not, is not shown.
+  // The gateway completes what it saves: default ports, settings and model.
+  const completed = {
+    edges: design.edges.map((edge) => ({ to_port: "in", from_port: "out", to: edge.to, from: edge.from })),
+    settings: { max_steps: 50, timeout_seconds: 60, max_tokens: 50000 },
+  };
   const save = async (revision: number, nodes: any[] = design.nodes) => {
-    const saved = { ...design, revision, nodes };
+    const saved = { ...design, ...completed, revision, nodes };
     routes[`PUT ${base}`] = () => saved;
     routes["GET /api/v1/agent-designs"] = () => ({ items: [saved] });
     fireEvent.click(view.getByRole("button", { name: "Save revision" }));
@@ -466,34 +471,58 @@ test("a validation answers only for the design it was asked about", async () => 
   };
   const about = (message: string) => ({ runnable: false, issues: [{ severity: "error", code: "x", message }] });
   const chat = (config: Record<string, string>) => design.nodes.map((node) => (node.id === "chat" ? { ...node, config } : node));
-  await save(2, chat({ system: "Be kind.", model: "m0" }));
   const same = await ask();
-  // The gateway sorts the names of fields.
-  await save(3, chat({ model: "m0", system: "Be kind." }));
+  await save(2, chat({ model: "llm" }));
   await same.answer(about("The reply is not connected."));
   await view.findAllByText(/The reply is not connected/);
+  const old = "The graph changed after this validation. Validate it again.";
+  assert.ok(!view.queryByText(old), "a save without an edit made the findings old");
+  await save(3, chat({ model: "llm" }));
+  assert.ok(!view.queryByText(old), "a second save made the findings old");
 
-  const replaced = await ask();
-  await save(4, chat({ model: "m1", system: "Be kind." }));
-  await replaced.answer(about("The model is missing."));
-  assert.equal(view.queryAllByText(/The model is missing/).length, 0, "findings about a replaced graph appeared");
-
+  const removeChat = () => {
+    fireEvent.click(view.container.querySelector('[data-design-select="chat"]')!);
+    fireEvent.click(view.getByRole("button", { name: "Remove node" }));
+  };
   const edited = await ask();
-  fireEvent.click(view.container.querySelector('[data-design-select="chat"]')!);
-  fireEvent.click(view.getByRole("button", { name: "Remove node" }));
+  removeChat();
   await edited.answer(about("This was corrected."));
   assert.equal(view.queryAllByText(/This was corrected/).length, 0, "findings about a graph from before an edit appeared");
   await view.findByText(/The graph changed while it was being checked/);
+
+  // A new validation takes that message away. Its findings are marked once the graph is edited.
+  const fresh = await ask();
+  assert.ok(!view.queryByText(/The graph changed while it was being checked/), "an old message is still shown");
+  await fresh.answer(about("The answer has no source."));
+  await view.findAllByText(/The answer has no source/);
+  assert.ok(!view.queryByText(old), "an old message is still shown");
+  fireEvent.click(view.getByRole("button", { name: "Undo" }));
+  await view.findByText(old);
+
+  const replaced = await ask();
+  removeChat();
+  await save(4, design.nodes.filter((node) => node.id !== "chat"));
+  await replaced.answer(about("The model is missing."));
+  assert.equal(view.queryAllByText(/The model is missing/).length, 0, "findings about a replaced graph appeared");
 });
 
-test("two spellings of one graph are the same graph", () => {
-  const graph = (nodes: any[], more = {}) => checkedGraph({ ...design, nodes, ...more } as any);
-  const node = { id: "chat", kind: "llm", name: "Chat", x: 0, y: 10 };
-  const one = graph([{ ...node, config: { system: "Be kind.", model: "m1" } }], { edges: [{ from: "in", to: "chat", from_port: "" }], settings: { max_steps: 5, timeout: 0 } });
-  assert.equal(graph([{ config: { model: "m1", system: "Be kind." }, y: 10, x: 0, name: "Chat", kind: "llm", id: "chat" }], { edges: [{ to: "chat", from: "in" }], settings: { max_steps: 5 } }), one);
-  assert.equal(graph([node], { settings: {} }), graph([{ ...node, config: {} }]));
-  assert.notEqual(graph([{ ...node, config: { system: "Be kind.", model: "m2" } }], { edges: [{ from: "in", to: "chat" }], settings: { max_steps: 5 } }), one);
-  assert.notEqual(graph([node, { ...node, id: "b" }]), graph([{ ...node, id: "b" }, node]), "the order of the nodes counts");
+test("only what a save returned counts as the graph that was sent", () => {
+  const graph = (config: Record<string, string>, more = {}) =>
+    ({ ...design, nodes: [{ id: "chat", kind: "model", name: "Chat", x: 0, y: 10, config }], ...more }) as GraphDraft;
+  const graphs = graphIdentity();
+  const sent = graph({}), stored = graph({ model: "llm" }, { settings: { max_steps: 50, timeout_seconds: 60, max_tokens: 50000 } });
+  assert.notEqual(graphs.of(stored), graphs.of(sent), "nothing was saved yet");
+  graphs.saved(sent, stored);
+  assert.equal(graphs.of(stored), graphs.of(sent));
+  // Saving what came back, once more, is still the first graph.
+  const again = graph({ model: "llm" }, { settings: { max_steps: 50, timeout_seconds: 60, max_tokens: 50000 }, edges: [] });
+  graphs.saved(stored, again);
+  assert.equal(graphs.of(again), graphs.of(sent));
+  // A setting without a value is still a setting that validation reports.
+  assert.notEqual(graphs.of(graph({ obsolete: "" })), graphs.of(sent));
+  assert.notEqual(graphs.of(graph({ model: "m1" })), graphs.of(sent));
+  // The name is no part of what validation checks.
+  assert.equal(graphs.of(graph({}, { name: "Other" })), graphs.of(sent));
 });
 
 test("findings from before an edit say so", () => {

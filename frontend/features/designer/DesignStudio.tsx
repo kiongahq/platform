@@ -649,7 +649,7 @@ function StudioPanels({
                   {(validation.issues || []).map((issue: Entity, i: number) => (
                     <li key={i}>
                       <Status value={issue.severity} /> {issue.message}{" "}
-                      {issue.node_id && (
+                      {draft.nodes.some((node) => node.id === issue.node_id) && (
                         <button onClick={() => onIssueNode(issue.node_id)}>
                           Show node
                         </button>

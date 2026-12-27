@@ -79,3 +79,19 @@ test("the summary says what can be saved and only claims what validation found f
   validate();
   await waitFor(() => assert.match(summary(), /Can be saved\. It can run\.$/));
 });
+
+test("Show node brings the canvas back into view with the node, and is left out for a node that is gone", async () => {
+  const view = await openDesign();
+  fireEvent.click(view.getByRole("tab", { name: "Validation" }));
+  result = { runnable: false, issues: [{ severity: "error", message: "Connect the output.", node_id: "output" }, { severity: "error", message: "Removed since.", node_id: "gone" }] };
+  fireEvent.click(view.getByRole("button", { name: "Validate graph" }));
+  const [show, ...others] = await view.findAllByRole("button", { name: "Show node" });
+  assert.equal(others.length, 0, "a node that is not in the graph cannot be shown");
+  const canvas = view.getByLabelText("Agent graph canvas");
+  let shown = 0;
+  canvas.scrollIntoView = () => { shown++; };
+  fireEvent.click(show);
+  assert.equal(shown, 1);
+  assert.ok(document.activeElement === canvas, "the keys do not work on the canvas");
+  assert.equal(view.container.querySelector<HTMLInputElement>("#design-node-name")?.value, "Reply");
+});
