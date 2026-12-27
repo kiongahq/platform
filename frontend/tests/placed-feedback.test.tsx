@@ -460,6 +460,27 @@ test("loading the latest design clears the failure of the first attempt", async 
   assert.equal(header.textContent, "", "a late failure of an older attempt says nothing");
 });
 
+/** The editor of flow A, which the test can turn into the editor of flow B. */
+async function editor(extra: Record<string, unknown> = {}) {
+  gateway({
+    ...Object.fromEntries(["a", "b"].map((id) => [`GET /api/v1/pipelines/definitions/${id}`, { ...flow(id, `flow-${id}`), revision: 2 }])),
+    ...extra,
+  });
+  const at = (resource: string) => <><LateFailures /><PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource={resource} onNavigate={() => {}} /></>;
+  const view = render(at("a"));
+  const name = () => view.getByLabelText("Name") as HTMLInputElement;
+  const shown = (id: string) => waitFor(() => assert.equal(name().value, `flow-${id}`));
+  await shown("a");
+  const mode = () => view.getByRole("tab", { selected: true }).textContent;
+  return { view, name, mode, show: async (id: string) => { view.rerender(at(id)); await shown(id); } };
+}
+
+test("the pipeline editor loads the flow that its address names", async () => {
+  const { show } = await editor();
+  await show("b");
+  await show("a");
+});
+
 /** One control for each shared way to report a failure. */
 function Actor({ kind, task }: { kind: string; task: () => Promise<unknown> }) {
   const action = useAction(), notes = usePlacedFeedback();
