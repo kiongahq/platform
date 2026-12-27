@@ -69,14 +69,14 @@ func applicationsBaseDomain() string {
 
 // applicationsRuntime returns the Kubernetes clients and base domain, or
 // writes 409 not_configured / 503 and returns false.
-func (s *Server) applicationsRuntime(w http.ResponseWriter) (*kubeAccess, string, bool) {
+func (s *Server) applicationsRuntime(w http.ResponseWriter, r *http.Request) (*kubeAccess, string, bool) {
 	if !kubernetesMode() {
-		writeNotConfigured(w, "Applications run only on Kubernetes. This install runs on Compose.", applicationsEnablementSteps)
+		writeNotConfigured(w, r, "Applications run only on Kubernetes. This install runs on Compose.", "", applicationsEnablementSteps)
 		return nil, "", false
 	}
 	domain := applicationsBaseDomain()
 	if domain == "" {
-		writeNotConfigured(w, "Applications need a base domain: KIONGA_APPLICATIONS_BASE_DOMAIN is not set.", applicationsEnablementSteps[2:])
+		writeNotConfigured(w, r, "Applications need a base domain, and none is set.", "KIONGA_APPLICATIONS_BASE_DOMAIN is empty.", applicationsEnablementSteps[2:])
 		return nil, "", false
 	}
 	access, err := s.kube()
@@ -177,7 +177,7 @@ func (s *Server) recordLiveStatus(app api.Application) {
 }
 
 func (s *Server) applications(w http.ResponseWriter, r *http.Request) {
-	access, domain, ok := s.applicationsRuntime(w)
+	access, domain, ok := s.applicationsRuntime(w, r)
 	if !ok {
 		return
 	}
@@ -205,7 +205,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) application(w http.ResponseWriter, r *http.Request) {
-	access, _, ok := s.applicationsRuntime(w)
+	access, _, ok := s.applicationsRuntime(w, r)
 	if !ok {
 		return
 	}
@@ -236,7 +236,7 @@ func writeApplicationIssues(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) createApplication(w http.ResponseWriter, r *http.Request) {
-	access, domain, ok := s.applicationsRuntime(w)
+	access, domain, ok := s.applicationsRuntime(w, r)
 	if !ok {
 		return
 	}
@@ -249,7 +249,7 @@ func (s *Server) createApplication(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) updateApplication(w http.ResponseWriter, r *http.Request) {
-	access, domain, ok := s.applicationsRuntime(w)
+	access, domain, ok := s.applicationsRuntime(w, r)
 	if !ok {
 		return
 	}
@@ -369,7 +369,7 @@ func (s *Server) saveApplication(w http.ResponseWriter, r *http.Request, access 
 }
 
 func (s *Server) deleteApplication(w http.ResponseWriter, r *http.Request) {
-	access, _, ok := s.applicationsRuntime(w)
+	access, _, ok := s.applicationsRuntime(w, r)
 	if !ok {
 		return
 	}
@@ -389,7 +389,7 @@ func (s *Server) deleteApplication(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) redeployApplication(w http.ResponseWriter, r *http.Request) {
-	access, _, ok := s.applicationsRuntime(w)
+	access, _, ok := s.applicationsRuntime(w, r)
 	if !ok {
 		return
 	}
@@ -443,7 +443,7 @@ type podLogs struct {
 }
 
 func (s *Server) applicationLogs(w http.ResponseWriter, r *http.Request) {
-	access, _, ok := s.applicationsRuntime(w)
+	access, _, ok := s.applicationsRuntime(w, r)
 	if !ok {
 		return
 	}
@@ -533,7 +533,7 @@ type workloadEvent struct {
 }
 
 func (s *Server) applicationEvents(w http.ResponseWriter, r *http.Request) {
-	access, _, ok := s.applicationsRuntime(w)
+	access, _, ok := s.applicationsRuntime(w, r)
 	if !ok {
 		return
 	}

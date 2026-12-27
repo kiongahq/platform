@@ -81,7 +81,7 @@ connection.
 ## Pages that need more setup
 
 People who can add connections see the steps. Everyone else is told to ask an
-administrator.
+administrator, and the gateway does not send them the steps or variable names.
 
 | Page | When it is not set up |
 | --- | --- |

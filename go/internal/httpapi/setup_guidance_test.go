@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -51,7 +52,6 @@ func TestDashboardSeparatesAHealthyConnectionFromAnActiveEngine(t *testing.T) {
 	}
 }
 
-// Storage that was never set up is not a fault. A set address that does not
 // The status describes the engine that runs use. Another connection that
 // answers does not make it healthy, and the component grid, the dashboard and
 // the readiness list agree.
@@ -123,6 +123,7 @@ func TestEngineStatusDescribesTheEngineInUse(t *testing.T) {
 	}
 }
 
+// Storage that was never set up is not a fault. A set address that does not
 // answer is, and only administrators read which variable to check.
 func TestStorageSeparatesMissingSetupFromAFault(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/storage/buckets", nil)
@@ -136,6 +137,7 @@ func TestStorageSeparatesMissingSetupFromAFault(t *testing.T) {
 		variable bool
 	}{
 		"never set up":         {"", admin, http.StatusConflict, "not_configured", true},
+		"never set up, user":   {"", user, http.StatusConflict, "not_configured", false},
 		"fault, administrator": {"http://127.0.0.1:1", admin, http.StatusBadGateway, "storage_unreachable", true},
 		"fault, ordinary user": {"http://127.0.0.1:1", user, http.StatusBadGateway, "storage_unreachable", false},
 	} {
@@ -145,6 +147,57 @@ func TestStorageSeparatesMissingSetupFromAFault(t *testing.T) {
 		body := response.Body.String()
 		if response.Code != tc.status || !strings.Contains(body, tc.code) || strings.Contains(body, "STORAGE_PROXY_URL") != tc.variable {
 			t.Errorf("%s: %d %s", name, response.Code, body)
+		}
+	}
+}
+
+// The gateway sends setup steps and variable names only to people who can
+// follow them. Hiding them in the console would not be enough.
+func TestSetupStepsReachOnlyPeopleWhoCanFollowThem(t *testing.T) {
+	for _, name := range []string{"KIONGA_RUNTIME", "KIONGA_APPLICATIONS_BASE_DOMAIN", "KIONGA_WORKSPACE_NAMESPACE", "SERVING_MANAGER_URL", "MLFLOW_URL", "STORAGE_PROXY_URL"} {
+		t.Setenv(name, "")
+	}
+	server := &Server{store: store.New()}
+	project := scaffoldProjectFixture(t, server.store)
+	model, err := server.store.RegisterModel(api.RegisterModelRequest{ProjectID: project.ID, Name: "churn", Version: "1", ArtifactURI: "models:/churn/1"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		runtime, method, body string
+		handler               http.HandlerFunc
+		values                map[string]string
+		// reader is somebody who may call the route but not manage connections.
+		reader auth.Principal
+	}{
+		"applications on Compose":     {handler: server.applications, method: http.MethodGet, reader: auth.Principal{Subject: "ada", Roles: []string{auth.RoleUser}, Services: []string{"applications"}}},
+		"applications without domain": {handler: server.applications, method: http.MethodGet, runtime: "kubernetes", reader: auth.Principal{Subject: "ada", Roles: []string{auth.RoleUser}, Services: []string{"applications"}}},
+		"storage":                     {handler: func(w http.ResponseWriter, r *http.Request) { writeStorageUnreachable(w, r) }, method: http.MethodGet, reader: auth.Principal{Subject: "ada", Roles: []string{auth.RoleUser}, Services: []string{"storage"}}},
+		"model serving":               {handler: server.deployModel, method: http.MethodPost, body: `{"canary_weight":0}`, values: map[string]string{"id": model.ID}, reader: auth.Principal{Subject: "eng", Roles: []string{auth.RoleEngineer}}},
+		"model input example":         {handler: server.modelInputExample, method: http.MethodGet, values: map[string]string{"id": model.ID}, reader: auth.Principal{Subject: "eng", Roles: []string{auth.RoleEngineer}}},
+		"workspace start":             {handler: server.startWorkspace, method: http.MethodPost, values: map[string]string{"kind": "workbench"}, reader: auth.Principal{Subject: "eng", Roles: []string{auth.RoleEngineer}}},
+	} {
+		t.Setenv("KIONGA_RUNTIME", tc.runtime)
+		for who, person := range map[string]auth.Principal{"administrator": localAdmin, "reader": tc.reader} {
+			r := newTestRequest(tc.method, "/api/v1/workspaces/workbench/start", strings.NewReader(tc.body))
+			for key, value := range tc.values {
+				r.SetPathValue(key, value)
+			}
+			response := httptest.NewRecorder()
+			tc.handler(response, r.WithContext(auth.WithPrincipal(r.Context(), person)))
+			answer := decodeInto[struct {
+				Error, Message string
+				Steps          []string
+			}](t, response)
+			if response.Code != http.StatusConflict || answer.Error != "not_configured" || answer.Message == "" || answer.Steps == nil {
+				t.Errorf("%s for %s: %d %s", name, who, response.Code, response.Body.String())
+			}
+			if manages := who == "administrator"; (len(answer.Steps) > 0) != manages {
+				t.Errorf("%s for %s: steps %q", name, who, answer.Steps)
+			}
+			if body := response.Body.String(); who == "reader" && regexp.MustCompile(`[A-Z]+_[A-Z_]+`).MatchString(body) {
+				t.Errorf("%s names a gateway variable to somebody who cannot set it: %s", name, body)
+			}
 		}
 	}
 }

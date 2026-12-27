@@ -36,6 +36,8 @@ missing or unlabelled one. The gateway creates no workload Secrets itself.
 `/api/v1/applications` creates, lists, reads, replaces, deletes and redeploys
 applications, and returns their pod logs and events. On Compose every endpoint
 answers `409` with `{"error":"not_configured","message":…,"steps":[…]}`.
+`steps` is empty, and `message` names no variable, for people who cannot add
+connections. This holds for every `not_configured` answer.
 
 Names are DNS labels that start with a letter. Platform host names (`api`,
 `auth`, `console`, `www` and others) and the workspace host families

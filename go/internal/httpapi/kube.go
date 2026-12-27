@@ -303,9 +303,16 @@ func asInt64(value any) int64 {
 	}
 }
 
-// notConfigured writes the 409 every Kubernetes-only feature returns when
-// it cannot run, with the steps that enable it.
-func writeNotConfigured(w http.ResponseWriter, message string, steps []string) {
+// writeNotConfigured writes the 409 of a feature that this install has not set
+// up. Everybody reads message. Only people who can set it up are also sent
+// detail, which may name a gateway variable, and the steps.
+func writeNotConfigured(w http.ResponseWriter, r *http.Request, message, detail string, steps []string) {
+	if !managesConnections(principal(r)) {
+		detail, steps = "", []string{}
+	}
+	if detail != "" {
+		message += " " + detail
+	}
 	writeJSON(w, http.StatusConflict, map[string]any{"error": "not_configured", "message": message, "steps": steps})
 }
 

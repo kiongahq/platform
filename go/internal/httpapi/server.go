@@ -967,7 +967,7 @@ var storageSetupSteps = []string{
 func writeStorageUnreachable(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case os.Getenv("STORAGE_PROXY_URL") == "":
-		writeNotConfigured(w, "No storage address is set, and nothing answers at the default one.", storageSetupSteps)
+		writeNotConfigured(w, r, "No storage address is set, and nothing answers at the default one.", "", storageSetupSteps)
 	case managesConnections(principal(r)):
 		writeError(w, http.StatusBadGateway, "storage_unreachable", "Storage Explorer cannot reach the storage proxy. Check that storage-proxy is running and STORAGE_PROXY_URL is reachable from the gateway.")
 	default:
@@ -1572,7 +1572,7 @@ func (s *Server) deployModel(w http.ResponseWriter, r *http.Request) {
 	// nothing would run, so fail closed before recording anything.
 	managerURL := os.Getenv("SERVING_MANAGER_URL")
 	if managerURL == "" {
-		writeNotConfigured(w, "Model serving is not configured: SERVING_MANAGER_URL is not set, so Deploy cannot start a model server.", modelServingSteps)
+		writeNotConfigured(w, r, "Model serving is not configured, so Deploy cannot start a model server.", "SERVING_MANAGER_URL is not set.", modelServingSteps)
 		return
 	}
 	item, err := s.store.DeployModel(r.PathValue("id"), req.CanaryWeight, actor(r))
