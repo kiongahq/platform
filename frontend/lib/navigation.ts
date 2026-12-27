@@ -52,6 +52,11 @@ export const accountViews = [
 export const titles: Record<string, string> = Object.fromEntries(
   [...groups.flatMap((group) => group.views), ...accountViews],
 );
+/** Pages that open from another page and have no place in the menu. */
+const innerPages: Record<string, string> = { "pipeline-editor": "Pipeline editor" };
+export const pageTitle = (view: string) => titles[view] || innerPages[view] || "Console";
+/** The browser tab of a page. The root layout adds the product name. */
+export const pageMetadata = (view: string) => ({ title: pageTitle(view) });
 /** The service grant that opens a page. */
 export const serviceOf = (view: string) =>
   ({

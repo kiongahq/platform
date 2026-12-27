@@ -26,7 +26,7 @@ import {
   type Identity,
   type Entity,
 } from "@/lib/types";
-import { accountViews, groups, serviceOf, titles } from "@/lib/navigation";
+import { accountViews, groups, pageTitle, serviceOf, titles } from "@/lib/navigation";
 import { DataState } from "@/features/shared/View";
 import { Icon } from "@/components/ui/Icon";
 import { AgentGuide } from "@/components/console/AgentGuide";
@@ -274,8 +274,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   // Until the account is known the logo keeps its usual target.
   const home = me.data ? homeView(identity) : "overview";
   const account = identity.email || identity.subject;
-  const title =
-    view === "pipeline-editor" ? "Pipeline editor" : titles[view] || "Console";
+  const title = pageTitle(view);
   function resize(width: number) {
     const value = Math.max(minWidth, Math.min(maxWidth, Math.round(width)));
     if (isMobile) setDrawerWidth(value);
