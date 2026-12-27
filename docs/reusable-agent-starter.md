@@ -5,10 +5,19 @@ not already selected. Write a goal or choose an example to replace it.
 Keep secrets out of the goal. The goal becomes the description shown to the
 coordinator and part of the saved worker instructions.
 
-The console fills out a template locally. No model key is needed to prepare
-it. The identifier uses a random suffix to avoid putting free text in names.
-The gateway checks uniqueness. Use **Advanced** to change the name or
-review instructions, tools, personality and limits before saving. Opening
+The console fills out a fixed template locally. No model reads the goal and no
+model key is needed. The form shows the suggested display name, name and
+instructions, and the access the agent will request. Edit any of them before
+saving. An edited field keeps your text when the goal changes. Choose **Use the
+suggestions again** to replace your edits.
+
+The suggested name comes from a fixed list, such as `reviewer` or `writer`,
+chosen by the first word of the task. A random suffix keeps it unique, and the
+rest of the goal never appears in a name. Other goals get `assistant`. The
+gateway checks uniqueness. A goal never adds tools, a workspace or access to
+data. Only your choices under **Choose tools** do.
+
+Use **Advanced** for personality, limits, model and Git setup. Opening
 Advanced continues in the full editor. The existing new-definition link
 still opens that editor directly.
 

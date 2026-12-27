@@ -329,7 +329,7 @@ export function DefinitionForm({
           <small>Choosing another project clears tools and the workspace.</small>}
         {simple ? (
           <>
-          <AgentStarter draft={draft} disabled={disabled} error={errors.description}
+          <AgentStarter draft={draft} disabled={disabled} errors={errors}
             change={(patch) => { change(patch); setErrors({}); }}
             customize={() => {
               focusAdvanced.current = true;
@@ -343,7 +343,10 @@ export function DefinitionForm({
           {!personal && pickTools && <ToolPicker simple onLabel={(key, name) => setChosenNames(old => ({ ...old, [key]: name }))} project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
             onChange={tools => change({ tools, workspace: tools.some(tool => tool.kind === "sandbox") ? "sandbox" : "none" })} />}
           {draft.tools.length > 0 && <p>Large tool results can exhaust the 16,000 token budget. Review limits in Advanced.</p>}
-          {draft.tools.length > 0 && <AuthoritySummary tools={draft.tools} names={chosenNames} />}
+          {(draft.tools.length > 0 || draft.description.trim()) && <>
+            <p>A goal never adds access. {personal ? "Personal agents have none. Select a project to choose tools." : "Only the tools you choose are requested."}</p>
+            <AuthoritySummary tools={draft.tools} names={chosenNames} />
+          </>}
           </>
         ) : <>
         <TextField id="definition-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} help="Lowercase letters, digits and hyphens. The coordinator starts this agent by name." onChange={(value) => change({ name: value })} />

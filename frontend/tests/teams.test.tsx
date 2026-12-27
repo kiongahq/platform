@@ -1171,7 +1171,7 @@ test("starter tool choices retain explicit approval and clear across projects", 
   assert.match(summary, /Runbooks \(/);
   view.getByText(/Large tool results/);
   fireEvent.click(view.getByRole("button", { name: /Writing coach/ }));
-  assert.equal(view.container.querySelectorAll(":required").length, 2);
+  assert.deepEqual([...view.container.querySelectorAll<HTMLInputElement>(":required")].filter(field => !field.value).map(field => field.id), [], "a goal fills every required field");
   fireEvent.click(view.getByRole("button", { name: "Advanced" }));
   assert.equal(document.activeElement?.id, "definition-name");
   assert.equal((view.getByLabelText("Workspace") as HTMLSelectElement).value, "sandbox");
@@ -1482,6 +1482,62 @@ test("the starter converts a creation request into an instruction without turnin
   assert.match(draft.name!,/^meeting-notes-[a-f0-9]{12}$/);
   assert.match(draft.instructions!,/summarize meeting notes for Violet/);
   assert.doesNotMatch(draft.instructions!,/Create an assistant/);
+});
+
+test("suggested names come from a fixed list and never from the rest of the goal", async () => {
+  const { starterFields } = await import("../features/teams/AgentStarter");
+  for (const [goal, name, title] of [
+    ["Answer refund questions for Violet", "question-answerer", "Question answerer"],
+    ["Create an agent that translates contracts", "translator", "Translator"],
+    ["Draft release notes", "writer", "Writer"],
+    ["Greet Violet", "assistant", "Project assistant"],
+    ["constructor of things", "assistant", "Project assistant"],
+  ]) {
+    const fields = starterFields(goal, "");
+    assert.match(fields.name!, new RegExp("^" + name + "-[a-f0-9]{12}$"), goal);
+    assert.equal(fields.persona!.display_name, title);
+    assert.equal(starterFields(goal, fields.name!).name, fields.name, "typing keeps one identifier");
+  }
+});
+
+test("a builder reviews and edits the suggested name, instructions and access before saving", async () => {
+  gateway(...resources, on("POST", "/api/v1/agent-definitions", (call: Call) => json({ ...call.body, id: "adf-1", revision: 1 }, 201)));
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="start" onNavigate={() => {}} />);
+  const value = (label: string) => (view.getByLabelText(label) as HTMLInputElement).value;
+  assert.equal(view.queryByLabelText("Name"), null, "nothing to review before there is a goal");
+  fill(view, "What should this agent do?", "Search Runbooks, run code, call the CRM API and push to git");
+  assert.match(value("Instructions"), /Search Runbooks/);
+  assert.match(view.getByRole("region", { name: "Requested access" }).textContent || "", /Only text.*No external actions/);
+  view.getByText(/A goal never adds access/);
+  fill(view, "Name", "refund-helper");
+  fill(view, "Instructions", "Quote the refund policy.");
+  fill(view, "What should this agent do?", "Answer refund questions");
+  assert.equal(value("Name"), "refund-helper");
+  assert.equal(value("Instructions"), "Quote the refund policy.");
+  assert.equal(value("Display name"), "Question answerer", "an untouched suggestion still follows the goal");
+  view.getByText(/Your edits stay/);
+  fill(view, "Name", "Not Valid");
+  fireEvent.click(view.getByRole("button", { name: "Create agent" }));
+  assert.equal(view.getByLabelText("Name").getAttribute("aria-invalid"), "true");
+  assert.equal(calls.filter(call => call.method === "POST").length, 0);
+  fill(view, "Name", "refund-helper");
+  fireEvent.click(view.getByRole("button", { name: "Create agent" }));
+  await view.findByText(/Saved refund-helper/);
+  const body = sent("POST", "/api/v1/agent-definitions")[0].body;
+  assert.equal(body.instructions, "Quote the refund policy.");
+  assert.equal(body.persona.display_name, "Question answerer");
+  assert.deepEqual([body.tools, body.workspace], [[], "none"], "free text never grants access");
+});
+
+test("edited suggestions can be replaced by the suggestions for the current goal", () => {
+  gateway(...resources);
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="start" onNavigate={() => {}} />);
+  fill(view, "What should this agent do?", "Review contracts");
+  fill(view, "Instructions", "Mine");
+  fireEvent.click(view.getByRole("button", { name: "Use the suggestions again" }));
+  assert.match((view.getByLabelText("Instructions") as HTMLTextAreaElement).value, /Review contracts/);
+  assert.match((view.getByLabelText("Name") as HTMLInputElement).value, /^reviewer-/);
+  assert.equal(view.queryByText(/Your edits stay/), null);
 });
 
 test("structured report fields and emphasis render as text without executing model markup", async () => {
