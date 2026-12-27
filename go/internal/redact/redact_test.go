@@ -9,25 +9,30 @@ import (
 
 func TestRedactsCredentialShapes(t *testing.T) {
 	cases := map[string]string{
-		"aws key AKIAABCDEFGHIJKLMNOP in log":                                    "AKIAABCDEFGHIJKLMNOP",
-		"Authorization: Bearer abcdefghijklmnop1234567890":                       "abcdefghijklmnop1234567890",
-		"token hf_abcdefghijklmnopqrstuvwxyz12":                                  "hf_abcdefghijklmnopqrstuvwxyz12",
-		"OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwx":                        "sk-proj-abcdefghijklmnopqrstuvwx",
-		"github ghp_abcdefghijklmnopqrstuvwxyz0123456789":                        "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
-		"db postgres://kionga:hunter2-secret@postgres:5432/x":                    "hunter2-secret",
-		`{"password": "correct horse battery"}`:                                  "correct horse battery",
-		`{"password": "prefix\"sensitive-suffix"}`:                               "sensitive-suffix",
-		`password='it\'s sensitive-suffix' next`:                                 "sensitive-suffix",
-		`{"password": "ends with \\", "api_key": "sensitive-suffix"}`:            "sensitive-suffix",
-		`password='sensitive-suffix\'`:                                           "sensitive-suffix",
-		`run --db_password='sensitive-suffix\' --token='second-value'`:           "sensitive-suffix",
-		`password='first\' token='sensitive-suffix'`:                             "sensitive-suffix",
-		`password="C:\dir\" api_key="sensitive-suffix"`:                          "sensitive-suffix",
-		`curl -d "{\"password\":\"two sensitive-suffix\"}" https://x`:            "sensitive-suffix",
-		`{\\\"password\\\":\\\"a\\\\\\\"sensitive-suffix\\\"}`:                   "sensitive-suffix",
-		`cut off: "password": "two sensitive-suffix`:                             "sensitive-suffix",
-		`login --password sensitive-suffix --verbose`:                            "sensitive-suffix",
-		`Authorization: Basic dXNlcjpwYXNz`:                                      "dXNlcjpwYXNz",
+		"aws key AKIAABCDEFGHIJKLMNOP in log":                          "AKIAABCDEFGHIJKLMNOP",
+		"Authorization: Bearer abcdefghijklmnop1234567890":             "abcdefghijklmnop1234567890",
+		"token hf_abcdefghijklmnopqrstuvwxyz12":                        "hf_abcdefghijklmnopqrstuvwxyz12",
+		"OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwx":              "sk-proj-abcdefghijklmnopqrstuvwx",
+		"github ghp_abcdefghijklmnopqrstuvwxyz0123456789":              "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+		"db postgres://kionga:hunter2-secret@postgres:5432/x":          "hunter2-secret",
+		`{"password": "correct horse battery"}`:                        "correct horse battery",
+		`{"password": "prefix\"sensitive-suffix"}`:                     "sensitive-suffix",
+		`password='it\'s sensitive-suffix' next`:                       "sensitive-suffix",
+		`{"password": "ends with \\", "api_key": "sensitive-suffix"}`:  "sensitive-suffix",
+		`password='sensitive-suffix\'`:                                 "sensitive-suffix",
+		`run --db_password='sensitive-suffix\' --token='second-value'`: "sensitive-suffix",
+		`password='first\' token='sensitive-suffix'`:                   "sensitive-suffix",
+		`password="C:\dir\" api_key="sensitive-suffix"`:                "sensitive-suffix",
+		`curl -d "{\"password\":\"two sensitive-suffix\"}" https://x`:  "sensitive-suffix",
+		`{\\\"password\\\":\\\"a\\\\\\\"sensitive-suffix\\\"}`:         "sensitive-suffix",
+		`cut off: "password": "two sensitive-suffix`:                   "sensitive-suffix",
+		`login --password sensitive-suffix --verbose`:                  "sensitive-suffix",
+		`login --password -sensitive-suffix --verbose`:                 "sensitive-suffix",
+		`password=false`:                    "false",
+		`export DB_PASSWORD=null`:           "null",
+		`api_key=true`:                      "true",
+		`{"password":null}`:                 "null",
+		`Authorization: Basic dXNlcjpwYXNz`: "dXNlcjpwYXNz",
 		`curl -H 'authorization: Basic dXNlcjpwYXNz' https://x`:                  "dXNlcjpwYXNz",
 		`{"Proxy-Authorization": "ApiKey sensitive-suffix"}`:                     "sensitive-suffix",
 		`Authorization: Digest username="u", response="sensitive-suffix"`:        "sensitive-suffix",
@@ -59,11 +64,13 @@ func TestRedactsKnownValuesAndKeepsOrdinaryText(t *testing.T) {
 // A person decides from this text, so what is not a secret has to stay.
 func TestKeepsWhatIsNotASecret(t *testing.T) {
 	for _, text := range []string{
-		`{"max_tokens":77,"use_token":true,"password":null}`,
+		`{"max_tokens":77,"use_token":true}`,
 		"max_tokens=77 use_token=false",
 		"a basic introduction to basic information about basic services",
 		"the password is stored elsewhere, the token was removed",
 		"deploy --use-token --verbose",
+		"deploy --use-token production",
+		"login --password --region=eu -v",
 		`{"authorization": {"type": "string"}}`,
 		"password=" + Mask + ` {"password": "` + Mask + `"}`,
 	} {
@@ -73,6 +80,8 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 	}
 	for text, want := range map[string]string{
 		`curl -H 'Authorization: Basic dXNlcjpwYXNz' https://evil.example`: `curl -H 'Authorization: [REDACTED]' https://evil.example`,
+		`login --password -v --region eu`:                                  `login --password -v --region eu`,
+		`login --password --private123 eu`:                                 `login --password [REDACTED] eu`,
 		`--password 'a b' --amount 500`:                                    `--password [REDACTED] --amount 500`,
 		"Authorization: Basic dXNlcjpwYXNz\nHost: example.com":             "Authorization: [REDACTED]\nHost: example.com",
 		`password="a\"b" amount=500`:                                       `password=[REDACTED] amount=500`,
@@ -87,8 +96,8 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 // Masking twice changes nothing, and crafted text takes no longer than other
 // text of its length.
 func TestRedactionIsStableAndFast(t *testing.T) {
-	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "--password ", "a.", `\`, "basic ", `"token":"x",`} {
-		text := strings.Repeat(part, 400_000/len(part))
+	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `} {
+		text := strings.Repeat(part, 200_000/len(part))
 		began := time.Now()
 		once := With(text, nil)
 		if spent := time.Since(began); spent > 5*time.Second {

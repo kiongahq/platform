@@ -43,17 +43,29 @@ var secretKey = regexp.MustCompile(`(?i)` + secretNames + `|(?:authorization|coo
 // have the field's whole value and need no pattern to find its end.
 func Key(name string) bool { return secretKey.MatchString(name) }
 
-// Plain reports that the value of a field with a secret name is none: a flag
-// such as use_token, or a count such as max_tokens.
+// Plain reports that the value of a field with a secret name is no secret: a
+// count such as max_tokens=77, or a switch such as use_token=true. The value of
+// password=false can be a password.
 func Plain(name, value string) bool {
-	switch value {
-	case "true", "false", "null":
-		return true
+	if value == "true" || value == "false" {
+		return switchName.MatchString(name)
 	}
 	return strings.HasSuffix(strings.ToLower(name), "tokens") && count.MatchString(value)
 }
 
-var count = regexp.MustCompile(`^[0-9]+$`)
+// OptionValue reports whether next, the argument after a command-line option,
+// is a secret. A switch such as --use-token takes no value. An argument that
+// can only be another option is not a value, but other text may start with a
+// hyphen.
+func OptionValue(option, next string) bool {
+	return Key(option) && !switchName.MatchString(option) && !otherOption.MatchString(next) && !Plain(option, next)
+}
+
+var (
+	count       = regexp.MustCompile(`^[0-9]+$`)
+	switchName  = regexp.MustCompile(`(?i)^-*(?:use|no|has|is|with|without|enable|disable|allow|require|show|hide|print|skip)[_-]`)
+	otherOption = regexp.MustCompile(`^(?:-[A-Za-z]|--[a-z]+(?:-[a-z]+)*(?:=.*)?)$`)
+)
 
 // assignment finds a secret name and what separates it from its value:
 // key=value, key: value, "key": "value", the same with escaped quotes, and
@@ -61,10 +73,8 @@ var count = regexp.MustCompile(`^[0-9]+$`)
 var (
 	assignment = regexp.MustCompile(`(?i)(--?)?\b([a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*|[a-z0-9_.-]*(authorization|cookies?))(\\*["']?\s*[=:]\s*|\s+)`)
 	opening    = regexp.MustCompile(`^\\*["']`)
-	word       = regexp.MustCompile(`^[^\s,;&"']+`)
-	// A header's value is a scheme and a credential, or a list.
-	twoWords = regexp.MustCompile(`^[^\s,;&"']+(?:[ \t]+[^\s,;&"']+)?`)
-	list     = regexp.MustCompile(`(?i)^(?:digest|hawk|oauth|aws4-[a-z0-9-]+)\s`)
+	// A header's value is a scheme and a credential, or one of these lists.
+	list = regexp.MustCompile(`(?i)^(?:digest|hawk|oauth|aws4-[a-z0-9-]+)\s`)
 )
 
 // maskAssignments masks the values in key=value and key: value pairs whose key
@@ -75,6 +85,7 @@ var (
 func maskAssignments(text string) string {
 	var out strings.Builder
 	from, to := 0, 0 // the masked part that is not written yet
+	ends := valueEnds{word: border{at: 1}, second: border{at: 1}, line: border{at: 1}}
 	flush := func() {
 		if to > from {
 			out.WriteString(Mask)
@@ -83,10 +94,10 @@ func maskAssignments(text string) string {
 	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
 		flag := strings.TrimSpace(separator) == ""
-		if flag && (at[2] < 0 || strings.HasPrefix(text[start:], "-")) {
-			continue // ordinary words, or a flag without a value
+		if flag && (at[2] < 0 || !OptionValue(name, text[start:ends.word.next(text, start, wordEnd)])) {
+			continue // ordinary words, or an option without a value
 		}
-		end := start + valueLength(text[start:], name, at[6] >= 0, quoteBefore(text, at[0]))
+		end := ends.value(text, start, name, at[6] >= 0, quoteBefore(text, at[0]))
 		if end <= to || end == start {
 			continue
 		}
@@ -110,34 +121,66 @@ func quoteBefore(text string, at int) byte {
 	return 0
 }
 
-// valueLength returns the length of the value that text starts with, or 0
-// when there is nothing to mask.
-func valueLength(text, name string, header bool, outer byte) int {
-	if open := opening.FindString(text); open != "" {
-		length := len(open) + quotedLength(text[len(open):], open)
-		if strings.Trim(text[:length], `\"'`) == Mask {
-			return 0
+const wordEnd = " \t\n\f\r,;&\"'"
+
+// border remembers where a search ended. Values are looked at from left to
+// right and may overlap, so without it crafted text is read again and again.
+type border struct{ at, end int }
+
+// next returns the first position from start that holds one of chars.
+func (b *border) next(text string, start int, chars string) int {
+	if start < b.at || start > b.end {
+		b.at, b.end = start, len(text)
+		if i := strings.IndexAny(text[start:], chars); i >= 0 {
+			b.end = start + i
 		}
-		return length
 	}
-	line := text
-	if end := strings.IndexByte(line, '\n'); end >= 0 {
-		line = line[:end]
+	return b.end
+}
+
+type valueEnds struct{ word, second, line border }
+
+// value returns the end of the value at start, or start when there is nothing
+// to mask.
+func (e *valueEnds) value(text string, start int, name string, header bool, outer byte) int {
+	if open := opening.FindString(text[start:]); open != "" {
+		end := start + len(open) + quotedLength(text[start+len(open):], open)
+		if strings.Trim(text[start:end], `\"'`) == Mask {
+			return start
+		}
+		return end
 	}
-	value := word.FindString(text)
+	end := e.word.next(text, start, wordEnd)
+	value := text[start:end]
 	switch {
-	case value == "" || value == Mask || Plain(name, strings.TrimRight(value, "}])")):
-		return 0
+	case value == "" || value == Mask || len(value) < 40 && Plain(name, strings.TrimRight(value, "}])")):
+		return start
 	case !header:
-		return len(value)
+		return end
 	case value[0] == '{' || value[0] == '[':
-		return 0 // a definition, such as a JSON schema, not a header
-	case outer != 0 && strings.IndexByte(line, outer) >= 0:
-		return strings.IndexByte(line, outer) // 'Authorization: ...'
-	case strings.HasSuffix(strings.TrimSuffix(strings.ToLower(name), "s"), "cookie") || list.MatchString(text):
-		return len(line)
+		return start // a definition, such as a JSON schema, not a header
 	}
-	return len(twoWords.FindString(text))
+	line := e.line.next(text, start, "\n")
+	if outer != 0 {
+		if i := strings.IndexByte(text[start:line], outer); i >= 0 {
+			return start + i // 'Authorization: ...'
+		}
+	}
+	if strings.HasSuffix(strings.TrimSuffix(strings.ToLower(name), "s"), "cookie") || list.MatchString(text[start:line]) {
+		return line
+	}
+	// A scheme and a credential.
+	second := end
+	for second < len(text) && (text[second] == ' ' || text[second] == '\t') {
+		second++
+	}
+	if second == end {
+		return end
+	}
+	if last := e.second.next(text, second, wordEnd); last > second {
+		return last
+	}
+	return end
 }
 
 // quotedLength returns the length of a quoted value and its closing quote.

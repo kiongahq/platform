@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"regexp"
@@ -566,7 +567,7 @@ func redactValue(value any) any {
 			if i > 0 {
 				option, _ := typed[i-1].(string)
 				value, text := typed[i].(string)
-				if text && strings.HasPrefix(option, "-") && !strings.ContainsAny(option, "=: ") && redact.Key(option) && !strings.HasPrefix(value, "-") && !redact.Plain(option, value) {
+				if text && strings.HasPrefix(option, "-") && !strings.ContainsAny(option, "=: ") && redact.OptionValue(option, value) {
 					typed[i] = redact.Mask
 					continue
 				}
@@ -574,7 +575,7 @@ func redactValue(value any) any {
 			typed[i] = redactValue(typed[i])
 		}
 	case map[string]any:
-		out := make(map[string]any, len(typed))
+		out, same := make(map[string]any, len(typed)), map[string]int{}
 		for _, key := range slices.Sorted(maps.Keys(typed)) {
 			item, field, secret := typed[key], key, redact.Key(key)
 			// {"name": "DB_PASSWORD", "value": "..."}, as in lists of headers
@@ -594,9 +595,11 @@ func redactValue(value any) any {
 			}
 			// A name can hold a secret too. No argument may disappear when two
 			// masked names are the same.
-			name := redact.String(key)
+			masked := redact.String(key)
+			name := masked
 			for _, taken := out[name]; taken; _, taken = out[name] {
-				name += "*"
+				same[masked]++
+				name = fmt.Sprint(masked, " ", same[masked]+1)
 			}
 			out[name] = item
 		}
