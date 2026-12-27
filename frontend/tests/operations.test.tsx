@@ -526,7 +526,7 @@ test("an imported Hugging Face model says why it has no Deploy action", async ()
   assert.ok(deploy("Trained"));
 });
 
-test("setup steps match the runtime, and only an administrator sees them", async () => {
+test("setup steps match the runtime, and only administrators and operators see them", async () => {
   const compose = render(<SetupGuide runtime="compose" />);
   assert.ok(compose.getByText("make local-start"));
   assert.match(compose.container.textContent || "", /Prefect, also select Use for new operations/);
@@ -571,7 +571,7 @@ test("the connection form suggests addresses only for services that have a known
 });
 
 test("the seeded sample run is never shown as a success", async () => {
-  const sample = { id: "run-demo", name: "training-pipeline", project_id: "p1", status: "succeeded", trigger: "sample", progress: 100, steps: ["prepare", "train"].map((name) => ({ name, status: "succeeded", attempt: 1, started_at: "2026-12-27T00:00:00Z" })) };
+  const sample = { id: "run-demo", name: "training-pipeline", project_id: "p1", status: "succeeded", trigger: "sample", progress: 100, steps: ["prepare", "train"].map((name) => ({ name, status: "succeeded", progress: 100, attempt: 1, started_at: "2026-12-27T00:00:00Z" })) };
   const real = { ...sample, id: "run-1", name: "real run", trigger: "manual" };
   setup({
     "/api/v1/pipelines/runs": [sample, real],
@@ -588,7 +588,7 @@ test("the seeded sample run is never shown as a success", async () => {
   assert.match(detail.textContent || "", /prepare[^]*train/);
   assert.doesNotMatch(detail.textContent || "", /succeeded|100/i);
   fireEvent.click(within(detail).getAllByRole("button", { name: "Inspect node", hidden: true })[0]);
-  assert.doesNotMatch(detail.textContent || "", /succeeded/i);
+  assert.doesNotMatch(detail.textContent || "", /succeeded|100/i);
   assert.match(row("real run").textContent || "", /succeeded/i);
 });
 

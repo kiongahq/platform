@@ -39,7 +39,7 @@ export const isSampleRun = (run?: RecordData | null) => run?.trigger === "sample
 export const runSteps = (run: RecordData): RecordData[] =>
   (run.steps || []).map((step: RecordData) =>
     isSampleRun(run)
-      ? { ...step, status: "sample", started_at: null, ended_at: null }
+      ? { ...step, status: "sample", progress: null, started_at: null, ended_at: null }
       : step,
   );
 /** How a run started. Runs recorded before triggers existed show "Unknown". */
