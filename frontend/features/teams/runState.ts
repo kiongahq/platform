@@ -15,9 +15,10 @@ export const isTerminalRun = (run?: Pick<TeamRun, "status"> | null) =>
   !!run && TERMINAL_RUN.has(run.status);
 // Tools that only organise the team or change files. Any other tool can bring something in, also the file or diff of a worker.
 const NO_SOURCE = new Set(["spawn_worker", "send_message", "list_workers", "finish", "write_file", "edit_file", "git_push"]);
-/** The gateway numbers the events of a run without gaps, saves a tool's answer with its event, and ends with run.finished. */
+/** The gateway numbers the events of a run without gaps, saves a tool's answer with its event, and ends with run.finished.
+ * A failed run also ends with it, and can be resumed. Only after success does nothing follow. */
 const wholeLog = (events: RunEvent[]) =>
-  events[0]?.type === "run.started" && events.at(-1)?.type === "run.finished" &&
+  events[0]?.type === "run.started" && events.at(-1)?.type === "run.finished" && events.at(-1)?.status === "succeeded" &&
   events.every((event, index) => event.seq === events[0].seq + index);
 /** True when the whole log of a finished run shows no answer of a tool that reads. An incomplete log proves nothing. */
 export function noSourceRead(run: TeamRun, events: RunEvent[]) {

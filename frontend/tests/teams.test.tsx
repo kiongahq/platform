@@ -457,8 +457,10 @@ test("the final report says when no agent read a source, and only when the log p
     { type: "run.finished", status: "succeeded" },
   ].map((event, index) => ({ seq: index + 1, ...event }));
   const searched = log({ tool: "spawn_worker" }, { tool: "knowledge_kb-1" }, { tool: "finish" });
-  // A resumed run goes on in the same log.
-  const resumed = (tool: string) => [...log({ tool }), { type: "run.resumed" }, ...log({ tool: "finish" }).slice(1)].map((event, index) => ({ ...event, seq: index + 1 }));
+  // Only a failed run can be resumed. It goes on in the same log.
+  const attempt = (tool: string) => log({ tool }).map((event) => (event.type === "run.finished" ? { ...event, status: "failed" } : event));
+  const resumed = (first: string, second = "finish") => [...attempt(first), { type: "run.resumed" }, ...log({ tool: second }).slice(1)].map((event, index) => ({ ...event, seq: index + 1 }));
+  const checked = (tool: string) => [{ type: "run.started" }, { type: "plan.set" }, { type: "worker.tool_result", tool }, { type: "run.finished", status: "succeeded" }].map((event, index) => ({ seq: index + 1, ...event }));
   const failed = { code: "tool_error", message: "Unavailable" };
   for (const [name, events, status, says] of [
     ["organised the team only", log({ tool: "spawn_worker" }, { tool: "finish" }), "succeeded", true],
@@ -466,6 +468,11 @@ test("the final report says when no agent read a source, and only when the log p
     ["resumed without a source", resumed("spawn_worker"), "succeeded", true],
     ["searched a knowledge base", searched, "succeeded", false],
     ["searched before it was resumed", resumed("knowledge_kb-1"), "succeeded", false],
+    ["searched after it was resumed", resumed("spawn_worker", "knowledge_kb-1"), "succeeded", false],
+    // The run is read again on its own, so it can be ahead of its log.
+    ["only the failed attempt has arrived", attempt("spawn_worker"), "succeeded", false],
+    ["checked without a source", checked("finish"), "succeeded", true],
+    ["checked with a source", checked("knowledge_kb-1"), "succeeded", false],
     ["read the file of a worker", log({ tool: "write_file" }, { tool: "read_worker_file" }), "succeeded", false],
     ["read the changes of a worker", log({ tool: "worker_diff" }), "succeeded", false],
     ["read its own changes", log({ tool: "git_diff" }), "succeeded", false],
