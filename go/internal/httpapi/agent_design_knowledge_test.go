@@ -41,6 +41,7 @@ type designerKnowledge struct {
 type faultyStore struct {
 	*store.Store
 	broken atomic.Pointer[func(kind, id string) bool]
+	before atomic.Pointer[func(ctx context.Context, action, id string)] // called before every write
 }
 
 var errStoreDown = errors.New("the database is unavailable")
@@ -62,10 +63,17 @@ func (s *faultyStore) GetDocument(kind, id string) (json.RawMessage, error) {
 // UpdateDocument can fail before the write ("update <action>") or after it, as
 // when the reply of the database is lost ("updated <action>").
 func (s *faultyStore) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	return s.UpdateDocumentContext(context.Background(), kind, id, fn, action, actor)
+}
+
+func (s *faultyStore) UpdateDocumentContext(ctx context.Context, kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if before := s.before.Load(); before != nil {
+		(*before)(ctx, action, id)
+	}
 	if s.down("update "+action, id) {
 		return nil, errStoreDown
 	}
-	raw, err := s.Store.UpdateDocument(kind, id, fn, action, actor)
+	raw, err := s.Store.UpdateDocumentContext(ctx, kind, id, fn, action, actor)
 	if err == nil && s.down("updated "+action, id) {
 		return nil, errStoreDown
 	}
@@ -700,7 +708,7 @@ func TestWaitingTokensAreLimitedAndInOrder(t *testing.T) {
 	}{
 		"run goes on":      {tokenQueue + 100, "running", tokenQueue + 100},
 		"run ends":         {tokenQueue + 100, "failed", tokenQueue + 100},
-		"too many to keep": {10 * tokenQueue, "running", 2 * tokenQueue},
+		"too many to keep": {4 * tokenQueue, "running", 2 * tokenQueue},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newDesignerKnowledge(t)
@@ -712,6 +720,13 @@ func TestWaitingTokensAreLimitedAndInOrder(t *testing.T) {
 				}
 			}
 			write()
+			var reads atomic.Int64 // only the stream reads the run
+			f.faults.fail(func(kind, id string) bool {
+				if kind == designRunKind && id == run.ID {
+					reads.Add(1)
+				}
+				return false
+			})
 			lines := f.follow(path)
 			f.until(lines, "run.started")
 			for i := range tc.tokens {
@@ -719,7 +734,12 @@ func TestWaitingTokensAreLimitedAndInOrder(t *testing.T) {
 					f.drained(run.ID) // the stream holds as many as it may
 				}
 				if i >= 2*tokenQueue && i%tokenQueue == 0 {
-					time.Sleep(knowledgeCheckAge) // time to take more, if it would
+					// The stream takes what it can between two reads.
+					for want, end := reads.Load()+2, time.Now().Add(5*time.Second); reads.Load() < want; time.Sleep(time.Millisecond) {
+						if time.Now().After(end) {
+							t.Fatal("the stream stopped reading the run")
+						}
+					}
 				}
 				deltas.publish(run.ID, 1, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","delta":"."}`, 2+i))
 			}
@@ -751,26 +771,115 @@ func TestWaitingTokensAreLimitedAndInOrder(t *testing.T) {
 	}
 }
 
-// The end of a run is stored although the database is away for a moment.
+// The end of a run is stored once although the database is away for a moment.
 func TestEndOfRunIsWrittenAgain(t *testing.T) {
-	f := newDesignerKnowledge(t)
-	var failed atomic.Int64
-	f.faults.fail(func(kind, _ string) bool {
-		return kind == "update agent_design_run.finished" && failed.Add(1) <= 2
-	})
-	run := f.finish(f.user("POST", f.save(f.design(f.p1, f.ref))+"/runs", `{"input":"When?"}`))
-	if run.Status != "succeeded" || failed.Load() != 3 || !strings.Contains(fmt.Sprintf("%s", run.Events), "run.completed") {
-		t.Fatalf("%d writes, run: %+v", failed.Load(), run)
+	for name, stage := range map[string]string{"nothing stored": "update ", "stored, reply lost": "updated "} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesignerKnowledge(t)
+			var tries atomic.Int64
+			f.faults.fail(func(kind, _ string) bool {
+				return kind == stage+"agent_design_run.finished" && tries.Add(1) <= 2
+			})
+			var unlimited atomic.Bool
+			before := func(ctx context.Context, action, _ string) {
+				if end, ok := ctx.Deadline(); action == "agent_design_run.finished" && (!ok || time.Until(end) > runWriteTime) {
+					unlimited.Store(true)
+				}
+			}
+			f.faults.before.Store(&before)
+			result := f.finish(f.user("POST", f.save(f.design(f.p1, f.ref))+"/runs", `{"input":"When?"}`))
+			for deadline := time.Now().Add(5 * time.Second); tries.Load() < 3 && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+			}
+			stored, err := store.GetDoc[designRun](f.repo, designRunKind, result.ID)
+			if err != nil || tries.Load() != 3 || unlimited.Load() || stored.Status != "succeeded" || !stored.FinishedAt.Equal(*result.FinishedAt) || !strings.Contains(fmt.Sprintf("%s", stored.Events), "run.completed") {
+				t.Fatalf("%d tries, unlimited: %v, stored: %+v %v", tries.Load(), unlimited.Load(), stored, err)
+			}
+			finished := 0
+			for _, event := range f.repo.Audit() {
+				if event.Action == "agent_design_run.finished" && event.ResourceID == result.ID {
+					finished++
+				}
+			}
+			if finished != 1 {
+				t.Fatalf("the run finished %d times in the audit log", finished)
+			}
+		})
 	}
 }
 
-func TestWaitingRunEventsAreLimited(t *testing.T) {
-	events := []json.RawMessage{}
-	for i := range 3 * maxRunEvents {
-		events = appendRunEvents(events, json.RawMessage(strconv.Itoa(i)))
+func TestTryAgainEndsWithItsContext(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer stop()
+	began, tries := time.Now(), 0
+	if tryAgain(ctx, func() bool { tries++; return true }) || tries != 1 || time.Since(began) > 5*time.Second {
+		t.Fatalf("%d tries in %s", tries, time.Since(began))
 	}
-	if events = appendRunEvents(events, events...); len(events) != maxRunEvents || string(events[maxRunEvents-1]) != strconv.Itoa(maxRunEvents-1) {
-		t.Fatalf("%d events, the last is %s", len(events), events[len(events)-1])
+	if tries = 0; !tryAgain(ctx, func() bool { tries++; return false }) || tries != 1 {
+		t.Fatalf("%d tries for a success", tries)
+	}
+}
+
+// A write that hangs ends with the run, and the last write stores its events.
+func TestHangingWriteDoesNotHoldUpTheEnd(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	hanging := make(chan struct{}, 1)
+	before := func(ctx context.Context, action, id string) {
+		if action == "" && strings.HasPrefix(id, "agr-") {
+			select {
+			case hanging <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+		}
+	}
+	f.faults.before.Store(&before)
+	run := f.quoting(f.save(f.design(f.p1, f.ref)))
+	select {
+	case <-hanging:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no write started")
+	}
+	f.say("")
+	began := time.Now()
+	for {
+		stored, err := store.GetDoc[designRun](f.repo, designRunKind, run.ID)
+		if err == nil && stored.terminal() {
+			if len(stored.Events) != 3 {
+				t.Fatalf("stored events: %s", stored.Events)
+			}
+			return
+		}
+		if time.Since(began) > runWriteTime/2 {
+			t.Fatal("the hanging write holds up the end of the run")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// Writes can fail again and again while events keep coming.
+func TestWaitingRunEventsAreLimited(t *testing.T) {
+	var waiting runEvents
+	next := 0
+	more := func(count int) {
+		for range count {
+			waiting.add(json.RawMessage(strconv.Itoa(next)))
+			next++
+		}
+	}
+	more(maxRunEvents - 10)
+	for range 3 {
+		taken := waiting.take()
+		more(maxRunEvents + 5)
+		waiting.putBack(taken)
+	}
+	if len(waiting) != maxRunEvents {
+		t.Fatalf("%d events wait", len(waiting))
+	}
+	for i, raw := range waiting {
+		if string(raw) != strconv.Itoa(i) {
+			t.Fatalf("event %d is %s", i, raw)
+		}
 	}
 }
 

@@ -42,6 +42,8 @@ const (
 	maxRunsPerDesign    = 50
 	maxRunInputChars    = 32000
 	runFlushInterval    = 400 * time.Millisecond
+	runWriteTime        = 5 * time.Second  // for one write of a run's events
+	runSaveTime         = 15 * time.Second // for storing the end of a run, retries included
 	runCredentialGrace  = 30 * time.Second
 	designRunCredential = "designer_run"
 )
@@ -440,28 +442,32 @@ type runEventHead struct {
 func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agentgraph.Graph, flows map[string]agentgraph.Graph, history []designTurn, token string) designRun {
 	started := time.Now()
 	var mu, flushMu sync.Mutex
-	pending := []json.RawMessage{}
+	var pending runEvents
 	final := run
 	lastSeq, lastStored := -1, -1
 	finish := func(status, output, message string, usage designRunUsage) {
 		final.Status, final.Output, final.Error, final.Usage = status, output, message, usage
 	}
 	// flush reports whether a write failed that may work later.
-	flush := func(done bool) (again bool) {
+	flush := func(ctx context.Context, done bool) (again bool) {
+		ctx, stop := context.WithTimeout(ctx, runWriteTime)
+		defer stop()
 		flushMu.Lock()
 		defer flushMu.Unlock()
 		mu.Lock()
-		taken := pending
-		pending = []json.RawMessage{}
+		taken := pending.take()
 		snapshot := final
 		mu.Unlock()
 		action := ""
 		if done {
 			action = "agent_design_run.finished"
 		}
-		updated, err := store.UpdateDoc(s.store, designRunKind, run.ID, func(current designRun, exists bool) (designRun, error) {
+		updated, err := store.UpdateDocContext(ctx, s.store, designRunKind, run.ID, func(current designRun, exists bool) (designRun, error) {
 			if !exists {
 				return designRun{}, store.ErrNotFound
+			}
+			if current.FinishedAt != nil {
+				return designRun{}, store.ErrSkipWrite // stored, but the reply was lost
 			}
 			// A write that failed may have been stored all the same.
 			events := taken
@@ -489,25 +495,25 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		case err == nil && done:
 			final = updated
 		case err != nil && !errors.Is(err, store.ErrSkipWrite) && !errors.Is(err, store.ErrNotFound):
-			pending = appendRunEvents(taken, pending...) // the next flush tries again
+			pending.putBack(taken) // the next flush tries again
 			return true
 		}
 		return false
 	}
 	// Watch for cancellation requested on any replica.
-	stopWatch := make(chan struct{})
+	watch, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
 	go func() {
 		ticker := time.NewTicker(runFlushInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stopWatch:
-				return
-			case <-ctx.Done():
+			case <-watch.Done():
 				return
 			case <-ticker.C:
-				flush(false)
-				if current, err := store.GetDoc[designRun](s.store, designRunKind, run.ID); err == nil && current.Status == "cancelling" {
+				flush(watch, false)
+				var current designRun
+				if raw, err := s.store.GetDocumentContext(watch, designRunKind, run.ID); err == nil && json.Unmarshal(raw, &current) == nil && current.Status == "cancelling" {
 					runner.cancel(run.ID)
 				}
 			}
@@ -528,7 +534,7 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		lastStored = head.Seq
 		mu.Lock()
 		defer mu.Unlock()
-		pending = appendRunEvents(pending, append(json.RawMessage(nil), raw...))
+		pending.add(append(json.RawMessage(nil), raw...))
 		switch head.Type {
 		case "run.completed":
 			usage := designRunUsage{}
@@ -553,7 +559,7 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		record(raw)
 	}
 	err := s.streamFromRunner(ctx, run, graph, flows, history, token, record)
-	close(stopWatch)
+	stopWatch() // also ends a write under way, whose events the last one stores
 	mu.Lock()
 	finished := final.Status != "running"
 	mu.Unlock()
@@ -575,18 +581,50 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 			synthesize("run.failed", "node_error", "The runner ended without a result.")
 		}
 	}
-	// Nothing else stores the end of a run, so give the database some seconds.
-	for wait := 100 * time.Millisecond; flush(true) && wait < 10*time.Second; wait *= 2 {
-		time.Sleep(wait)
+	// Nothing else stores the end of a run, so give the database some seconds,
+	// also when the run itself was cancelled.
+	saving, stop := context.WithTimeout(context.WithoutCancel(ctx), runSaveTime)
+	defer stop()
+	if !tryAgain(saving, func() bool { return flush(saving, true) }) {
+		log.Printf("agent designer run %s: its end could not be stored", run.ID)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	return final
 }
 
-// appendRunEvents keeps the first events, because no more are stored.
-func appendRunEvents(events []json.RawMessage, more ...json.RawMessage) []json.RawMessage {
-	return append(events, more[:min(len(more), max(maxRunEvents-len(events), 0))]...)
+// tryAgain calls try, with growing pauses, until it needs no other try. It
+// reports false when ctx ended first.
+func tryAgain(ctx context.Context, try func() (again bool)) bool {
+	for wait := 100 * time.Millisecond; try(); wait *= 2 {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(wait):
+		}
+	}
+	return true
+}
+
+// runEvents are the events that wait for the next write. Only the first are
+// kept, because no more are stored.
+type runEvents []json.RawMessage
+
+func (e *runEvents) add(events ...json.RawMessage) {
+	*e = append(*e, events[:min(len(events), max(maxRunEvents-len(*e), 0))]...)
+}
+
+func (e *runEvents) take() runEvents {
+	taken := *e
+	*e = nil
+	return taken
+}
+
+// putBack returns events of a write that failed. They come before the others.
+func (e *runEvents) putBack(taken runEvents) {
+	later := e.take()
+	e.add(taken...)
+	e.add(later...)
 }
 
 func (s *Server) streamFromRunner(ctx context.Context, run designRun, graph agentgraph.Graph, flows map[string]agentgraph.Graph, history []designTurn, token string, emit func([]byte)) error {

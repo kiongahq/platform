@@ -11,6 +11,7 @@ type Repository interface {
 	TeamRunTransactions
 	Documents
 	GetDocumentContext(context.Context, string, string) (json.RawMessage, error)
+	ContextDocumentUpdater
 	SignInState
 	HubAccount(string) (HubAccount, error)
 	SaveHubAccount(string, HubAccount) error
