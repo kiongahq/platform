@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {render,cleanup,waitFor,fireEvent} from '@testing-library/react';
 import {Table,Facts} from '../features/operations/shared';
 import {FileTree} from '../components/ui/FileTree';
-import {GitHubConnection,repositoryKey} from '../components/console/GitHubConnection';
+import {GitHubConnection,githubName} from '../components/console/GitHubConnection';
 afterEach(()=>{cleanup();mock.restoreAll();});
 test('catalog versions with the same names remain distinct across table updates',()=>{
  const errors=mock.method(console,'error',()=>{});
@@ -33,16 +33,11 @@ test('produced files form nested expandable directories rather than flat paths',
  assert.equal(view.container.querySelector('summary')?.textContent,'src');
  assert.equal(view.container.querySelector('details details summary')?.textContent,'app');
 });
-test('addresses of one GitHub repository have one key, and an address that cannot be read has none',()=>{
- const key=repositoryKey('https://github.com/org/model');
- assert.equal(key,'github.com/org/model');
- for(const same of ['https://github.com/org/%6Dodel','https://www.github.com:443//Org/model.git/','git@github.com:org/model.git','git@GitHub.com.:/org/model'])assert.equal(repositoryKey(same),key,same);
+test('addresses of one GitHub repository have one name, and any other address has none',()=>{
+ for(const same of ['https://github.com/org/model','https://github.com/org/%6Dodel','https://www.github.com:443//Org/model.git/','git@github.com:org/model.git','git@GitHub.com.:/org/model'])assert.equal(githubName(same),'org/model',same);
  // SSH sends the path as it is written. This names another repository.
- for(const other of ['git@github.com:org/%6Dodel.git','https://github.com:8443/org/model','https://gitlab.com/org/model'])assert.ok(repositoryKey(other)&&repositoryKey(other)!==key,other);
- // Another server may keep these apart: capital letters, and a path from the home folder.
- const own=['git@git.example.com:Team/Model.git','git@git.example.com:team/model.git','git@git.example.com:/team/model.git'];
- assert.equal(new Set(own.map(repositoryKey)).size,own.length);
- for(const unreadable of ['','https://github.com/org/%zz','https://github.com:65536/org/model','org/model'])assert.equal(repositoryKey(unreadable),'',unreadable);
+ assert.equal(githubName('git@github.com:org/%6Dodel.git'),'org/%6dodel');
+ for(const other of ['https://github.com:8443/org/model','https://gitlab.com/org/model','https://github.com.example.net/org/model','https://git.example.com/github.com/org/model','git@git.example.com:org/model.git','git@[2001:db8::7]:org/model','','https://github.com/org/%zz','https://github.com:65536/org/model','org/model'])assert.equal(githubName(other),'',other);
 });
 test('an address that cannot be read matches no project',async()=>{
  const posts:string[]=[];

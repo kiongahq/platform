@@ -292,6 +292,20 @@ func gitHost(host string, inBrackets bool) string {
 	return strings.ToLower(host)
 }
 
+// gitBranchName follows the rules of "git check-ref-format --branch".
+func gitBranchName(name string) bool {
+	if name == "HEAD" || strings.HasPrefix(name, "-") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "@{") ||
+		strings.ContainsAny(name, " ~^:?*[\\") || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
 // validateGitRepository checks the form of the address only. It contacts no
 // host, so a repository that does not exist, or is private, is accepted. The
 // result says that it was saved now.
@@ -344,7 +358,11 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 		path = strings.TrimPrefix(path, "./")
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	for _, part := range parts {
+	for i, part := range parts {
+		// On a server of one's own, team/name/.git is the repository in a working copy.
+		if _, known := gitHosts[host]; !known && i > 0 && i == len(parts)-1 && part == ".git" {
+			continue
+		}
 		if name := strings.TrimSuffix(part, ".git"); name == "" || name == "." || name == ".." {
 			return api.GitRepository{}, errors.New("repository URL does not name a repository, use an address " + gitAddressExample)
 		}
@@ -364,7 +382,7 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 	if branch == "" {
 		branch = "main"
 	}
-	if strings.ContainsAny(branch, " ~^:?*[\\") || strings.ContainsFunc(branch, unicode.IsControl) || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
+	if !gitBranchName(branch) {
 		return api.GitRepository{}, errors.New("invalid default branch")
 	}
 	now := time.Now().UTC()

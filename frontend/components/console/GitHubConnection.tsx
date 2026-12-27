@@ -9,22 +9,18 @@ import {
   type RecordData,
 } from "@/features/operations/shared";
 /** Account credentials stay server-side; imports use the normal, authorized project APIs. */
-/** What is the same in every address of one repository on GitHub: the gateway
- * also accepts the SSH form, www., a dot after the host, the default port,
+/** "owner/name" of a repository on GitHub, the same for every address of it: the
+ * gateway also accepts the SSH form, www., a dot after the host, the default port,
  * escaped letters in HTTPS addresses and more than one slash before the owner.
- * An address that cannot be read has no key and is no repository's address.
- * Another server may tell capital letters apart, and there an SSH path without
- * a slash in front starts in the home folder, so its paths stay as written. */
-export function repositoryKey(address: string) {
+ * Empty for any other address: GitHub lists none of those, so none can match. */
+export function githubName(address: string) {
   try {
     const ssh = /^git@([^:/]+):(.*)$/.exec(address.trim());
     const url = new URL(ssh ? `https://${ssh[1]}/` : address.trim());
-    const host = url.host.replace(/\.(?=:|$)/, "");
+    if (!/^(www\.)?github\.com\.?$/.test(url.host)) return "";
     // SSH sends the path as it is written, so %6D is no letter there.
     const path = ssh ? ssh[2] : decodeURIComponent(url.pathname);
-    if (!/^(www\.)?github\.com$/.test(host)) return `${host}:${path}`;
-    const name = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
-    return `github.com/${name}`.toLowerCase();
+    return path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").toLowerCase();
   } catch {
     return "";
   }
@@ -74,9 +70,9 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
       for (const repository of repositories.data?.items || []) {
         if (!selected.includes(repository.id)) continue;
         try {
-          const key = repositoryKey(repository.html_url);
+          const name = githubName(repository.html_url);
           const project = items(existing).find(
-            (item) => key && repositoryKey(item.repository?.url || "") === key,
+            (item) => name && githubName(item.repository?.url || "") === name,
           );
           if (project)
             await request(
