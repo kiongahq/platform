@@ -232,20 +232,31 @@ export function Platform({ identity }: OperationsProps) {
           <Table
             rows={items(connections.data)}
             columns={[
-              { key: "name", label: "Name" },
-              { key: "type", label: "Service" },
-              { key: "endpoint", label: "Endpoint" },
+              {
+                key: "name",
+                label: "Connection",
+                render: (row) => (
+                  <>
+                    {row.name}
+                    <small>{row.type}</small>
+                    <small className="cell-break">{row.endpoint}</small>
+                  </>
+                ),
+              },
               {
                 key: "status",
                 label: "Status",
-                render: (row) => <Status value={row.status} />,
-              },
-              { key: "message", label: "Last check" },
-              {
-                key: "activated_at",
-                label: "Active runtime",
-                render: (row) =>
-                  isActiveRuntime(row, items(connections.data)) ? "Yes" : "No",
+                render: (row) => (
+                  <>
+                    <Status value={row.status} />
+                    {isActiveRuntime(row, items(connections.data)) && (
+                      <small>Used for new operations</small>
+                    )}
+                    {row.message && (
+                      <small className="cell-break">{row.message}</small>
+                    )}
+                  </>
+                ),
               },
             ]}
             actions={manage ? (row) => (
@@ -273,7 +284,7 @@ export function Platform({ identity }: OperationsProps) {
                 >
                   Test
                 </button>
-                {["prefect", "openfaas"].includes(row.type) && (
+                {["prefect", "openfaas"].includes(row.type) && !isActiveRuntime(row, items(connections.data)) && (
                   <button
                     disabled={action.busy}
                     onClick={() =>
@@ -335,7 +346,7 @@ export function Platform({ identity }: OperationsProps) {
       <section className="panel">
         <h2>Log export</h2>
         <State {...exporter} retry={exporter.reload}>
-          {exporter.data && <Facts value={exporter.data} />}
+          {exporter.data && <LogExport {...exporter.data} />}
         </State>
       </section>
       {admin(identity) && (
@@ -630,6 +641,18 @@ export function Platform({ identity }: OperationsProps) {
             )}
         </Modal>
       )}
+    </>
+  );
+}
+/** A running exporter reports more than its state, such as its last error. */
+function LogExport({ state, detail, ...rest }: RecordData) {
+  return (
+    <>
+      <p>
+        <Status value={state} />
+      </p>
+      {detail && <p>{detail}</p>}
+      {Object.keys(rest).length > 0 && <Facts value={rest} />}
     </>
   );
 }

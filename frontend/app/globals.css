@@ -106,7 +106,7 @@ form { display: grid; gap: var(--space-4); } fieldset { min-width: 0; border: 1p
 table, .data-table, .table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
 th, td { border-bottom: 1px solid var(--color-rule); padding: var(--space-3); vertical-align: middle; }
 th { background: var(--color-paper-2); color: var(--color-muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
-tbody tr:hover { background: var(--color-accent-wash); } td .button-row { margin: 0; } td small { display: block; }
+tbody tr:hover { background: var(--color-accent-wash); } td .button-row { margin: 0; } td small { display: block; } td .cell-break { min-width: 190px; overflow-wrap: anywhere; }
 .status { display: inline-flex; align-items: center; gap: var(--space-1); font-size: 13px; color: var(--color-muted); }
 .status.success, .status.ready, .status.published, .status.succeeded { color: var(--color-success); } .status.error, .status.failed { color: var(--color-danger); } .status.warning, .status.pending, .status.draft { color: var(--color-warning); }
 .feedback, .view-feedback, .notice { padding: var(--space-3) var(--space-4); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-paper-2); margin-block: var(--space-4); }
@@ -238,8 +238,8 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 .resource-list { display: grid; gap: var(--space-4); } .resource-list > article { border-bottom: 1px solid var(--color-rule); padding-block: var(--space-4); }
 .text-button { min-height: 28px; padding: var(--space-1) 0; border: 0; background: var(--color-clear); box-shadow: none; color: var(--color-accent); text-align: left; }
 .logs { max-height: 65dvh; overflow: auto; border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
-.status[data-state="ready"], .status[data-state="published"], .status[data-state="succeeded"], .status.status-ready, .status.status-succeeded, .status.status-published { color: var(--color-success); }
-.status[data-state="failed"], .status[data-state="error"], .status.status-failed, .status.status-error { color: var(--color-danger); }
+.status[data-state="ready"], .status[data-state="published"], .status[data-state="succeeded"], .status.status-ready, .status.status-healthy, .status.status-succeeded, .status.status-published { color: var(--color-success); }
+.status[data-state="failed"], .status[data-state="error"], .status.status-failed, .status.status-error, .status.status-unhealthy { color: var(--color-danger); }
 .status[data-state="pending"], .status[data-state="draft"], .status.status-pending, .status.status-draft, .status.status-scheduled { color: var(--color-warning); }
 .execution-graph { border: 1px solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-paper-2); }
 .execution-graph .graph-node { display: grid; gap: var(--space-1); justify-items: start; color: var(--color-ink); }

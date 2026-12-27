@@ -364,10 +364,12 @@ test("only the connection activated last is the active runtime, and it offers no
   const view = render(<Platform {...shell(operator)} />);
   await waitFor(() => assert.ok(view.getByText("older-runtime")));
   const current = row(view, "pipelines"), older = row(view, "older-runtime");
-  assert.ok(current.getByText("Yes"));
+  assert.ok(current.getByText("Used for new operations"));
+  assert.ok(!current.queryByRole("button", { name: "Use for new operations" }), "it is in use already");
   assert.equal(current.queryByRole("button", { name: "Remove" }), null);
   assert.ok(current.getByText(/New operations use this connection/));
-  assert.ok(older.getByText("No"));
+  assert.ok(!older.queryByText("Used for new operations"));
+  assert.ok(older.getByRole("button", { name: "Use for new operations" }));
   assert.ok(older.getByRole("button", { name: "Remove" }));
 });
 
@@ -385,4 +387,29 @@ test("a failed check is an error with its reason, and the tables are read again"
   assert.equal(alert.textContent, `tracking failed its check. ${message}`);
   assert.equal(view.queryByText("Connection checked."), null);
   await waitFor(() => assert.ok(calls.filter((c) => c.url === "/api/v1/connections").length > reads));
+});
+
+test("a connection is one short row, and log export says its state in words", async () => {
+  api({
+    ...list,
+    "/api/v1/observability/log-export": { state: "not_deployed", detail: "No log exporter is configured." },
+  });
+  const view = render(<Platform {...shell(operator)} />);
+  await waitFor(() => assert.ok(view.getByText("pipelines")));
+  const active = view.getByText("pipelines").closest("tr") as HTMLTableRowElement;
+  assert.equal(active.cells.length, 3, "the buttons are out of sight on a tablet when there are more columns");
+  for (const text of ["prefect", "http://prefect-server:4200/api", "healthy", "Used for new operations"])
+    assert.ok(within(active).getByText(text), text);
+  assert.ok(!row(view, "tracking").queryByText("Used for new operations"));
+  const panel = within(view.getByRole("heading", { name: "Log export" }).closest("section") as HTMLElement);
+  await waitFor(() => assert.ok(panel.getByText("not deployed")));
+  assert.ok(panel.getByText("No log exporter is configured."));
+  for (const raw of ["not_deployed", "state", "detail"]) assert.ok(!panel.queryByText(raw), raw);
+});
+
+test("a running log exporter still shows the other things it reports", async () => {
+  api({ ...list, "/api/v1/observability/log-export": { state: "running", last_error: "none so far" } });
+  const view = render(<Platform {...shell(operator)} />);
+  await waitFor(() => assert.ok(view.getByText("none so far")));
+  assert.ok(view.getByText("last error"));
 });
