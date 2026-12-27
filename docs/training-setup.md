@@ -88,7 +88,7 @@ administrator.
 | **Storage** | No storage address is set and nothing answers at the default one. A set address that does not answer is reported as a fault instead. |
 | **Functions** | No OpenFaaS connection is in use and `OPENFAAS_URL` is not set. |
 | **JupyterLab**, **Browser IDE** | `KIONGA_JUPYTER_UPSTREAM` or `KIONGA_IDE_UPSTREAM` is not set on the gateway. |
-| **Realtime** | Kafka is not `ready`, or no terminal is available. The demo commands appear when both are. Kionga does not check the real-time processor. |
+| **Realtime** | Kafka is not `ready`, or no terminal is available. The demo commands appear when both are known to be ready, so not for an account that may not read the state of Kafka. Kionga does not check the real-time processor. |
 
 A project, and the **New project** form, list the services that the template needs
 with the state Kionga knows. The project status `ready` only means that its record

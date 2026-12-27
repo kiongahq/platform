@@ -519,13 +519,15 @@ export function Realtime({ identity, onNavigate }: OperationsProps) {
       has(identity, "overview") ? "/api/v1/onboarding/readiness" : null,
     ),
     workspaces = useResource("/api/v1/workspaces");
-  const kafka = items(readiness.data).find((item) => item.key === "events")?.status,
+  // A failed request keeps the last answer, which no longer says anything.
+  const kafka = readiness.error
+      ? undefined
+      : items(readiness.data).find((item) => item.key === "events")?.status,
     tools = items(workspaces.data).filter((item) =>
       ["workbench", "ide"].includes(item.id),
     ),
-    terminal = tools.some((item) => item.available),
-    // An unknown Kafka state does not block: not everyone may read it.
-    blocked = (kafka && kafka !== "ready") || !terminal,
+    terminal = !workspaces.error && tools.some((item) => item.available),
+    blocked = kafka !== "ready" || !terminal,
     manage = can(identity, "connections_write");
   return (
     <State {...query} retry={query.reload}>
@@ -576,13 +578,19 @@ export function Realtime({ identity, onNavigate }: OperationsProps) {
                 {kafka ? (
                   <Status value={kafka} />
                 ) : has(identity, "overview") ? (
-                  readiness.error || "Checking…"
+                  readiness.error || (readiness.loading ? "Checking…" : "Unknown")
                 ) : (
                   "Its state is not shown to your account."
                 )}
               </dd>
             </div>
-            {tools.map((tool) => (
+            {workspaces.error && (
+              <div>
+                <dt>Terminals</dt>
+                <dd>{workspaces.error}</dd>
+              </div>
+            )}
+            {!workspaces.error && tools.map((tool) => (
               <div key={tool.id}>
                 <dt>{tool.name}</dt>
                 <dd>{tool.available ? <Status value="available" /> : tool.message || "Not available"}</dd>

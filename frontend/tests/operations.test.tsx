@@ -1148,6 +1148,34 @@ test("the demo commands appear only when Kafka and a terminal are ready", async 
     cleanup();
   }
   assert.deepEqual(gone, ["platform", "platform", "platform"]);
+  const refused = { __status: 503, body: { error: "unavailable", message: "Could not be read." } };
+  for (const answers of [
+    { "/api/v1/onboarding/readiness": refused, "/api/v1/workspaces": terminals(true) },
+    { "/api/v1/onboarding/readiness": { items: [] }, "/api/v1/workspaces": terminals(true) },
+    { "/api/v1/onboarding/readiness": events("ready"), "/api/v1/workspaces": refused },
+  ]) {
+    setup({ "/api/v1/realtime": { demos: {} }, ...answers });
+    const view = app("realtime", { identity: { ...manager, services: ["overview", "realtime"] } });
+    await view.findByRole("button", { name: "Set up connections" });
+    assert.equal(view.queryByText(/realtime\.produce/), null);
+    cleanup();
+  }
+  // Somebody who may not read the state of Kafka gets no commands either.
+  setup({ "/api/v1/realtime": { demos: {} }, "/api/v1/workspaces": terminals(true) });
+  const unseen = app("realtime", { identity: { ...ordinary, services: ["realtime"] } });
+  await unseen.findByText("Ask an administrator for what is missing.");
+  assert.equal(unseen.queryByText(/realtime\.produce/), null);
+  cleanup();
+  // A state that was read once does not count after a later read fails.
+  const answers: Record<string, any> = { "/api/v1/realtime": { demos: {} }, "/api/v1/onboarding/readiness": events("ready"), "/api/v1/workspaces": terminals(true) };
+  setup(answers);
+  const later = app("realtime", { identity: { ...manager, services: ["overview", "realtime"] } });
+  await later.findByRole("button", { name: "Copy fraud command" });
+  answers["/api/v1/onboarding/readiness"] = refused;
+  dom.window.dispatchEvent(new dom.window.Event("kionga:refresh"));
+  await later.findByText("Could not be read.");
+  await waitFor(() => assert.equal(later.queryByText(/realtime\.produce/), null));
+  cleanup();
   setup({ "/api/v1/realtime": { demos: {} }, "/api/v1/onboarding/readiness": events("ready"), "/api/v1/workspaces": terminals(true) });
   const ready = app("realtime", { identity: { ...manager, services: ["overview", "realtime"] } });
   await ready.findByRole("button", { name: "Copy fraud command" });
@@ -1207,7 +1235,6 @@ test("a project shows the real state of the services its template needs", async 
   await list.findByRole("option", { name: /Production ML/ });
   fireEvent.change(list.getByLabelText("Starting point"), { target: { value: "production-ml" } });
   await waitFor(() => assert.equal(state(list, "pipelines"), "unhealthy"));
-});
   cleanup();
   // An engine that passed its check and is not in use starts no training.
   const engine = (status: string) => ({ ...fixtures, "/api/v1/components": [{ name: "Pipeline Engine", status }] });
@@ -1226,3 +1253,4 @@ test("a project shows the real state of the services its template needs", async 
   setup({ ...fixtures, "/api/v1/components": { __status: 503, body: { error: "unavailable", message: "Could not be read." } } });
   const failed = app("projects", { identity: admin, resource: "p1" });
   await waitFor(() => assert.equal(state(failed, "pipelines"), "Its state could not be read. Try again."));
+});
