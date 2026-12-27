@@ -79,7 +79,9 @@ of scope. Removing a source from retrieval takes effect on subsequent
 searches. Earlier run transcripts can still contain previously retrieved text.
 All readers of a local knowledge run must still have access to every granted
 local index. Losing access or removing an index hides that run, including its
-report and transcript. A background worker has no client IP. IP-based allows
+report and transcript. The run list then says how many runs are hidden in each
+project the reader can see, without naming them. Opening one by its ID answers
+like an unknown run. A background worker has no client IP. IP-based allows
 cannot authorize it, and potentially applicable IP-based denies block it.
 UTC-hour limits are checked at execution time. Review the configured model
 provider before granting access.

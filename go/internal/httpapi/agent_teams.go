@@ -411,11 +411,24 @@ func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
 	return view
 }
 
+const teamRunListLimit = 200
+
+// hiddenRuns says how many runs of one project a list left out because the
+// caller may not search a knowledge base they use. It never says which.
+type hiddenRuns struct {
+	ProjectID string `json:"project_id"`
+	Count     int    `json:"count"`
+}
+
 func (s *Server) teamRuns(w http.ResponseWriter, r *http.Request) {
 	teamID, projectID := r.URL.Query().Get("team_id"), r.URL.Query().Get("project_id")
-	items := []agentteam.Run{}
+	items, unreadable := []agentteam.Run{}, []agentteam.Run{}
 	for _, run := range store.ListDocs[agentteam.Run](s.store, teamRunKind) {
-		if !s.canReadRun(r, run) || (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
+		if (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
+			continue
+		}
+		if !s.canReadRun(r, run) {
+			unreadable = append(unreadable, run)
 			continue
 		}
 		run.Verification = nil
@@ -424,15 +437,43 @@ func (s *Server) teamRuns(w http.ResponseWriter, r *http.Request) {
 		items = append(items, run)
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
-	if len(items) > 200 {
-		items = items[:200]
+	// Runs older than a full list are left out because of its length, not
+	// because of their knowledge, so they are not counted as hidden.
+	var oldest time.Time
+	if len(items) > teamRunListLimit {
+		items = items[:teamRunListLimit]
+		oldest = items[teamRunListLimit-1].CreatedAt
 	}
 	for i := range items {
 		if !items[i].Terminal() {
 			items[i].Usage = sumUsage(teamWorkers(s.store, items[i]))
 		}
 	}
-	writeJSON(w, 200, map[string]any{"items": items})
+	writeJSON(w, 200, map[string]any{"items": items, "hidden": s.countHiddenRuns(principal(r), teamID, unreadable, oldest)})
+}
+
+// countHiddenRuns covers only projects the caller can see. With a team filter
+// the caller must also be able to read that team, so an unreadable team answers
+// like one that does not exist.
+func (s *Server) countHiddenRuns(p auth.Principal, teamID string, runs []agentteam.Run, oldest time.Time) []hiddenRuns {
+	hidden := []hiddenRuns{}
+	if teamID != "" {
+		team, err := store.GetDoc[agentTeamDoc](s.store, agentTeamKind, teamID)
+		if err != nil || !projectAllowed(s.store, p, team.ProjectID) {
+			return hidden
+		}
+	}
+	counts := map[string]int{}
+	for _, run := range runs {
+		if projectAllowed(s.store, p, run.ProjectID) && !run.CreatedAt.Before(oldest) {
+			counts[run.ProjectID]++
+		}
+	}
+	for project, count := range counts {
+		hidden = append(hidden, hiddenRuns{project, count})
+	}
+	sort.Slice(hidden, func(i, j int) bool { return hidden[i].ProjectID < hidden[j].ProjectID })
+	return hidden
 }
 
 func (s *Server) teamRun(w http.ResponseWriter, r *http.Request) {

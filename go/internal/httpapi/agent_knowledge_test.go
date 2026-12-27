@@ -124,3 +124,103 @@ func TestTeamKnowledgeHiddenRun(t *testing.T) {
 		t.Fatal("report in cancellation")
 	}
 }
+
+func TestTeamRunsCountHiddenKnowledge(t *testing.T) {
+	f := newIAMFixture(t)
+	const viewer, other = "viewer-1", "viewer-2"
+	// The viewer role cannot search knowledge. A project member can until a policy denies it.
+	f.provision(f.userName, "user", []string{f.p1}, "agents", "langflow")
+	f.provision(viewer, "viewer", []string{f.p1}, "agents", "langflow")
+	f.provision(other, "viewer", []string{f.p2}, "agents", "langflow")
+	base := decodeBody[knowledgeSummary](t, f.admin("POST", ragPath+"/bases", ragJSON(t, map[string]string{"name": "Shipping", "project_id": f.p1}))).ID
+	manual := decodeBody[ragSummary](t, f.admin("POST", ragPath, ragJSON(t, map[string]any{"project_id": f.p1, "knowledge_base_ids": []string{base}, "settings": rag.Defaults(), "name": "Manual"}))).ID
+	expectStatus(t, f.admin("POST", ragPath+"/"+manual+"/sources", ragJSON(t, map[string]string{"knowledge_base_id": base, "name": "Orders", "text": "Orders arrive Monday."})), 201, "source")
+	ref, gone := "kb-"+manual[4:]+base[6:], "kb-"+strings.Repeat("a", 64)
+	start := time.Now().UTC()
+	hex := func(n int) string { return fmt.Sprintf("%024x", n) }
+	addTeam := func(n int, project string) string {
+		id := "atm-" + hex(n)
+		if _, err := store.UpdateDoc(f.repo, agentTeamKind, id, func(agentTeamDoc, bool) (agentTeamDoc, error) {
+			return agentTeamDoc{ID: id, ProjectID: project, Revision: 1}, nil
+		}, "fixture", "fixture"); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	added := 0
+	addRun := func(project, team, ref string, age time.Duration) string {
+		added++
+		run := agentteam.Run{ID: "atr-" + hex(added), ProjectID: project, TeamID: team, Status: agentteam.RunSucceeded, CreatedAt: start.Add(-age)}
+		if ref != "" {
+			run.Subject, run.Report = "restricted-starter", "restricted-passage"
+			run.Snapshot.Members = []agentteam.MemberSnapshot{{DefinitionContent: agentteam.DefinitionContent{Tools: []agentteam.ToolGrant{{Kind: "knowledge", Ref: ref}}}}}
+		}
+		if _, err := store.UpdateDoc(f.repo, teamRunKind, run.ID, func(agentteam.Run, bool) (agentteam.Run, error) { return run, nil }, "fixture", "fixture"); err != nil {
+			t.Fatal(err)
+		}
+		return run.ID
+	}
+	one, two, foreign := addTeam(1, f.p1), addTeam(2, f.p1), addTeam(3, f.p2)
+	open := addRun(f.p1, one, "", 0)
+	restricted := addRun(f.p1, one, ref, 0)
+	deleted := addRun(f.p1, "atm-"+hex(9), ref, 0)
+	addRun(f.p2, foreign, gone, 0)
+
+	type listing struct {
+		Items  []agentteam.Run `json:"items"`
+		Hidden []hiddenRuns    `json:"hidden"`
+	}
+	list := func(subject, query string) (listing, string) {
+		t.Helper()
+		res := f.as(subject, []string{auth.RoleViewer}, "GET", "/api/v1/team-runs"+query, "")
+		expectStatus(t, res, 200, "runs")
+		return decodeBody[listing](t, res), res.Body.String()
+	}
+	want := func(subject, query string, items int, hidden ...hiddenRuns) string {
+		t.Helper()
+		got, body := list(subject, query)
+		if len(got.Items) != items || got.Hidden == nil || fmt.Sprint(got.Hidden) != fmt.Sprint(append([]hiddenRuns{}, hidden...)) {
+			t.Fatalf("%s %q: %d items, hidden %v, want %d and %v", subject, query, len(got.Items), got.Hidden, items, hidden)
+		}
+		return body
+	}
+	// With search access nothing is left out, and other projects are not mentioned.
+	want(f.userName, "", 3)
+	want(other, "", 0, hiddenRuns{f.p2, 1})
+
+	createPolicy(t, f, `{"name":"No search","statements":[{"effect":"deny","actions":["rag:Query"],"resources":["*"]}]}`)
+	expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", fmt.Sprintf(`{"policy_id":"no-search","principal_type":"user","principal_id":%q}`, f.userName)), 201, "attach")
+	want(f.userName, "", 1, hiddenRuns{f.p1, 2})
+	body := want(viewer, "", 1, hiddenRuns{f.p1, 2})
+	for _, secret := range []string{restricted, deleted, ref, manual, base, "restricted-", f.p2} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("list reveals %q: %s", secret, body)
+		}
+	}
+	if !strings.Contains(body, open) {
+		t.Fatal("readable run missing")
+	}
+	// A hidden run answers exactly like an unknown ID.
+	hidden := f.as(viewer, nil, "GET", "/api/v1/team-runs/"+restricted, "")
+	unknown := f.as(viewer, nil, "GET", "/api/v1/team-runs/atr-"+hex(999), "")
+	if hidden.Code != 404 || unknown.Code != 404 || hidden.Body.String() != unknown.Body.String() {
+		t.Fatalf("hidden %d %s, unknown %d %s", hidden.Code, hidden.Body, unknown.Code, unknown.Body)
+	}
+	// Filters narrow the count. A team that is foreign, deleted or invented says nothing.
+	want(viewer, "?team_id="+one, 1, hiddenRuns{f.p1, 1})
+	want(viewer, "?team_id="+two, 0)
+	want(viewer, "?project_id="+f.p1, 1, hiddenRuns{f.p1, 2})
+	want(viewer, "?project_id="+f.p2, 0)
+	missing := want(viewer, "?team_id=atm-"+hex(777), 0)
+	for _, id := range []string{foreign, "atm-" + hex(9)} {
+		if got := want(viewer, "?team_id="+id, 0); got != missing {
+			t.Fatalf("team %s answers %s, unknown team answers %s", id, got, missing)
+		}
+	}
+	// A full list drops older runs because of its length. Those are not hidden by knowledge.
+	for range teamRunListLimit {
+		addRun(f.p1, two, "", time.Minute)
+	}
+	addRun(f.p1, two, ref, time.Hour)
+	want(viewer, "", teamRunListLimit, hiddenRuns{f.p1, 2})
+}

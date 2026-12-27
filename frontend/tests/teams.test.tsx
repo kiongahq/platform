@@ -396,6 +396,27 @@ test("starting a run posts the documented body, side effects default off, and a 
   ok(first.idempotency_key);
   assert.deepEqual({ ...first, idempotency_key: "" }, { team_id: "atm-1", input: "Fix the login bug", allow_side_effects: false, idempotency_key: "" });
 });
+test("the run list says how many runs are hidden by knowledge access, for the chosen project and team", async () => {
+  const run = { id: "atr-1", team_id: "atm-1", project_id: "p1", status: "succeeded" };
+  gateway(
+    on("GET", "/api/v1/agent-teams", { items: [{ ...blankTeam("p1"), id: "atm-1", name: "bug-fixers" }] }),
+    on("GET", "/api/v1/team-runs", { items: [run], hidden: [{ project_id: "p1", count: 2 }, { project_id: "p2", count: 5 }] }),
+    on("GET", "/api/v1/team-runs?team_id=atm-1", { items: [], hidden: [{ project_id: "p1", count: 1 }] }),
+  );
+  const view = render(<Routed Component={TeamRunsView} />);
+  await view.findByText(/^2 runs are hidden because they use knowledge you cannot search.*administrator/);
+  await view.findByRole("option", { name: "bug-fixers" });
+  fill(view, "Team", "atm-1");
+  await view.findByText(/^1 run is hidden because it uses knowledge/);
+  view.getByRole("heading", { name: "No runs you can open" });
+  cleanup();
+  window.history.replaceState(null, "", "/console/team-runs");
+  gateway(on("GET", "/api/v1/agent-teams", { items: [] }), on("GET", "/api/v1/team-runs", { items: [run], hidden: [] }));
+  const open = render(<Routed Component={TeamRunsView} />);
+  await open.findByText("atr-1");
+  assert.equal(open.queryByText(/hidden because/), null);
+});
+
 test("the run list filters by team through the documented query", async () => {
   const team = { ...blankTeam("p1"), id: "atm-1", name: "code-change" };
   gateway(on("GET", "/api/v1/agent-teams", { items: [team] }), on("GET", /^\/api\/v1\/team-runs/, { items: [{ id: "atr-1", team_id: "atm-1", status: "running" }] }));
