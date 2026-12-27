@@ -270,7 +270,12 @@ func AttachedBindings(docs Documents, subject string) ([]string, []policy.Bindin
 			var group struct {
 				Members []string `json:"members"`
 			}
-			if err := json.Unmarshal(doc.Payload, &group); err != nil {
+			err := json.Unmarshal(doc.Payload, &group)
+			// A group without members has an empty list, and nobody has no name.
+			if err == nil && (group.Members == nil || slices.Contains(group.Members, "")) {
+				err = errors.New("it does not say who its members are")
+			}
+			if err != nil {
 				return []string{}, nil, damaged(doc, err)
 			}
 			if slices.Contains(group.Members, subject) {
@@ -306,7 +311,13 @@ func AttachedBindings(docs Documents, subject string) ([]string, []policy.Bindin
 			continue
 		}
 		var p policy.Policy
-		if err := json.Unmarshal(raw, &p); err != nil {
+		err := json.Unmarshal(raw, &p)
+		if err == nil {
+			if issues := policy.NormalizeStored(&p); len(issues) > 0 {
+				err = fmt.Errorf("%s %s", issues[0].Field, issues[0].Message)
+			}
+		}
+		if err != nil {
 			return groups, nil, damaged(Document{Kind: PolicyKind, ID: item.PolicyID}, err)
 		}
 		bindings = append(bindings, policy.Binding{Policy: p, Source: item.PrincipalType + ":" + item.PrincipalID})

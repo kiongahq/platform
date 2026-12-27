@@ -89,7 +89,10 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		return result
 	}
 	result.add("project access", "pass", "You can run pipelines in this project.")
-	if err := s.enforceRunQuota(principal); err != nil {
+	if err := s.enforceRunQuota(principal); errors.Is(err, store.ErrUnavailable) {
+		log.Printf("preflight: counting active runs failed: %q", err.Error())
+		result.add("concurrent runs", "fail", "The platform could not count your active runs. Try again.")
+	} else if err != nil {
 		result.add("concurrent runs", "fail", err.Error())
 	} else {
 		result.add("concurrent runs", "pass", "Within your concurrent run quota.")

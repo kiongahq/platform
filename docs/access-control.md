@@ -167,8 +167,14 @@ Groups, attachments and policies are read together, as they were at one moment. 
 denial that moves from a person to a group while a page is made is always found.
 If a stored group or attachment is damaged so that it does not say whom it is
 about, it may deny something to anyone. Everybody's access is refused with 503
-until it is repaired, and the gateway log names the record. A damaged policy
-refuses only the people it is attached to.
+until it is repaired, and the gateway log names the record. A group without a
+list of members is damaged; an empty list is not. A damaged policy refuses only
+the people it is attached to. A policy is damaged when it has no statements, or
+when a statement could not be saved today because of its effect, actions,
+resources or conditions.
+
+A run or an agent is checked against what its owner already uses. If the owner's
+projects cannot be read, the gateway answers 503 and starts nothing.
 
 If the policies, groups, access profile, projects, runs or entries that decide a
 page cannot be read, a log query answers 503 and an open stream ends with an `error`

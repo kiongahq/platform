@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,7 +52,8 @@ func projectScoped(value auth.Principal) bool {
 }
 
 // allowedProjectIDs is reachableProjects for a caller that has no way to report a
-// failed read. A project may then be missing, never one too many.
+// failed read. A project may then be missing, never one too many. So it can
+// narrow what somebody sees, but must not count what they already use.
 func allowedProjectIDs(repository store.Repository, value auth.Principal) map[string]bool {
 	allowed, _ := reachableProjects(context.Background(), repository, value)
 	return allowed
@@ -405,6 +407,16 @@ func enforceFunctionResources(repository store.Repository, value auth.Principal,
 	return nil
 }
 
+// writeOverGrant answers a request that the grant does not cover, or whose use of
+// the grant could not be read.
+func writeOverGrant(w http.ResponseWriter, code string, err error) {
+	if errors.Is(err, store.ErrUnavailable) {
+		writeUnavailable(w, "counting the use of a grant", err)
+		return
+	}
+	writeError(w, http.StatusForbidden, code, err.Error())
+}
+
 func enforceAgentResources(repository store.Repository, value auth.Principal, req api.DeployAgentRequest) error {
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
@@ -422,7 +434,11 @@ func enforceAgentResources(repository store.Repository, value auth.Principal, re
 		requested.memoryBytes += agentSidecarMemoryBytes * int64(requested.replicas)
 	}
 	total := requested
-	allowed := allowedProjectIDs(repository, value)
+	// Without the whole list, an agent of the caller would not be counted.
+	allowed, err := reachableProjects(context.Background(), repository, value)
+	if err != nil {
+		return err
+	}
 	for _, agent := range repository.Agents() {
 		// New records are charged to their creator. Legacy records did not carry
 		// ownership, so conservatively charge them when they are in an assigned
@@ -554,7 +570,12 @@ func (s *Server) enforceRunQuota(value auth.Principal) error {
 	if err != nil || access.Compute.MaxRuns == 0 {
 		return errors.New("no concurrent run capacity has been provisioned")
 	}
-	active, allowed := 0, allowedProjectIDs(repository, value)
+	// Without the whole list, a run of the caller would not be counted.
+	allowed, err := reachableProjects(context.Background(), repository, value)
+	if err != nil {
+		return err
+	}
+	active := 0
 	for _, run := range repository.Runs() {
 		if allowed[run.ProjectID] && (run.Status == "queued" || run.Status == "running" || (run.Status == "cancelled" && s.runExecuting(run.ID))) {
 			active++

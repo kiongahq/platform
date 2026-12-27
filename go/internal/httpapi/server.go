@@ -686,7 +686,7 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.enforceRunQuota(principal(r)); err != nil {
-		writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
+		writeOverGrant(w, "quota_exceeded", err)
 		return
 	}
 	item, err := s.store.RetryRun(r.PathValue("id"), runOwnerSubject(r), actor(r))
@@ -1716,7 +1716,7 @@ func (s *Server) deployAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	req.OwnerSubject = principal(r).Subject
 	if err := enforceAgentResources(s.store, principal(r), req); err != nil {
-		writeError(w, http.StatusForbidden, "resource_not_provisioned", err.Error())
+		writeOverGrant(w, "resource_not_provisioned", err)
 		return
 	}
 	item, err := s.store.DeployAgent(req, actor(r))

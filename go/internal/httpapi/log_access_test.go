@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -802,5 +803,56 @@ func TestLogStreamMovesOnWithoutTellingTheClient(t *testing.T) {
 	}
 	if got := text.String(); !strings.Contains(got, fmt.Sprintf("id: %d\n", last+1)) || strings.Contains(got, "secret") {
 		t.Fatalf("after the first event: %s", got)
+	}
+}
+
+// overwrite damages a stored record as a failed migration or a manual edit would.
+func overwrite(t *testing.T, data store.Documents, kind, id, payload string) {
+	t.Helper()
+	if _, err := data.UpdateDocument(kind, id, func(json.RawMessage) (any, error) { return json.RawMessage(payload), nil }, "test.damaged", "test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A record that lost what it denies must not open the logs. The caller learns
+// nothing about it, and stays where they were.
+func TestLogPageFailsForDamagedRecords(t *testing.T) {
+	for name, test := range map[string]struct{ principal, kind, payload string }{
+		"a group without members":     {store.PrincipalGroup, store.GroupKind, `{}`},
+		"a group whose list is null":  {store.PrincipalGroup, store.GroupKind, `{"members":null}`},
+		"a policy without statements": {store.PrincipalUser, store.PolicyKind, `{"statements":null}`},
+		"a policy of a group":         {store.PrincipalGroup, store.PolicyKind, `{"statements":[]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLogPages(t)
+			l.provisioned()
+			l.denial(test.principal)()
+			l.write(l.run1, "", "first")
+			filter := &api.LogFilter{ProjectIDs: []string{l.p1}, Limit: 5}
+			if got, _, _ := l.page(filter); !same(got, "first") {
+				t.Fatalf("before the damage: %v", got)
+			}
+			l.write(l.run1, l.def1, "secret")
+			records, err := l.repo.ReadDocumentsTogether(test.kind)
+			if err != nil || len(records) != 1 {
+				t.Fatalf("%v %v", records, err)
+			}
+			overwrite(t, l.repo, test.kind, records[0].ID, test.payload)
+
+			start := filter.After
+			entries, next, err := l.server.logPage(l.request, l.traced, *filter)
+			if !errors.Is(err, store.ErrUnavailable) || len(entries) != 0 || next != start {
+				t.Errorf("page: %+v, position %d after %d, error %v", entries, next, start, err)
+			}
+			response := httptest.NewRecorder()
+			New(l.traced, nil).ServeHTTP(response, newTestRequest(http.MethodGet, "/api/v1/logs", nil).WithContext(l.request.Context()))
+			body := response.Body.String()
+			if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"unavailable"`) {
+				t.Errorf("%d %s", response.Code, body)
+			}
+			if strings.Contains(body, records[0].ID) || strings.Contains(body, "damaged") || strings.Contains(body, "secret") {
+				t.Errorf("the answer tells too much: %s", body)
+			}
+		})
 	}
 }

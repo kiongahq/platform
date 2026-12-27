@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,12 @@ func storedJSON(t *testing.T, kind, id string, payload any) string {
 // be understood, the answer is an error that names the record.
 func TestPostgresPoliciesThatCannotBeRead(t *testing.T) {
 	type object = map[string]any
-	hide := object{"id": "hide", "statements": []object{{"sid": "Hide", "effect": "deny"}}}
+	statement := func(changes object) object {
+		out := object{"sid": "Hide", "effect": "deny", "actions": []string{"logs:Read"}, "resources": []string{"*"}}
+		maps.Copy(out, changes)
+		return object{"id": "hide", "statements": []object{out}}
+	}
+	hide := statement(nil)
 	team := object{"id": "team", "members": []string{"eve"}}
 	toEve := object{"policy_id": "hide", "principal_type": "user", "principal_id": "eve"}
 	toTeam := object{"policy_id": "hide", "principal_type": "group", "principal_id": "team"}
@@ -83,20 +89,38 @@ func TestPostgresPoliciesThatCannotBeRead(t *testing.T) {
 		found                     int
 		damaged                   string
 	}{
-		"to the person":                   {team, toEve, hide, 1, ""},
-		"to the group":                    {team, toTeam, hide, 1, ""},
-		"to somebody else":                {team, object{"policy_id": "hide", "principal_type": "user", "principal_id": "bob"}, hide, 0, ""},
-		"to another group":                {team, object{"policy_id": "hide", "principal_type": "group", "principal_id": "eve"}, hide, 0, ""},
-		"of a deleted policy":             {team, object{"policy_id": "gone", "principal_type": "user", "principal_id": "eve"}, hide, 0, ""},
-		"a group with a damaged date":     {object{"members": []string{"eve"}, "updated_at": "yesterday"}, toTeam, hide, 1, ""},
-		"an attachment with such a date":  {team, object{"policy_id": "hide", "principal_type": "user", "principal_id": "eve", "created_at": 7}, hide, 1, ""},
-		"a policy damaged in its id":      {team, toEve, object{"id": 7}, 0, `policy "hide"`},
-		"a damaged policy of nobody":      {team, object{"policy_id": "gone", "principal_type": "user", "principal_id": "eve"}, object{"id": 7}, 0, ""},
-		"a group with damaged members":    {object{"id": "team", "members": "eve"}, toTeam, hide, 0, `group "team"`},
-		"an attachment without a person":  {team, object{"policy_id": "hide", "principal_type": "user"}, hide, 0, `policy_attachment "a"`},
-		"an attachment without a policy":  {team, object{"principal_type": "user", "principal_id": "eve"}, hide, 0, `policy_attachment "a"`},
-		"an attachment to a robot":        {team, object{"policy_id": "hide", "principal_type": "robot", "principal_id": "eve"}, hide, 0, `policy_attachment "a"`},
-		"an attachment with a wrong type": {team, object{"policy_id": 7, "principal_type": "user", "principal_id": "eve"}, hide, 0, `policy_attachment "a"`},
+		"to the person":                    {team, toEve, hide, 1, ""},
+		"to the group":                     {team, toTeam, hide, 1, ""},
+		"to somebody else":                 {team, object{"policy_id": "hide", "principal_type": "user", "principal_id": "bob"}, hide, 0, ""},
+		"to another group":                 {team, object{"policy_id": "hide", "principal_type": "group", "principal_id": "eve"}, hide, 0, ""},
+		"of a deleted policy":              {team, object{"policy_id": "gone", "principal_type": "user", "principal_id": "eve"}, hide, 0, ""},
+		"a group with a damaged date":      {object{"members": []string{"eve"}, "updated_at": "yesterday"}, toTeam, hide, 1, ""},
+		"an attachment with such a date":   {team, object{"policy_id": "hide", "principal_type": "user", "principal_id": "eve", "created_at": 7}, hide, 1, ""},
+		"a policy damaged in its id":       {team, toEve, object{"id": 7}, 0, `policy "hide"`},
+		"a damaged policy of nobody":       {team, object{"policy_id": "gone", "principal_type": "user", "principal_id": "eve"}, object{"id": 7}, 0, ""},
+		"a group with damaged members":     {object{"id": "team", "members": "eve"}, toTeam, hide, 0, `group "team"`},
+		"a group that is an empty object":  {object{}, toTeam, hide, 0, `group "team"`},
+		"a group that is null":             {nil, toTeam, hide, 0, `group "team"`},
+		"a group whose members are null":   {object{"members": nil}, toTeam, hide, 0, `group "team"`},
+		"a group with a member of null":    {object{"members": []any{nil}}, toTeam, hide, 0, `group "team"`},
+		"a group without members":          {object{"members": []string{}}, toTeam, hide, 0, ""},
+		"a policy that is null":            {team, toEve, nil, 0, `policy "hide"`},
+		"a policy without statements":      {team, toEve, object{"id": "hide"}, 0, `policy "hide"`},
+		"a policy whose list is null":      {team, toEve, object{"id": "hide", "statements": nil}, 0, `policy "hide"`},
+		"a policy whose list is empty":     {team, toTeam, object{"id": "hide", "statements": []object{}}, 0, `policy "hide"`},
+		"a statement of null":              {team, toEve, object{"id": "hide", "statements": []any{nil}}, 0, `policy "hide"`},
+		"a statement without an effect":    {team, toEve, statement(object{"effect": ""}), 0, `policy "hide"`},
+		"a statement without actions":      {team, toEve, statement(object{"actions": nil}), 0, `policy "hide"`},
+		"a statement with a broken action": {team, toEve, statement(object{"actions": []string{"logs:Rea"}}), 0, `policy "hide"`},
+		"a statement without resources":    {team, toEve, statement(object{"resources": []string{}}), 0, `policy "hide"`},
+		"a statement with a broken range":  {team, toEve, statement(object{"conditions": object{"ip_cidr": []string{"10.0.0"}}}), 0, `policy "hide"`},
+		"a statement without a sid":        {team, toEve, statement(object{"sid": ""}), 1, ""},
+		"a statement with a broken sid":    {team, toEve, statement(object{"sid": "a b"}), 1, ""},
+		"an empty policy of somebody else": {team, object{"policy_id": "hide", "principal_type": "user", "principal_id": "bob"}, object{}, 0, ""},
+		"an attachment without a person":   {team, object{"policy_id": "hide", "principal_type": "user"}, hide, 0, `policy_attachment "a"`},
+		"an attachment without a policy":   {team, object{"principal_type": "user", "principal_id": "eve"}, hide, 0, `policy_attachment "a"`},
+		"an attachment to a robot":         {team, object{"policy_id": "hide", "principal_type": "robot", "principal_id": "eve"}, hide, 0, `policy_attachment "a"`},
+		"an attachment with a wrong type":  {team, object{"policy_id": 7, "principal_type": "user", "principal_id": "eve"}, hide, 0, `policy_attachment "a"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			failing := false

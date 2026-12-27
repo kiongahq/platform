@@ -49,6 +49,9 @@ When the gateway closes a run:
   writes this text itself. It never copies Prefect's message, which can hold anything
   the flow printed. Open the flow run in Prefect for the details; the run page shows its
   id as the engine run id.
+  This holds for a server that answers what it is asked. Bytes that a server sends without
+  a request are written to the gateway log by Go's HTTP library, so connect only a Prefect
+  server that you trust.
 - Steps that reported keep their result. A step that had started is marked failed, or
   skipped when the run was cancelled. A step that never reported is marked skipped,
   with a message that no result arrived. It may still have run in the engine. Both kinds
