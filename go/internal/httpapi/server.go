@@ -1997,8 +1997,11 @@ func (s *Server) registerTool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) connections(w http.ResponseWriter, _ *http.Request) {
-	items := s.store.Connections()
-	writeJSON(w, http.StatusOK, api.Page[api.Connection]{Items: items, Total: len(items)})
+	items := []connectionView{}
+	for _, item := range s.store.Connections() {
+		items = append(items, viewConnection(item))
+	}
+	writeJSON(w, http.StatusOK, api.Page[connectionView]{Items: items, Total: len(items)})
 }
 
 func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
@@ -2016,7 +2019,7 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item, err := s.store.CreateConnection(req, actor(r))
-	writeMutation(w, item, err, http.StatusCreated)
+	writeMutation(w, viewConnection(item), err, http.StatusCreated)
 }
 func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 	var connection *api.Connection
@@ -2046,7 +2049,7 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "connection_changed", updateErr.Error())
 		return
 	}
-	writeMutation(w, item, updateErr, http.StatusOK)
+	writeMutation(w, viewConnection(item), updateErr, http.StatusOK)
 }
 
 func (s *Server) audit(w http.ResponseWriter, r *http.Request) {

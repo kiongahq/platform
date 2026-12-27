@@ -50,6 +50,7 @@ const tracking = {
   message: "Connection succeeded",
   created_at: "2026-11-01T00:00:00Z",
   checked_at: "2026-11-02T00:00:00Z",
+  version: "v-tracking",
 };
 const runtime = {
   id: "conn-2",
@@ -64,7 +65,7 @@ const runtime = {
 
 const shell = (identity: any) => ({ identity, view: "platform", project: "", resource: "", onNavigate: () => {} });
 type Call = { url: string; method: string; body: any };
-type Failure = { status: number; error: string; message: string };
+type Failure = { status: number; error: string; message: string; latest?: any };
 function api(routes: Record<string, any> = {}, failures: Record<string, Failure[]> = {}) {
   const calls: Call[] = [];
   globalThis.fetch = (async (input: any, init: any) => {
@@ -239,20 +240,52 @@ test("a failed connection is removed only after the person confirms", async () =
   const reads = calls.filter((c) => c.url === "/api/v1/connections").length;
   fireEvent.click(dialog.getByRole("button", { name: "Remove connection" }));
   await waitFor(() => assert.ok(view.getByText("Removed mistyped.")));
-  assert.deepEqual(writes(calls).map((c) => `${c.method} ${c.url}`), ["DELETE /api/v1/connections/conn-3"]);
+  assert.deepEqual(writes(calls).map((c) => `${c.method} ${c.url}`), ["DELETE /api/v1/connections/conn-3?version=v-tracking"]);
   assert.ok(calls.filter((c) => c.url === "/api/v1/connections").length > reads);
+});
+
+test("a connection that somebody repaired meanwhile is shown again and removed only after a new confirmation", async () => {
+  const broken = { ...tracking, status: "unhealthy", version: "v-broken" };
+  const repaired = { ...tracking, endpoint: "http://repaired:5000/health", secret_ref: "env:KIONGA_PLATFORM_SECRET_NEW", version: "v-repaired" };
+  const routes: Record<string, any> = { "/api/v1/connections": { items: [broken, runtime] } };
+  const refusal = { status: 409, error: "connection_changed", message: "This connection changed after you opened it. Nothing was removed.", latest: repaired };
+  const calls = api(routes, { "DELETE /api/v1/connections/conn-1?version=v-broken": [refusal] });
+  const view = render(<Platform {...shell(operator)} />);
+  await waitFor(() => assert.ok(view.getByText("tracking")));
+  fireEvent.click(row(view, "tracking").getByRole("button", { name: "Remove" }));
+  const dialog = within(await view.findByRole("dialog", { name: "Remove tracking", hidden: true }));
+  // The other administrator saves, and the table behind the dialog reads it.
+  routes["/api/v1/connections"] = { items: [repaired, runtime] };
+  window.dispatchEvent(new window.Event("kionga:refresh"));
+  await waitFor(() => assert.ok(row(view, "tracking").getByText(repaired.endpoint)));
+  const reads = calls.filter((c) => c.url === "/api/v1/connections").length;
+  fireEvent.click(dialog.getByRole("button", { name: "Remove connection" }));
+  await waitFor(() => assert.ok(dialog.getByText(refusal.message)));
+  const changes = within(dialog.getByRole("region", { name: "What changed", hidden: true }));
+  assert.ok(changes.getByText("Address: http://mlflow:5000/health, now http://repaired:5000/health"));
+  assert.ok(changes.getByText("Status: unhealthy, now healthy"));
+  assert.ok(changes.getByText("The credential reference is a different one."));
+  assert.equal(dialog.queryByText(/KIONGA_PLATFORM_SECRET/), null);
+  assert.ok(dialog.getByText(/connection to http:\/\/repaired:5000\/health/));
+  await waitFor(() => assert.ok(calls.filter((c) => c.url === "/api/v1/connections").length > reads));
+  // Nothing is sent again until the person decides.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(writes(calls).map((c) => c.url), ["/api/v1/connections/conn-1?version=v-broken"]);
+  fireEvent.click(dialog.getByRole("button", { name: "Remove connection" }));
+  await waitFor(() => assert.ok(view.getByText("Removed tracking.")));
+  assert.deepEqual(writes(calls).map((c) => c.url), ["/api/v1/connections/conn-1?version=v-broken", "/api/v1/connections/conn-1?version=v-repaired"]);
 });
 
 test("a refused removal keeps the dialog open with the reason", async () => {
   api(list, {
-    "DELETE /api/v1/connections/conn-1": [{ status: 409, error: "connection_changed", message: "The connection changed while it was being removed." }],
+    "DELETE /api/v1/connections/conn-1?version=v-tracking": [{ status: 409, error: "active_runtime", message: "This connection is the active runtime." }],
   });
   const view = render(<Platform {...shell(operator)} />);
   await waitFor(() => assert.ok(view.getByText("tracking")));
   fireEvent.click(row(view, "tracking").getByRole("button", { name: "Remove" }));
   const dialog = within(await view.findByRole("dialog", { name: "Remove tracking", hidden: true }));
   fireEvent.click(dialog.getByRole("button", { name: "Remove connection" }));
-  await waitFor(() => assert.ok(dialog.getByText("The connection changed while it was being removed.")));
+  await waitFor(() => assert.ok(dialog.getByText("This connection is the active runtime.")));
 });
 
 test("only the connection activated last is the active runtime, and it offers no removal", async () => {

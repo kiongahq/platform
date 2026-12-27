@@ -56,7 +56,13 @@ who can add connections see it. The removal is written to the audit log.
   first.
 - The service is not changed. A credential stays in its gateway variable, because
   the connection holds only the name of that variable.
-- If somebody changes the connection at the same moment, nothing is removed.
+- If somebody changes the connection after you opened the confirmation, nothing is
+  removed. The confirmation shows what changed, and you decide again.
+
+With the API, read `/api/v1/connections` first and send the `version` of the
+record: `DELETE /api/v1/connections/{id}?version=...`. A missing version is
+refused with `409 version_required`. An older one is refused with
+`409 connection_changed`, and `latest` in the answer is the current record.
 
 On Kubernetes, the integration worker also deletes the cluster's copy of the
 connection.

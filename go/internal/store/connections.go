@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -225,6 +227,21 @@ func sameConnectionTarget(a, b api.Connection) bool {
 	return a.Type == b.Type && a.Endpoint == b.Endpoint && a.SecretRef == b.SecretRef
 }
 
+// ConnectionVersion identifies what a person sees of a connection: its name,
+// service, address, credential reference, state and activation. It is derived
+// from the record, so every write that changes one of them changes it, also
+// for records stored before versions existed. A repeated check with the same
+// result does not.
+func ConnectionVersion(c api.Connection) string {
+	fields := []string{c.ID, c.Name, c.Type, c.Endpoint, c.SecretRef, c.Status, ""}
+	if c.ActivatedAt != nil {
+		fields[len(fields)-1] = c.ActivatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	raw, _ := json.Marshal(fields) // strings always marshal
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+
 func activated(c api.Connection, now time.Time) api.Connection {
 	c.ActivatedAt = &now
 	c.Status, c.CheckedAt, c.Message = "healthy", &now, "Verified and activated for new operations"
@@ -282,15 +299,19 @@ func (p *Postgres) ActivateConnection(verified api.Connection, actor string) (ap
 // runtime is the only connection another part of the platform uses: pipelines
 // and functions look it up by service. Every other connection only reports
 // whether a service answers, and no stored record names a connection by ID.
-func removableConnection(existing []api.Connection, seen api.Connection) (api.Connection, error) {
-	current, err := findConnection(existing, seen.ID)
+//
+// version is the ConnectionVersion of the record the person confirmed. An
+// empty or older one is refused, so a confirmation never removes a record that
+// person has not seen.
+func removableConnection(existing []api.Connection, connectionID, version string) (api.Connection, error) {
+	current, err := findConnection(existing, connectionID)
 	if err != nil {
 		return current, err
 	}
 	if active := ActiveRuntime(existing, current.Type); active != nil && active.ID == current.ID {
 		return current, ErrConnectionActive
 	}
-	if !sameConnectionTarget(current, seen) {
+	if ConnectionVersion(current) != version {
 		return current, ErrConnectionChanged
 	}
 	return current, nil
@@ -302,14 +323,14 @@ func removedConnection(c api.Connection) map[string]any {
 	return map[string]any{"name": c.Name, "type": c.Type}
 }
 
-// RemoveConnection removes the connection the caller read. It refuses the
-// active runtime (ErrConnectionActive) and a connection whose service, address
-// or credential changed since (ErrConnectionChanged). The stored credential
+// RemoveConnection removes a connection while it still has the version the
+// caller was shown. It refuses the active runtime (ErrConnectionActive) and a
+// connection with another version (ErrConnectionChanged). The stored credential
 // reference goes with the record. The gateway variable it names is untouched.
-func (s *Store) RemoveConnection(seen api.Connection, actor string) error {
+func (s *Store) RemoveConnection(connectionID, version, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current, err := removableConnection(s.data.Connections, seen)
+	current, err := removableConnection(s.data.Connections, connectionID, version)
 	if err != nil {
 		return err
 	}
@@ -322,7 +343,7 @@ func (s *Store) RemoveConnection(seen api.Connection, actor string) error {
 // activation or edit on any replica lands either before the rule is checked,
 // or after the record is gone and finds nothing. On Kubernetes the queued
 // command also removes the cluster's copy (integrations.Dispatcher).
-func (p *Postgres) RemoveConnection(seen api.Connection, actor string) error {
+func (p *Postgres) RemoveConnection(connectionID, version, actor string) error {
 	ctx := context.Background()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -333,7 +354,7 @@ func (p *Postgres) RemoveConnection(seen api.Connection, actor string) error {
 	if err != nil {
 		return err
 	}
-	current, err := removableConnection(existing, seen)
+	current, err := removableConnection(existing, connectionID, version)
 	if err != nil {
 		return err
 	}

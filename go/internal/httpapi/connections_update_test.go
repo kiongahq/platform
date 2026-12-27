@@ -23,6 +23,7 @@ import (
 func connectionServer(repository store.Repository, as auth.Principal) http.Handler {
 	s := &Server{store: repository}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/connections", s.connections)
 	mux.HandleFunc("POST /api/v1/connections", s.createConnection)
 	mux.HandleFunc("PUT /api/v1/connections/{id}", s.updateConnection)
 	mux.HandleFunc("DELETE /api/v1/connections/{id}", s.removeConnection)
@@ -51,6 +52,22 @@ func storedConnection(t *testing.T, repository store.Repository, id string) api.
 	}
 	t.Fatalf("connection %s not found", id)
 	return api.Connection{}
+}
+
+// removalPath is the address that removes a connection as the list shows it to
+// a person now.
+func removalPath(t *testing.T, repository store.Repository, id string) string {
+	t.Helper()
+	list := decodeInto[struct {
+		Items []struct{ ID, Version string }
+	}](t, call(t, connectionServer(repository, localAdmin), http.MethodGet, "/api/v1/connections", ""))
+	for _, item := range list.Items {
+		if item.ID == id {
+			return "/api/v1/connections/" + id + "?version=" + item.Version
+		}
+	}
+	t.Fatalf("connection %s is not listed", id)
+	return ""
 }
 
 func connectionBody(name, kind, endpoint, secretRef string) string {

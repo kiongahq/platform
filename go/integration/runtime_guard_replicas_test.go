@@ -282,7 +282,9 @@ func TestPostgresRemovalWaitsForAnActivationOnAnotherReplica(t *testing.T) {
 			t.Fatal("the activation never reached its commit")
 		}
 	}
-	removed := asyncErr(func() error { return replicas[1].RemoveConnection(connection, "admin") })
+	removed := asyncErr(func() error {
+		return replicas[1].RemoveConnection(connection.ID, store.ConnectionVersion(connection), "admin")
+	})
 	awaitTwoWaiters(t, ctx, observer, "the removal", removed)
 	release()
 	if err := awaitErr(t, "activation", activated); err != nil {

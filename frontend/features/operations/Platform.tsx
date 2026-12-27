@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { request } from "@/lib/api";
+import { APIError, request } from "@/lib/api";
 import {
   admin,
   can,
@@ -40,6 +40,79 @@ function passed(checked: RecordData): RecordData {
       `${checked.name} failed its check. ${checked.health?.detail || checked.message || ""}`.trim(),
     );
   return checked;
+}
+/** What somebody else changed between two readings of a connection. The
+ * credential reference is only said to differ: its name is not shown here. */
+function connectionChanges(before: RecordData, now: RecordData): string[] {
+  const changes = [["name", "Name"], ["type", "Service"], ["endpoint", "Address"], ["status", "Status"]]
+    .filter(([key]) => before[key] !== now[key])
+    .map(([key, label]) => `${label}: ${before[key] || "none"}, now ${now[key] || "none"}`);
+  if (before.secret_ref !== now.secret_ref) changes.push("The credential reference is a different one.");
+  if (before.activated_at !== now.activated_at) changes.push("It was selected for new operations.");
+  return changes;
+}
+/** Confirms the removal of the connection as it is shown. The gateway removes
+ * nothing when the record changed since. The dialog then shows the current
+ * record and what changed, and the person decides again. */
+function RemoveConnectionDialog({
+  connection,
+  onClose,
+  onRemoved,
+  onRefused,
+}: {
+  connection: RecordData;
+  onClose: () => void;
+  onRemoved: (removed: RecordData) => Promise<unknown>;
+  onRefused: () => void;
+}) {
+  const [shown, setShown] = useState(connection),
+    [changes, setChanges] = useState<string[]>([]);
+  return (
+    <ConfirmDialog
+      title={`Remove ${shown.name}`}
+      confirm="Remove connection"
+      danger
+      onClose={onClose}
+      onConfirm={async () => {
+        try {
+          await request(
+            `/api/v1/connections/${encode(shown.id)}?version=${encode(shown.version ?? "")}`,
+            { method: "DELETE" },
+          );
+        } catch (failure) {
+          if (failure instanceof APIError && failure.code === "connection_changed" && failure.latest) {
+            setChanges(connectionChanges(shown, failure.latest));
+            setShown(failure.latest);
+          }
+          onRefused();
+          throw failure;
+        }
+        await onRemoved(shown);
+      }}
+    >
+      {changes.length > 0 && (
+        <section aria-label="What changed">
+          <p>What changed since you opened this:</p>
+          <ul>
+            {changes.map((change) => (
+              <li key={change}>{change}</li>
+            ))}
+          </ul>
+          <p>Remove it only if you still want to.</p>
+        </section>
+      )}
+      <p>
+        Kionga forgets this {shown.type} connection to{" "}
+        {shown.endpoint || "no address"} and stops showing its health. This
+        cannot be undone, but you can add it again.
+      </p>
+      <p>
+        The service itself is not changed.
+        {shown.secret_ref !== "none" &&
+          " The credential stays on the gateway. Delete it there if nothing else uses it."}
+      </p>
+    </ConfirmDialog>
+  );
 }
 /** How an operator starts the services that the checks above look for. */
 export function SetupGuide({ runtime }: { runtime?: string }) {
@@ -453,29 +526,14 @@ export function Platform({ identity }: OperationsProps) {
         </>
       )}
       {removing && (
-        <ConfirmDialog
-          title={`Remove ${removing.name}`}
-          confirm="Remove connection"
-          danger
+        <RemoveConnectionDialog
+          connection={removing}
           onClose={() => setRemoving(null)}
-          onConfirm={async () => {
-            await request(`/api/v1/connections/${encode(removing.id)}`, {
-              method: "DELETE",
-            });
-            await action.run(async () => null, `Removed ${removing.name}.`);
-          }}
-        >
-          <p>
-            Kionga forgets this {removing.type} connection to{" "}
-            {removing.endpoint || "no address"} and stops showing its health.
-            This cannot be undone, but you can add it again.
-          </p>
-          <p>
-            The service itself is not changed.
-            {removing.secret_ref !== "none" &&
-              " The credential stays on the gateway. Delete it there if nothing else uses it."}
-          </p>
-        </ConfirmDialog>
+          onRemoved={(removed) =>
+            action.run(async () => null, `Removed ${removed.name}.`)
+          }
+          onRefused={reload}
+        />
       )}
       {connectionDialog && (
         <InfrastructureConnectionDialog

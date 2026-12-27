@@ -20,6 +20,17 @@ import (
 	"github.com/kiongahq/platform/pkg/api"
 )
 
+// connectionView is a connection as the API answers it. Version identifies the
+// record that was shown; removal must name it.
+type connectionView struct {
+	api.Connection
+	Version string `json:"version"`
+}
+
+func viewConnection(c api.Connection) connectionView {
+	return connectionView{Connection: c, Version: store.ConnectionVersion(c)}
+}
+
 func (s *Server) activeConnection(kind string) *api.Connection {
 	return store.ActiveRuntime(s.store.Connections(), kind)
 }
@@ -149,7 +160,7 @@ func (s *Server) activateConnection(w http.ResponseWriter, r *http.Request) {
 	if writeRuntimeError(w, err) {
 		return
 	}
-	writeMutation(w, item, err, http.StatusOK)
+	writeMutation(w, viewConnection(item), err, http.StatusOK)
 }
 
 // updateConnection replaces a connection's name, service, address and
@@ -206,12 +217,14 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request) {
 	if writeRuntimeError(w, err) {
 		return
 	}
-	writeMutation(w, item, err, http.StatusOK)
+	writeMutation(w, viewConnection(item), err, http.StatusOK)
 }
 
-// removeConnection removes a connection a person asked to remove. The store
-// refuses the active runtime, which pipelines and functions depend on, in the
-// same step as the removal. Only the record goes: the service and the gateway
+// removeConnection removes a connection a person asked to remove. The request
+// names the version that person was shown (?version=), so a confirmation given
+// for an older record never removes what somebody saved since. The store
+// compares it, and refuses the active runtime, which pipelines and functions
+// depend on, in the same step as the removal. Only the record goes: the service and the gateway
 // variable that holds its credential are left as they are.
 func (s *Server) removeConnection(w http.ResponseWriter, r *http.Request) {
 	current := s.findConnection(r.PathValue("id"))
@@ -223,14 +236,24 @@ func (s *Server) removeConnection(w http.ResponseWriter, r *http.Request) {
 		writeDenied(w, decision)
 		return
 	}
-	err := s.store.RemoveConnection(*current, actor(r))
+	version := r.URL.Query().Get("version")
+	if version == "" {
+		writeError(w, http.StatusConflict, "version_required", "Nothing was removed. Read the connection and send its version, so that only the record you saw is removed.")
+		return
+	}
+	err := s.store.RemoveConnection(current.ID, version, actor(r))
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, store.ErrConnectionActive):
 		writeError(w, http.StatusConflict, "active_runtime", err.Error())
 	case errors.Is(err, store.ErrConnectionChanged):
-		writeError(w, http.StatusConflict, "connection_changed", "The connection changed while it was being removed. Check it, then try again.")
+		latest := s.findConnection(current.ID)
+		if latest == nil {
+			writeError(w, http.StatusNotFound, "not_found", "Connection not found")
+			return
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "connection_changed", "message": "This connection changed after you opened it. Nothing was removed.", "latest": viewConnection(*latest)})
 	default:
 		writeMutation(w, struct{}{}, err, http.StatusNoContent)
 	}

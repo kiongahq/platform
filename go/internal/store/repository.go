@@ -84,10 +84,11 @@ type Repository interface {
 	// RecordConnectionCheck stores a check result for the record that was
 	// checked, and refuses when its target changed since (ErrConnectionChanged).
 	RecordConnectionCheck(api.Connection, string, string, string) (api.Connection, error)
-	// RemoveConnection removes the connection the caller read. It refuses the
-	// active runtime (ErrConnectionActive) and a connection whose target
-	// changed since it was read (ErrConnectionChanged).
-	RemoveConnection(api.Connection, string) error
+	// RemoveConnection removes the connection with this ID while it still has
+	// this version (ConnectionVersion). It refuses the active runtime
+	// (ErrConnectionActive) and any other version (ErrConnectionChanged),
+	// checked in the same step as the removal.
+	RemoveConnection(connectionID, version, actor string) error
 	AgentSessions(string) []api.AgentSession
 	AgentTraces(string) []api.AgentTrace
 	RecordTrace(api.RecordTraceRequest) (api.AgentTrace, error)
