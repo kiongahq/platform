@@ -754,6 +754,20 @@ test("rejecting posts reject, and a request someone else decided is explained an
   assert.equal((view.getByRole("button", { name: "Approve lookup apr-1" }) as HTMLButtonElement).disabled, false);
   ok(state);
 });
+test("a new approval is announced without moving focus", async () => {
+  const state = liveRun();
+  const view = openRun();
+  const source = await stream();
+  const announced = () => [...view.container.querySelectorAll(".sr-only[role=status]")].map(item => item.textContent).join("");
+  assert.equal(announced(), "");
+  const back = view.getByRole("button", { name: "Back to runs" });
+  back.focus();
+  state.approvals = [approval];
+  act(() => source.emit("run", { seq: 9, type: "worker.waiting_approval", worker_id: "atw-f" }));
+  await waitFor(() => assert.equal(announced(), "Waiting for a decision: 1 approval."));
+  assert.equal(document.activeElement, back);
+});
+
 test("without agents write an approval is read-only with an explanation, even for the run's starter", async () => {
   liveRun({ approvals: [approval], run: { subject: "grace" } });
   const view = openRun(viewer);

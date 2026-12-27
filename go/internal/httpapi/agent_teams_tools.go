@@ -174,6 +174,18 @@ func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker age
 	return e.commitToolResult(run, worker, lease, call, outcome, &duration)
 }
 
+// approvalMessage says when a call is too long to show, so that nobody approves
+// a hidden end without knowing. The transcript has the whole call.
+func approvalMessage(text string) string {
+	text = redact.String(text)
+	total := utf8.RuneCountInString(text)
+	if total <= 2000 {
+		return text
+	}
+	head := fmt.Sprintf("Only the start of this request is shown here. It has %d characters. Read the whole call in the worker's transcript before you decide.\n\n", total)
+	return head + previewText(text, 2000-utf8.RuneCountInString(head))
+}
+
 // gateApproval holds a side-effect call until a person decides. wait parks the
 // worker; done means a rejection or expiry was stored as the result. Neither
 // means the approval is granted. The ID is derived from the call, so a resume
@@ -182,7 +194,7 @@ func (e *teamEngine) gateApproval(run agentteam.Run, worker agentteam.Worker, le
 	id := hashedID("apr-", run.ID, worker.ID, call.ID)
 	now := e.now()
 	item := agentApproval{ID: id, ProjectID: run.ProjectID, RunID: run.ID, NodeID: call.ID, WorkerID: worker.ID, ToolName: call.Name,
-		Message: previewText(fmt.Sprintf("%s wants to run %s with %s", worker.Agent, call.Name, redactArguments(call.Arguments)), 2000),
+		Message: approvalMessage(fmt.Sprintf("%s wants to run %s with %s", worker.Agent, call.Name, redactArguments(call.Arguments))),
 		Source:  "team_run", RequestedBy: "team-run:" + run.ID, Status: "pending", CreatedAt: now, ExpiresAt: run.Deadline()}
 	var approval agentApproval
 	err := e.transition(run.ID, "team_run.approval_requested", []string{worker.ID}, func(c *teamChange) error {

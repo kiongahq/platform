@@ -103,6 +103,8 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
                 {ordinary && canResume(run, workers) && <button type="button" className="primary" id="team-run-resume" onClick={() => setDialog({ action: "resume" })}>Resume failed workers</button>}
               </div>
             )}
+            {/* Always present, so that a new request is announced and focus stays where it is. */}
+            <p className="sr-only" role="status">{approvals.length ? `Waiting for a decision: ${approvals.length} ${approvals.length === 1 ? "approval" : "approvals"}.` : ""}</p>
             <Approvals approvals={approvals} error={live.approvalsError} workers={workers} events={events} writable={writable} onDecided={live.refresh} />
             {report && (
               <section className="panel team-report" id="team-run-report" aria-labelledby="team-run-report-title">

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiongahq/platform/internal/agentteam"
 	"github.com/kiongahq/platform/internal/auth"
@@ -999,12 +1000,17 @@ type approvalPage struct {
 
 func approvalRun(t *testing.T, h *teamHarness, connection string) (string, agentApproval) {
 	t.Helper()
+	return approvalRunWith(t, h, connection, map[string]any{"amount": 5})
+}
+
+func approvalRunWith(t *testing.T, h *teamHarness, connection string, arguments map[string]any) (string, agentApproval) {
+	t.Helper()
 	team := h.team([]string{h.definition("one", func(body map[string]any) {
 		body["tools"] = []map[string]any{{"kind": "connection", "ref": connection}}
 	})}, nil)
 	h.runner.set(workerScript("one", func(_ context.Context, request turnRequest) (turnResponse, error) {
 		if request.Turn == 1 {
-			return reply("", toolCall("connection_"+connection, map[string]any{"amount": 5})), nil
+			return reply("", toolCall("connection_"+connection, arguments)), nil
 		}
 		return reply("", finishCall("result: "+toolReplyBody(request))), nil
 	}))
@@ -1019,6 +1025,24 @@ func approvalRun(t *testing.T, h *teamHarness, connection string) (string, agent
 		t.Fatalf("approvals: %+v", items)
 	}
 	return runID, items[0]
+}
+
+// A person must learn that the end of a long call is hidden, and find it.
+func TestTeamApprovalSaysWhenTheCallIsShortened(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	connection, _ := h.connectionStub(nil)
+	runID, approval := approvalRunWith(t, h, connection, map[string]any{"a": strings.Repeat("é", 3000), "z": "pay everything"})
+	if n := utf8.RuneCountInString(approval.Message); n > 2000 || !strings.HasPrefix(approval.Message, "Only the start of this request is shown here. It has 3") || strings.Contains(approval.Message, "pay everything") {
+		t.Fatalf("%d characters: %.200s", n, approval.Message)
+	}
+	detail := string(h.api("GET", "/api/v1/team-runs/"+runID+"/workers/"+approval.WorkerID, "", 200))
+	if !strings.Contains(detail, "pay everything") {
+		t.Fatal("the transcript does not hold the whole call")
+	}
+	exact := strings.Repeat("x", 2000)
+	if approvalMessage(exact) != exact || approvalMessage(exact+"y") == exact {
+		t.Fatal("the limit is not 2,000 characters")
+	}
 }
 
 func TestTeamApprovalFlow(t *testing.T) {
