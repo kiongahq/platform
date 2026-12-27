@@ -16,16 +16,13 @@ export const connectionsOffMessage = (canConfigure: boolean) =>
 /** Account credentials stay server-side; imports use the normal, authorized project APIs. */
 export function GitHubConnection({ canImport, canConfigure = false }: { canImport: boolean; canConfigure?: boolean }) {
   const account = useResource<RecordData>("/api/v1/settings/github");
-  const repositories = useResource(
-    account.data?.connected ? "/api/v1/settings/github/repositories" : null,
-  );
   const installations = useResource(
     account.data?.connected && account.data?.oauth_configured
       ? "/api/v1/settings/github/installations"
       : null,
   );
   const [token, setToken] = useState(""),
-    [selected, setSelected] = useState<number[]>([]),
+    [changes, setChanges] = useState(0),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [message, setMessage] = useState("");
@@ -36,8 +33,8 @@ export function GitHubConnection({ canImport, canConfigure = false }: { canImpor
     try {
       await work();
       setMessage(success);
+      setChanges((value) => value + 1);
       account.reload();
-      repositories.reload();
       installations.reload();
     } catch (error) {
       setError((error as Error).message);
@@ -45,7 +42,7 @@ export function GitHubConnection({ canImport, canConfigure = false }: { canImpor
       setBusy(false);
     }
   }
-  async function sync() {
+  async function sync(chosen: RecordData[]) {
     setBusy(true);
     setError("");
     setMessage("");
@@ -60,8 +57,7 @@ export function GitHubConnection({ canImport, canConfigure = false }: { canImpor
           .replace(/\/$/, "")
           .replace(/\.git$/, "")
           .toLowerCase();
-      for (const repository of repositories.data?.items || []) {
-        if (!selected.includes(repository.id)) continue;
+      for (const repository of chosen) {
         try {
           const project = items(existing).find(
             (item) =>
@@ -273,81 +269,13 @@ export function GitHubConnection({ canImport, canConfigure = false }: { canImpor
         </section>
       )}
       {account.data?.connected && (
-        <section className="stack">
-          <header className="page-header">
-            <h3>Available repositories</h3>
-            <button onClick={repositories.reload}>Refresh repositories</button>
-          </header>
-          <State {...repositories} retry={repositories.reload}>
-            <p>
-              Synchronizing creates missing project records or updates existing
-              repository links. Project policies and resource limits apply to
-              every import.
-            </p>
-            <div className="repository-list">
-              {(repositories.data?.items || []).map(
-                (repository: RecordData) => (
-                  <label key={repository.id}>
-                    <input
-                      type="checkbox"
-                      disabled={busy || !canImport}
-                      checked={selected.includes(repository.id)}
-                      onChange={(event) =>
-                        setSelected((old) =>
-                          event.target.checked
-                            ? [...old, repository.id]
-                            : old.filter((id) => id !== repository.id),
-                        )
-                      }
-                    />
-                    <span>
-                      {repository.full_name}
-                      <small>
-                        {repository.private ? "Private" : "Public"} ·{" "}
-                        {repository.default_branch}
-                      </small>
-                    </span>
-                    <a
-                      href={repository.html_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`View ${repository.full_name} on GitHub`}
-                    >
-                      View
-                    </a>
-                  </label>
-                ),
-              )}
-            </div>
-            <div className="button-row">
-              <button
-                disabled={busy || !canImport}
-                onClick={() =>
-                  setSelected(
-                    (repositories.data?.items || []).map(
-                      (item: RecordData) => item.id,
-                    ),
-                  )
-                }
-              >
-                Select all repositories
-              </button>
-              <button
-                className="primary"
-                disabled={busy || !canImport || !selected.length}
-                onClick={() => void sync()}
-              >
-                {busy ? "Synchronizing…" : `Sync ${selected.length} selected`}
-              </button>
-            </div>
-            {!canImport && (
-              <p>
-                Project creation and Git write permissions are required to
-                synchronize repositories.
-              </p>
-            )}
-          </State>
-        </section>
+        <Repositories
+          // Another account or installation sees other repositories.
+          key={`${account.data.username}:${account.data.installation_id || ""}:${changes}`}
+          busy={busy}
+          canImport={canImport}
+          onSync={(chosen) => void sync(chosen)}
+        />
       )}
       {message && (
         <p className="feedback" role="status">
@@ -363,6 +291,100 @@ export function GitHubConnection({ canImport, canConfigure = false }: { canImpor
           {error}
         </div>
       )}
+    </section>
+  );
+}
+/** What one connected account can see, with the choice made from it. */
+function Repositories({
+  busy,
+  canImport,
+  onSync,
+}: {
+  busy: boolean;
+  canImport: boolean;
+  onSync: (chosen: RecordData[]) => void;
+}) {
+  const repositories = useResource("/api/v1/settings/github/repositories");
+  const [selected, setSelected] = useState<number[]>([]);
+  return (
+    <section className="stack">
+      <header className="page-header">
+        <h3>Available repositories</h3>
+        <button onClick={repositories.reload}>Refresh repositories</button>
+      </header>
+      <State {...repositories} retry={repositories.reload}>
+        <p>
+          Synchronizing creates missing project records or updates existing
+          repository links. Project policies and resource limits apply to
+          every import.
+        </p>
+        <div className="repository-list">
+          {(repositories.data?.items || []).map(
+            (repository: RecordData) => (
+              <label key={repository.id}>
+                <input
+                  type="checkbox"
+                  disabled={busy || !canImport}
+                  checked={selected.includes(repository.id)}
+                  onChange={(event) =>
+                    setSelected((old) =>
+                      event.target.checked
+                        ? [...old, repository.id]
+                        : old.filter((id) => id !== repository.id),
+                    )
+                  }
+                />
+                <span>
+                  {repository.full_name}
+                  <small>
+                    {repository.private ? "Private" : "Public"} ·{" "}
+                    {repository.default_branch}
+                  </small>
+                </span>
+                <a
+                  href={repository.html_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`View ${repository.full_name} on GitHub`}
+                >
+                  View
+                </a>
+              </label>
+            ),
+          )}
+        </div>
+        <div className="button-row">
+          <button
+            disabled={busy || !canImport}
+            onClick={() =>
+              setSelected(
+                (repositories.data?.items || []).map(
+                  (item: RecordData) => item.id,
+                ),
+              )
+            }
+          >
+            Select all repositories
+          </button>
+          <button
+            className="primary"
+            disabled={busy || !canImport || !selected.length}
+            onClick={() =>
+              onSync(
+                items(repositories.data).filter((item) => selected.includes(item.id)),
+              )
+            }
+          >
+            {busy ? "Synchronizing…" : `Sync ${selected.length} selected`}
+          </button>
+        </div>
+        {!canImport && (
+          <p>
+            Project creation and Git write permissions are required to
+            synchronize repositories.
+          </p>
+        )}
+      </State>
     </section>
   );
 }

@@ -15,6 +15,8 @@ import {
   type ViewProps,
   type Field,
 } from "@/features/shared/View";
+import { useAction } from "@/features/operations/shared";
+import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { StorageConnectionDialog } from "@/features/operations/StorageConnectionDialog";
 export function LangflowView({ identity, project, resource, onNavigate }: ViewProps) {
   useEffect(() => {
@@ -30,9 +32,7 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
       kind: string;
       item?: Entity;
       flows?: Entity[];
-    } | null>(null),
-    [error, setError] = useState(""),
-    [message, setMessage] = useState("");
+    } | null>(null);
   const managed = workspaces.data?.mode === "kubernetes",
     writable = identity.permissions.agents_write === true;
   const scope = (value: Entity[]) =>
@@ -43,42 +43,51 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
     value: item.id,
     label: item.name,
   }));
-  async function act(action: string, item: Entity) {
-    setError("");
-    try {
-      if (action === "open") {
-        location.assign(
-          `/workspace?${new URLSearchParams({ tool: "langflow", instance: item.id, ...((item.project_id || project) ? { project: item.project_id || project } : {}) })}`,
-        );
-        return;
-      }
-      if (action === "flows") {
-        const data = await request<Entity>(
-          `/api/v1/langflow-workspaces/${encodeURIComponent(item.id)}/flows`,
-        );
-        if (!items(data).length)
+  // What a workspace or snapshot reports leaves with the project it was shown for.
+  const action = useAction(() => {
+    workspaces.reload();
+    snapshots.reload();
+  }, project);
+  const workspacePath = (item: Entity) =>
+    `/api/v1/langflow-workspaces/${encodeURIComponent(item.id)}`;
+  function open(item: Entity) {
+    location.assign(
+      `/workspace?${new URLSearchParams({ tool: "langflow", instance: item.id, ...((item.project_id || project) ? { project: item.project_id || project } : {}) })}`,
+    );
+  }
+  function capture(item: Entity) {
+    void action.read(
+      async () => {
+        const flows = items(await request<Entity>(`${workspacePath(item)}/flows`));
+        if (!flows.length)
           throw new Error(
             "Save a flow in the Langflow canvas before capturing it.",
           );
-        setDialog({ kind: "capture", item, flows: items(data) });
-        return;
-      }
-      if (
-        action === "delete" &&
-        !window.confirm(
-          "Delete this workspace and its stored flows permanently?",
-        )
+        return flows;
+      },
+      item.id,
+      // A list that arrives late never replaces a dialog opened since.
+      (flows) => setDialog((shown) => shown ?? { kind: "capture", item, flows }),
+    );
+  }
+  function change(verb: "start" | "stop" | "restart" | "delete", item: Entity) {
+    if (
+      verb === "delete" &&
+      !window.confirm(
+        `Delete workspace ${item.name} and its stored flows permanently?`,
       )
-        return;
-      await request(
-        `/api/v1/langflow-workspaces/${encodeURIComponent(item.id)}${action === "delete" ? "" : `/${action}`}`,
-        { method: action === "delete" ? "DELETE" : "POST" },
-      );
-      workspaces.reload();
-      setMessage(`Workspace ${action} requested.`);
-    } catch (e) {
-      setError(errorMessage(e));
-    }
+    )
+      return;
+    void action
+      .run(
+        () =>
+          request(`${workspacePath(item)}${verb === "delete" ? "" : `/${verb}`}`, {
+            method: verb === "delete" ? "DELETE" : "POST",
+          }),
+        `Workspace ${item.name}: ${verb} requested.`,
+        item.id,
+      )
+      .catch(() => {});
   }
   return (
     <section id="langflow" aria-label="Langflow workspaces">
@@ -98,9 +107,9 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
           )}
         </div>
       </div>
-      <Feedback error={error} message={message} />
+      {action.feedback}
       <DataState
-        loading={workspaces.loading}
+        loading={workspaces.loading && !workspaces.data}
         error={workspaces.error}
         onRetry={workspaces.reload}
       >
@@ -136,15 +145,15 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
                   <button
                     className="primary"
                     disabled={!["ready", "configured"].includes(item.state)}
-                    onClick={() => void act("open", item)}
+                    onClick={() => open(item)}
                   >
                     Open canvas
                   </button>
                 )}
                 {!identity.roles.includes("viewer") && (
                   <button
-                    disabled={!["ready", "configured"].includes(item.state)}
-                    onClick={() => void act("flows", item)}
+                    disabled={!["ready", "configured"].includes(item.state) || action.busy}
+                    onClick={() => capture(item)}
                   >
                     Capture flow
                   </button>
@@ -152,8 +161,9 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
                 {item.id !== "local" && !identity.roles.includes("viewer") && (
                   <>
                     <button
+                      disabled={action.busy}
                       onClick={() =>
-                        void act(
+                        change(
                           item.state === "stopped" ? "start" : "stop",
                           item,
                         )
@@ -162,19 +172,21 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
                       {item.state === "stopped" ? "Start" : "Stop"}
                     </button>
                     <button
-                      disabled={item.state === "stopped"}
-                      onClick={() => void act("restart", item)}
+                      disabled={item.state === "stopped" || action.busy}
+                      onClick={() => change("restart", item)}
                     >
                       Restart
                     </button>
                     <button
                       className="danger"
-                      onClick={() => void act("delete", item)}
+                      disabled={action.busy}
+                      onClick={() => change("delete", item)}
                     >
                       Delete
                     </button>
                   </>
                 )}
+                {action.feedbackAt(item.id)}
               </>
             )}
           />
@@ -196,7 +208,7 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
       <section>
         <h2>Flow snapshots</h2>
         <DataState
-          loading={snapshots.loading}
+          loading={snapshots.loading && !snapshots.data}
           error={snapshots.error}
           onRetry={snapshots.reload}
         >
@@ -235,16 +247,22 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
                             agent.status === "ready" &&
                             item.active_agent_id !== agent.id && (
                               <button
+                                disabled={action.busy}
                                 onClick={() =>
-                                  void request(
-                                    `/api/v1/langflow-snapshots/${encodeURIComponent(item.id)}/activate`,
-                                    {
-                                      method: "POST",
-                                      body: { agent_id: agent.id },
-                                    },
-                                  )
-                                    .then(() => snapshots.reload())
-                                    .catch((e) => setError(errorMessage(e)))
+                                  void action
+                                    .run(
+                                      () =>
+                                        request(
+                                          `/api/v1/langflow-snapshots/${encodeURIComponent(item.id)}/activate`,
+                                          {
+                                            method: "POST",
+                                            body: { agent_id: agent.id },
+                                          },
+                                        ),
+                                      `${item.name}: revision ${agent.snapshot_revision} is active.`,
+                                      `snapshot:${item.id}`,
+                                    )
+                                    .catch(() => {})
                                 }
                               >
                                 {item.active_agent_id && agent.snapshot_revision < item.active_revision ? "Roll back to" : "Activate"} revision {agent.snapshot_revision}
@@ -268,6 +286,7 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
                     </button>
                   )}
                 <Detail value={item} />
+                {action.feedbackAt(`snapshot:${item.id}`)}
               </>
             )}
           />
@@ -337,7 +356,7 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
               onDone={() => setDialog(null)}
             />
           ) : dialog.kind === "capture" ? (
-            <CaptureFlowForm workspace={dialog.item!} flows={dialog.flows || []} snapshots={items(snapshots.data)} project={project} projectOptions={projectOptions} onSaved={() => { setDialog(null); snapshots.reload(); }} />
+            <CaptureFlowForm workspace={dialog.item!} flows={dialog.flows || []} snapshots={items(snapshots.data)} project={project} projectOptions={projectOptions} onSaved={() => { setDialog((shown) => (shown === dialog ? null : shown)); snapshots.reload(); }} />
           ) : (
             <ActionForm
               fields={[
@@ -530,7 +549,7 @@ function ResourceSection({
           : "An administrator registers datasets. Project users also need a storage allocation and access to the dataset bucket."}</p>
       )}
       <DataState
-        loading={query.loading}
+        loading={query.loading && !query.data}
         error={query.error}
         onRetry={query.reload}
       >
@@ -598,6 +617,7 @@ function ResourceSection({
 
 export function CaptureFlowForm({ workspace, flows, snapshots, project, projectOptions, onSaved }: { workspace: Entity; flows: Entity[]; snapshots: Entity[]; project: string; projectOptions: Array<{value:string;label:string}>; onSaved: () => void }) {
   const [flowID, setFlowID] = useState(flows[0]?.id || ''), [projectID, setProjectID] = useState(workspace.project_id || project || projectOptions[0]?.value || ''), [snapshotID,setSnapshotID] = useState(''), [busy,setBusy] = useState(false), [error,setError] = useState('');
+  const onScreen = useOnScreen();
   const matching = snapshots.filter(item => item.workspace_id === workspace.id && item.flow_id === flowID && item.project_id === projectID);
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError('');
@@ -606,7 +626,7 @@ export function CaptureFlowForm({ workspace, flows, snapshots, project, projectO
       if (snapshotID && !current) throw new Error('Select a snapshot for this flow and project.');
       await request(`/api/v1/langflow-workspaces/${encodeURIComponent(workspace.id)}/snapshots`, { method:'POST', body:{flow_id:flowID,project_id:projectID,snapshot_id:snapshotID,revision:current?.revision || 0} });
       onSaved();
-    } catch(failure) { setError(errorMessage(failure)); } finally { setBusy(false); }
+    } catch(failure) { if (!onScreen.current) reportLateFailure(failure); setError(errorMessage(failure)); } finally { setBusy(false); }
   }
   return <form onSubmit={save} onChange={() => setError('')} aria-busy={busy}><label className="field">Saved flow<Select value={flowID} required disabled={busy} onChange={event => {setFlowID(event.target.value);setSnapshotID('');}}>{flows.map(flow=><option key={flow.id} value={flow.id}>{flow.name || flow.id}</option>)}</Select></label><label className="field">Project<Select value={projectID} required disabled={busy || !!workspace.project_id} onChange={event=>{setProjectID(event.target.value);setSnapshotID('');}}>{projectOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</Select></label><label className="field">Snapshot<Select value={snapshotID} disabled={busy} onChange={event=>setSnapshotID(event.target.value)}><option value="">New snapshot</option>{matching.map(snapshot=><option key={snapshot.id} value={snapshot.id}>{snapshot.name} revision {snapshot.revision}</option>)}</Select></label><Feedback error={error}/><button type="submit" disabled={busy || !flowID || !projectID}>{busy ? 'Saving…' : 'Save snapshot revision'}</button></form>;
 }

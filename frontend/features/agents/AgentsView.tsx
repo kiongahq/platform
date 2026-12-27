@@ -6,6 +6,7 @@ import {AGENT_LLM_BACKENDS,DEFAULT_AGENT_LLM_BACKEND} from "./agentBackends";
 import { useEffect, useState } from "react";
 import { request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { items, hasService, type Entity } from "@/lib/types";
 import {
   ActionForm,
@@ -53,6 +54,12 @@ export function agentUsageText(agent: Entity, metrics?: Entity): string {
   }
   return `${base} / GPU utilization unavailable`;
 }
+const NO_TELEMETRY = {
+  sessions: [] as Entity[],
+  traces: [] as Entity[],
+  metrics: {} as Entity,
+  unavailable: 0,
+};
 export function AgentsView({ identity, project, resource, onNavigate }: ViewProps) {
   const agents = useQuery<Entity>("/api/v1/agents"),
     projects = useQuery<Entity>("/api/v1/project-options"),
@@ -62,11 +69,12 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
     prompts = useQuery<Entity>(
       hasService(identity, "catalog") ? "/api/v1/prompts" : null,
     );
-  const [telemetryLoading,setTelemetryLoading]=useState(false), [telemetryUnavailable,setTelemetryUnavailable]=useState(0);
-  const [sessions, setSessions] = useState<Entity[]>([]),
-    [traces, setTraces] = useState<Entity[]>([]),
-    [metrics, setMetrics] = useState<Entity>({}),
-    [dialog, setDialog] = useState<{ kind: string; item?: Entity } | null>(
+  const [telemetryLoading,setTelemetryLoading]=useState(false);
+  // One answer for one project. Another project never shows it.
+  const [telemetry, setTelemetry] = useState({ of: project, ...NO_TELEMETRY });
+  const { sessions, traces, metrics, unavailable } =
+    telemetry.of === project ? telemetry : NO_TELEMETRY;
+  const [dialog, setDialog] = useState<{ kind: string; item?: Entity } | null>(
       null,
     ),
     [error, setError] = useState("");
@@ -99,16 +107,15 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
     ).then((groups) => {
       if (abort.signal.aborted) return;
       setTelemetryLoading(false);
-      setTelemetryUnavailable(groups.filter(g=>g.sessions.available===false || g.traces.available===false).length);
-      setSessions(groups.flatMap((g) => items(g.sessions)));
-      setTraces(
-        groups
+      setTelemetry({
+        of: project,
+        unavailable: groups.filter(g=>g.sessions.available===false || g.traces.available===false).length,
+        sessions: groups.flatMap((g) => items(g.sessions)),
+        traces: groups
           .flatMap((g) => items(g.traces))
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
-      );
-      setMetrics(
-        Object.fromEntries(groups.map((g) => [g.agent.id, g.metrics])),
-      );
+        metrics: Object.fromEntries(groups.map((g) => [g.agent.id, g.metrics])),
+      });
     });
     return () => abort.abort();
   }, [agents.data, project]);
@@ -137,7 +144,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
       </div>
       <Feedback error={error} />
       {telemetryLoading && <p role="status">Loading runtime sessions and traces…</p>}
-      {telemetryUnavailable > 0 && <p role="status" className="feedback">Sessions or traces are unavailable for {telemetryUnavailable} deployments. The totals below include only returned records.</p>}
+      {unavailable > 0 && <p role="status" className="feedback">Sessions or traces are unavailable for {unavailable} deployments. The totals below include only returned records.</p>}
       <dl className="stat-row">
         <div>
           <dt>Agent versions</dt>
@@ -159,7 +166,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
         </div>
       </dl>
       <DataState
-        loading={agents.loading}
+        loading={agents.loading && !agents.data}
         error={agents.error}
         onRetry={agents.reload}
       >
@@ -276,7 +283,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
         <section>
           <h2>Prompt catalog</h2>
           <DataState
-            loading={prompts.loading}
+            loading={prompts.loading && !prompts.data}
             error={prompts.error}
             onRetry={prompts.reload}
           >
@@ -317,7 +324,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
           onClose={() => setDialog(null)}
         >
           {dialog.kind === "deploy" ? (
-            <DeployAgentForm identity={identity} project={project} projects={items(projects.data)} tools={items(tools.data)} toolError={tools.error} existing={items(agents.data)} onDeployed={() => { setDialog(null); agents.reload(); }} />
+            <DeployAgentForm identity={identity} project={project} projects={items(projects.data)} tools={items(tools.data)} toolError={tools.error} existing={items(agents.data)} onDeployed={() => { setDialog((open) => (open === dialog ? null : open)); agents.reload(); }} />
           ) : dialog.kind === "traffic" ? (
             <ActionForm
               fields={[
@@ -394,16 +401,18 @@ export function DeployAgentForm({identity,project,projects,tools,toolError,exist
 function AgentDetails({agent}:{agent:Entity}) { return <section className="resource-detail"><h2>{agent.name} {agent.version}</h2><dl className="facts">{[['Agent ID',agent.id],['Project',agent.project_id],['Status',valueLabel(agent.status)],['Image',agent.image],['Graph factory',agent.graph_module],['Model backend',agent.llm_backend],['Canary',`${agent.canary_weight ?? 0}%`],['Tools',(agent.tools||[]).join(', ') || 'None']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value || 'Unavailable'}</dd></div>)}</dl><Detail value={agent}/></section>; }
 function AgentChat({agent,onInvoked}:{agent:Entity;onInvoked:()=>void}) {
   const [turns,setTurns]=useState<Array<{role:string;text:string;meta?:string}>>([]),[session,setSession]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
-  async function send(event:React.FormEvent<HTMLFormElement>){event.preventDefault();const text=message.trim();if(!text||busy)return;setBusy(true);setMessage('');setError('');setTurns(old=>[...old,{role:'You',text}]);try{const reply=await request<Entity>(`/api/v1/agents/${encodeURIComponent(agent.id)}/invoke`,{method:'POST',body:{message:text,session_id:session,user_id:'console'}});setSession(reply.session_id||session);setTurns(old=>[...old,{role:agent.name,text:String(reply.reply||reply.output||''),meta:`${reply.usage_available===false?'Usage unavailable':`${Number(reply.input_tokens||0)+Number(reply.output_tokens||0)} tokens`}; ${reply.duration_ms ?? 'unavailable'} ms`}]);onInvoked();}catch(failure){const text=errorMessage(failure);setError(text);setTurns(old=>[...old,{role:agent.name,text}]);}finally{setBusy(false);}}
+  const onScreen=useOnScreen();
+  async function send(event:React.FormEvent<HTMLFormElement>){event.preventDefault();const text=message.trim();if(!text||busy)return;setBusy(true);setMessage('');setError('');setTurns(old=>[...old,{role:'You',text}]);try{const reply=await request<Entity>(`/api/v1/agents/${encodeURIComponent(agent.id)}/invoke`,{method:'POST',body:{message:text,session_id:session,user_id:'console'}});setSession(reply.session_id||session);setTurns(old=>[...old,{role:agent.name,text:String(reply.reply||reply.output||''),meta:`${reply.usage_available===false?'Usage unavailable':`${Number(reply.input_tokens||0)+Number(reply.output_tokens||0)} tokens`}; ${reply.duration_ms ?? 'unavailable'} ms`}]);onInvoked();}catch(failure){if(!onScreen.current)reportLateFailure(failure);const text=errorMessage(failure);setError(text);setTurns(old=>[...old,{role:agent.name,text}]);}finally{setBusy(false);}}
   return <><div className="chat-log" role="log" aria-live="polite">{!turns.length&&<p className="field-help">Send a message through the agent runtime. Each turn is traced.</p>}{turns.map((turn,index)=><article key={index}><strong>{turn.role}</strong><p>{turn.text}</p>{turn.meta&&<small>{turn.meta}</small>}</article>)}{busy&&<p role="status">Agent is responding…</p>}</div><form onSubmit={send} aria-busy={busy}><label className="field">Message<textarea value={message} onChange={event=>setMessage(event.target.value)} disabled={busy} required/></label><Feedback error={error}/><button type="submit" disabled={busy||!message.trim()}>{busy?'Sending…':'Send'}</button></form></>;
 }
 export function AgentOperations({agent,writable=false}:{agent:Entity;writable?:boolean}) {
   const [hours,setHours]=useState('24'),[weight,setWeight]=useState(String(agent.canary_weight ?? 0)),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const query=useQuery<Entity>(`/api/v1/agents/${encodeURIComponent(agent.id)}/operations?hours=${hours}`), data=query.data, totals=data?.totals || {}, series=items(data?.series), siblings=items(data?.siblings);
   useEffect(()=>setWeight(String(agent.canary_weight ?? 0)),[agent.id,agent.canary_weight]);
+  const onScreen=useOnScreen();
   const numeric=(value:unknown, digits=0)=>value===null||value===undefined?'Unavailable':Number(value).toLocaleString(undefined,{maximumFractionDigits:digits});
-  async function traffic(event:React.FormEvent<HTMLFormElement>){event.preventDefault();const value=Number(weight);if(!Number.isInteger(value)||value<0||value>100){setError('Canary weight must be a whole percentage from 0 to 100.');return;}setBusy(true);setError('');try{await request(`/api/v1/agents/${encodeURIComponent(agent.id)}/traffic`,{method:'PUT',body:{canary_weight:value}});query.reload();}catch(failure){setError(errorMessage(failure));}finally{setBusy(false);}}
-  return <section aria-label={`${agent.name} operations`} className="stack"><div className="toolbar"><h3>Runtime operations</h3><label className="field">Observation window<Select value={hours} onChange={event=>setHours(event.target.value)}>{[1,6,24,72,168].map(value=><option key={value} value={value}>{value} hours</option>)}</Select></label><button onClick={query.reload}>Refresh operations</button></div><DataState loading={query.loading} error={query.error} onRetry={query.reload}>{data&&<><dl className="stat-row">{[['Requests',numeric(totals.requests)],['Errors',numeric(totals.errors)],['Success rate',data.success_rate==null?'Unavailable':`${(Number(data.success_rate)*100).toFixed(1)}%`],['p95 latency',totals.p95_ms==null?'Unavailable':`${numeric(totals.p95_ms,1)} ms`],['Measured tokens',numeric(Number(totals.input_tokens||0)+Number(totals.output_tokens||0))],['Measured cost',totals.cost_usd==null?'Unavailable':`$${Number(totals.cost_usd).toFixed(4)}`]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="field-help">Usage totals include recorded measurements. Unavailable provider usage is not estimated.</p><div className="operations-charts">{[{title:'Requests',fields:['requests','errors']},{title:'Latency (ms)',fields:['p50_ms','p95_ms','p99_ms']},{title:'Tokens',fields:['input_tokens','output_tokens']},{title:'Cost (USD)',fields:['cost_usd']}].map(chart=><SeriesChart key={chart.title} title={chart.title} series={series} fields={chart.fields}/>)}</div><details><summary>Recorded time buckets</summary><ResourceTable rows={series.map((item,index)=>({...item,id:String(index)}))} columns={[{key:'start',label:'Bucket start'},{key:'requests',label:'Requests'},{key:'errors',label:'Errors'},{key:'p95_ms',label:'p95 (ms)',render:item=>numeric(item.p95_ms,1)},{key:'input_tokens',label:'Input tokens'},{key:'output_tokens',label:'Output tokens'},{key:'cost_usd',label:'Cost (USD)',render:item=>numeric(item.cost_usd,6)}]}/></details><h4>Version traffic</h4><ResourceTable rows={siblings} columns={[{key:'version',label:'Version'},{key:'id',label:'Agent ID'},{key:'canary_weight',label:'Canary weight',render:item=>`${item.canary_weight ?? 0}%`},{key:'created_at',label:'Created'}]}/><h4>Recent traces</h4><ResourceTable rows={items(data.recent_traces)} columns={[{key:'id',label:'Trace'},{key:'created_at',label:'Time'},{key:'status',label:'Status',render:item=><Status value={item.status}/>},{key:'duration_ms',label:'Duration (ms)'},{key:'error',label:'Error'}]}/><h4>Rollout timeline</h4><ResourceTable rows={items(data.timeline).map((item,index)=>({...item,id:String(index)}))} columns={[{key:'at',label:'Time'},{key:'action',label:'Action'},{key:'actor',label:'Actor'},{key:'version',label:'Version'},{key:'details',label:'Details',render:item=>typeof item.details==='object'?JSON.stringify(item.details):item.details}]}/></>}</DataState>{writable&&<form onSubmit={traffic} className="action-form" aria-busy={busy}><label className="field">Canary weight (%)<input type="number" min="0" max="100" step="1" required value={weight} onChange={event=>setWeight(event.target.value)} disabled={busy}/></label><p className="field-help">Weight applies to this version within the agent’s version group.</p><Feedback error={error}/><button type="submit" disabled={busy}>{busy?'Updating traffic…':'Update canary traffic'}</button></form>}</section>;
+  async function traffic(event:React.FormEvent<HTMLFormElement>){event.preventDefault();const value=Number(weight);if(!Number.isInteger(value)||value<0||value>100){setError('Canary weight must be a whole percentage from 0 to 100.');return;}setBusy(true);setError('');try{await request(`/api/v1/agents/${encodeURIComponent(agent.id)}/traffic`,{method:'PUT',body:{canary_weight:value}});query.reload();}catch(failure){if(!onScreen.current)reportLateFailure(failure);setError(errorMessage(failure));}finally{setBusy(false);}}
+  return <section aria-label={`${agent.name} operations`} className="stack"><div className="toolbar"><h3>Runtime operations</h3><label className="field">Observation window<Select value={hours} onChange={event=>setHours(event.target.value)}>{[1,6,24,72,168].map(value=><option key={value} value={value}>{value} hours</option>)}</Select></label><button onClick={query.reload}>Refresh operations</button></div><DataState loading={query.loading && !query.data} error={query.error} onRetry={query.reload}>{data&&<><dl className="stat-row">{[['Requests',numeric(totals.requests)],['Errors',numeric(totals.errors)],['Success rate',data.success_rate==null?'Unavailable':`${(Number(data.success_rate)*100).toFixed(1)}%`],['p95 latency',totals.p95_ms==null?'Unavailable':`${numeric(totals.p95_ms,1)} ms`],['Measured tokens',numeric(Number(totals.input_tokens||0)+Number(totals.output_tokens||0))],['Measured cost',totals.cost_usd==null?'Unavailable':`$${Number(totals.cost_usd).toFixed(4)}`]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="field-help">Usage totals include recorded measurements. Unavailable provider usage is not estimated.</p><div className="operations-charts">{[{title:'Requests',fields:['requests','errors']},{title:'Latency (ms)',fields:['p50_ms','p95_ms','p99_ms']},{title:'Tokens',fields:['input_tokens','output_tokens']},{title:'Cost (USD)',fields:['cost_usd']}].map(chart=><SeriesChart key={chart.title} title={chart.title} series={series} fields={chart.fields}/>)}</div><details><summary>Recorded time buckets</summary><ResourceTable rows={series.map((item,index)=>({...item,id:String(index)}))} columns={[{key:'start',label:'Bucket start'},{key:'requests',label:'Requests'},{key:'errors',label:'Errors'},{key:'p95_ms',label:'p95 (ms)',render:item=>numeric(item.p95_ms,1)},{key:'input_tokens',label:'Input tokens'},{key:'output_tokens',label:'Output tokens'},{key:'cost_usd',label:'Cost (USD)',render:item=>numeric(item.cost_usd,6)}]}/></details><h4>Version traffic</h4><ResourceTable rows={siblings} columns={[{key:'version',label:'Version'},{key:'id',label:'Agent ID'},{key:'canary_weight',label:'Canary weight',render:item=>`${item.canary_weight ?? 0}%`},{key:'created_at',label:'Created'}]}/><h4>Recent traces</h4><ResourceTable rows={items(data.recent_traces)} columns={[{key:'id',label:'Trace'},{key:'created_at',label:'Time'},{key:'status',label:'Status',render:item=><Status value={item.status}/>},{key:'duration_ms',label:'Duration (ms)'},{key:'error',label:'Error'}]}/><h4>Rollout timeline</h4><ResourceTable rows={items(data.timeline).map((item,index)=>({...item,id:String(index)}))} columns={[{key:'at',label:'Time'},{key:'action',label:'Action'},{key:'actor',label:'Actor'},{key:'version',label:'Version'},{key:'details',label:'Details',render:item=>typeof item.details==='object'?JSON.stringify(item.details):item.details}]}/></>}</DataState>{writable&&<form onSubmit={traffic} className="action-form" aria-busy={busy}><label className="field">Canary weight (%)<input type="number" min="0" max="100" step="1" required value={weight} onChange={event=>setWeight(event.target.value)} disabled={busy}/></label><p className="field-help">Weight applies to this version within the agent’s version group.</p><Feedback error={error}/><button type="submit" disabled={busy}>{busy?'Updating traffic…':'Update canary traffic'}</button></form>}</section>;
 }
 function SeriesChart({title,series,fields}:{title:string;series:Entity[];fields:string[]}) {
   const max=Math.max(1,...series.flatMap(bucket=>fields.map(field=>Number(bucket[field]||0)))),labels=fields.map(field=>field.replaceAll('_',' '));
