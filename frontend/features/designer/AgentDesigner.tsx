@@ -142,7 +142,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   const [nodeStatus, setNodeStatus] = useState<NodeActivity>({});
   const generation = useRef(0);
   // History changes from inside the designer can precede a new resource prop.
-  const selection = useRef({resource, project, id: resource});
+  // saved: the person saved it here, so it stays open also outside the page filter.
+  const selection = useRef({resource, project, id: resource, saved: false});
   const current = useRef(state.draft);
   current.current = state.draft;
   const copied = useRef<{ nodes: GraphNode[]; edges: GraphEdge[] } | null>(
@@ -154,10 +155,11 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     dirty = JSON.stringify(graphPayload(draft)) !== baseline,
     writable = identity.permissions.agents_write === true;
   useUnsaved(dirty);
-  // A new design never picks between projects for the person. It keeps the one
-  // they chose for an unsaved draft, but not that of a saved design they had open.
+  // A new design never picks between projects for the person. The one chosen for
+  // an unsaved draft comes first, then the page filter, then the only project. That
+  // of a saved design they had open does not count.
   const onlyProject: string = items(projects.data).length === 1 ? items(projects.data)[0].id : "",
-    newProject = project || (draft.id ? "" : draft.project_id) || onlyProject;
+    newProject = (draft.id ? "" : draft.project_id) || project || onlyProject;
   const components = registry.data?.components || [],
     component = (kind: string) =>
       components.find((c: Entity) => c.kind === kind),
@@ -190,7 +192,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     });
     setBaseline(changed ? "" : JSON.stringify(graphPayload(next)));
     const url = new URL(window.location.href);
-    selection.current = {resource,project,id:next.id || ""};
+    selection.current = {resource,project,id:next.id || "",saved:false};
     if (next.id) url.searchParams.set("resource",next.id);
     else url.searchParams.delete("resource");
     historyReplace(url);
@@ -201,7 +203,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }
   useEffect(() => {
     if (selection.current.resource !== resource || selection.current.project !== project)
-      selection.current = {resource, project, id: resource};
+      selection.current = {resource, project, id: resource, saved: false};
     if (!designs.data) return;
     const next = items(designs.data).find(
       (item) =>
@@ -213,7 +215,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       !next &&
       draft.id &&
       draft.id === selection.current.id &&
-      (!project || draft.project_id === project)
+      (selection.current.saved || !project || draft.project_id === project)
     )
       return;
     if (!dirty) {
@@ -233,7 +235,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       });
       setBaseline(JSON.stringify(graphPayload(value)));
       if (value.id !== draft.id) {
+        setSelected([]);
         setValidation(null);
+        setConflict(null);
         flow.current?.fit();
       }
     }
@@ -373,7 +377,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           : saved,
       });
       setBaseline(JSON.stringify(graphPayload(saved)));
-      selection.current = {resource,project,id:saved.id!};
+      selection.current = {resource,project,id:saved.id!,saved:true};
       designs.reload();
       const url = new URL(location.href);
       url.searchParams.set("resource", saved.id!);
@@ -558,7 +562,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           >
             <option value="">New design</option>
             {items(designs.data)
-              .filter((d) => !project || d.project_id === project)
+              .filter((d) => !project || d.project_id === project || d.id === draft.id)
               .map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name} revision {d.revision}

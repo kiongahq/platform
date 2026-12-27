@@ -179,3 +179,46 @@ test("the minimap is drawn at the size of its frame", () => {
   assert.deepEqual([drawing.getAttribute("width"), drawing.getAttribute("height")], ["140", "90"]);
   assert.deepEqual([frame.style.width, frame.style.height], ["140px", "90px"]);
 });
+
+test("the connection that is deleted is the selected one, and the next design starts with none selected", async () => {
+  const nodes = ["input", "prompt", "model", "output"].map((kind, index) => ({ id: kind, kind, name: kind, x: 40 + index * 240, y: 100, config: {} }));
+  const edges = [["input", "prompt"], ["prompt", "model"], ["model", "output"], ["input", "model"]].map(([from, to]) => ({ from, to }));
+  const saved = (id: string) => ({ id, name: id, project_id: "p1", description: "", revision: 1, nodes, edges });
+  globalThis.fetch = async (input) => {
+    const path = String(input).split("?")[0];
+    if (path === "/api/v1/agent-designs") return Response.json({ items: [saved("d1"), saved("d2")] });
+    if (path.endsWith("/project-options")) return Response.json({ items: [{ id: "p1", name: "Project" }] });
+    if (path.endsWith("/components")) return Response.json({ components: [] });
+    return Response.json({ items: [] });
+  };
+  const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
+  const page = (resource: string) => <AgentDesigner identity={identity} view="agent-designer" project="" resource={resource} onNavigate={() => {}} />;
+  const view = render(page("d1"));
+  const lines = () => [...view.container.querySelectorAll<HTMLElement>(".react-flow__edge")];
+  const drawn = () => lines().map((line) => line.dataset.id!.split("-").slice(0, 2).join(" to ")).sort();
+  const line = (from: string, to: string) => lines().find((item) => item.dataset.id!.startsWith(`${from}-${to}-`))!;
+  const button = await view.findByRole("button", { name: "Delete selection" }) as HTMLButtonElement;
+  const all = ["input to model", "input to prompt", "model to output", "prompt to model"];
+  await waitFor(() => assert.deepEqual(drawn(), all));
+
+  fireEvent.click(line("prompt", "model"));
+  await waitFor(() => assert.equal(button.disabled, false));
+  fireEvent.click(button);
+  await waitFor(() => assert.deepEqual(drawn(), ["input to model", "input to prompt", "model to output"]));
+  fireEvent.click(line("input", "model"));
+  await waitFor(() => assert.equal(button.disabled, false));
+  fireEvent.keyDown(line("input", "model"), { key: "Delete" });
+  await waitFor(() => assert.deepEqual(drawn(), ["input to prompt", "model to output"]));
+  fireEvent.click(view.getByRole("button", { name: "Undo" }));
+  fireEvent.click(view.getByRole("button", { name: "Undo" }));
+  await waitFor(() => assert.deepEqual(drawn(), all));
+
+  // The browser's Back button changes the resource without open().
+  fireEvent.click(line("prompt", "model"));
+  await waitFor(() => assert.equal(button.disabled, false));
+  view.rerender(page("d2"));
+  await waitFor(() => assert.equal(view.container.querySelector<HTMLSelectElement>("#design-list")!.value, "d2"));
+  await waitFor(() => assert.deepEqual(drawn(), all));
+  assert.equal(button.disabled, true, "a connection of the design before is still selected");
+  assert.deepEqual(lines().filter((item) => item.classList.contains("selected")), []);
+});
