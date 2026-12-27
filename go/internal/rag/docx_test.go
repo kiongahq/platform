@@ -182,6 +182,14 @@ func TestDocxAlternateContent(t *testing.T) {
 	choice := func(body string) string { return `<mc:Choice Requires="x">` + body + "</mc:Choice>" }
 	fallback := func(body string) string { return "<mc:Fallback>" + body + "</mc:Fallback>" }
 	drawing := "<w:p><w:r><a:graphic/></w:r></w:p>"
+	// 300 KiB of blank text that does not compress so well that it looks like a
+	// zip bomb, which is another limit.
+	spaces := ""
+	for i, blank := uint32(1), []byte(nil); spaces == ""; i = i*1664525 + 1013904223 {
+		if blank = append(blank, " \t\n "[i>>30]); len(blank) == 60<<10 {
+			spaces = strings.Repeat(docxParagraph(string(blank)), 5)
+		}
+	}
 	for name, tc := range map[string][2]string{
 		"same text":            {block(choice(docxParagraph("Box")), fallback(docxParagraph("Box"))), "Box"},
 		"drawing, then text":   {block(choice(drawing), fallback(docxParagraph("Refunds take 5 days"))), "Refunds take 5 days"},
@@ -190,11 +198,23 @@ func TestDocxAlternateContent(t *testing.T) {
 		"after a closed block": {block(choice(docxParagraph("one"))) + block(choice(drawing), fallback(docxParagraph("two"))), "one two"},
 		"empty table first":    {block(choice("<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"), fallback(docxParagraph("words"))), "words"},
 		"blank in a cell":      {"<w:tbl><w:tr><w:tc>" + docxParagraph("a") + "</w:tc><w:tc>" + block(choice("<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"), fallback(docxParagraph("b"))) + "</w:tc></w:tr></w:tbl>", "a | b"},
+		"only a blank table":   {block(choice("<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>")), ""},
+		"blank between words":  {"<w:p><w:r><w:t>left</w:t></w:r>" + block(choice("<w:r><w:br/></w:r>")) + "<w:r><w:t>right</w:t></w:r></w:p>", "left right"},
+		"large blank first":    {block(choice(spaces), fallback(docxParagraph("words"))), "words"},
 		"other namespace":      {"<a:Fallback>" + docxParagraph("kept") + "</a:Fallback>", "kept"},
 	} {
 		got, err := DocxText(docxWith(t, docxParagraph("start")+tc[0]+docxParagraph("end")))
-		if text := strings.Join(strings.Fields(got), " "); err != nil || text != "start "+tc[1]+" end" {
+		if text := strings.Join(strings.Fields(got), " "); err != nil || text != strings.Join(strings.Fields("start "+tc[1]+" end"), " ") {
 			t.Errorf("%s: %q %v", name, text, err)
+		}
+	}
+	// Blank text counts once it belongs to a version that is kept.
+	for name, body := range map[string]string{
+		"blank, then words": block(choice(spaces + docxParagraph("words"))),
+		"no alternatives":   spaces,
+	} {
+		if _, err := DocxText(docxWith(t, body)); !errors.Is(err, errDocxLimit) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

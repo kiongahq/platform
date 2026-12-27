@@ -266,8 +266,7 @@ func (b *docxBody) token(token xml.Token) error {
 			} else if last >= 0 && b.visible > b.choices[last].start {
 				b.skip = 1
 			} else if last >= 0 {
-				b.text.Truncate(b.choices[last].start)
-				b.filled = b.choices[last].filled
+				b.dropBlank(b.choices[last])
 			}
 			return nil
 		}
@@ -309,6 +308,11 @@ func (b *docxBody) token(token xml.Token) error {
 			return nil
 		}
 		if last := len(b.choices) - 1; last >= 0 && alternate(item.Name) && item.Name.Local == "AlternateContent" {
+			// Every version was blank: leave a space, so words stay apart.
+			if open := b.choices[last]; b.visible <= open.start && b.text.Len() > open.start {
+				b.dropBlank(open)
+				b.text.WriteByte(' ')
+			}
 			b.choices = b.choices[:last]
 		}
 		if !word(item.Name) {
@@ -332,10 +336,18 @@ func (b *docxBody) token(token xml.Token) error {
 			}
 		}
 	}
-	if b.text.Len() > maxSourceBytes {
+	// A blank version may still be dropped, so it does not count yet. The size
+	// of the part limits what it can hold.
+	if b.text.Len() > maxSourceBytes && (len(b.choices) == 0 || b.visible > b.choices[0].start) {
 		return errDocxLimit
 	}
 	return nil
+}
+
+// dropBlank forgets what was collected since an alternate-content block started.
+func (b *docxBody) dropBlank(from docxChoice) {
+	b.text.Truncate(from.start)
+	b.filled = from.filled
 }
 
 // breakLine keeps a table row on one line, whatever its cells contain.
