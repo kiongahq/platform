@@ -136,7 +136,10 @@ the OpenFaaS gateway's or the KEDA interceptor's, can still end a long
 step first. A timeout is reported only when the
 step's own deadline passes. Engine submission failures, from Prefect or the
 Kubernetes executor, appear in the run as a generic message; the engine's
-own error stays in the gateway log.
+own error stays in the gateway log. When Prefect ends a run after accepting
+it, Prefect's message is added to the run log with secrets removed and its
+length limited. Anyone who may read the run can read it. See
+[Pipeline runs](pipeline-runs.md).
 On Compose, ownership is checked immediately before each OpenFaaS call, not
 held during it. A function deleted and redeployed by another project in that
 instant would receive the call; Kubernetes also checks the workload's
