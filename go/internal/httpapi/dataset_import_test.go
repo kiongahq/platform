@@ -24,7 +24,8 @@ func importStore(t *testing.T) (files map[string]string, answer *func(http.Respo
 	files, answer = map[string]string{}, new(func(http.ResponseWriter))
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
-			_, _ = w.Write([]byte(`{"objects":[],"prefixes":[]}`))
+			query := r.URL.Query() // like the real proxy, repeat what was asked
+			_ = json.NewEncoder(w).Encode(map[string]any{"bucket": query.Get("bucket"), "prefix": query.Get("prefix"), "objects": []any{}, "prefixes": []any{}})
 			return
 		}
 		content, _ := io.ReadAll(r.Body)
