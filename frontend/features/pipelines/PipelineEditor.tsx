@@ -64,6 +64,9 @@ const issuePlace = (issue: Issue) =>
 /** Says what is wrong with a flow, not only how much. The full list is under the form. */
 function issueSummary(issues: Issue[] = []) {
   if (!issues.length) return "Not valid";
+  // Every new flow starts here. It is the next step rather than a mistake.
+  if (issues.length === 1 && issues[0].path === "metadata.project" && !issues[0].line)
+    return "Choose a project for this flow.";
   const [first] = issues,
     place = issuePlace(first);
   return `${issues.length === 1 ? "1 issue" : `${issues.length} issues. The first`}: ${place && `${place}: `}${first.message}`;
@@ -292,6 +295,8 @@ function FlowEditor({
     setReady(true);
     setRereading(false);
   }, []);
+  // With several projects the person chooses: a flow in the wrong one is easy to miss.
+  const only = items(projects.data).length === 1 ? items(projects.data)[0].id : "";
   useEffect(() => {
     // Empty after a save or a restore: the same flow is read again.
     if (resource && definitionQuery.data && loaded.current !== resource) {
@@ -300,17 +305,15 @@ function FlowEditor({
       setDirty(false);
     } else if (!resource && !loaded.current) {
       loaded.current = "new";
-      adopt(defaultDefinition(project || items(projects.data)[0]?.id || ""));
+      adopt(defaultDefinition(project || only));
       setDirty(false);
     }
-  }, [resource, definitionQuery.data, projects.data, project, adopt]);
+  }, [resource, definitionQuery.data, only, project, adopt]);
   useEffect(() => {
-    if (!definition.project_id && !resource && items(projects.data).length)
-      setDefinition((current) => ({
-        ...current,
-        project_id: project || items(projects.data)[0].id,
-      }));
-  }, [projects.data, project, resource, definition.project_id]);
+    const known = project || only;
+    if (!definition.project_id && !resource && known)
+      setDefinition((current) => ({ ...current, project_id: known }));
+  }, [only, project, resource, definition.project_id]);
   /** Brings the saved flow into the fields, once it has been read again. */
   function reread() {
     loaded.current = "";

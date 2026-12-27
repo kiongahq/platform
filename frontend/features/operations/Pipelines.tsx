@@ -40,6 +40,13 @@ export function triggerLabel(value: unknown): string {
   const key = typeof value === "string" ? value.trim() : "";
   return key ? (triggerLabels[key] ?? key) : "Unknown";
 }
+/** When a step started or ended, or why there is no such time yet. */
+export function stepTime(step: RecordData, key: "started_at" | "ended_at"): string {
+  if (date(step[key]) !== "Not recorded") return date(step[key]);
+  const status = step.status || "pending";
+  if (["pending", "queued"].includes(status)) return key === "started_at" ? "Not started yet" : "—";
+  return status === "running" && key === "ended_at" ? "Not ended yet" : "Not recorded";
+}
 /** Says that nothing has picked up a queued run, from what the run itself records. */
 export function waiting(run: RecordData, now = new Date()): string {
   const begun = (run.steps || []).some(
@@ -345,12 +352,12 @@ export function Pipelines({
                     {
                       key: "started_at",
                       label: "Started",
-                      render: (row) => date(row.started_at),
+                      render: (row) => stepTime(row, "started_at"),
                     },
                     {
                       key: "ended_at",
                       label: "Ended",
-                      render: (row) => date(row.ended_at),
+                      render: (row) => stepTime(row, "ended_at"),
                     },
                   ]}
                   actions={(row) => (

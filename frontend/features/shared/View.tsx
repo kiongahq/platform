@@ -546,8 +546,11 @@ export function ResourceTable({
   rows,
   columns,
   actions,
+  empty = "No items to show.",
 }: {
   rows: Entity[];
+  /** What it means that there are no rows, and what to do about it. */
+  empty?: string;
   columns: Array<{
     key: string;
     label: string;
@@ -610,7 +613,7 @@ export function ResourceTable({
                 colSpan={columns.length + (actions ? 1 : 0)}
                 className="empty-state"
               >
-                No items to show.
+                {empty}
               </td>
             </tr>
           )}
