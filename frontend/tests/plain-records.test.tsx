@@ -58,6 +58,21 @@ test("only a connection that is not the active runtime offers to become it", asy
   assert.deepEqual(state("tracker"), ["No", false]);
 });
 
+test("of two activations in one millisecond, one connection is the active runtime", async () => {
+  const time = (digits: string) => `2026-12-02T10:00:00.123${digits}Z`;
+  const active = async (...rows: ReturnType<typeof connection>[]) => {
+    const view = page("platform", { "/api/v1/connections": { items: rows } });
+    await view.findByText(rows[0].id);
+    const names = rows.filter((row) => cell(rowOf(view.getByText(row.id)), "Active runtime") === "Yes").map((row) => row.id);
+    cleanup();
+    return names;
+  };
+  assert.deepEqual(await active(connection("early", "prefect", time("4")), connection("late", "prefect", time("45"))), ["late"]);
+  assert.deepEqual(await active(connection("late", "prefect", time("456789")), connection("early", "prefect", time(""))), ["late"]);
+  // The gateway keeps the first of two equal times.
+  assert.deepEqual(await active(connection("first", "prefect", time("4")), connection("second", "prefect", time("4"))), ["first"]);
+});
+
 test("row actions stay in reach while a wide table scrolls", async () => {
   const view = page("platform", CONNECTIONS);
   const row = rowOf(await view.findByText("old-engine"));

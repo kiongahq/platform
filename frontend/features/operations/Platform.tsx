@@ -25,12 +25,21 @@ import { InfrastructureConnectionDialog } from "./InfrastructureConnectionDialog
 /** Whether new operations use this connection. The gateway takes the one of its
  * service that was activated last. Earlier ones keep their activation time. */
 export const isActiveRuntime = (row: RecordData, connections: RecordData[]) =>
-  Boolean(row.activated_at) &&
-  !connections.some(
-    (other) =>
-      other.type === row.type &&
-      Date.parse(other.activated_at || "") > Date.parse(row.activated_at),
-  );
+  connections
+    .filter((item) => item.type === row.type && item.activated_at)
+    .reduce<RecordData | undefined>(
+      (best, item) =>
+        best && !isLater(item.activated_at, best.activated_at) ? best : item,
+      undefined,
+    )?.id === row.id;
+/** Compares gateway times, which carry more digits than Date keeps. */
+function isLater(a: string, b: string) {
+  const digits = (time: string) =>
+    (/\.(\d+)/.exec(time)?.[1] || "").padEnd(9, "0");
+  return (
+    Date.parse(a) - Date.parse(b) || Number(digits(a)) - Number(digits(b))
+  ) > 0;
+}
 export function Platform({ identity }: OperationsProps) {
   const components = useResource("/api/v1/components"),
     connections = useResource("/api/v1/connections"),
