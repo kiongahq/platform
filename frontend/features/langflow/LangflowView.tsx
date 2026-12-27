@@ -88,14 +88,6 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
           <button onClick={() => onNavigate("agent-designer")}>
             Native designer
           </button>
-          <button
-            onClick={() => {
-              workspaces.reload();
-              snapshots.reload();
-            }}
-          >
-            Refresh
-          </button>
           {managed && !identity.roles.includes("viewer") && (
             <button
               className="primary"

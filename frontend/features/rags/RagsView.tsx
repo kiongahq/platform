@@ -6,6 +6,8 @@ import { request, errorMessage } from "@/lib/api";
 import { DataState, Feedback, type ViewProps } from "@/features/shared/View";
 import { ProjectField } from "@/features/teams/shared";
 import { Icon } from "@/components/ui/Icon";
+import { Select } from "@/components/ui/Select";
+import { statusText } from "@/lib/labels";
 import { SourcePanel } from "./SourcePanel";
 import type { Base, Config, Library, Rag, Settings, Result } from "./types";
 
@@ -66,7 +68,7 @@ function LibraryView({project, identity, resource, projectOptions}: ViewProps) {
       <p>{writable ? "Create a local base, add a text or Markdown source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
     </div>}
     {items.map(r => <section key={r.id} className="panel toolbar">
-      <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {r.chunks} local {r.chunks === 1 ? "chunk" : "chunks"} · {r.status}</p></div>
+      <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {r.chunks} local {r.chunks === 1 ? "chunk" : "chunks"} · {statusText(r.status)}</p></div>
       <button aria-label={"Open " + r.name} onClick={() => open(r.id)}>Open</button>
     </section>)}
   </div>;
@@ -130,7 +132,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
     <div className="toolbar">
       <button disabled={!!busy} onClick={() => { if (!dirty || window.confirm("Discard unsaved changes?")) open(""); }}>All RAGs</button>
       <h2>{saved?.name || "New RAG"}</h2>
-      {saved && <span className="team-muted">Revision {saved.revision} · {saved.status} · {saved.chunks} local chunks</span>}
+      {saved && <span className="team-muted">Revision {saved.revision} · {statusText(saved.status)} · {saved.chunks} local chunks</span>}
     </div>
     {!writable && <p>Read-only access</p>}
     <Feedback error={error || (changed ? "The saved revision changed. Discard edits and review the latest settings." : "")} message={busy}/>
@@ -221,10 +223,10 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
       {numeric("min_score", "Minimum score (0–1)", 0, 1, 0.01)}
     </div>
     <label className="field">Answer mode
-      <select value={s.mode} onChange={e => tune({mode: e.target.value as Settings["mode"]})}>
+      <Select value={s.mode} onChange={e => tune({mode: e.target.value as Settings["mode"]})}>
         <option value="extractive">Extractive · local</option>
         <option disabled={!model} value="model">Model · {model ? "configured" : "unavailable"}</option>
-      </select>
+      </Select>
     </label>
     {s.mode === "model" ? <>
       <p className="team-muted">{model ? "Prompts and retrieved passages go to the configured generation provider. Verify answers against the cited sources." : "Generation unavailable. Ask an operator to enable KIONGA_RAG_MODEL_ENABLED and configure the gateway model, or choose Extractive."}</p>

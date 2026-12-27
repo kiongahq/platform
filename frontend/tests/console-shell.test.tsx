@@ -12,16 +12,18 @@ const ADMIN = {
   permissions: { agents_write: true },
 };
 const pushed: string[] = [];
+const fetched: string[] = [];
 const router: any = { push: (url: string) => pushed.push(url), replace: () => {}, prefetch: () => {}, back: () => {}, forward: () => {}, refresh: () => {} };
 
 /** Media features the page asks about. A desktop with a mouse unless told otherwise. */
 let media: Record<string, boolean> = {};
 class QuietEvents { onmessage: unknown = null; close() {} addEventListener() {} removeEventListener() {} }
 
-function shell(view: string, { me = ADMIN, fixtures = {}, stored = {}, site = {} }: { me?: any; fixtures?: Record<string, unknown>; stored?: Record<string, string>; site?: any } = {}) {
+function shell(view: string, { me = ADMIN, fixtures = {}, stored = {}, site = {}, search = "" }: { search?: string; me?: any; fixtures?: Record<string, unknown>; stored?: Record<string, string>; site?: any } = {}) {
   pushed.length = 0;
-  history.replaceState(null, "", view === "overview" ? "/console" : `/console/${view}`);
-  Object.assign(globalThis, { localStorage: dom.window.localStorage, EventSource: QuietEvents, Element: window.Element, self: window });
+  fetched.length = 0;
+  history.replaceState(null, "", (view === "overview" ? "/console" : `/console/${view}`) + search);
+  Object.assign(globalThis, { localStorage: dom.window.localStorage, EventSource: QuietEvents, Element: window.Element, Event: window.Event, self: window });
   localStorage.clear();
   for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
   (window as any).matchMedia = (query: string) => ({
@@ -30,6 +32,7 @@ function shell(view: string, { me = ADMIN, fixtures = {}, stored = {}, site = {}
   });
   globalThis.fetch = async (input) => {
     const path = String(input).split("?")[0];
+    fetched.push(path);
     const body = path === "/api/v1/me" ? me : path === "/api/v1/site" ? site : fixtures[path] ?? { items: [] };
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   };
@@ -145,4 +148,26 @@ test("a menu group with no pages for the account has no heading", async () => {
   await waitFor(() => assert.ok(navigation(view).getByRole("link", { name: "Projects" })));
   const headings = Array.from(view.container.querySelectorAll(".nav-group-label")).map((heading) => heading.textContent);
   assert.deepEqual(headings, ["Build"]);
+});
+
+test("the agent and Langflow pages have one Refresh button, and it reloads their lists", async () => {
+  for (const [page, lists] of [
+    ["agents", ["/api/v1/agents"]],
+    ["langflow", ["/api/v1/langflow-workspaces", "/api/v1/langflow-snapshots"]],
+  ] as const) {
+    const view = shell(page);
+    await waitFor(() => { for (const path of lists) assert.ok(fetched.includes(path), path); });
+    await waitFor(() => assert.equal(view.getAllByRole("button", { name: /^Refresh( this page)?$/ }).length, 1));
+    fetched.length = 0;
+    fireEvent.click(view.getByRole("button", { name: "Refresh this page" }));
+    await waitFor(() => { for (const path of lists) assert.ok(fetched.includes(path), path); });
+    cleanup();
+  }
+});
+
+test("the project box gives the full name of a long project", async () => {
+  const name = "Customer churn prediction for the north region";
+  const view = shell("agents", { fixtures: { "/api/v1/project-options": { items: [{ id: "p1", name }] } }, search: "?project=p1" });
+  const box = (await view.findByLabelText("Project")) as HTMLSelectElement;
+  await waitFor(() => assert.equal(box.title, name));
 });

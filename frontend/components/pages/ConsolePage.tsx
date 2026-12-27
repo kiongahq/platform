@@ -166,6 +166,8 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const sidebarPeek = useAutoCollapse({ enabled: autoCollapse });
   const iconNavigation = !isMobile && (sidebarWidth <= 112 || (autoCollapse && !sidebarPeek.expanded));
   useEffect(() => setNavigationHint(null), [sidebarWidth, isMobile, view, iconNavigation]);
+    // The closed box can be too narrow for a long name.
+    projectName = items(projects.data).find((item) => item.id === project)?.name,
   function showNavigationHint(target: EventTarget | null) {
     const link = target instanceof Element ? target.closest<HTMLElement>("a[aria-label], .sidebar-pin") : null;
     if (!iconNavigation || !link) { setNavigationHint(null); return; }
@@ -501,6 +503,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               id="sidebar-toggle"
               ref={toggleRef}
               aria-controls="sidebar"
+                      title={projectName}
               aria-expanded={navOpen}
               onClick={() => setNavOpen(!navOpen)}
             >

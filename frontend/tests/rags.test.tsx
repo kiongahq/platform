@@ -1,6 +1,8 @@
 import "./setup-dom";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import React from "react";
 import { render, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { RagsView } from "../features/rags/RagsView";
@@ -202,4 +204,15 @@ test("saved RAG links reopen the editor and clear the resource on return", async
   assert.equal(new URL(window.location.href).searchParams.get("resource"),"a");
   await click("All RAGs");
   assert.equal(new URL(window.location.href).searchParams.has("resource"),false);
+});
+
+test("RAG choices use the shared dropdown, and bare groups and file pickers match the other controls", async () => {
+  const {view, find} = setup({saved:true, resource:"a"});
+  await find("Sources");
+  const selects = Array.from(view.container.querySelectorAll("select"));
+  assert.ok(selects.length > 0);
+  for (const select of selects) assert.ok(select.closest(".select-control"), select.closest("label")?.textContent || "select");
+  const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
+  assert.match(css, /(?:^|\s)fieldset \{[^}]*border-radius: var\(/m);
+  assert.match(css, /::file-selector-button \{[^}]*border-radius: var\(/);
 });

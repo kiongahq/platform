@@ -124,7 +124,6 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
       <div className="toolbar">
         <p>Deployments, conversations and measured runtime usage.</p>
         <div className="button-row">
-          <button onClick={agents.reload}>Refresh</button>
           {writable && (
             <button
               className="primary"
