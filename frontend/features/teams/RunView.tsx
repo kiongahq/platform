@@ -26,6 +26,7 @@ import {
   messageTargets,
   messagesClosed,
   resultLabel,
+  runEnds,
   sandboxNotice,
   tokens,
   transcriptEntries,
@@ -51,6 +52,19 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
     [notice, setNotice] = useState(""),
     [selected, setSelected] = useState(() => searchParam("worker"));
   const actionEpoch = useRef(0);
+  // Nothing else draws a finished run again, and it can no longer be resumed once its time is up.
+  const ends = runEnds(run),
+    [checkedAt, setCheckedAt] = useState(0);
+  useEffect(() => {
+    const left = ends - Date.now();
+    if (!(left > 0)) return;
+    const timer = setTimeout(() => {
+      setCheckedAt(Date.now());
+      if (Date.now() < ends) return;
+      setDialog((open) => (open?.action === "resume" ? null : open));
+    }, left + 1);
+    return () => clearTimeout(timer);
+  }, [ends, checkedAt]);
   useEffect(() => {
     if (!run) {
       actionEpoch.current++;
@@ -165,6 +179,8 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
           dismiss="Not now"
           onClose={() => setDialog(current => current === dialog ? null : current)}
           onConfirm={async () => {
+            // The computer may have slept past the end of the run.
+            if (!canResume(run, workers)) throw new Error("This run can no longer be resumed. Start a new run to continue.");
             const epoch = actionEpoch.current;
             await runsApi.resume(id);
             if (epoch !== actionEpoch.current) return;

@@ -878,6 +878,44 @@ test("cancel asks first, posts a JSON body, then shows cancelling with no second
   assert.equal(view.queryByRole("button", { name: "Cancel run" }), null);
   assert.equal(document.activeElement, view.container.querySelector("#team-run-status"));
 });
+test("an open page takes Resume away when the time of the run is up", async (t) => {
+  const start = Date.parse("2026-12-27T10:00:00Z");
+  let now = start + 540_000;
+  t.mock.method(Date, "now", () => now);
+  const timers = t.mock.method(globalThis, "setTimeout");
+  const due = (delay: number) => timers.mock.calls.filter((call) => call.arguments[1] === delay).map((call) => call.arguments[0] as () => void);
+  liveRun({
+    run: { status: "failed", error: "provider_unavailable", created_at: new Date(start).toISOString(), snapshot: { team: { limits: { max_seconds: 600 } } } },
+    workers: [coordinator, { ...fixer, status: "failed", last_error_resumable: true }],
+  });
+  const original = globalThis.fetch;
+  let resumes = 0;
+  globalThis.fetch = (async (input: any, init: any) => {
+    if (String(input) === `${RUN}/resume`) resumes++;
+    return original(input, init);
+  }) as any;
+  const view = openRun();
+  const resume = () => view.queryByRole("button", { name: "Resume failed workers" });
+  fireEvent.click(await view.findByRole("button", { name: "Resume failed workers" }));
+  view.getByText(/Resume its failed workers first/);
+  const dialog = () => view.queryByRole("dialog", { hidden: true });
+  // The clock moved on without the timer, as after sleep: the dialog asks nothing of the gateway.
+  now = start + 600_000;
+  fireEvent.click(within(dialog()!).getByRole("button", { name: "Resume", hidden: true }));
+  await within(dialog()!).findByText(/can no longer be resumed/);
+  assert.equal(resumes, 0);
+  // A timer can fire a little early. The page then waits for the rest.
+  now = start + 599_990;
+  const [timer] = due(60_001);
+  assert.ok(timer, "the page waits for the end of the run");
+  act(timer);
+  assert.ok(resume() && dialog(), "ten milliseconds are left");
+  now = start + 600_000;
+  act(due(11)[0]);
+  assert.equal(resume(), null);
+  assert.equal(dialog(), null, "the question is gone too");
+  view.getByText(/This run has ended and takes no messages/);
+});
 test("a refused cancel stays in the dialog with the gateway's reason", async () => {
   liveRun();
   const original = globalThis.fetch;

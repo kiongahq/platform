@@ -14,11 +14,11 @@ const MAX_EVENTS = 2000;
 export const isTerminalRun = (run?: Pick<TeamRun, "status"> | null) =>
   !!run && TERMINAL_RUN.has(run.status);
 export const canCancel = (run?: TeamRun | null) => run?.status === "running";
+/** When the time of a run is up, in milliseconds. NaN when the run does not say. */
+export const runEnds = (run?: TeamRun | null) =>
+  Date.parse(run?.created_at || "") + (run?.snapshot?.team?.limits?.max_seconds ?? NaN) * 1000;
 /** The gateway resumes no run that spent its budget or its time. */
-function spent(run: TeamRun, now: number) {
-  const end = Date.parse(run.created_at || "") + (run.snapshot?.team?.limits?.max_seconds ?? NaN) * 1000;
-  return run.error === "budget_exceeded" || now >= end;
-}
+const spent = (run: TeamRun, now: number) => run.error === "budget_exceeded" || now >= runEnds(run);
 /** A failed swarm first stops its workers. A partial resume can leave cancelled members to requeue. */
 export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[], now = Date.now()) {
   if (!run || spent(run, now)) return false;
