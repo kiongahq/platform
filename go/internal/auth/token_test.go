@@ -100,3 +100,46 @@ func TestTokenIsLimitedToOwnerRoles(t *testing.T) {
 		}
 	}
 }
+
+// A public read looks nobody up, and the handler gets no identity whose role
+// was not checked.
+func TestPublicReadsSkipTheProfileLookup(t *testing.T) {
+	lookups, reached := 0, 0
+	var seen Principal
+	handler := RBACWithResolver(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		reached++
+		seen, _ = PrincipalFrom(r.Context())
+	}), func(Principal) ([]string, []string, []string, bool, bool, error) {
+		lookups++
+		return nil, nil, nil, false, false, errors.New("connection refused")
+	})
+	serve := func(principal Principal, method, path string) int {
+		request := httptest.NewRequest(method, path, nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request.WithContext(WithPrincipal(request.Context(), principal)))
+		return response.Code
+	}
+	for _, principal := range []Principal{
+		{Subject: "alice", Roles: []string{RoleAdmin}},
+		{Subject: "alice", Roles: []string{RoleUser}, Credential: "api_token"},
+	} {
+		for _, path := range []string{"/api/v1/blogs", "/api/v1/blogs/article"} {
+			if code := serve(principal, http.MethodGet, path); code != http.StatusOK || lookups != 0 {
+				t.Errorf("GET %s = %d after %d lookups, want 200 after none", path, code, lookups)
+			}
+			if seen.Subject != "" || len(seen.Roles) != 0 {
+				t.Errorf("GET %s passed on an unchecked identity: %+v", path, seen)
+			}
+		}
+		served := reached
+		for _, call := range [][2]string{{http.MethodPost, "/api/v1/blogs"}, {http.MethodPut, "/api/v1/blogs/article"}, {http.MethodDelete, "/api/v1/blogs/article"}, {http.MethodGet, "/api/v1/blogsx"}, {http.MethodGet, "/api/v1/projects"}, {http.MethodGet, "/api/v1/editorial/posts"}} {
+			if code := serve(principal, call[0], call[1]); code != http.StatusServiceUnavailable {
+				t.Errorf("%s %s = %d, want 503", call[0], call[1], code)
+			}
+		}
+		if reached != served {
+			t.Error("a protected route was served without a profile")
+		}
+		lookups = 0
+	}
+}

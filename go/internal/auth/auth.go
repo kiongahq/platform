@@ -208,7 +208,7 @@ func denyUnresolved(w http.ResponseWriter, err error) {
 		deny(w, http.StatusUnauthorized, "invalid API token")
 		return
 	}
-	log.Printf("access: reading an access profile failed, refusing the request: %q", err.Error())
+	log.Printf("access: checking the caller's access failed, refusing the request: %q", err.Error())
 	deny(w, http.StatusServiceUnavailable, "could not check your access, try again")
 }
 
@@ -217,6 +217,13 @@ func RBACWithResolver(next http.Handler, resolve AccessResolver) http.Handler {
 		path := r.URL.Path
 		if (!strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/workspaces/")) || path == "/api/v1/health" || path == "/api/v1/ready" || path == "/api/v1/site" || path == "/api/openapi.json" {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if publicRead(r.Method, path) {
+			// Open to everyone, so nobody's access is looked up and a failed
+			// lookup cannot close it. The role of whoever sent the request is
+			// unchecked here and must not reach the handler.
+			next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), Principal{})))
 			return
 		}
 		principal, ok := PrincipalFrom(r.Context())
@@ -487,7 +494,7 @@ func Allowed(principal Principal, method, path string) bool {
 	if strings.HasPrefix(path, "/api/v1/editorial/") {
 		return principal.Subject != "" && !hasRole(principal, RoleService) && principal.Credential != "api_token"
 	}
-	if method == http.MethodGet && (path == "/api/v1/blogs" || strings.HasPrefix(path, "/api/v1/blogs/")) {
+	if publicRead(method, path) {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/v1/settings/") {
@@ -532,6 +539,11 @@ func Allowed(principal Principal, method, path string) bool {
 		}
 	}
 	return false
+}
+
+// publicRead reports the API reads that need no identity: published articles.
+func publicRead(method, path string) bool {
+	return method == http.MethodGet && (path == "/api/v1/blogs" || strings.HasPrefix(path, "/api/v1/blogs/"))
 }
 
 func machineReportingPath(path string) bool {
