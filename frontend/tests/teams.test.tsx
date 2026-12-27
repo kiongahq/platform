@@ -1483,6 +1483,21 @@ for (const missing of ["stream", "poll"]) {
   });
 }
 
+test("the cancelling notice goes away once the run is cancelled", async () => {
+  const state = liveRun();
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, init) => String(input) === RUN + "/cancel" ? json({}) : original(input, init);
+  const view = openRun();
+  const source = await stream();
+  fireEvent.click(await view.findByRole("button", { name: "Cancel run" }));
+  fireEvent.click(within(view.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Cancel run", hidden: true }));
+  await view.findByText(/Cancelling\. Live workers/);
+  state.run.status = "cancelled";
+  act(() => source.onerror!());
+  await waitFor(() => assert.equal(statusOf(view), "cancelled"));
+  assert.equal(view.queryByText(/Cancelling\. Live workers/), null);
+});
+
 for (const late of [false, true]) {
   test("retry does not restore " + (late ? "an in-flight" : "a completed") + " cancellation notice", async () => {
     liveRun();

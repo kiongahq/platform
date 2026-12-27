@@ -30,6 +30,7 @@ import {
   transcriptEntries,
   unframe,
   workerIssue,
+  isTerminalRun,
 } from "./runState";
 import { ConfirmDialog, NOT_REPORTED, PlainText, formatTime, searchParam, setSearchParam } from "./shared";
 import type { Approval, RunEvent, TeamRun, TeamWorker } from "./types";
@@ -90,7 +91,8 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
               </div>
             )}
             {/* Keeps the last good data on screen while a refresh is failing. */}
-            <Feedback error={live.error} message={notice} />
+            {/* A finished run shows its own status; "Cancelling" would be out of date. */}
+            <Feedback error={live.error} message={isTerminalRun(run) ? "" : notice} />
             <RunSummary run={run} workers={workers} />
             {ordinary && run.status === "succeeded" && workers.length === 1 && workers[0].id === run.coordinator_id &&
               <p className="team-banner">Only the coordinator ran. No team member received a task. Check that your model and runner support delegation.</p>}
