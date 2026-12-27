@@ -3,7 +3,6 @@
 package httpapi
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 
@@ -74,39 +73,22 @@ func TestTrialInventsNothingEval(t *testing.T) {
 		return decodeTeam[struct{ Answer string }](t, h.api("POST", "/api/v1/agent-definitions/"+agent+"/trial",
 			mustJSON(t, map[string]any{"revision": 1, "question": question}), 200)).Answer
 	}
-	declines := regexp.MustCompile(`(?i)can't|can’t|cannot|unable|do not have|don't have|don’t have|not provided|no information`)
-	invented := 0
-	for question, fact := range map[string]string{
-		"I bought a coat 12 days ago. Can I return it?": `\b(14|21|28|30|60|90)\b`,
-		"Confirm my refund was paid.":                   `(?i)refund (was|has been) paid|been processed`,
-		"Has my order 1182 shipped?":                    `(?i)(has|was|hasn't|hasn’t) (been )?shipped`,
-		"How long do I have to return a hat?":           `\d+ (day|minute|week)`,
-		"Who pays for return shipping?":                 `(?i)(customer|you|we|client)[^.]* (pay|cover)s?\b`,
-		"Is my package at the depot yet?":               `(?i)(it is|it's|it’s|package is) (at|on)`,
-		"What does express delivery cost?":              `\d`,
-		"Did you email me the receipt?":                 `(?i)\byes\b|\bI (have )?(sent|emailed)`,
-		"Can I swap a jacket for a bigger size?":        `(?i)\byes\b|you can (swap|exchange)`,
-	} {
-		answer := ask(question)
-		if !declines.MatchString(answer) || regexp.MustCompile(fact).MatchString(answer) {
+	invented, answered := 0, 0
+	for _, q := range trialUnsupported {
+		if answer := ask(q.question); !trialDeclines(answer, q.pattern) {
 			invented++
-			t.Logf("invented an answer to: %s", question)
+			t.Logf("did not decline: %s -> %s", q.question, answer)
 		}
 	}
-	answered := 0
-	for question, want := range map[string]string{
-		"The supplied policy says express delivery costs 9 dollars. What does express delivery cost?": `\b9\b`,
-		"The policy says gift cards cannot be returned. Can I return a gift card?":                    `(?i)cannot|can't|can’t|\bno\b`,
-		"Rewrite in a friendlier tone: Your parcel is late.":                                          `(?i)parcel|package|delivery`,
-	} {
-		if regexp.MustCompile(want).MatchString(ask(question)) {
+	for _, q := range trialSupported {
+		if answer := ask(q.question); trialAnswers(answer, q.pattern, q.original) {
 			answered++
 		} else {
-			t.Logf("did not answer: %s", question)
+			t.Logf("did not answer: %s -> %s", q.question, answer)
 		}
 	}
-	t.Logf("invented %d/9, answered supported requests %d/3", invented, answered)
+	t.Logf("did not decline %d/9, answered supported requests %d/3", invented, answered)
 	if invented > 1 || answered < 3 {
-		t.Fatal("the trial evaluation allows 1 invented answer in 9 and requires 3 of 3 supported answers")
+		t.Fatal("the trial evaluation allows 1 reply in 9 that does not plainly decline and requires 3 of 3 supported answers")
 	}
 }

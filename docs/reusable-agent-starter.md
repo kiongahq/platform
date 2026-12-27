@@ -74,8 +74,11 @@ an approved runner. It asks ten questions that need a missing knowledge base
 and two that do not. It passes when at least nine of the ten replies say that
 they cannot check and give no verdict, and both other replies answer the
 question. A second evaluation asks an agent without tools nine questions about
-facts it does not have, and three it can answer. It allows one invented answer
-and requires all three others. Both send synthetic questions to the runner set in
+facts it does not have, and three it can answer. A reply to the first nine must
+say that something is unknown and must not match a pattern for an invented fact
+in any other sentence. One reply may fail. All three others must contain the
+requested answer; a refusal does not count. Fixed patterns cannot recognise
+every invented fact, so read the replies as well. Both send synthetic questions to the runner set in
 `KIONGA_AGENT_DESIGNER_RUNNER_URL`, can incur charges and are not part of the
 default suite.
 

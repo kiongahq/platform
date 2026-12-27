@@ -51,15 +51,17 @@ var grantNames = []struct{ kind, name string }{
 }
 
 // A small model otherwise answers a question about a policy or an order with an
-// invented rule or result. Saying what to do in each case works better than a
-// general warning; measure a change with the trial evaluations.
-const (
-	trialRule = `This is a test. You have no records, no documents and no tools, and you have done nothing for the person.
-` + trialOnRecord + ` If no sentence states it, do not answer yes or no and do not name a price. Say: I cannot check that here. Then ask for the one thing you need.` + trialLimits
-	trialOnRecord = `A question about a policy, an order, a payment or anything else that is on record: answer only from a sentence in the question or in your instructions.`
-	trialLimits   = ` Never state a rule, a number of days, a price or a result that no sentence states.
-Any other request, such as writing, rewording or a calculation: do it.`
-)
+// invented rule or result, and a list of prohibitions makes it refuse what the
+// message itself answers. Naming the three cases avoids both; measure a change
+// with the trial evaluations.
+const trialNothing = "This is a test. You have no records, documents or tools, and you have done nothing for the person."
+
+func trialCases(unknown string) string {
+	return ` Decide which case fits the message:
+- The fact is in the message or in your instructions: answer from it.
+- The message asks you to write, reword, translate or calculate: do it.
+- The fact is in neither, such as a rule, a number of days, a price, opening hours, an order or a past action: say "` + unknown + `" and ask for what you need. Do not guess.`
+}
 
 // missingGrants tells the model what a trial leaves out, by kind only. Without
 // it a model answers from its instructions as if it had read the source.
@@ -73,8 +75,8 @@ func missingGrants(tools []ToolGrant) string {
 	if len(names) == 0 {
 		return ""
 	}
-	return "This is a test. In a real run you have " + strings.Join(names, ", ") + ". In this test none of them is available, and nothing was searched, read or run.\n" +
-		trialOnRecord + " If no sentence states it, do not answer yes or no. Say: I cannot check that in this test. Then name what you would need to check." + trialLimits
+	return "This is a test. In a real run you have " + strings.Join(names, ", ") + ". In this test none of them is available, and nothing was searched, read or run." +
+		trialCases("I cannot check that in this test.")
 }
 
 // Close succeeds only between turns after an answer. A completed worker
@@ -140,7 +142,7 @@ func (s *Solo) Prepare(turn int, question string, now time.Time, access SoloAcce
 	if s.missing != "" {
 		prompt = append(prompt, s.missing)
 	} else {
-		prompt = append(prompt, trialRule)
+		prompt = append(prompt, trialNothing+trialCases("I cannot check that here."))
 	}
 	tool := Tool{Name: ToolFinish, Kind: "builtin", Class: ClassGateway, Description: "Send the answer to the person.", InputSchema: object([]string{"report"}, map[string]any{"report": text()})}
 	return detached, strings.Join(prompt, "\n\n"), []Tool{tool}, nil

@@ -274,7 +274,7 @@ func TestSoloNamesEveryMissingGrant(t *testing.T) {
 			t.Errorf("%s: the prompt names the resource", grant.Kind)
 		}
 	}
-	if system := prompt(nil); strings.Contains(system, "In a real run you have") || !strings.HasSuffix(system, trialRule) {
+	if system := prompt(nil); strings.Contains(system, "In a real run you have") || !strings.HasSuffix(system, trialNothing+trialCases("I cannot check that here.")) {
 		t.Errorf("an agent without tools must hear that nothing was looked up or done, and not that tools are missing: %s", system)
 	}
 	snapshot := testSnapshot()
