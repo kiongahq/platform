@@ -432,7 +432,7 @@ function AgentTrial({id, revision, missing}: {id:string; revision?:number; missi
       onChange={event => {setQuestion(event.target.value); setReply(undefined); setError("");}} />
     {missing && <p id="trial-missing">This test does not use its {missing}. The answer cannot be checked against {them}.{next}</p>}
     {unavailable && <p className="team-banner" id="trial-unavailable">{unavailable}</p>}
-    <button type="submit" aria-describedby={unavailable ? "trial-unavailable" : undefined} disabled={busy || !!unavailable || !question.trim()}>{busy ? "Waiting for agent…" : "Ask agent"}</button>
+    <div className="button-row"><button type="submit" aria-describedby={unavailable ? "trial-unavailable" : undefined} disabled={busy || !!unavailable || !question.trim()}>{busy ? "Waiting for agent…" : "Ask agent"}</button></div>
     {error && <p role="alert">{error}</p>}
     {reply && <div role="status"><strong>{reply.model}</strong>{missing && <p className="team-banner">Answered without its {missing}.{next}</p>}<p style={{whiteSpace:"pre-wrap"}}>{reply.answer}</p></div>}
   </form>;

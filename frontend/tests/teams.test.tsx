@@ -1467,6 +1467,7 @@ test("personal agents save without a project and copy into a new project without
   fill(view, "What should this agent do?", "Take notes");
   fireEvent.click(view.getByRole("button", {name:"Create agent"}));
   await view.findByRole("button", {name:"Copy to project"});
+  assert.equal(view.getByRole("button",{name:"Ask agent"}).parentElement?.className,"button-row","the form grid must not stretch the button");
   fill(view,"Test question","Take notes");
   fireEvent.click(view.getByRole("button",{name:"Ask agent"}));
   await view.findByText("Action items");
