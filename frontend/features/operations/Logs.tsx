@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { DesignerActivity, RagActivity, TeamActivity } from "./AgentActivity";
 import { has, State, Table, type OperationsProps, type RecordData } from "./shared";
+const pageLines = 200, mostLines = 1000; // the gateway returns up to 1,000
+// The lines before a sequence number, or the newest ones when end is 0.
+type Range = { end: number; limit: number };
 // Keyed by project, filters and window. A change drops the lines, the paging
 // position, the live cursor and every reply still on its way, all at once.
 function LogLines({
@@ -19,6 +22,7 @@ function LogLines({
 }) {
   const [lines, setLines] = useState<RecordData[]>([]),
     [before, setBefore] = useState(0),
+    [range, setRange] = useState<Range>({ end: 0, limit: pageLines }),
     [loading, setLoading] = useState(false),
     [loaded, setLoaded] = useState(false),
     [error, setError] = useState("");
@@ -44,37 +48,31 @@ function LogLines({
       query.set("since", new Date(Date.now() - duration[time]).toISOString());
     return query;
   }
-  async function load(earlier = false, signal?: AbortSignal) {
+  async function load(next: Range, signal?: AbortSignal) {
     setLoading(true);
     setError("");
     // Lines still on their way were allowed before this read, and perhaps not
     // after it. The tail starts again behind what is read, so none is lost.
     stopTail.current();
     try {
-      // Every line on the page is read again, also to add earlier ones, because
-      // access or the time window may have changed. Pages never overlap.
-      const next: RecordData[] = [];
-      let cursor = 0, top = newest.current, more = true;
-      while (more) {
-        const page = await request<RecordData>(
-          `/api/v1/logs?${params({ order: "desc", limit: 200, before: cursor || undefined })}`,
-          { signal },
-        );
-        if (signal?.aborted) return;
-        next.unshift(...[...(page.items || [])].reverse());
-        const following = page.next_before || 0;
-        // A page can hold only lines that this person may not read. The tail
-        // then starts at its end, so that it does not repeat earlier lines.
-        if (!cursor && !page.items?.length && following) top = Math.max(top, following - 1);
-        // Earlier lines are one full page that starts where the old ones ended.
-        more = earlier && following > 0 && (!cursor || cursor > before);
-        cursor = following;
-      }
+      // One request reads every line that is shown, also to add earlier ones.
+      // Access or the time window may have changed, and one reply is checked
+      // at one moment.
+      const page = await request<RecordData>(
+        `/api/v1/logs?${params({ order: "desc", limit: next.limit, before: next.end || undefined })}`,
+        { signal },
+      );
+      if (signal?.aborted) return;
+      const found = [...(page.items || [])].reverse();
       // Someone may have turned the tail off and on during the read.
       stopTail.current();
-      setBefore(cursor);
-      setLines(next);
-      newest.current = next.at(-1)?.sequence || top;
+      setRange(next);
+      setBefore(page.next_before || 0);
+      setLines(found);
+      // A page can hold only lines that this person may not read. The tail then
+      // starts at its end, so that it does not repeat earlier lines.
+      if (!next.end)
+        newest.current = found.at(-1)?.sequence || Math.max(newest.current, (page.next_before || 1) - 1);
       setLoaded(true);
       setPages((count) => count + 1);
     } catch (error) {
@@ -89,15 +87,21 @@ function LogLines({
       if (!signal?.aborted) setLoading(false);
     }
   }
+  // Up to the most lines of one request, earlier ones are added. After that,
+  // the lines before the shown ones take their place.
+  const earlier = (): Range => range.limit < mostLines
+    ? { end: range.end, limit: Math.min(mostLines, Math.max(range.limit, lines.length) + pageLines) }
+    : { end: before, limit: mostLines };
+  const atEnd = range.end === 0;
   useEffect(() => {
     const controller = new AbortController();
     reading.current = controller.signal;
-    void load(false, controller.signal);
+    void load({ end: 0, limit: pageLines }, controller.signal);
     return () => controller.abort();
   }, [revision]);
   // The first page sets the cursor, so the tail opens after it.
   useEffect(() => {
-    if (!live || !loaded) return;
+    if (!live || !loaded || !atEnd) return;
     const stream = new EventSource(
       `/api/v1/logs/stream?${params({ after: newest.current })}`,
     );
@@ -126,7 +130,7 @@ function LogLines({
     stream.onerror = () => { if (!stopped) setError("Live tail is reconnecting."); };
     stream.onopen = () => { if (!stopped) setError(""); };
     return stop;
-  }, [live, loaded, pages]);
+  }, [live, loaded, atEnd, pages]);
   return (
     <>
       <State
@@ -154,12 +158,17 @@ function LogLines({
       </State>
       <div className="button-row">
         {before > 0 && (
-          <button disabled={loading} onClick={() => void load(true, reading.current)}>
+          <button disabled={loading} onClick={() => void load(earlier(), reading.current)}>
             Load earlier lines
           </button>
         )}
+        {!atEnd && (
+          <button disabled={loading} onClick={() => void load({ end: 0, limit: pageLines }, reading.current)}>
+            Show newest lines
+          </button>
+        )}
         <p role="status">
-          {lines.length} lines shown. Live tail {live ? "on" : "off"}.
+          {lines.length} lines shown. Live tail {!live ? "off" : atEnd ? "on" : "paused while earlier lines are shown"}.
         </p>
       </div>
     </>

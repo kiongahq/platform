@@ -242,66 +242,104 @@ test("a refresh drops lines that the new page no longer holds", async () => {
 
 // The gateway's paging: newest first, a page of lines is cut before access is
 // checked, so a page can come back short or empty with more behind it.
-function logGateway(entries: { sequence: number; pipeline: string }[], size: number) {
+function logGateway(entries: { sequence: number; pipeline: string }[]) {
   const hidden = new Set<string>();
   const visible = (rows: typeof entries) => rows.filter(row => !hidden.has(row.pipeline))
     .map(row => ({ sequence: row.sequence, message: `${row.pipeline}${row.sequence}`, ts: "2026-01-01T00:00:00Z" }));
+  const paths: string[] = [];
   const read = (path: string) => {
-    const before = Number(new URL(path, "http://localhost").searchParams.get("before")) || Infinity;
-    const page = entries.filter(row => row.sequence < before).sort((a, b) => b.sequence - a.sequence).slice(0, size);
-    return { body: { items: visible(page), ...(page.length === size ? { next_before: page.at(-1)!.sequence } : {}) } };
+    paths.push(path);
+    const query = new URL(path, "http://localhost").searchParams;
+    const before = Number(query.get("before")) || Infinity;
+    const limit = Number(query.get("limit"));
+    assert.ok(limit <= 1000, "the gateway returns 200 lines when more than 1,000 are asked for");
+    const page = entries.filter(row => row.sequence < before).sort((a, b) => b.sequence - a.sequence).slice(0, limit);
+    return { body: { items: visible(page), ...(page.length === limit ? { next_before: page.at(-1)!.sequence } : {}) } };
   };
-  const after = (tail: Tail) => visible(entries.filter(row => row.sequence > Number(new URL(tail.url, "http://localhost").searchParams.get("after"))));
-  return { hidden, read, after };
+  return { hidden, read, visible, paths };
 }
 const shown = () => [...document.querySelectorAll(".logs tbody tr")].map(row => row.lastElementChild?.textContent);
 const numbered = (pipeline: string, from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ pipeline, sequence: from + i }));
 
-test("loading earlier lines reads the shown ones again, with the access of now", async () => {
+test("loading earlier lines reads the shown ones again in one request, with the access of now", async () => {
   Object.assign(globalThis, { EventSource: Tail });
   Tail.all = [];
-  const entries = [...numbered("A", 1, 4), ...numbered("B", 5, 6), ...numbered("A", 7, 8)];
-  const logs = logGateway(entries, 3);
+  const entries = [...numbered("A", 1, 300), ...numbered("B", 301, 390), ...numbered("A", 391, 500)];
+  const logs = logGateway(entries);
   const { view } = open({ "/api/v1/logs": logs.read });
-  await view.findByText("A8");
-  assert.deepEqual(shown(), ["B6", "A7", "A8"]);
+  const names = (from: number) => logs.visible(entries).filter(row => row.sequence >= from).map(row => row.message);
+  await view.findByText("A500");
+  assert.deepEqual(shown(), names(301));
   fireEvent.click(view.getByLabelText("Live tail"));
   await waitFor(() => assert.equal(Tail.all.length, 1));
-  // New lines move the page borders. Every line still shows once, in order.
-  entries.push(...numbered("B", 9, 10));
-  Tail.all[0].send(...logs.after(Tail.all[0]));
+  // New lines move the borders. Every line still shows once, in order.
+  const added = numbered("B", 501, 510);
+  entries.push(...added);
+  Tail.all[0].send(...logs.visible(added));
   fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
-  await waitFor(() => assert.deepEqual(shown(), ["A2", "A3", "A4", "B5", "B6", "A7", "A8", "B9", "B10"]));
+  await waitFor(() => assert.deepEqual(shown(), names(101)));
   await waitFor(() => assert.equal(Tail.all.length, 2));
-  assert.match(Tail.all[1].url, /after=10(&|$)/);
+  assert.match(Tail.all[1].url, /after=510(&|$)/);
 
   logs.hidden.add("B");
   fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
-  Tail.all[1].send({ sequence: 11, message: "B11", ts: "2026-01-01T00:00:00Z" });
-  await waitFor(() => assert.deepEqual(shown(), ["A1", "A2", "A3", "A4", "A7", "A8"]));
+  Tail.all[1].send({ sequence: 511, message: "B511", ts: "2026-01-01T00:00:00Z" });
+  await waitFor(() => assert.deepEqual(shown(), names(1)));
+  assert.ok(!view.queryByText(/^B/));
   assert.ok(!view.queryByRole("button", { name: "Load earlier lines" }));
   await waitFor(() => assert.deepEqual(Tail.all.map(tail => tail.closed), [true, true, false]));
+  // Access can end between two requests, so each view is one.
+  assert.equal(logs.paths.length, 3);
+});
+
+test("more than 1,000 lines are shown part by part, and the tail waits at the newest part", async () => {
+  Object.assign(globalThis, { EventSource: Tail });
+  Tail.all = [];
+  const entries = numbered("A", 1, 1700);
+  const logs = logGateway(entries);
+  const { view } = open({ "/api/v1/logs": logs.read });
+  const names = (from: number, to: number) => logs.visible(entries).slice(from - 1, to).map(row => row.message);
+  await view.findByText("A1700");
+  fireEvent.click(view.getByLabelText("Live tail"));
+  for (const from of [1301, 1101, 901, 701]) {
+    fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+    await waitFor(() => assert.equal(shown().length, 1701 - from));
+    assert.deepEqual(shown(), names(from, 1700));
+  }
+  const openTails = () => Tail.all.filter(tail => !tail.closed).length;
+  await waitFor(() => assert.equal(openTails(), 1));
+  fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+  await waitFor(() => assert.equal(shown().length, 700));
+  assert.deepEqual(shown(), names(1, 700));
+  view.getByText(/Live tail paused while earlier lines are shown/);
+  assert.equal(openTails(), 0);
+  assert.ok(!view.queryByRole("button", { name: "Load earlier lines" }));
+  fireEvent.click(view.getByRole("button", { name: "Show newest lines" }));
+  await waitFor(() => assert.deepEqual(shown(), names(1501, 1700)));
+  await waitFor(() => assert.equal(openTails(), 1));
+  assert.match(Tail.all.at(-1)!.url, /after=1700(&|$)/);
+  assert.ok(!view.queryByRole("button", { name: "Show newest lines" }));
 });
 
 test("a page without readable lines does not make the tail repeat earlier ones", async () => {
-  for (const tailFirst of [true, false]) {
-    Object.assign(globalThis, { EventSource: Tail });
-    Tail.all = [];
-    const logs = logGateway([...numbered("A", 1, 3), ...numbered("B", 4, 6)], 3);
-    logs.hidden.add("B");
-    const { view } = open({ "/api/v1/logs": logs.read });
-    const earlier = await view.findByRole("button", { name: "Load earlier lines" });
-    fireEvent.click(view.getByLabelText("Live tail"));
-    await waitFor(() => assert.equal(Tail.all.length, 1));
-    if (tailFirst) Tail.all[0].send(...logs.after(Tail.all[0]));
-    fireEvent.click(earlier);
-    await waitFor(() => assert.deepEqual(shown(), ["A1", "A2", "A3"]));
-    await waitFor(() => assert.equal(Tail.all.length, 2));
-    Tail.all[1].send(...logs.after(Tail.all[1]));
-    assert.deepEqual(shown(), ["A1", "A2", "A3"]);
-    assert.match(Tail.all[0].url, /after=3(&|$)/);
-    cleanup();
-  }
+  Object.assign(globalThis, { EventSource: Tail });
+  Tail.all = [];
+  const entries = [...numbered("A", 1, 3), ...numbered("B", 4, 203)];
+  const logs = logGateway(entries);
+  logs.hidden.add("B");
+  const { view } = open({ "/api/v1/logs": logs.read });
+  const earlier = await view.findByRole("button", { name: "Load earlier lines" });
+  fireEvent.click(view.getByLabelText("Live tail"));
+  await waitFor(() => assert.equal(Tail.all.length, 1));
+  assert.match(Tail.all[0].url, /after=3(&|$)/);
+  // The same lines from the tail, before and after the page has them.
+  Tail.all[0].send(...logs.visible(entries));
+  assert.deepEqual(shown(), ["A1", "A2", "A3"]);
+  fireEvent.click(earlier);
+  await waitFor(() => assert.equal(Tail.all.length, 2));
+  assert.deepEqual(shown(), ["A1", "A2", "A3"]);
+  Tail.all[1].send(...logs.visible(entries), { sequence: 204, message: "A204", ts: "2026-01-01T00:00:00Z" });
+  assert.deepEqual(shown(), ["A1", "A2", "A3", "A204"]);
 });
 
 test("the live tail returns after a failed read and ignores one opened during a read", async () => {
