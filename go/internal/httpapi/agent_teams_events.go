@@ -258,6 +258,10 @@ func (s *Server) teamRunEventStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
+	// Send the headers now. A quiet run may have nothing else for a while.
+	if !send("") {
+		return
+	}
 	after := eventCursor(r)
 	deadline := time.Now().Add(streamLifetime)
 	heartbeat := time.Now()

@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -729,8 +731,8 @@ func TestPausedBatchesStopOnCancelAndShutdown(t *testing.T) {
 				}
 			}
 			NewWithTeamDrain(data, nil, drain).ServeHTTP(writer, request.WithContext(ctx))
-			if writer.writes > 2 {
-				t.Fatalf("%d writes after the end", writer.writes)
+			if writer.writes != 1 {
+				t.Fatalf("%d writes, want only the one before the end", writer.writes)
 			}
 		})
 	}
@@ -743,10 +745,13 @@ type slowWriter struct {
 	onWrite   func()
 	writes    int
 	deadlines []time.Time
-	fail      string // write, flush or clear
+	fail      string // set, write, flush or clear
 }
 
 func (w *slowWriter) WriteString(text string) (int, error) {
+	if text == "" {
+		return 0, nil // Only sends the headers.
+	}
 	w.writes++
 	time.Sleep(w.delay)
 	if w.onWrite != nil {
@@ -767,14 +772,14 @@ func (w *slowWriter) FlushError() error {
 
 func (w *slowWriter) SetWriteDeadline(at time.Time) error {
 	w.deadlines = append(w.deadlines, at)
-	if w.fail == "clear" && at.IsZero() {
+	if (w.fail == "clear" && at.IsZero()) || (w.fail == "set" && !at.IsZero()) {
 		return io.ErrClosedPipe
 	}
 	return nil
 }
 
 func TestStreamSenderAlwaysClearsItsDeadline(t *testing.T) {
-	for _, fail := range []string{"", "write", "flush", "clear"} {
+	for _, fail := range []string{"", "set", "write", "flush", "clear"} {
 		writer := &slowWriter{ResponseRecorder: httptest.NewRecorder(), fail: fail}
 		if sent := streamSender(writer)("data"); sent != (fail == "") {
 			t.Errorf("failing %q: sent %v", fail, sent)
@@ -804,5 +809,82 @@ func TestApplicationLogsStayWithTheAuthorizedApplication(t *testing.T) {
 	(&Server{store: data}).streamApplicationLogs(recorder, newTestRequest("GET", stream.path+"&max_seconds=2", nil), access, opened, "", 10)
 	if body := recorder.Body.String(); strings.Contains(body, afterLoss) || !strings.Contains(body, "access to this application ended") {
 		t.Fatalf("%d %s", recorder.Code, body)
+	}
+}
+
+// The client must get the headers at once, even when a run has nothing to say.
+func TestQuietRunStreamsOpenAtOnce(t *testing.T) {
+	for _, kind := range []string{"team run", "designer run"} {
+		t.Run(kind, func(t *testing.T) {
+			stream := streamKinds(t, store.New())[kind]()
+			stream.emit(beforeLoss)
+			admin := auth.Principal{Subject: "admin", Roles: []string{auth.RoleAdmin}}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				stream.handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), admin)))
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			request, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+stream.path, nil)
+			request.Header.Set("Accept", "text/event-stream")
+			request.Header.Set("Last-Event-ID", "1") // The client has everything so far.
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				t.Fatal(response.Status)
+			}
+		})
+	}
+}
+
+// failingOnce cannot read access records for one call after it is armed.
+type failingOnce struct {
+	store.Repository
+	armed atomic.Bool
+}
+
+func (r *failingOnce) AccessFor(subject string) (api.UserAccess, error) {
+	if r.armed.CompareAndSwap(true, false) {
+		return api.UserAccess{}, errors.New("store unavailable")
+	}
+	return r.Repository.AccessFor(subject)
+}
+
+// A check that fails while text arrives ends the stream. Carrying on after a
+// brief failure would drop that text without a sign.
+func TestDesignerStreamEndsWhenACheckFails(t *testing.T) {
+	previous := streamAccessCheck
+	streamAccessCheck = time.Nanosecond
+	t.Cleanup(func() { streamAccessCheck = previous })
+	data := store.New()
+	stream := streamKinds(t, data)["designer run"]()
+	profile := api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: []string{"agents"}, ProjectIDs: []string{stream.project}}
+	if _, err := data.UpsertUserAccess("carol", profile, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	stream.emit(beforeLoss)
+	repository := &failingOnce{Repository: data}
+	run := "agr-" + strings.Repeat("b", 24)
+	request := newTestRequest("GET", stream.path, nil)
+	request.Header.Set("Accept", "text/event-stream")
+	ctx, cancel := context.WithTimeout(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "carol", Roles: []string{auth.RoleUser}, Services: profile.Services, ProjectIDs: profile.ProjectIDs, Provisioned: true}), 3*time.Second)
+	defer cancel()
+	writer := &slowWriter{ResponseRecorder: httptest.NewRecorder()}
+	writer.onWrite = func() {
+		switch writer.writes {
+		case 1: // The stored event. The first piece of text is sent.
+			deltas.publish(run, []byte(`{"text":"chunk-1"}`))
+		case 2: // The check for the second one fails.
+			repository.armed.Store(true)
+			deltas.publish(run, []byte(`{"text":"chunk-2"}`))
+			deltas.publish(run, []byte(`{"text":"chunk-3"}`))
+		}
+	}
+	New(repository, nil).ServeHTTP(writer, request.WithContext(ctx))
+	if body := writer.Body.String(); ctx.Err() != nil || !strings.Contains(body, "chunk-1") || strings.Contains(body, "chunk-3") || !strings.HasSuffix(body, "\"missing\"}\n\n") {
+		t.Fatalf("%v: %s", ctx.Err(), body)
 	}
 }

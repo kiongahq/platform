@@ -742,6 +742,10 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
+	// Send the headers now. A quiet run may have nothing else for a while.
+	if !send("") {
+		return
+	}
 	deadline := time.Now().Add(streamLifetime)
 	heartbeat := time.Now()
 	ticker := time.NewTicker(250 * time.Millisecond)
@@ -809,7 +813,10 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 					_, ok = s.designRunFor(live)
 				}
 				if !ok {
-					continue // The check above ends the stream.
+					// End here. Checking again could pass after a brief
+					// failure, and this piece of text would be missing.
+					send("event: end\ndata: {\"status\":\"missing\"}\n\n")
+					return
 				}
 				checked = time.Now()
 			}
