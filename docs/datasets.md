@@ -57,7 +57,8 @@ attaches the policy to a person or group:
 
 The person must also be able to see the dataset. A viewer cannot import, even
 with this policy, and neither can an API token that belongs to a viewer. If
-Kionga cannot look up the token's owner, it refuses the import. A policy
+the token's owner has no access profile, or Kionga cannot look it up, it refuses
+the import. A policy
 that already allows `*` on `kionga:project/prj-demo/*` or on `*` also allows
 importing. One on `kionga:project/prj-demo` alone does not.
 

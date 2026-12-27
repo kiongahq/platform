@@ -95,17 +95,14 @@ func canImport(a *authorizer, dataset projectDataset) bool {
 }
 
 // tokenMayWrite refuses an API token whose owner is a viewer now. A token
-// carries the user role, whatever its owner's role is. If the owner cannot be
-// looked up, the answer is no. An owner without a profile is an administrator
-// from sign-in, because deleting a profile also revokes its tokens.
+// carries the user role, whatever its owner's role is. If the owner has no
+// profile or cannot be looked up, the answer is no: the profile may have been
+// deleted while this request was running.
 func tokenMayWrite(a *authorizer) bool {
 	if a.principal.Credential != "api_token" {
 		return true
 	}
 	owner, err := a.store.AccessFor(a.principal.Subject)
-	if errors.Is(err, store.ErrNotFound) {
-		return true
-	}
 	return err == nil && owner.Role != auth.RoleViewer
 }
 
@@ -207,7 +204,7 @@ func (s *Server) importDatasetFile(w http.ResponseWriter, r *http.Request) {
 		state, action = "unknown", "dataset.import_unknown"
 	}
 	if err := save(state, action); err != nil {
-		log.Printf("dataset import %s: outcome %s was not recorded", record.ID, state)
+		log.Printf("dataset import %s: outcome %s was not recorded within %s", record.ID, state, datasetRecordTime)
 	}
 	switch problem {
 	case "":

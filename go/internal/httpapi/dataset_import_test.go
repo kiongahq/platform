@@ -376,6 +376,8 @@ func TestSlowImportOutlivesTheServersLimits(t *testing.T) {
 type importRepo struct {
 	*store.Store
 	accessErr error
+	reads     *int // With gone, the profile disappears after this many reads.
+	gone      int
 	hold      chan struct{} // While open, no import record is saved.
 	from      string        // The first action to hold.
 }
@@ -386,6 +388,11 @@ func (r *importRepo) UserAccess() []api.UserAccess { return nil }
 func (r *importRepo) AccessFor(subject string) (api.UserAccess, error) {
 	if r.accessErr != nil {
 		return api.UserAccess{}, r.accessErr
+	}
+	if r.reads != nil {
+		if *r.reads++; *r.reads > r.gone {
+			return api.UserAccess{}, store.ErrNotFound
+		}
 	}
 	return r.Store.AccessFor(subject)
 }
@@ -420,6 +427,17 @@ func TestImportRefusesATokenWhoseOwnerCannotBeChecked(t *testing.T) {
 		t.Errorf("stored %v", files)
 	}
 
+	// The profile can be deleted between any two reads of one request.
+	for gone := range 12 {
+		request := importRequest(importPath(id, "a.csv"), strings.NewReader("id\n1\n"))
+		request.Header.Set("Authorization", "Bearer "+created.Secret)
+		response, reads := httptest.NewRecorder(), 0
+		auth.APITokenMiddleware(f.repo.ResolveAPIToken, New(&importRepo{Store: f.repo, reads: &reads, gone: gone}, static)).ServeHTTP(response, request)
+		if response.Code < 400 || len(files) != 0 {
+			t.Fatalf("profile gone after %d reads: %d, stored %v", gone, response.Code, files)
+		}
+	}
+
 	person := auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}}
 	token := person
 	token.Credential = "api_token"
@@ -429,7 +447,7 @@ func TestImportRefusesATokenWhoseOwnerCannotBeChecked(t *testing.T) {
 		want   bool
 	}{
 		"failed lookup":        {token, errors.New("connection reset"), false},
-		"no profile":           {token, store.ErrNotFound, true},
+		"profile deleted":      {token, store.ErrNotFound, false},
 		"a session, no lookup": {person, errors.New("connection reset"), true},
 	} {
 		if got := tokenMayWrite(&authorizer{store: &importRepo{Store: f.repo, accessErr: test.err}, principal: test.caller}); got != test.want {
