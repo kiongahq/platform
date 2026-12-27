@@ -158,6 +158,19 @@ test("the graph is whole in the expanded workspace and after leaving it", async 
   }
 });
 
+test("an empty design starts at 100%, whatever the zoom was before", async () => {
+  const view = await emptyDesigner();
+  const label = () => view.getByRole("button", { name: "Zoom out" }).nextElementSibling!.textContent;
+  const scale = () => view.container.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform.replaceAll(" ", "");
+  window.confirm = () => true;
+  fireEvent.click(view.getByRole("button", { name: "Add input and output" }));
+  await shown(view, 2);
+  for (let step = 0; step < 3; step++) fireEvent.click(view.getByRole("button", { name: "Zoom out" }));
+  await waitFor(() => assert.notEqual(label(), "100%"));
+  fireEvent.click(view.getByRole("button", { name: "Start from scratch" }));
+  await waitFor(() => assert.deepEqual([label(), scale()], ["100%", "translate(0px,0px)scale(1)"]));
+});
+
 test("a clicked component lands in free space in view, also when the view is full", async () => {
   const view = await emptyDesigner();
   fireEvent.click(view.getByRole("button", { name: "Add input and output" }));

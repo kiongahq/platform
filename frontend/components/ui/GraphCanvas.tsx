@@ -228,12 +228,18 @@ export const GraphCanvas = forwardRef<
   const [ready, setReady] = useState(false);
   const [fitRequest, setFitRequest] = useState(1);
   const fitted = useRef(0);
-  const measured = nodes.length > 0 && nodes.every((node) => sizes[node.id]);
+  const empty = nodes.length === 0;
+  const measured = !empty && nodes.every((node) => sizes[node.id]);
   useEffect(() => {
     if (!ready || !measured || fitted.current === fitRequest) return;
     fitted.current = fitRequest;
     void api.current?.fitView({ padding: 0.22, maxZoom: 1 });
   }, [ready, measured, fitRequest]);
+  // An empty canvas has nothing to fit. It must not keep the zoom of the graph
+  // before it, or the first component would appear at that size.
+  useEffect(() => {
+    if (ready && empty) void api.current?.setViewport({ x: 0, y: 0, zoom: 1 });
+  }, [ready, empty]);
   useImperativeHandle(
     ref,
     () => {
