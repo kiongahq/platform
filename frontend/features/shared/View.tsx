@@ -130,6 +130,13 @@ export function ActionForm({
     [error, setError] = useState(""),
     [success, setSuccess] = useState("");
   const [errors, setErrors] = useState<Entity>({});
+  /** Drop what the last save said about a field as soon as that field changes. */
+  function edited(event: FormEvent<HTMLFormElement>) {
+    const { name } = event.target as HTMLInputElement;
+    setError("");
+    setSuccess("");
+    setErrors(({ [name]: _corrected, ...rest }) => rest);
+  }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -168,7 +175,7 @@ export function ActionForm({
     }
   }
   return (
-    <form id={id} className="action-form" onSubmit={save} aria-busy={busy}>
+    <form id={id} className="action-form" onSubmit={save} onChange={edited} aria-busy={busy}>
       {title && <h2>{title}</h2>}
       <div className="form-grid">
         {fields.map((field) => {

@@ -70,10 +70,10 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
       }}/></label>
       <Feedback error={problem}/>
       <label className="field">Source name<input maxLength={120} value={name} onChange={e => {
-        rename(e.target.value); setUploading(!!target || !!e.target.value || !!text);
+        warn(""); rename(e.target.value); setUploading(!!target || !!e.target.value || !!text);
       }}/></label>
       <label className="field">Source text<textarea rows={5} value={text} onChange={e => {
-        update(e.target.value); setUploading(!!target || !!name || !!e.target.value);
+        warn(""); update(e.target.value); setUploading(!!target || !!name || !!e.target.value);
       }}/></label>
       <div className="button-row">
         <button className="primary" disabled={!name.trim() || !text.trim() || !selected || (!target && sources.length >= 8)} onClick={() =>

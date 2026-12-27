@@ -93,7 +93,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
   const bases = (library.bases || []).filter(b => b.project_id === config.project_id);
   const local = bases.filter(b => ids.includes(b.id) && b.backend === "local");
   const settings = config.settings;
-  const change = (patch: Partial<Config>) => { setDraft({...config, ...patch}); show(undefined); };
+  const change = (patch: Partial<Config>) => { setError(""); setDraft({...config, ...patch}); show(undefined); };
   const tune = (patch: Partial<Settings>) => change({settings: {...settings, ...patch}});
   const locked = !!busy || refreshing;
   const unavailable = settings.mode === "model" && !library.model_available;

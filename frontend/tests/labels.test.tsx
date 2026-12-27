@@ -49,3 +49,26 @@ test("only a full commit is shortened", () => {
   assert.equal(shortRevision("0123456789abcdef0123456789abcdef01234567"), "0123456789ab");
   assert.equal(shortRevision("2026.10-long-version-name"), "2026.10-long-version-name");
 });
+
+test("a failed save's message goes away once the person edits the form", async () => {
+  const view = render(<Form fields={[{ name: "name", label: "Name" }]} onSubmit={async () => { throw new Error("Name is taken"); }} />);
+  fireEvent.submit(view.container.querySelector("form")!);
+  await view.findByText("Name is taken");
+  fireEvent.change(view.getByLabelText("Name"), { target: { value: "other" } });
+  assert.equal(view.queryAllByText("Name is taken").length, 0);
+});
+
+test("editing one field clears its own error and keeps the others", async () => {
+  const failure = new APIError(422, { message: "Check the form", fields: { name: "Name is taken", team: "Team is closed" } });
+  const view = render(
+    <ActionForm id="sample" fields={[{ name: "name", label: "Name" }, { name: "team", label: "Team" }]} onSubmit={async () => { throw failure; }} />,
+  );
+  fireEvent.submit(view.container.querySelector("form")!);
+  await view.findByText("Name is taken");
+  const name = view.container.querySelector<HTMLInputElement>("#sample-name")!;
+  fireEvent.input(name, { target: { value: "other" } });
+  await waitFor(() => assert.equal(view.queryAllByText("Name is taken").length, 0));
+  assert.equal(view.queryAllByText("Check the form").length, 0);
+  assert.equal(name.getAttribute("aria-invalid"), "false");
+  view.getByText("Team is closed");
+});

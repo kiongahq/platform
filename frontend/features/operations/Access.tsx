@@ -949,7 +949,7 @@ function PolicyEditor({
           JSON
         </button>
       </div>
-      <form onSubmit={save} className="stack">
+      <form onSubmit={save} onChange={() => { setError(""); setDetails([]); }} className="stack">
         <label>
           Policy ID
           <input

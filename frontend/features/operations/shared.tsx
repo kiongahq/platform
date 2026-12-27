@@ -286,6 +286,9 @@ export function Form({
     });
   }, [fields]);
   const update = (name: string, value: unknown) => {
+    // The message described the values as they were sent. It no longer applies.
+    setError("");
+    setDetails([]);
     const next = { ...values, [name]: value };
     setValues(next);
     onChange?.(next);
