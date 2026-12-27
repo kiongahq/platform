@@ -1129,3 +1129,33 @@ test("storage that was never set up is not shown as a fault", async () => {
   const fault = app("storage", { identity: { ...ordinary, services: ["storage"] } });
   assert.match((await fault.findByRole("alert")).textContent!, /Storage does not answer/);
 });
+
+const terminals = (available: boolean) => ({ items: [
+  { id: "workbench", name: "JupyterLab", available, message: "This workspace is not set up." },
+  { id: "ide", name: "Browser IDE", available: false, message: "This workspace is not set up." },
+] });
+const events = (status: string) => ({ items: [{ key: "events", status }] });
+test("the demo commands appear only when Kafka and a terminal are ready", async () => {
+  const gone: string[] = [];
+  const nav = { onNavigate: (view: string) => gone.push(view) };
+  for (const [kafka, terminal] of [["pending", true], ["unhealthy", true], ["ready", false]] as const) {
+    setup({ "/api/v1/realtime": { demos: {} }, "/api/v1/onboarding/readiness": events(kafka), "/api/v1/workspaces": terminals(terminal) });
+    const view = app("realtime", { identity: { ...manager, services: ["overview", "realtime"] }, ...nav });
+    fireEvent.click(await view.findByRole("button", { name: "Set up connections" }));
+    view.getByText(kafka);
+    assert.equal(view.queryByText(/realtime\.produce/), null);
+    assert.equal(view.queryByText(/workspace terminal/), null);
+    cleanup();
+  }
+  assert.deepEqual(gone, ["platform", "platform", "platform"]);
+  setup({ "/api/v1/realtime": { demos: {} }, "/api/v1/onboarding/readiness": events("ready"), "/api/v1/workspaces": terminals(true) });
+  const ready = app("realtime", { identity: { ...manager, services: ["overview", "realtime"] } });
+  await ready.findByRole("button", { name: "Copy fraud command" });
+  ready.getByText(/does not check the processor/);
+  cleanup();
+  setup({ "/api/v1/realtime": { demos: {} }, "/api/v1/workspaces": terminals(false) });
+  const user = app("realtime", { identity: { ...ordinary, services: ["realtime"] } });
+  await user.findByText("Ask an administrator for what is missing.");
+  user.getByText("Its state is not shown to your account.");
+  assert.equal(user.queryByRole("button", { name: "Set up connections" }), null);
+});

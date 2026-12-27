@@ -69,6 +69,7 @@ administrator.
 | Page | When it is not set up |
 | --- | --- |
 | **Storage** | No storage address is set and nothing answers at the default one. A set address that does not answer is reported as a fault instead. |
+| **Realtime** | Kafka is not `ready`, or no terminal is available. The demo commands appear when both are. Kionga does not check the real-time processor. |
 
 ## What the built-in pipeline trains on
 
