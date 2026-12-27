@@ -35,10 +35,10 @@ unselected project candidates by overlap, then name. Review their limits
 and grants. Add candidates individually and save the team to keep changes.
 This search uses no model and makes no suitability guarantees.
 
-**Create agent** saves a definition. Open **Test agent**, enter a short
-question without secrets and choose **Ask agent**. The configured runner
-receives the saved instructions, persona and framed question. Save edits
-first. A trial accepts text or one finish call. For tools, workspaces or
+**Create agent** saves a definition and confirms it beside the button. Open
+**Test agent**, enter a short question without secrets and choose **Ask
+agent**. The configured runner receives the saved instructions, persona and
+framed question. Save edits first. A trial accepts text or one finish call. For tools, workspaces or
 multi-turn work, add the agent to a project team.
 
 A test uses no tools or knowledge. If the saved agent has any, the page says

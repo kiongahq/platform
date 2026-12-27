@@ -187,6 +187,8 @@ export function DefinitionForm({
     [errors, setErrors] = useState<FieldErrors>({}),
     [attempt, setAttempt] = useState(0),
     [error, setError] = useState(""),
+    // Shown beside Save, where the person is. The region exists first, so it is announced once.
+    [note, setNote] = useState(""),
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false);
   const [projectName, setProjectName] = useState<string | null>(null);
@@ -247,6 +249,7 @@ export function DefinitionForm({
     setError("");
     setConflict(null);
     onNotice("");
+    setNote("");
     if (Object.keys(found).length) {
       setAttempt((value) => value + 1);
       return;
@@ -261,7 +264,7 @@ export function DefinitionForm({
       setSaved(result);
       setBaseline(comparable(draft));
       setDraft((old) => ({ ...old, id: result.id, revision: result.revision }));
-      onNotice(`Saved ${result.name}, revision ${result.revision}.`);
+      setNote(`Saved ${result.name}, revision ${result.revision}.`);
       if ((!saved.id || copying) && result.id) setSearchParam("resource", result.id);
     } catch (failure) {
       const clash = conflictFrom(failure);
@@ -379,6 +382,7 @@ export function DefinitionForm({
           <button className="primary" type="submit" id="definition-save" disabled={busy || projectName !== null}>
             {busy ? "Saving…" : copying ? "Create project copy" : saved.id ? "Save revision" : "Create agent"}
           </button>
+          <span role="status" id="definition-saved">{note}</span>
         </div>
       )}
       {saved.id && !copying && (
@@ -389,7 +393,7 @@ export function DefinitionForm({
           onLoad={(value) => {
             setDraft({ ...value.content, id: saved.id, project_id: saved.project_id, revision: saved.revision });
             setErrors({});
-            onNotice(`Loaded revision ${value.revision}. Save to make it current.`);
+            setNote(`Loaded revision ${value.revision}. Save to make it current.`);
           }}
         />
       )}

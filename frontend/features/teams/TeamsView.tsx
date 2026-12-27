@@ -396,6 +396,8 @@ export function TeamForm({
     [errors, setErrors] = useState<FieldErrors>({}),
     [attempt, setAttempt] = useState(0),
     [error, setError] = useState(""),
+    // Shown beside Save, where the person is. The region exists first, so it is announced once.
+    [note, setNote] = useState(""),
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false),
     [starting, setStarting] = useState(false);
@@ -411,6 +413,7 @@ export function TeamForm({
     setError("");
     setConflict(null);
     onNotice("");
+    setNote("");
     if (Object.keys(found).length) {
       setAttempt((value) => value + 1);
       return;
@@ -422,7 +425,7 @@ export function TeamForm({
       setSaved(result);
       setBaseline(comparable(draft));
       setDraft((old) => ({ ...old, id: result.id, revision: result.revision }));
-      onNotice(`Saved ${result.name}, revision ${result.revision}.`);
+      setNote(`Saved ${result.name}, revision ${result.revision}.`);
       if (!saved.id && result.id) setSearchParam("resource", result.id);
     } catch (failure) {
       const clash = conflictFrom(failure);
@@ -559,6 +562,7 @@ export function TeamForm({
             </button>
           )}
           {saved.id && dirty && <small className="team-muted">Save to start a run of the current team.</small>}
+          <span role="status" id="team-saved">{note}</span>
         </div>
       )}
       {saved.id && (
@@ -569,7 +573,7 @@ export function TeamForm({
           onLoad={(value) => {
             setDraft({ ...value.content, id: saved.id, project_id: saved.project_id, revision: saved.revision });
             setErrors({});
-            onNotice(`Loaded revision ${value.revision}. Save to make it current.`);
+            setNote(`Loaded revision ${value.revision}. Save to make it current.`);
           }}
         />
       )}

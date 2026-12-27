@@ -1819,3 +1819,35 @@ test("requested access names resources and shortens only the IDs it cannot name"
   const choice = await view.findByRole("checkbox", { name: /Returns · Retail/ });
   assert.doesNotMatch(choice.closest("label")!.textContent || "", /a{20}/);
 });
+
+test("saving is confirmed once, beside the Save button, and a saved team can start a run there", async () => {
+  const agent = { ...validDefinition(), id: "adf-1", project_id: "p1", revision: 1 };
+  const team = { ...blankTeam("p1"), id: "atm-1", revision: 1, name: "bug-fixers", members: ["adf-1"], coordinator: { instructions: "Lead", model: "llm" } };
+  gateway(...resources,
+    on("GET", "/api/v1/agent-definitions", { items: [agent] }),
+    on("GET", "/api/v1/agent-definitions/adf-1", agent),
+    on("PUT", "/api/v1/agent-definitions/adf-1", (call: Call) => json({ ...agent, ...call.body, revision: 2 })),
+    on("GET", "/api/v1/agent-teams/atm-1", team),
+    on("PUT", "/api/v1/agent-teams/atm-1", (call: Call) => json({ ...team, ...call.body, revision: 2 })));
+  const save = async (view: any, region: string, message: string) => {
+    const button = await view.findByRole("button", { name: "Save revision" });
+    const status = view.container.querySelector("#" + region)!;
+    assert.equal(status.parentElement, button.parentElement, "the confirmation sits beside Save");
+    assert.equal(status.getAttribute("role"), "status");
+    assert.equal(status.textContent, "", "the live region exists before its message");
+    fireEvent.click(button);
+    await waitFor(() => assert.equal(status.textContent, message));
+    assert.equal(view.getAllByText(message).length, 1, "one announcement");
+  };
+  let view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="adf-1" onNavigate={() => {}} />);
+  await save(view, "definition-saved", "Saved " + agent.name + ", revision 2.");
+  cleanup();
+  view = render(<TeamsView identity={writer} view="agent-teams" project="p1" resource="atm-1" onNavigate={() => {}} />);
+  await save(view, "team-saved", "Saved bug-fixers, revision 2.");
+  fireEvent.click(within(view.container.querySelector("#team-saved")!.parentElement!).getByRole("button", { name: "Start run" }));
+  view.getByRole("dialog", { name: "Start a run of bug-fixers", hidden: true });
+  cleanup();
+  view = render(<TeamsView identity={{ ...writer, permissions: {} } as any} view="agent-teams" project="p1" resource="atm-1" onNavigate={() => {}} />);
+  await view.findByText("You have read-only access to teams.");
+  assert.equal(view.queryByRole("button", { name: "Start run" }), null);
+});
