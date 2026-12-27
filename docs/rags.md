@@ -265,6 +265,9 @@ Use the returned IDs rather than labels.
   the RAG, its local sources and indexes. `DELETE /bases/{id}` removes
   an unused local base. Shared external data is untouched.
 
+**Console → Logs → RAG indexes** lists the state of each index. The gateway does
+not record the questions asked of a RAG.
+
 The gateway stores source text, settings and vectors in the project
 document store. Apply normal database, volume, access and backup
 protections. Deletion does not purge backups or third-party logs. The

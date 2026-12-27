@@ -2,10 +2,8 @@
 import {Select} from "@/components/ui/Select";
 import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
-import { useQuery } from "@/hooks/useQuery";
-import { RUNS_PATH } from "@/features/teams/api";
-import type { List, TeamRun, EventPage } from "@/features/teams/types";
-import { has, date, State, Table, type OperationsProps, type RecordData } from "./shared";
+import { DesignerActivity, RagActivity, TeamActivity } from "./AgentActivity";
+import { has, State, Table, type OperationsProps, type RecordData } from "./shared";
 export function Logs({
   project = "",
   run = "",
@@ -31,6 +29,7 @@ export function Logs({
     [live, setLive] = useState(false),
     [revision, setRevision] = useState(0);
   const newest = useRef(0);
+  const reading = useRef<AbortSignal>(undefined);
   function params(extra: RecordData = {}) {
     const { window: time, ...values } = filters;
     const query = new URLSearchParams(
@@ -56,12 +55,18 @@ export function Logs({
         `/api/v1/logs?${params({ order: "desc", limit: 200, ...(earlier ? { before } : {}) })}`,
         { signal },
       );
+      if (signal?.aborted) return;
       const next = [...(page.items || [])].reverse();
       setLines((old) => (earlier ? [...next, ...old] : next));
       setBefore(page.next_before || 0);
       newest.current = Math.max(newest.current, page.items?.[0]?.sequence || 0);
     } catch (error) {
-      if (!signal?.aborted) setError((error as Error).message);
+      if (!signal?.aborted) {
+        setError((error as Error).message);
+        // Lines from before a failed read may no longer be permitted.
+        setLines([]);
+        setBefore(0);
+      }
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -88,6 +93,7 @@ export function Logs({
   const key = JSON.stringify(filters);
   useEffect(() => {
     const controller = new AbortController();
+    reading.current = controller.signal;
     void load(false, controller.signal);
     return () => controller.abort();
   }, [key, revision]);
@@ -227,7 +233,7 @@ export function Logs({
       </State>
       <div className="button-row">
         {before > 0 && (
-          <button disabled={loading} onClick={() => void load(true)}>
+          <button disabled={loading} onClick={() => void load(true, reading.current)}>
             Load earlier lines
           </button>
         )}
@@ -240,45 +246,24 @@ export function Logs({
 }
 
 export function ConsoleLogs({ identity, project, onNavigate }: OperationsProps) {
-  const [teams, setTeams] = useState(false);
-  const [selected, setSelected] = useState("");
-  const permitted = has(identity, "agents");
-  const active = permitted && teams;
-  const runs = useQuery<List<TeamRun>>(active ? RUNS_PATH + (project ? "?project_id=" + encodeURIComponent(project) : "") : null);
-  const list = (runs.data?.items || []).filter(run => !project || run.project_id === project);
-  const id = list.find(run => run.id === selected)?.id || list[0]?.id;
-  const page = useQuery<EventPage>(active && id ? RUNS_PATH + "/" + encodeURIComponent(id) + "/events?after=-1" : null);
+  const [chosen, setChosen] = useState("service");
+  const sources = [
+    ["service", "Service logs"],
+    ...(has(identity, "agents") ? [["teams", "Agent team events"], ["designer", "Designer activity"]] : []),
+    ...(has(identity, "langflow") ? [["rags", "RAG indexes"]] : []),
+  ];
+  // A grant can end while its tab is open.
+  const active = sources.some(([key]) => key === chosen) ? chosen : "service";
   return <>
-    {permitted && <div className="tabs" aria-label="Log source">
-      <button aria-pressed={!teams} onClick={() => setTeams(false)}>Service logs</button>
-      <button aria-pressed={teams} onClick={() => setTeams(true)}>Agent team events</button>
+    {sources.length > 1 && <div className="tabs" aria-label="Log source">
+      {sources.map(([key, label]) => <button key={key} aria-pressed={active === key} onClick={() => setChosen(key)}>{label}</button>)}
     </div>}
-    {!active ? <Logs project={project} /> :
-      <section className="panel">
-        <h2>Agent team events</h2>
-        <State loading={runs.loading} error={runs.error} retry={runs.reload}>
-          {!id ? <p>No team runs in this project.</p> : <>
-            <label>Team run
-              <Select value={id} onChange={event => setSelected(event.target.value)}>
-                {list.map(run => <option key={run.id} value={run.id}>
-                  {run.snapshot?.team?.name || run.team_id} · {date(run.created_at)} · {run.status} · {run.id}
-                </option>)}
-              </Select>
-            </label>
-            <p>First page of events. Open the run for the full timeline and worker transcripts.</p>
-            <button onClick={() => onNavigate("team-runs", id)}>Open team run</button>
-            <State loading={page.loading} error={page.error} retry={page.reload}>
-              <Table rows={page.data?.events || []} columns={[
-                { key: "seq", label: "Sequence" },
-                { key: "ts", label: "Time", render: row => date(row.ts) },
-                { key: "type", label: "Event" },
-                { key: "agent", label: "Agent" },
-                { key: "step_id", label: "Step" },
-                { key: "status", label: "Status" },
-              ]}/>
-            </State>
-          </>}
-        </State>
-      </section>}
+    {active === "service" && <>
+      {sources.length > 1 && <p>Service logs cover pipeline runs. Agent teams, the designer and RAGs keep their own records in the other tabs.</p>}
+      <Logs project={project} />
+    </>}
+    {active === "teams" && <TeamActivity project={project} onNavigate={onNavigate}/>}
+    {active === "designer" && <DesignerActivity project={project} onNavigate={onNavigate}/>}
+    {active === "rags" && <RagActivity project={project} onNavigate={onNavigate}/>}
   </>;
 }
