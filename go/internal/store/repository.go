@@ -9,6 +9,7 @@ import (
 
 type Repository interface {
 	TeamRunTransactions
+	DesignTransactions
 	Documents
 	GetDocumentContext(context.Context, string, string) (json.RawMessage, error)
 	SignInState

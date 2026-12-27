@@ -64,6 +64,7 @@ func TestPostgresDocumentsConformance(t *testing.T) {
 	defer repository.Close()
 	kind := fmt.Sprintf("conformance_%d", time.Now().UnixNano())
 	storetest.Documents(t, repository, kind)
+	storetest.Designs(t, repository, kind)
 }
 
 func TestPostgresPipelineRevisions(t *testing.T) {
