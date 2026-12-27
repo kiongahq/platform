@@ -617,14 +617,18 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
           columns={[
             { key: "id", label: "Repository" },
             { key: "pipeline_tag", label: "Task" },
-            { key: "downloads", label: "Downloads" },
+            {
+              key: "downloads",
+              label: "Downloads",
+              render: (row) => Number(row.downloads || 0).toLocaleString(),
+            },
             {
               key: "tags",
               label: "License",
               render: (row) =>
-                (row.tags || []).find((tag: string) =>
-                  tag.startsWith("license:"),
-                ) || "Review model card",
+                (row.tags || [])
+                  .find((tag: string) => tag.startsWith("license:"))
+                  ?.slice("license:".length) || "Not stated. Review the model card.",
             },
           ]}
           actions={(row) => (

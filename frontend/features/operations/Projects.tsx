@@ -8,6 +8,7 @@ import { request } from "@/lib/api";
 import {
   admin,
   can,
+  date,
   Detail,
   encode,
   Facts,
@@ -31,6 +32,51 @@ const scratchProject: RecordData = {
   frameworks: [], accelerators: ["cpu", "single-gpu", "multi-gpu"], recommended_profile: "starter", required_services: [],
 };
 
+/** The repository a project record points to. Kionga stores the address only, so the text says that. */
+function RepositoryPanel({ repository, saved }: { repository?: RecordData; saved: boolean }) {
+  return (
+    <section className="panel" aria-label="Git repository">
+      <h3>Git repository</h3>
+      {saved && <p className="feedback" role="status">Repository saved.</p>}
+      {repository?.url ? (
+        <>
+          <dl className="facts">
+            <div className="fact-wide">
+              <dt>Address</dt>
+              <dd>
+                {/^https:\/\//i.test(repository.url) ? (
+                  <a href={repository.url} target="_blank" rel="noopener noreferrer">
+                    {repository.url}
+                  </a>
+                ) : (
+                  <code>{repository.url}</code>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Default branch</dt>
+              <dd>{repository.default_branch}</dd>
+            </div>
+            {repository.synced_at && (
+              <div>
+                <dt>Last saved</dt>
+                <dd>{date(repository.synced_at)}</dd>
+              </div>
+            )}
+          </dl>
+          <p>
+            Kionga saved this address and branch. It did not check that the
+            repository exists, and it did not copy the code. Clone the
+            repository in a workspace to work on it.
+          </p>
+        </>
+      ) : (
+        <p>No repository is connected to this project.</p>
+      )}
+    </section>
+  );
+}
+
 export function Projects(props: OperationsProps) {
   const { identity, project, resource, onNavigate } = props;
   const query = useResource("/api/v1/projects"),
@@ -39,6 +85,7 @@ export function Projects(props: OperationsProps) {
   const [creating, setCreating] = useState(false),
     [template, setTemplate] = useState<RecordData | null>(null),
     [repo, setRepo] = useState<RecordData | null>(null),
+    [repoSaved, setRepoSaved] = useState(""),
     [plan, setPlan] = useState<RecordData | null>(null),
     [job, setJob] = useState<RecordData | null>(null);
   const selected = useResource<RecordData>(
@@ -190,9 +237,12 @@ export function Projects(props: OperationsProps) {
                     })}
                   <button
                     disabled={!can(identity, "git_write")}
-                    onClick={() => setRepo(entry)}
+                    onClick={() => {
+                      setRepoSaved("");
+                      setRepo(entry);
+                    }}
                   >
-                    Connect repository
+                    {entry.repository?.url ? "Change repository" : "Connect repository"}
                   </button>
                 </div>
               </header>
@@ -211,9 +261,10 @@ export function Projects(props: OperationsProps) {
                     ))}
                 </div>
               </section>
+              <RepositoryPanel repository={entry.repository} saved={repoSaved === entry.id} />
               <section className="panel">
                 <h3>Project record</h3>
-                <Facts value={Object.fromEntries(Object.entries(entry).filter(([key])=>key!=="scaffold_command"))} />
+                <Facts value={Object.fromEntries(Object.entries(entry).filter(([key])=>!["scaffold_command","repository"].includes(key)))} />
               </section>
               {entry.scaffold_command && (
                 <section className="panel">
@@ -399,6 +450,7 @@ export function Projects(props: OperationsProps) {
                           {
                             name: "repository_url",
                             label: "Git repository URL",
+                            help: "Optional. For example https://github.com/owner/name. You can add it later.",
                           },
                           { name: "default_branch", label: "Default branch" },
                         ]
@@ -453,20 +505,21 @@ export function Projects(props: OperationsProps) {
               default_branch: repo.repository?.default_branch || "main",
             }}
             fields={[
-              { name: "url", label: "Repository URL", required: true },
+              { name: "url", label: "Repository URL", required: true, help: "For example https://github.com/owner/name or git@github.com:owner/name.git." },
               {
                 name: "default_branch",
                 label: "Default branch",
                 required: true,
               },
             ]}
-            submit="Connect repository"
+            submit={entry?.repository?.url ? "Save repository" : "Connect repository"}
             onSubmit={async (value) => {
               await request(`/api/v1/projects/${encode(repo.id)}/repository`, {
                 method: "PUT",
                 body: value,
               });
               setRepo(null);
+              setRepoSaved(repo.id);
               selected.reload();
               query.reload();
             }}
