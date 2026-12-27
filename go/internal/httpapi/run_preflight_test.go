@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -209,5 +210,68 @@ func TestPreflightSaysTheBuiltInPipelineUsesSampleData(t *testing.T) {
 	}
 	if own := warnings(api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID}); own["training data"] != "" {
 		t.Fatalf("a defined flow was called sample data: %v", own)
+	}
+}
+
+// The setup step for a missing runtime is shown only to people who can do it.
+func TestPreflightTellsOnlyOperatorsHowToConnectAnEngine(t *testing.T) {
+	s, flow := preflightFixture(t, nil)
+	for _, name := range []string{"PREFECT_API_URL", "OPENFAAS_URL", "KIONGA_EXECUTOR", "KIONGA_RUNTIME"} {
+		t.Setenv(name, "")
+	}
+	functions, err := s.store.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: flow.ProjectID, Name: "scoring", Version: "1", ExecutionMode: "functions",
+		Jobs: []api.PipelineJob{{Kind: "function", Name: "score", Function: "score"}}}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefect, openfaas = "set PREFECT_API_URL or activate a Prefect connection on the Platform page", "set OPENFAAS_URL or activate an OpenFaaS connection on the Platform page"
+	for path, tc := range map[string]struct{ definition, operator, others string }{
+		"built-in pipeline": {"", prefect, "No pipeline engine is configured. Ask an administrator to connect one."},
+		"container flow":    {flow.ID, prefect, "No pipeline engine is configured. Ask an administrator to connect one."},
+		"function flow":     {functions.ID, openfaas, "OpenFaaS is not configured. Ask an administrator to connect it."},
+	} {
+		for role, want := range map[string]string{auth.RoleAdmin: tc.operator, auth.RoleOperator: tc.operator, auth.RoleUser: tc.others, auth.RoleEngineer: tc.others} {
+			who := auth.Principal{Subject: "someone", Roles: []string{role}, Provisioned: true, Services: []string{"pipelines"}, ProjectIDs: []string{flow.ProjectID}}
+			result := s.preflight(who, api.SubmitPipelineRequest{ProjectID: flow.ProjectID, DefinitionID: tc.definition})
+			message := failures(result)
+			if result.Allowed || !strings.Contains(message, want) {
+				t.Errorf("%s for %s: %s", path, role, message)
+			}
+			if want == tc.others && (strings.Contains(message, "_URL") || strings.Contains(message, "Platform page")) {
+				t.Errorf("%s tells %s to do an administrator's step: %s", path, role, message)
+			}
+		}
+	}
+}
+
+// A retry does not go through the preflight. Its steps are read by everyone who
+// may read the run, so they say what is missing without naming variables.
+func TestRunsWithoutAnEngineNameNoVariables(t *testing.T) {
+	s, flow := preflightFixture(t, nil)
+	for _, name := range []string{"PREFECT_API_URL", "OPENFAAS_URL", "KIONGA_EXECUTOR", "KIONGA_RUNTIME"} {
+		t.Setenv(name, "")
+	}
+	functions, err := s.store.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: flow.ProjectID, Name: "scoring", Version: "1", ExecutionMode: "functions",
+		Jobs: []api.PipelineJob{{Kind: "function", Name: "score", Function: "score"}}}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, tc := range map[string]struct{ definition, step, want string }{
+		"built-in pipeline": {"", "submit-to-engine", noPipelineEngine},
+		"container flow":    {flow.ID, "submit-to-engine", noPipelineEngine},
+		"function flow":     {functions.ID, "score", noFunctionRuntime},
+	} {
+		run, err := s.store.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: flow.ProjectID, Name: "train", DefinitionID: tc.definition}, "someone", "someone")
+		if err != nil {
+			t.Fatal(err)
+		}
+		run = s.dispatchPipeline(t.Context(), run)
+		step := slices.IndexFunc(run.Steps, func(step api.PipelineStep) bool { return step.Name == tc.step })
+		if run.Status != "failed" || step < 0 || run.Steps[step].Message != tc.want {
+			t.Errorf("%s: %s, steps %+v", path, run.Status, run.Steps)
+		}
+		if raw, _ := json.Marshal(run); strings.Contains(string(raw), "_URL") {
+			t.Errorf("%s names a gateway variable: %s", path, raw)
+		}
 	}
 }

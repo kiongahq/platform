@@ -41,7 +41,7 @@ export function OperationsView(props: OperationsProps) {
     case "catalog":
       return <Catalog />;
     case "realtime":
-      return <Realtime />;
+      return <Realtime {...props} />;
     case "platform":
       return <Platform {...props} />;
     case "access":

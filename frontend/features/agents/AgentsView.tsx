@@ -17,6 +17,7 @@ import {
   type ViewProps,
   type Field,
 } from "@/features/shared/View";
+import { NotConfiguredPanel } from "@/features/operations/shared";
 export function agentContractPayload(document: Entity) {
   if (!document || typeof document !== 'object' || Array.isArray(document)) throw new Error('The agent contract must be a JSON object.');
   if (document.kind !== 'KiongaAgent') return document;
@@ -73,6 +74,10 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
       (item) => !project || item.project_id === project,
     ),
     writable = identity.permissions.agents_write === true;
+  // The gateway says what runs a deployed agent here, and refuses a deployment
+  // by the same rule. "none" means that nothing would.
+  const deployment = agents.data?.deployment,
+    deployable = deployment?.mode !== "none";
   useEffect(() => {
     const abort = new AbortController();
     if (!agents.data) return;
@@ -124,10 +129,11 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
         <p>Deployments, conversations and measured runtime usage.</p>
         <div className="button-row">
           <button onClick={agents.reload}>Refresh</button>
-          {writable && (
+          {writable && deployable && (
             <button
               className="primary"
               id="deploy-agent"
+              disabled={!agents.data}
               onClick={() => setDialog({ kind: "deploy" })}
             >
               Deploy agent
@@ -136,6 +142,14 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
         </div>
       </div>
       <Feedback error={error} />
+      {writable && !deployable && (
+        <NotConfiguredPanel
+          title="Agents cannot be deployed on this install"
+          value={{ message: deployment.message, steps: deployment.steps || [] }}
+          identity={identity}
+          onCheck={agents.reload}
+        />
+      )}
       {telemetryLoading && <p role="status">Loading runtime sessions and traces…</p>}
       {telemetryUnavailable > 0 && <p role="status" className="feedback">Sessions or traces are unavailable for {telemetryUnavailable} deployments. The totals below include only returned records.</p>}
       <dl className="stat-row">
@@ -317,7 +331,10 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
           onClose={() => setDialog(null)}
         >
           {dialog.kind === "deploy" ? (
+            <>
+            {deployment?.mode === "shared" && <p className="feedback" role="note">{deployment.message}</p>}
             <DeployAgentForm identity={identity} project={project} projects={items(projects.data)} tools={items(tools.data)} toolError={tools.error} existing={items(agents.data)} onDeployed={() => { setDialog(null); agents.reload(); }} />
+            </>
           ) : dialog.kind === "traffic" ? (
             <ActionForm
               fields={[

@@ -80,6 +80,28 @@ func csvEnv(name string) []string {
 	return out
 }
 
+// managesConnections reports whether this person may set up platform services.
+// Setup steps are shown only to them; others are sent to an administrator.
+func managesConnections(value auth.Principal) bool {
+	return auth.Allowed(value, http.MethodPost, "/api/v1/connections")
+}
+
+// missingEngine says that the runtime a run needs is not configured. Only
+// people who may manage connections are told how to configure it.
+func missingEngine(principal auth.Principal, runtime string) string {
+	manages := managesConnections(principal)
+	switch {
+	case runtime == "openfaas" && manages:
+		return "OpenFaaS is not configured (set OPENFAAS_URL or activate an OpenFaaS connection on the Platform page)."
+	case runtime == "openfaas":
+		return "OpenFaaS is not configured. Ask an administrator to connect it."
+	case manages:
+		return "No pipeline engine is configured (set PREFECT_API_URL or activate a Prefect connection on the Platform page)."
+	default:
+		return "No pipeline engine is configured. Ask an administrator to connect one."
+	}
+}
+
 // preflight evaluates a submission against the definition's overridable
 // fields, image rules, quotas and graph semantics. It never mutates state.
 func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineRequest) PreflightResult {
@@ -99,7 +121,7 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		if engineReady {
 			result.add("engine", "pass", "The pipeline engine is configured.")
 		} else {
-			result.add("engine", "fail", "No pipeline engine is configured (set PREFECT_API_URL or activate a Prefect connection on the Platform page).")
+			result.add("engine", "fail", missingEngine(principal, "prefect"))
 		}
 		if req.Overrides != nil {
 			result.add("overrides", "fail", "The built-in training pipeline does not accept overrides; define a flow to configure runs.")
@@ -307,9 +329,9 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 	}
 	switch {
 	case definition.ExecutionMode == "functions" && s.functionRuntime(definition.ProjectID) == nil:
-		result.add("engine", "fail", "OpenFaaS is not configured (set OPENFAAS_URL or activate an OpenFaaS connection on the Platform page).")
+		result.add("engine", "fail", missingEngine(principal, "openfaas"))
 	case definition.ExecutionMode != "functions" && !engineReady:
-		result.add("engine", "fail", "No pipeline engine is configured (set PREFECT_API_URL or activate a Prefect connection on the Platform page).")
+		result.add("engine", "fail", missingEngine(principal, "prefect"))
 	default:
 		result.add("engine", "pass", "An execution engine is configured for this flow.")
 	}

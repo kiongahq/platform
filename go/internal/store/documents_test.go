@@ -70,6 +70,10 @@ func TestStoreRuntimeGuard(t *testing.T) {
 	storetest.RuntimeGuard(t, store.New(filepath.Join(t.TempDir(), "state.json")))
 }
 
+func TestStoreConnectionRemoval(t *testing.T) {
+	storetest.ConnectionRemoval(t, store.New(filepath.Join(t.TempDir(), "state.json")))
+}
+
 func TestStoreConnections(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	storetest.Connections(t, store.New(path))

@@ -168,6 +168,7 @@ func NewWithTeamDrain(data store.Repository, static fs.FS, drain <-chan struct{}
 	mux.HandleFunc("GET /api/v1/connections", server.connections)
 	mux.HandleFunc("POST /api/v1/connections", server.createConnection)
 	mux.HandleFunc("PUT /api/v1/connections/{id}", server.updateConnection)
+	mux.HandleFunc("DELETE /api/v1/connections/{id}", server.removeConnection)
 	mux.HandleFunc("POST /api/v1/connections/{id}/test", server.testConnection)
 	mux.HandleFunc("POST /api/v1/connections/{id}/activate", server.activateConnection)
 	mux.HandleFunc("GET /api/v1/audit", server.audit)
@@ -245,7 +246,7 @@ func (s *Server) userAccess(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) resourceProfiles(w http.ResponseWriter, _ *http.Request) {
 	profiles := store.ResourceProfiles()
-	writeJSON(w, http.StatusOK, map[string]any{"items": profiles, "total": len(profiles)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": profiles, "total": len(profiles), "default_services": DefaultSignupServices})
 }
 
 func (s *Server) upsertUserAccess(w http.ResponseWriter, r *http.Request) {
@@ -413,7 +414,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	var components []api.Component
 	if auth.Allowed(value, http.MethodGet, "/api/v1/components") {
-		components = platform.Components(s.store.Connections())
+		components = s.platformComponents()
 	}
 	var missing []string
 	active, healthy := 0, 0
@@ -424,7 +425,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	pipelineStatus := ""
 	for _, component := range components {
-		if component.Name == "Pipeline Engine" {
+		if component.Name == pipelineEngine {
 			pipelineStatus = component.Status
 		}
 		if component.Status == "not_configured" {
@@ -449,6 +450,13 @@ func readinessFor(repository store.Repository) api.Readiness {
 	connections := repository.Connections()
 	// Four different situations: nothing connected (pending), connected but
 	// never checked (untested), checked and failing (unhealthy), and ready.
+	// Once a connection describes the engine in use, only that one counts:
+	// another Prefect that answers does not make it ready.
+	if engine := prefectEngine(connections); engine != nil {
+		connections = slices.DeleteFunc(slices.Clone(connections), func(c api.Connection) bool {
+			return c.Type == "prefect" && c.ID != engine.ID
+		})
+	}
 	status := func(types ...string) string {
 		found := "pending"
 		for _, connection := range connections {
@@ -835,7 +843,82 @@ func (s *Server) serviceHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) components(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, platform.Components(s.store.Connections()))
+	writeJSON(w, http.StatusOK, s.platformComponents())
+}
+
+// pipelineEngine is the component that starts training runs.
+const pipelineEngine = "Pipeline Engine"
+
+// platformComponents is the component grid with the pipeline engine reported
+// as runs find it. Any healthy connection makes another component healthy, but
+// runs use one engine only.
+func (s *Server) platformComponents() []api.Component {
+	components := platform.Components(s.store.Connections())
+	for i := range components {
+		if components[i].Name == pipelineEngine {
+			status, description := s.pipelineEngineState()
+			components[i].Status = status
+			if description != "" {
+				components[i].Description = description
+			}
+		}
+	}
+	return components
+}
+
+// pipelineEngineState describes the engines that new runs use, not another
+// connection that happens to answer. Built-in training always runs on Prefect.
+// Container flows run as Kubernetes Jobs where that executor is on, otherwise
+// on Prefect too. Each engine is one of:
+//
+//   - "healthy" or "unhealthy": the last check of the Prefect in use. The
+//     executor is "unhealthy" when the gateway has no working cluster client.
+//   - "configured": in use, but nothing has checked it. No connection checks
+//     the executor: one of type kubernetes may point at any service.
+//
+// With two engines the status is the worse one, and the description names both.
+// With none it is "inactive" when a Prefect connection passed its check but was
+// never activated, "unhealthy" when one failed its check, and otherwise
+// "not_configured", also with a connection that nobody has tested.
+func (s *Server) pipelineEngineState() (status, description string) {
+	connections := s.store.Connections()
+	training, flows := "", ""
+	if s.prefectConfigured() {
+		training = "configured"
+		if c := prefectEngine(connections); c != nil && c.CheckedAt != nil {
+			training = choose(c.Status == "healthy", "healthy", "unhealthy")
+		}
+	}
+	if kubernetesExecutorEnabled() {
+		_, err := s.kubernetesExecutor()
+		flows = choose(err == nil, "configured", "unhealthy")
+	}
+	switch {
+	case training != "" && flows != "":
+		status = "healthy"
+		for _, state := range []string{"configured", "unhealthy"} {
+			if training == state || flows == state {
+				status = state
+			}
+		}
+		said := map[string]string{"healthy": "healthy", "unhealthy": "unhealthy", "configured": "not checked"}
+		return status, fmt.Sprintf("Built-in training runs on Prefect (%s). Container flows run as Kubernetes Jobs (%s).", said[training], said[flows])
+	case training != "":
+		return training, ""
+	case flows != "":
+		return flows, "Container flows run as Kubernetes Jobs. Built-in training needs Prefect, and none is in use."
+	}
+	status = "not_configured"
+	for _, c := range connections {
+		switch {
+		case c.Type != "prefect":
+		case c.Status == "healthy":
+			return "inactive", ""
+		case c.CheckedAt != nil:
+			status = "unhealthy"
+		}
+	}
+	return status, ""
 }
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
@@ -897,7 +980,24 @@ func (s *Server) reportMaterialization(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, item, err, http.StatusOK)
 }
 
-const storageUnreachable = "Storage Explorer cannot reach the storage proxy. Check that storage-proxy is running and STORAGE_PROXY_URL is reachable from the gateway (default http://localhost:8084)."
+// storageSetupSteps tell an administrator how to give the console a store.
+var storageSetupSteps = []string{
+	"Start the storage proxy and the object store it reads. The Kionga Compose stack and the Helm chart both include them.",
+	"If the storage proxy runs at another address, set STORAGE_PROXY_URL on the gateway to that address and restart the gateway.",
+}
+
+// writeStorageUnreachable separates storage that was never set up from
+// storage that was set up and does not answer.
+func writeStorageUnreachable(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case os.Getenv("STORAGE_PROXY_URL") == "":
+		writeNotConfigured(w, r, "No storage address is set, and nothing answers at the default one.", "", storageSetupSteps)
+	case managesConnections(principal(r)):
+		writeError(w, http.StatusBadGateway, "storage_unreachable", "Storage Explorer cannot reach the storage proxy. Check that storage-proxy is running and STORAGE_PROXY_URL is reachable from the gateway.")
+	default:
+		writeError(w, http.StatusBadGateway, "storage_unreachable", "Storage does not answer. Try again, or ask an administrator to check it.")
+	}
+}
 
 // storageGet asks the storage proxy, which holds the object-store credentials.
 // The caller has already checked that the bucket is allowed.
@@ -959,7 +1059,7 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 		}
 		response, err := storageGet(r.Context(), path, r.URL.RawQuery)
 		if err != nil {
-			writeError(w, http.StatusBadGateway, "storage_unreachable", storageUnreachable)
+			writeStorageUnreachable(w, r)
 			return
 		}
 		defer func() { _ = response.Body.Close() }()
@@ -1251,6 +1351,16 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 }
 
+// functionSetupSteps tell an administrator how to make functions run.
+var functionSetupSteps = []string{
+	"On the Platform page, add an OpenFaaS connection and select Test.",
+	"Select Use for new operations on it. Setting OPENFAAS_URL on the gateway works as well.",
+}
+
+func writeFunctionsNotConfigured(w http.ResponseWriter, r *http.Request) {
+	writeNotConfigured(w, r, "Functions need OpenFaaS, and this install has no OpenFaaS connection in use.", "OPENFAAS_URL is not set either.", functionSetupSteps)
+}
+
 func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	var req api.DeployFunctionRequest
 	if err := decode(r, &req); err != nil {
@@ -1283,7 +1393,7 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.openfaas()
 	if client == nil && !kubernetesMode() {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+		writeFunctionsNotConfigured(w, r)
 		return
 	}
 	if err := enforceFunctionResources(s.store, principal(r), req); err != nil {
@@ -1389,7 +1499,7 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 	} else {
 		client := s.openfaas()
 		if client == nil {
-			writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+			writeFunctionsNotConfigured(w, r)
 			return
 		}
 		if err := client.DeleteFunction(r.Context(), name); err != nil {
@@ -1411,7 +1521,7 @@ func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.functionRuntime(project)
 	if client == nil {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+		writeFunctionsNotConfigured(w, r)
 		return
 	}
 
@@ -1437,7 +1547,7 @@ func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
 	}
 	runtime := s.functionRuntime(project)
 	if runtime == nil {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+		writeFunctionsNotConfigured(w, r)
 		return
 	}
 
@@ -1525,7 +1635,7 @@ func (s *Server) deployModel(w http.ResponseWriter, r *http.Request) {
 	// nothing would run, so fail closed before recording anything.
 	managerURL := os.Getenv("SERVING_MANAGER_URL")
 	if managerURL == "" {
-		writeNotConfigured(w, "Model serving is not configured: SERVING_MANAGER_URL is not set, so Deploy cannot start a model server.", modelServingSteps)
+		writeNotConfigured(w, r, "Model serving is not configured, so Deploy cannot start a model server.", "SERVING_MANAGER_URL is not set.", modelServingSteps)
 		return
 	}
 	item, err := s.store.DeployModel(r.PathValue("id"), req.CanaryWeight, actor(r))
@@ -1711,7 +1821,10 @@ func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 		return !a.allowed(policy.AgentRead, policy.AgentResource(item.ProjectID, item.ID))
 	})
 	enrichAgentRuntimeReadiness(r.Context(), items)
-	writeJSON(w, http.StatusOK, api.Page[api.Agent]{Items: items, Total: len(items)})
+	writeJSON(w, http.StatusOK, struct {
+		api.Page[api.Agent]
+		Deployment agentDeployment `json:"deployment"`
+	}{api.Page[api.Agent]{Items: items, Total: len(items)}, agentDeployments(r)})
 }
 
 func (s *Server) deployAgent(w http.ResponseWriter, r *http.Request) {
@@ -1725,6 +1838,11 @@ func (s *Server) deployAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.requireResource(w, r, policy.AgentDeploy, policy.AgentResource(strings.TrimSpace(req.ProjectID), "*")) {
+		return
+	}
+	// Without a runtime the record would stay pending for good.
+	if agentDeploymentMode() == agentsNotDeployable {
+		writeNotConfigured(w, r, agentsNotSetUp, "", agentDeploymentSteps)
 		return
 	}
 	if err := store.NormalizeAgentRequest(&req); err != nil {
@@ -2005,8 +2123,11 @@ func (s *Server) registerTool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) connections(w http.ResponseWriter, _ *http.Request) {
-	items := s.store.Connections()
-	writeJSON(w, http.StatusOK, api.Page[api.Connection]{Items: items, Total: len(items)})
+	items := []connectionView{}
+	for _, item := range s.store.Connections() {
+		items = append(items, viewConnection(item))
+	}
+	writeJSON(w, http.StatusOK, api.Page[connectionView]{Items: items, Total: len(items)})
 }
 
 func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
@@ -2024,7 +2145,7 @@ func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item, err := s.store.CreateConnection(req, actor(r))
-	writeMutation(w, item, err, http.StatusCreated)
+	writeMutation(w, viewConnection(item), err, http.StatusCreated)
 }
 func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 	var connection *api.Connection
@@ -2054,7 +2175,7 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "connection_changed", updateErr.Error())
 		return
 	}
-	writeMutation(w, item, updateErr, http.StatusOK)
+	writeMutation(w, viewConnection(item), updateErr, http.StatusOK)
 }
 
 func (s *Server) audit(w http.ResponseWriter, r *http.Request) {

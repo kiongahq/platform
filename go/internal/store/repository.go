@@ -77,7 +77,7 @@ type Repository interface {
 	// credential reference; the bool records a passing check of the new target.
 	// A change to an active runtime is refused with ErrRunsActive while a
 	// pipeline is queued or running, checked in the same step as the write.
-	UpdateConnection(string, api.CreateConnectionRequest, bool, string) (api.Connection, error)
+	UpdateConnection(string, string, api.CreateConnectionRequest, bool, string) (api.Connection, error)
 	// ActivateConnection activates the connection the caller verified, and
 	// refuses when its target changed since (ErrConnectionChanged) or while a
 	// pipeline is queued or running (ErrRunsActive).
@@ -86,6 +86,11 @@ type Repository interface {
 	// RecordConnectionCheck stores a check result for the record that was
 	// checked, and refuses when its target changed since (ErrConnectionChanged).
 	RecordConnectionCheck(api.Connection, string, string, string) (api.Connection, error)
+	// RemoveConnection removes the connection with this ID while it still has
+	// this version (ConnectionVersion). It refuses the active runtime
+	// (ErrConnectionActive) and any other version (ErrConnectionChanged),
+	// checked in the same step as the removal.
+	RemoveConnection(connectionID, version, actor string) error
 	AgentSessions(string) []api.AgentSession
 	AgentTraces(string) []api.AgentTrace
 	RecordTrace(api.RecordTraceRequest) (api.AgentTrace, error)

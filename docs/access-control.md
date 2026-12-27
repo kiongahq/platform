@@ -7,6 +7,7 @@ authority; hiding a UI action is not an authorization boundary.
 ## Define access
 
 1. Provision the user's stable subject, role, services, projects and compute/storage limits.
+   Projects and buckets are picked from lists. A bucket that is not listed can be typed. No service is ticked for you: **Tick the usual services for a new account** adds the ones that sign-up gives by default.
 2. Create a group containing user subjects. IDs use 2–63 lowercase letters, digits or hyphens. Groups do not nest.
 3. Create a policy containing named statements with `effect`, `actions`, `resources` and optional `conditions`.
 4. Attach the policy to a user or group. A policy without an attachment does not grant anything.

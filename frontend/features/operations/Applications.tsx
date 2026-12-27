@@ -1,6 +1,6 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
-import { APIError, request } from "@/lib/api";
+import { useState } from "react";
+import { request } from "@/lib/api";
 import {
   can,
   csv,
@@ -10,6 +10,7 @@ import {
   Form,
   items,
   Modal,
+  NotConfiguredPanel,
   projectField,
   scoped,
   State,
@@ -21,38 +22,6 @@ import {
   type OperationsProps,
   type RecordData,
 } from "./shared";
-
-type NotConfigured = { message: string; steps: string[] };
-
-/** Applications list state: the list, or the 409 not_configured answer. */
-export function useApplications() {
-  const [revision, setRevision] = useState(0);
-  const [state, setState] = useState<{
-    loading: boolean;
-    error: string;
-    data?: RecordData;
-    notConfigured?: NotConfigured;
-  }>({ loading: true, error: "" });
-  const reload = useCallback(() => setRevision((value) => value + 1), []);
-  useEffect(() => {
-    window.addEventListener("kionga:refresh", reload);
-    return () => window.removeEventListener("kionga:refresh", reload);
-  }, [reload]);
-  useEffect(() => {
-    const controller = new AbortController();
-    setState((old) => ({ ...old, loading: true, error: "" }));
-    request<RecordData>("/api/v1/applications", { signal: controller.signal })
-      .then((data) => setState({ loading: false, error: "", data }))
-      .catch((error) => {
-        if (controller.signal.aborted) return;
-        if (error instanceof APIError && error.status === 409 && error.code === "not_configured")
-          setState({ loading: false, error: "", notConfigured: { message: error.message, steps: error.body.steps || [] } });
-        else setState({ loading: false, error: (error as Error).message });
-      });
-    return () => controller.abort();
-  }, [revision]);
-  return { ...state, reload };
-}
 
 const MAX_RUN_AS_USER = 2147483647;
 
@@ -176,27 +145,8 @@ function applicationFields(projects: RecordData[], sourceType: string, editing =
   ];
 }
 
-export function NotConfiguredPanel({ value }: { value: NotConfigured }) {
-  return (
-    <section className="panel" aria-labelledby="applications-not-configured">
-      <h2 id="applications-not-configured">Applications are not enabled on this install</h2>
-      <p>{value.message}</p>
-      {value.steps.length > 0 && (
-        <>
-          <p>To enable them, an administrator:</p>
-          <ol>
-            {value.steps.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ol>
-        </>
-      )}
-    </section>
-  );
-}
-
 export function Applications({ identity, project, resource, onNavigate }: OperationsProps) {
-  const query = useApplications(),
+  const query = useResource("/api/v1/applications"),
     projects = useResource("/api/v1/project-options");
   const [creating, setCreating] = useState(false),
     [sourceType, setSourceType] = useState("image");
@@ -204,7 +154,8 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
   const writable = can(identity, "applications_write");
   const rows = scoped(items(query.data), project);
   const selected = resource ? rows.find((row) => row.name === resource) : undefined;
-  if (query.notConfigured) return <NotConfiguredPanel value={query.notConfigured} />;
+  if (query.notConfigured)
+    return <NotConfiguredPanel title="Applications are not enabled on this install" value={query.notConfigured} identity={identity} />;
   return (
     <>
       <header className="page-header">

@@ -761,7 +761,8 @@ test("schedule changes refresh revision history while retaining the open definit
   assert.ok(view.getByRole("button", {name: "Resume"}));
 });
 
-const appWriter = { ...identity, permissions: { applications_write: true, models_write: true } };
+const appWriter = { ...identity, permissions: { applications_write: true, models_write: true, connections_write: true } };
+const ordinary = { ...identity, roles: ["user"], permissions: { applications_write: true } };
 test("applications show the not-configured state with enablement steps on Compose", async () => {
   setup({
     "/api/v1/applications": { __status: 409, body: { error: "not_configured", message: "Applications run only on Kubernetes. This install runs on Compose.", steps: ["Install Kionga on Kubernetes with the Helm chart.", "Set applications.baseDomain."] } },
@@ -772,6 +773,11 @@ test("applications show the not-configured state with enablement steps on Compos
   assert.ok(view.getByText(/runs on Compose/));
   assert.equal(view.getAllByRole("listitem").length, 2);
   assert.equal(view.queryByRole("button", { name: "Deploy application" }), null);
+  cleanup();
+  const user = app("applications", { identity: { ...ordinary, services: ["applications"] } });
+  await user.findByText("Ask an administrator to set this up.");
+  assert.ok(user.getByText(/runs on Compose/));
+  assert.equal(user.queryAllByRole("listitem").length, 0);
 });
 
 test("applications list status, address and replicas, and create maps the form to the API", async () => {
@@ -1093,12 +1099,26 @@ test("overview omits system health and platform actions for a restricted project
   assert.equal(calls.some(c => c.path.includes("/components/health")), false);
 });
 
+const failedPipelines = { projects: 1, pipeline_status: "unhealthy", missing_connections: ["Experiment Tracker", "Object Store"] };
 test("failed pipeline connections retain actionable setup guidance", async () => {
-  setup({ "/api/v1/dashboard?project_id=p1": { projects: 1, pipeline_status: "unhealthy" } });
-  const view = app("overview", { identity: { ...identity, roles: ["user"], services: ["overview", "platform"] } });
-  await view.findByText(/pipeline connection has not been verified/);
+  setup({ "/api/v1/dashboard?project_id=p1": failedPipelines });
+  const view = app("overview", { identity: { ...identity, permissions: { connections_write: true }, services: ["overview", "platform"] } });
+  await view.findByText(/pipeline engine has not passed a check/);
+  view.getByText(/Connect Prefect or Kubernetes before starting a training pipeline/);
+  view.getByText(/Missing platform connections · Experiment Tracker, Object Store/);
+  view.getByText(/Agent trials and checked plans use a separate runner/);
   view.getByRole("button", {name:"Review connections"});
 });
+
+for (const role of ["viewer", "user"])
+  test(`the training setup card gives a ${role} no administrator steps`, async () => {
+    setup({ "/api/v1/dashboard?project_id=p1": failedPipelines });
+    const view = app("overview", { identity: { ...identity, roles: [role], permissions: { connections_write: false }, services: ["overview", "platform"] } });
+    await view.findByText(/not available yet. Ask an administrator to connect an engine. Agent trials and checked plans use a separate runner/);
+    for (const text of [/Connect Prefect/, /Missing platform connections/, /has not passed a check/])
+      assert.equal(view.queryByText(text), null);
+    assert.equal(view.queryByRole("button", { name: "Review connections" }), null);
+  });
 
 test("agent log source uses authorized project runs and shows metadata only", async () => {
   setup({
@@ -1110,4 +1130,155 @@ test("agent log source uses authorized project runs and shows metadata only", as
   await view.findByText("step.started");
   assert.equal(view.queryByText("private input"), null);
   assert.equal(calls.some(c=>c.path.includes("/a/events")),false);
+});
+
+const manager = { ...identity, permissions: { connections_write: true } };
+
+test("a connected engine that is not in use says to activate it", async () => {
+  setup({ "/api/v1/dashboard?project_id=p1": { projects: 1, pipeline_status: "inactive" } });
+  const view = app("overview", { identity: { ...manager, services: ["overview", "platform"] } });
+  await view.findByText(/passed its check but is not in use/);
+  assert.equal(view.queryByText(/has not passed a check/), null);
+});
+
+test("storage that was never set up is not shown as a fault", async () => {
+  const answer = { __status: 409, body: { error: "not_configured", message: "No storage address is set, and nothing answers at the default one.", steps: ["Start the storage proxy."] } };
+  setup({ "/api/v1/storage/buckets": answer, "/api/v1/models": { items: [] }, "/api/v1/functions": { items: [] } }, "http://localhost/console/storage");
+  const view = app("storage", { identity: { ...manager, services: ["storage"] } });
+  await view.findByRole("heading", { name: "Object storage is not set up" });
+  view.getByText("Start the storage proxy.");
+  assert.equal(view.queryByRole("alert"), null);
+  cleanup();
+  const user = app("storage", { identity: { ...ordinary, services: ["storage"] } });
+  await user.findByText("Ask an administrator to set this up.");
+  assert.equal(user.queryByText("Start the storage proxy."), null);
+  cleanup();
+  setup({ "/api/v1/storage/buckets": { __status: 502, body: { error: "storage_unreachable", message: "Storage does not answer." } } }, "http://localhost/console/storage");
+  const fault = app("storage", { identity: { ...ordinary, services: ["storage"] } });
+  assert.match((await fault.findByRole("alert")).textContent!, /Storage does not answer/);
+});
+
+const terminals = (available: boolean) => ({ items: [
+  { id: "workbench", name: "JupyterLab", available, message: "This workspace is not set up." },
+  { id: "ide", name: "Browser IDE", available: false, message: "This workspace is not set up." },
+] });
+const events = (status: string) => ({ items: [{ key: "events", status }] });
+test("the demo commands appear only when Kafka and a terminal are ready", async () => {
+  const gone: string[] = [];
+  const nav = { onNavigate: (view: string) => gone.push(view) };
+  for (const [kafka, terminal] of [["pending", true], ["unhealthy", true], ["ready", false]] as const) {
+    setup({ "/api/v1/realtime": { demos: {} }, "/api/v1/onboarding/readiness": events(kafka), "/api/v1/workspaces": terminals(terminal) });
+    const view = app("realtime", { identity: { ...manager, services: ["overview", "realtime"] }, ...nav });
+    fireEvent.click(await view.findByRole("button", { name: "Set up connections" }));
+    view.getByText(kafka);
+    assert.equal(view.queryByText(/realtime\.produce/), null);
+    assert.equal(view.queryByText(/workspace terminal/), null);
+    cleanup();
+  }
+  assert.deepEqual(gone, ["platform", "platform", "platform"]);
+  const refused = { __status: 503, body: { error: "unavailable", message: "Could not be read." } };
+  for (const answers of [
+    { "/api/v1/onboarding/readiness": refused, "/api/v1/workspaces": terminals(true) },
+    { "/api/v1/onboarding/readiness": { items: [] }, "/api/v1/workspaces": terminals(true) },
+    { "/api/v1/onboarding/readiness": events("ready"), "/api/v1/workspaces": refused },
+  ]) {
+    setup({ "/api/v1/realtime": { demos: {} }, ...answers });
+    const view = app("realtime", { identity: { ...manager, services: ["overview", "realtime"] } });
+    await view.findByRole("button", { name: "Set up connections" });
+    assert.equal(view.queryByText(/realtime\.produce/), null);
+    cleanup();
+  }
+  // Somebody who may not read the state of Kafka gets no commands either.
+  setup({ "/api/v1/realtime": { demos: {} }, "/api/v1/workspaces": terminals(true) });
+  const unseen = app("realtime", { identity: { ...ordinary, services: ["realtime"] } });
+  await unseen.findByText("Ask an administrator for what is missing.");
+  assert.equal(unseen.queryByText(/realtime\.produce/), null);
+  cleanup();
+  // A state that was read once does not count after a later read fails.
+  const answers: Record<string, any> = { "/api/v1/realtime": { demos: {} }, "/api/v1/onboarding/readiness": events("ready"), "/api/v1/workspaces": terminals(true) };
+  setup(answers);
+  const later = app("realtime", { identity: { ...manager, services: ["overview", "realtime"] } });
+  await later.findByRole("button", { name: "Copy fraud command" });
+  answers["/api/v1/onboarding/readiness"] = refused;
+  dom.window.dispatchEvent(new dom.window.Event("kionga:refresh"));
+  await later.findByText("Could not be read.");
+  await waitFor(() => assert.equal(later.queryByText(/realtime\.produce/), null));
+  cleanup();
+  setup({ "/api/v1/realtime": { demos: {} }, "/api/v1/onboarding/readiness": events("ready"), "/api/v1/workspaces": terminals(true) });
+  const ready = app("realtime", { identity: { ...manager, services: ["overview", "realtime"] } });
+  await ready.findByRole("button", { name: "Copy fraud command" });
+  ready.getByText(/does not check the processor/);
+  cleanup();
+  setup({ "/api/v1/realtime": { demos: {} }, "/api/v1/workspaces": terminals(false) });
+  const user = app("realtime", { identity: { ...ordinary, services: ["realtime"] } });
+  await user.findByText("Ask an administrator for what is missing.");
+  user.getByText("Its state is not shown to your account.");
+  assert.equal(user.queryByRole("button", { name: "Set up connections" }), null);
+});
+
+test("functions without a runtime give each person their next step", async () => {
+  const fixtures = { "/api/v1/functions": { configured: false, items: [] }, "/api/v1/project-options": { items: [] } };
+  setup(fixtures);
+  const gone: string[] = [];
+  const view = app("functions", { identity: manager, onNavigate: (name: string) => gone.push(name) });
+  fireEvent.click(await view.findByRole("button", { name: "Connect OpenFaaS" }));
+  assert.deepEqual(gone, ["platform"]);
+  cleanup();
+  setup(fixtures);
+  const user = app("functions", { identity: { ...ordinary, services: ["functions"] } });
+  await user.findByText(/Ask an administrator to connect OpenFaaS/);
+  assert.equal(user.queryByRole("button", { name: "Connect OpenFaaS" }), null);
+});
+
+test("a project shows the real state of the services its template needs", async () => {
+  const template = { id: "production-ml", version: "1", name: "Production ML", description: "Train.", frameworks: ["xgboost"], accelerators: ["cpu"], recommended_profile: "starter",
+    required_services: ["pipelines", "models", "functions", "git", "workbench"] };
+  const project = { id: "p1", name: "Dropout risk", template: "production-ml", status: "ready" };
+  const fixtures = {
+    "/api/v1/projects": [project], "/api/v1/projects/p1": project, "/api/v1/projects/p1/scaffold-jobs": { items: [] },
+    "/api/v1/project-templates": { items: [template] }, "/api/v1/workspaces": terminals(false),
+    "/api/v1/components": [{ name: "Pipeline Engine", status: "unhealthy" }, { name: "Experiment Tracker", status: "healthy" }],
+    "/api/v1/functions": { configured: false, items: [] },
+  };
+  const state = (view: ReturnType<typeof app>, name: string) =>
+    view.getAllByText(name, { selector: "dt" })[0].parentElement!.querySelector("dd")!.textContent;
+  setup(fixtures);
+  const admin = { ...manager, permissions: { connections_write: true, projects_write: true }, services: ["projects", "platform", "functions"] };
+  const view = app("projects", { identity: admin, resource: "p1" });
+  await waitFor(() => assert.equal(state(view, "pipelines"), "unhealthy"));
+  assert.equal(state(view, "models"), "healthy");
+  await waitFor(() => assert.equal(state(view, "functions"), "not configured"));
+  assert.equal(state(view, "git"), "Kionga does not check this service here.");
+  assert.equal(state(view, "JupyterLab"), "This workspace is not set up.");
+  view.getByText("Status ready means that this record was saved.");
+  cleanup();
+  setup(fixtures);
+  const user = app("projects", { identity: { ...ordinary, services: ["projects"] }, resource: "p1" });
+  await waitFor(() => assert.equal(state(user, "pipelines"), "Not shown to your account. Ask an administrator."));
+  assert.equal(calls.some((c) => c.path === "/api/v1/components"), false);
+  cleanup();
+  setup(fixtures);
+  const list = app("projects", { identity: admin });
+  fireEvent.click(await list.findByRole("button", { name: "New project" }));
+  await list.findByRole("option", { name: /Production ML/ });
+  fireEvent.change(list.getByLabelText("Starting point"), { target: { value: "production-ml" } });
+  await waitFor(() => assert.equal(state(list, "pipelines"), "unhealthy"));
+  cleanup();
+  // An engine that passed its check and is not in use starts no training.
+  const engine = (status: string) => ({ ...fixtures, "/api/v1/components": [{ name: "Pipeline Engine", status }] });
+  setup(engine("inactive"));
+  const unused = app("projects", { identity: admin, resource: "p1" });
+  await waitFor(() => assert.match(state(unused, "pipelines")!, /not in use, so training cannot start. On Platform, select Use for new operations/));
+  cleanup();
+  setup(engine("inactive"));
+  const reader = app("projects", { identity: { ...ordinary, services: ["projects", "platform"] }, resource: "p1" });
+  await waitFor(() => assert.equal(state(reader, "pipelines"), "Connected, but not in use, so training cannot start. Ask an administrator."));
+  cleanup();
+  setup(engine("configured"));
+  const unchecked = app("projects", { identity: admin, resource: "p1" });
+  await waitFor(() => assert.equal(state(unchecked, "pipelines"), "In use. Kionga has not checked it."));
+  cleanup();
+  setup({ ...fixtures, "/api/v1/components": { __status: 503, body: { error: "unavailable", message: "Could not be read." } } });
+  const failed = app("projects", { identity: admin, resource: "p1" });
+  await waitFor(() => assert.equal(state(failed, "pipelines"), "Its state could not be read. Try again."));
 });

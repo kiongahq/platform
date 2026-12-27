@@ -92,7 +92,7 @@ func (s *Server) modelInputExample(w http.ResponseWriter, r *http.Request) {
 	model, _ := findModel(s.store.Models(), r.PathValue("id"))
 	mlflow := integrations.NewMLflow(os.Getenv("MLFLOW_URL"), os.Getenv("MLFLOW_TOKEN"))
 	if !mlflow.Configured() {
-		writeNotConfigured(w, "Model input examples are not configured: MLFLOW_URL is not set on the gateway, so it cannot read a model's saved input example or signature.", modelInputExampleSteps)
+		writeNotConfigured(w, r, "Model input examples are not configured, so a model's saved input example or signature cannot be read.", "MLFLOW_URL is not set on the gateway.", modelInputExampleSteps)
 		return
 	}
 	if model.Source != nil {

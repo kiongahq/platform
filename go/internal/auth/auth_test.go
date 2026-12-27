@@ -87,6 +87,10 @@ func TestAllowedMatrix(t *testing.T) {
 		{RoleEngineer, http.MethodPut, "/api/v1/connections/conn-1", false},
 		{RoleViewer, http.MethodPut, "/api/v1/connections/conn-1", false},
 		{RoleService, http.MethodPut, "/api/v1/connections/conn-1", false},
+		{RoleOperator, http.MethodDelete, "/api/v1/connections/conn-1", true},
+		{RoleEngineer, http.MethodDelete, "/api/v1/connections/conn-1", false},
+		{RoleViewer, http.MethodDelete, "/api/v1/connections/conn-1", false},
+		{RoleService, http.MethodDelete, "/api/v1/connections/conn-1", false},
 		{RoleService, http.MethodGet, "/api/v1/agents", true},
 	}
 	for _, test := range cases {
