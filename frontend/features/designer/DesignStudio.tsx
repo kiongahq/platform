@@ -267,7 +267,7 @@ export function DesignStudio({
             evaluations.reload();
             overview.reload();
             setMessage(
-              `Evaluation completed: ${value.passed ? "passed" : "failed"} quality gate.`,
+              `Evaluation completed: ${value.passed ? "passed" : "failed"} quality gate.${value.error ? ` ${value.error}` : ""}`,
             );
           }
         })
@@ -391,6 +391,7 @@ export function DesignStudio({
       <Feedback error={error} message={message} />
       {pendingDeploy && <Modal title={`Deploy version ${pendingDeploy.version}?`} onClose={() => setPendingDeploy(null)}>
         <p>Start this published version in the managed Kubernetes runtime.</p>
+        <p>This starts a new agent with its own ID. It does not replace an agent that is already running or move its callers.</p>
         {pendingDeploy.output && <p>The required reply format is checked in the designer and in evaluations. The deployed agent does not check it.</p>}
         <button onClick={() => setPendingDeploy(null)}>Cancel</button>
         <button disabled={!writable || !!blocker} onClick={() => {
@@ -908,6 +909,7 @@ export function DesignStudio({
                   {evaluation.case_count} cases /{" "}
                   {percent(evaluation.pass_rate)} passed
                 </p>
+                {evaluation.error && <p>{evaluation.error}</p>}
                 <Detail value={evaluation.slices} />
                 <ResourceTable
                   rows={evaluation.cases || []}
@@ -1005,7 +1007,8 @@ export function DesignStudio({
               onSubmit={async (body) => {
                 setError("");
                 setMessage("");
-                const known = items(versions.data);
+                // Without the list, nobody can say here whether this is new.
+                const known = versions.data && items(versions.data);
                 const published = await request<Entity>(`${path}/publish`, {
                   method: "POST",
                   body: { ...body, revision: draft.revision },
@@ -1013,9 +1016,11 @@ export function DesignStudio({
                 versions.reload();
                 overview.reload();
                 setMessage(
-                  known.some((item) => item.id === published.id)
-                    ? `Nothing new to publish. This design is already version ${published.version}.`
-                    : `Published v${published.version}.`,
+                  !known
+                    ? `This design is published as version ${published.version}.`
+                    : known.some((item) => item.id === published.id)
+                      ? `Nothing new to publish. This design is already version ${published.version}.`
+                      : `Published v${published.version}.`,
                 );
               }}
             />

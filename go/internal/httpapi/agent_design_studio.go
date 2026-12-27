@@ -390,6 +390,10 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 422, "quality_gate_failed", "The evaluation must be completed and must have evaluated exactly this graph and its required output.")
 			return
 		}
+		if result.missedFormat() {
+			writeError(w, 422, "quality_gate_failed", missedFormatMessage)
+			return
+		}
 		if !result.Passed {
 			writeError(w, 422, "quality_gate_failed", fmt.Sprintf("The evaluation passed %.0f%% of cases; the gate requires %.0f%%.", result.PassRate*100, result.Gate*100))
 			return
@@ -479,9 +483,9 @@ type deployVersionRequest struct {
 	RequireEvaluation bool                `json:"require_evaluation"`
 }
 
-// deployVersion creates a managed agent from an immutable version. Deploying
-// an earlier version is the rollback path; canary weights use the existing
-// agent traffic API.
+// deployVersion creates a managed agent from an immutable version. Every
+// deployment is a new agent with its own ID: deploying an earlier version
+// neither replaces a running agent nor moves its callers.
 func (s *Server) deployVersion(w http.ResponseWriter, r *http.Request) {
 	version, ok := s.ownedVersion(r)
 	if !ok {

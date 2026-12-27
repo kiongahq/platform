@@ -125,8 +125,9 @@ test, evaluate and publish agent graphs inside the Kionga console. The
   behavior hash; publishing unchanged behavior returns the existing version, and
   an evaluation of exactly that design can be attached as the quality gate, also
   after a first publish without one. Versions run from the
-  designer without the draft and deploy to the managed Kubernetes agent runtime;
-  deploying an earlier version rolls back.
+  designer without the draft and deploy to the managed Kubernetes agent runtime.
+  Each deployment is a new agent with its own ID; to go back, deploy the earlier
+  version and call that agent instead.
 
 Graph, component, run-event and artifact schemas live in
 [kiongahq/contracts `agent-graph/`](https://github.com/kiongahq/contracts/tree/main/agent-graph).

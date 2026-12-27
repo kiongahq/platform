@@ -263,6 +263,37 @@ test("a finished evaluation updates the counters", async () => {
   await waitFor(() => assert.ok(counterLoads() > loads, "the counters were not refreshed"));
 });
 
+test("an evaluation without one reply in the required format says why it failed", async () => {
+  const reason = "No reply had the required reply format, so this evaluation cannot pass at any quality gate.";
+  routes[`GET ${base}/fixtures`] = () => ({ revision: 1, cases: [{ id: "one", input: "Hi", expected: {} }] });
+  routes[`POST ${base}/evaluations`] = () => ({ id: "e1", status: "running" });
+  routes["GET /api/v1/agent-evaluations/e1"] = () => ({ id: "e1", status: "completed", passed: false, gate: 0, pass_rate: 0, error: reason });
+  const view = render(<Studio />);
+  tab(view, "Evaluations");
+  const button = await view.findByRole("button", { name: "Run evaluation" });
+  fireEvent.submit(button.closest("form")!);
+  await view.findByText(`Evaluation completed: failed quality gate. ${reason}`, {}, { timeout: 3000 });
+  assert.ok(view.getByText(reason), "the open evaluation must show the reason too");
+});
+
+test("publishing does not claim a new version when the list of versions could not be read", async () => {
+  routes[`GET ${base}/versions`] = () => Response.json({ error: "versions_unavailable", message: "The published versions of this design could not be read. Try again." }, { status: 503 });
+  routes[`POST ${base}/publish`] = () => ({ id: "v1", version: 1 });
+  const view = render(<Studio />);
+  tab(view, "Versions");
+  await view.findByText(/could not be read/);
+  fireEvent.click(view.getByRole("button", { name: "Publish version" }));
+  await view.findByText("This design is published as version 1.");
+});
+
+test("the deployment confirmation says that running agents are not replaced", async () => {
+  routes[`GET ${base}/versions`] = () => ({ items: [{ id: "v1", version: 1, evaluation: { passed: true }, created_at: "2026-12-26T00:00:00Z" }] });
+  const view = render(<Studio />);
+  tab(view, "Versions");
+  fireEvent.click(await view.findByRole("button", { name: "Deploy" }));
+  assert.match((await view.findByRole("dialog")).textContent || "", /new agent with its own ID.*does not replace/);
+});
+
 test("a playground run shows its own graph with live node states beside the conversation", async () => {
   let ended = false;
   routes["GET /api/v1/agent-designs"] = () => ({ items: [design] });

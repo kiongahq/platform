@@ -205,3 +205,40 @@ func TestRepeatedPublishReturnsTheVersionItFirstReturned(t *testing.T) {
 	expect(evaluatedFirst, "", 200, 1)
 	expect(evaluatedFirst, one, 200, 1)
 }
+
+func TestAGateOfZeroStillNeedsAReplyInTheRequiredFormat(t *testing.T) {
+	s := newStudio(t)
+	plain := `{"id":"plain","input":"reply:Amina","expected":{}}`
+	wrong := `{"id":"wrong","input":"reply:{\"name\":\"Amina\",\"action\":\"refund\"}","expected":{"contains":["cancel"]}}`
+
+	ruled := s.create(withRule(extractionRule, 0))
+	path := "/api/v1/agent-designs/" + ruled.ID + "/publish"
+	none := s.evaluate(ruled.ID, `{"gate":0,"cases":[`+plain+`]}`)
+	if none.Passed || none.Gate != 0 || !strings.Contains(none.Error, "required reply format") {
+		t.Errorf("no reply had the required format, but passed=%v error=%q", none.Passed, none.Error)
+	}
+	refused := s.do("POST", path, fmt.Sprintf(`{"revision":1,"evaluation_id":%q}`, none.ID))
+	if refused.Code != 422 || !strings.Contains(refused.Body.String(), "required reply format") {
+		t.Errorf("publish: %d %s", refused.Code, refused.Body.String())
+	}
+
+	// A result stored as passed before this check stays readable, and does not
+	// vouch for a new version.
+	none.ID, none.Passed, none.Error = "age-"+strings.Repeat("e", 24), true, ""
+	s.put(agentEvaluationKind, none.ID, none)
+	if saved := decodeInto[agentEvaluation](t, s.do("GET", "/api/v1/agent-evaluations/"+none.ID, "")); !saved.Passed || saved.Gate != 0 {
+		t.Errorf("the saved result changed: %+v", saved)
+	}
+	if refused := s.do("POST", path, fmt.Sprintf(`{"revision":1,"evaluation_id":%q}`, none.ID)); refused.Code != 422 {
+		t.Errorf("publish with the saved result: %d %s", refused.Code, refused.Body.String())
+	}
+
+	// One reply in the format is enough for the format; the gate judges the rest.
+	if some := s.evaluate(ruled.ID, `{"gate":0,"cases":[`+plain+`,`+wrong+`]}`); !some.Passed || some.PassRate != 0 || some.Error != "" {
+		t.Errorf("one reply had the format: %+v", some)
+	}
+	free := s.create(runnableDesign)
+	if measured := s.evaluate(free.ID, `{"gate":0,"cases":[{"id":"fails","input":"fail","expected":{}}]}`); !measured.Passed || measured.Error != "" {
+		t.Errorf("a gate of zero without a required format changed: %+v", measured)
+	}
+}

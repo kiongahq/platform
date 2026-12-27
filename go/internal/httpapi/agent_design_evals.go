@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -132,6 +133,14 @@ func (e agentEvaluation) covers(hash string, output *outputRequirement) bool {
 	return e.ContentSHA256 == hash && e.OutputRequirement.equal(output)
 }
 
+const missedFormatMessage = "No reply had the required reply format, so this evaluation cannot pass at any quality gate."
+
+// missedFormat reports that replies had to follow a format and none did. A
+// run succeeds only when its reply follows the format.
+func (e *agentEvaluation) missedFormat() bool {
+	return e.OutputRequirement != nil && !slices.ContainsFunc(e.Cases, func(item evaluationCase) bool { return item.Status == "succeeded" })
+}
+
 // summarize recomputes aggregate metrics from the case results.
 func (e *agentEvaluation) summarize() {
 	e.CaseCount, e.Completed, e.CostUSD, e.InputTokens, e.OutputTokens = len(e.Cases), 0, 0, 0, 0
@@ -160,7 +169,10 @@ func (e *agentEvaluation) summarize() {
 	if len(e.Cases) > 0 {
 		e.PassRate = float64(passed) / float64(len(e.Cases))
 	}
-	e.Passed = e.Status == "completed" && e.PassRate >= e.Gate
+	e.Passed, e.Error = e.Status == "completed" && e.PassRate >= e.Gate, ""
+	if e.Status == "completed" && e.missedFormat() {
+		e.Passed, e.Error = false, missedFormatMessage
+	}
 	e.P95LatencyMS = percentile(durations, 0.95)
 	e.summarizeJudging()
 }

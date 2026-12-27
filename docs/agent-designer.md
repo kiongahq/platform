@@ -6,8 +6,9 @@ This guide follows one agent from an empty canvas to a published version in the
 ## 1. Build and save
 
 Choose a starter or select **Add input and output**, then connect components.
-Select **Save revision**. Each save makes a new revision, and earlier ones stay
-under **Revision history**.
+Select **Save revision**. Each save makes a new revision. **Revision history**
+keeps the last 20 earlier revisions; a save beyond that drops the oldest one.
+Published versions are stored separately and are not dropped.
 
 ## 2. Try it in the playground
 
@@ -43,7 +44,13 @@ API clients send the rule as `output` when they save a design:
 ## 4. Test and evaluate
 
 Add cases in **Tests**, or save a playground run as a case. Then run them in
-**Evaluations**. An evaluation passes when enough cases pass its quality gate.
+**Evaluations**. An evaluation passes when the share of passing cases reaches its
+quality gate.
+
+If the design has a required reply format, at least one reply must have that
+format. An evaluation in which none does fails at every gate, also at 0%, and
+says so. A gate of 0% otherwise passes whatever the cases show, so use it to
+measure, not to approve. Saved evaluations and their gates stay readable.
 
 ## 5. Publish
 
@@ -54,7 +61,15 @@ the API rejects any other.
 
 You can publish first and evaluate later. Publish the same design again with the
 passing evaluation: this creates the next version and leaves the first one as it
-was. Repeating a request returns the version that already exists.
+was.
+
+Repeating a request creates nothing and returns the version that already holds
+the same design and evaluation. If several match, it returns the lowest number,
+so a retry gets the same answer after later versions exist. A request without an
+evaluation matches any version of the same design, evaluated or not.
+
+If the published versions cannot be read, publishing stops with
+`503 versions_unavailable` and saves nothing. Try again.
 
 ## 6. Deploy
 
@@ -63,5 +78,16 @@ installation has none, the designer says so from the start. You can still build,
 test, evaluate, publish and run versions in the playground.
 
 **Require a passing evaluation to deploy** is on by default. A version without
-one stays available to run but not to deploy with this check. Deploying an earlier
-version rolls back.
+one stays available to run but not to deploy with this check.
+
+Every deployment starts a new agent with its own ID. It does not replace an agent
+that is already running, and it does not move that agent's callers. To go back to
+an earlier version:
+
+1. Deploy the earlier version. If its agent is still running, use that one instead.
+2. Wait until the agent is ready in **Agents**.
+3. Change your application to call the ID of that agent.
+
+The other agent keeps running and keeps answering requests sent to its ID. The
+canary weight of an agent is recorded only. It does not divide requests between
+agents.
