@@ -14,7 +14,7 @@ import type { List, Team, TeamRun } from "./types";
 const VIEW = "team-runs";
 export function TeamRunsView(props: ViewProps) {
   const { identity, project, resource, onNavigate } = props;
-  if (resource) return <RunView id={resource} identity={identity} onBack={() => onNavigate(VIEW)} />;
+  if (resource) return <RunView key={resource} id={resource} identity={identity} onBack={() => onNavigate(VIEW)} />;
   return <RunList {...props} />;
 }
 function RunList({ identity, project, onNavigate }: ViewProps) {

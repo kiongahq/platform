@@ -24,6 +24,7 @@ import {
   conflictFrom,
   failureText,
   setSearchParam,
+  useItemNotice,
   type SaveConflict,
 } from "./shared";
 import { applyTemplate, TEAM_TEMPLATES } from "./templates";
@@ -37,8 +38,8 @@ const comparable = (draft: Team) => JSON.stringify(teamPayload(draft));
 export function TeamsView({ identity, project, resource, onNavigate }: ViewProps) {
   const writable = identity.permissions.agents_write === true;
   const list = useQuery<List<Team>>(resource ? null : TEAMS_PATH);
-  const [notice, setNotice] = useState(""),
-    [seed, setSeed] = useState<Team | null>(null),
+  const [notice, setNotice] = useItemNotice(resource);
+  const [seed, setSeed] = useState<Team | null>(null),
     [templateOpen, setTemplateOpen] = useState(false),
     [starting, setStarting] = useState<Team | null>(null),
     [removing, setRemoving] = useState<Team | null>(null);
@@ -132,7 +133,7 @@ export function TeamsView({ identity, project, resource, onNavigate }: ViewProps
           onApplied={(team) => {
             setSeed(team);
             setTemplateOpen(false);
-            setNotice("Agents are ready. Review this team, then save it. Add any grants the template lists on the Reusable agents page.");
+            setNotice("Agents are ready. Review this team, then save it. Add any grants the template lists on the Reusable agents page.", "new");
             onNavigate(VIEW, "new");
           }}
         />
@@ -171,6 +172,7 @@ function TemplateDialog({
     [target, setTarget] = useState(project),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const onScreen = useOnScreen();
   const chosen = TEAM_TEMPLATES.find((item) => item.id === template)!;
   return (
     <Modal title="Use a team template" onClose={onClose}>
@@ -185,8 +187,11 @@ function TemplateDialog({
           setBusy(true);
           setError("");
           try {
-            onApplied(await applyTemplate(chosen, target, await definitionsApi.list()));
+            const team = await applyTemplate(chosen, target, await definitionsApi.list());
+            // Closed in the meantime: the person is doing something else now.
+            if (onScreen.current) onApplied(team);
           } catch (failure) {
+            if (!onScreen.current) reportLateFailure(failure);
             setError(`${errorMessage(failure)} Agents already created are reused when you retry.`);
             setBusy(false);
           }
@@ -232,6 +237,7 @@ export function StartRunDialog({
     [sideEffects, setSideEffects] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const onScreen = useOnScreen();
   const selectedTeam = team || teams?.find(item => item.id === teamId);
   const [checked, setChecked] = useState(false);
   const [steps, setSteps] = useState<DraftStep[]>([]);
@@ -262,8 +268,9 @@ export function StartRunDialog({
             const request = { ...body, idempotency_key: key.current };
             validateRunSize(request);
             const run = await runsApi.start(request);
-            onStarted(run.id);
+            if (onScreen.current) onStarted(run.id);
           } catch (failure) {
+            if (!onScreen.current) reportLateFailure(failure);
             const hint = checked && failure instanceof APIError && failure.code === "invalid_plan" && steps.some(s => s.judge)
               ? " Ask your operator to check the configured judge model, or turn off judging to run schema checks only."
               : "";
@@ -349,7 +356,7 @@ function TeamEditor({
   seed: Team | null;
   writable: boolean;
   notice: string;
-  onNotice: (value: string) => void;
+  onNotice: (value: string, id?: string) => void;
   onBack: () => void;
   onStarted: (id: string) => void;
 }) {
@@ -373,7 +380,7 @@ export function TeamForm({
   initial: Team;
   writable: boolean;
   notice: string;
-  onNotice: (value: string) => void;
+  onNotice: (value: string, id?: string) => void;
   onBack: () => void;
   onStarted: (id: string) => void;
 }) {
@@ -415,7 +422,7 @@ export function TeamForm({
       setDraft((old) => ({ ...old, id: result.id, revision: result.revision }));
       // Once this editor is gone, the page and its address belong to another item.
       if (!onScreen.current) return;
-      onNotice(`Saved ${result.name}, revision ${result.revision}.`);
+      onNotice(`Saved ${result.name}, revision ${result.revision}.`, result.id);
       if (!saved.id && result.id) setSearchParam("resource", result.id);
     } catch (failure) {
       if (!onScreen.current) reportLateFailure(failure);

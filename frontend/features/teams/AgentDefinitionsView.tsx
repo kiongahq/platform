@@ -17,6 +17,7 @@ import {
   conflictFrom,
   failureText,
   setSearchParam,
+  useItemNotice,
   type SaveConflict,
 } from "./shared";
 import { AgentStarter, starterFields } from "./AgentStarter";
@@ -42,7 +43,7 @@ const comparable = (draft: AgentDefinition) => JSON.stringify(definitionPayload(
 
 export function AgentDefinitionsView({ identity, project, resource, onNavigate, projectOptions }: ViewProps) {
   const writable = identity.permissions.agents_write === true;
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useItemNotice(resource);
   const list = useQuery<List<AgentDefinition>>(resource ? null : DEFINITIONS_PATH);
   const [removing, setRemoving] = useState<AgentDefinition | null>(null);
   if (resource)
@@ -148,7 +149,7 @@ function DefinitionEditor({
   identity: ViewProps["identity"];
   writable: boolean;
   notice: string;
-  onNotice: (value: string) => void;
+  onNotice: (value: string, id?: string) => void;
   onBack: () => void;
 }) {
   const query = useQuery<AgentDefinition>(id ? `${DEFINITIONS_PATH}/${encodeURIComponent(id)}` : null);
@@ -178,7 +179,7 @@ export function DefinitionForm({
   identity: ViewProps["identity"];
   writable: boolean;
   notice: string;
-  onNotice: (value: string) => void;
+  onNotice: (value: string, id?: string) => void;
   onBack: () => void;
 }) {
   const [draft, setDraft] = useState<AgentDefinition>(initial),
@@ -209,6 +210,11 @@ export function DefinitionForm({
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
   const change = (patch: Partial<AgentDefinition>) => setDraft((old) => ({ ...old, ...patch }));
+  // An error names a tool by its place in the list, which any change can move.
+  function changeTools(patch: Partial<AgentDefinition>) {
+    change(patch);
+    setErrors((old) => Object.fromEntries(Object.entries(old).filter(([name]) => !name.startsWith("tools."))));
+  }
   const limit = (key: keyof AgentDefinition["limits"], value: string) =>
     setDraft((old) => ({ ...old, limits: { ...old.limits, [key]: value === "" ? Number.NaN : Number(value) } }));
   function chooseProject(value: string) {
@@ -266,7 +272,7 @@ export function DefinitionForm({
       setDraft((old) => ({ ...old, id: result.id, revision: result.revision }));
       // Once this editor is gone, the page and its address belong to another item.
       if (!onScreen.current) return;
-      onNotice(`Saved ${result.name}, revision ${result.revision}.`);
+      onNotice(`Saved ${result.name}, revision ${result.revision}.`, result.id);
       if ((!saved.id || copying) && result.id) setSearchParam("resource", result.id);
     } catch (failure) {
       const clash = conflictFrom(failure);
@@ -332,7 +338,7 @@ export function DefinitionForm({
             {pickTools ? "Hide tool choices" : "Choose tools (optional)"}
           </button>}
           {!personal && pickTools && <ToolPicker simple onLabel={(key, name) => setChosenNames(old => ({ ...old, [key]: name }))} project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
-            onChange={tools => change({ tools, workspace: tools.some(tool => tool.kind === "sandbox") ? "sandbox" : "none" })} />}
+            onChange={tools => changeTools({ tools, workspace: tools.some(tool => tool.kind === "sandbox") ? "sandbox" : "none" })} />}
           {draft.tools.length > 0 && <p>Large tool results can exhaust the 16,000 token budget. Review limits in Advanced.</p>}
           {draft.tools.length > 0 && <AuthoritySummary tools={draft.tools} names={chosenNames} />}
           </>
@@ -344,7 +350,7 @@ export function DefinitionForm({
         <SelectField id="definition-model" label="Model" value={draft.model} error={errors.model} disabled={disabled} options={MODEL_OPTIONS} onChange={(value) => change({ model: value })} />
         {!personal && <>
         <SelectField id="definition-workspace" label="Workspace" value={draft.workspace} error={errors.workspace} disabled={disabled} help="Code sandbox and git access need the sandbox workspace." options={[{ value: "none", label: "None" }, { value: "sandbox", label: "Sandbox" }]} onChange={(value) => change({ workspace: value as AgentDefinition["workspace"] })} />
-        <ToolPicker project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled} onChange={(tools) => change({ tools })} />
+        <ToolPicker project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled} onChange={(tools) => changeTools({ tools })} />
         </>}
         <AuthoritySummary tools={draft.tools} />
         <fieldset className="field-wide team-limits">
