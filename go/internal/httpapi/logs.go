@@ -42,11 +42,11 @@ func (s *Server) logStore() store.LogStore {
 // appendLogs redacts and stores entries; failures are logged, never fatal,
 // because logging must not break execution.
 func (s *Server) appendLogs(entries []api.LogEntry) {
-	logs := s.logStore()
 	s.appendLogsContext(context.Background(), entries)
 }
 
 func (s *Server) appendLogsContext(ctx context.Context, entries []api.LogEntry) {
+	logs := s.logStore()
 	if logs == nil || len(entries) == 0 {
 		return
 	}
@@ -156,8 +156,8 @@ func (s *Server) ingestRunLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 // logFilterFor builds a filter from the query string and restricts it to the
-// caller's readable projects. It returns ok=false when the caller asked for a
-// run or project they cannot read.
+// caller's readable projects. It returns a status and message when the caller
+// asked for a run or project they cannot read, by the same rule as the run page.
 func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	q := r.URL.Query()
 	filter := api.LogFilter{RunID: q.Get("run_id"), Node: q.Get("node"), PipelineID: q.Get("pipeline_id"), Query: strings.TrimSpace(q.Get("q"))}
@@ -189,7 +189,7 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	allowed := allowedProjectIDs(s.store, caller)
 	if filter.RunID != "" {
 		run, err := s.store.Run(filter.RunID)
-		if err != nil || !projectAllowed(s.store, caller, run.ProjectID) {
+		if err != nil || !projectAllowed(s.store, caller, run.ProjectID) || !s.authorizerFor(r).allowed(policy.PipelineRead, runResource(run)) {
 			return filter, http.StatusNotFound, "run not found"
 		}
 	}
@@ -210,18 +210,36 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	return filter, 0, ""
 }
 
-// visibleLogs keeps entries the caller may read under policy (logs:Read on
-// the entry's pipeline). Assignment-based project scoping already narrowed
-// the query; this applies attached policies, including explicit denies.
+// visibleLogs keeps entries the caller may read under policy: pipeline:Read
+// and logs:Read on the entry's pipeline, as on the run page. Assignment-based
+// project scoping already narrowed the query; this applies attached policies,
+// including explicit denies.
 func (s *Server) visibleLogs(r *http.Request, entries []api.LogEntry) []api.LogEntry {
 	a := s.authorizerFor(r)
+	resources, decided := map[string]string{}, map[string]bool{}
 	out := entries[:0]
 	for _, entry := range entries {
-		pipelineID := entry.PipelineID
-		if pipelineID == "" {
-			pipelineID = "training-pipeline"
+		resource := policy.PipelineResource(entry.ProjectID, entry.PipelineID)
+		if entry.PipelineID == "" {
+			// A run without a definition is protected under its own name, which
+			// its entries do not carry.
+			known := false
+			if resource, known = resources[entry.RunID]; !known {
+				if run, err := s.store.Run(entry.RunID); err == nil {
+					resource = runResource(run)
+				}
+				resources[entry.RunID] = resource
+			}
+			if resource == "" {
+				continue // no run to check: the run page would show nothing
+			}
 		}
-		if a.allowed(policy.LogsRead, policy.PipelineResource(entry.ProjectID, pipelineID)) {
+		visible, known := decided[resource]
+		if !known {
+			visible = a.allowed(policy.PipelineRead, resource) && a.allowed(policy.LogsRead, resource)
+			decided[resource] = visible
+		}
+		if visible {
 			out = append(out, entry)
 		}
 	}

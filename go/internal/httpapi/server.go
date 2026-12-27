@@ -618,6 +618,20 @@ func (s *Server) runFor(w http.ResponseWriter, r *http.Request, action string) (
 	return run, true
 }
 
+// writeRun answers a change to a run with the run as the caller may read it:
+// without logs when logs:Read is denied, and with nothing but its identity and
+// status when pipeline:Read is denied.
+func (s *Server) writeRun(w http.ResponseWriter, r *http.Request, run api.PipelineRun, err error, success int) {
+	if err == nil {
+		visible, ok := s.authorizerFor(r).visibleRun(run)
+		if !ok {
+			visible = api.PipelineRun{ID: run.ID, ProjectID: run.ProjectID, Name: run.Name, Status: run.Status, CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt, Steps: []api.PipelineStep{}}
+		}
+		run = visible
+	}
+	writeMutation(w, s.ownerLabelsFor(r).run(run), err, success)
+}
+
 func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.runFor(w, r, policy.PipelineRun); !ok {
 		return
@@ -634,7 +648,7 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 			log.Printf("prefect cancel failed for run %s (%s): %v", item.ID, item.EngineRunID, cancelErr)
 		}
 	}
-	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusOK)
+	s.writeRun(w, r, item, err, http.StatusOK)
 }
 
 // updateRunStep receives step transitions from the executing pipeline itself
@@ -653,7 +667,7 @@ func (s *Server) updateRunStep(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	item, err := s.reportStep(r.PathValue("id"), req, actor(r))
-	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusOK)
+	s.writeRun(w, r, item, err, http.StatusOK)
 }
 func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	previous, ok := s.runFor(w, r, policy.PipelineRun)
@@ -679,7 +693,7 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		item = s.dispatchPipeline(r.Context(), item)
 	}
-	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusAccepted)
+	s.writeRun(w, r, item, err, http.StatusAccepted)
 }
 
 func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
@@ -738,7 +752,7 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run = s.dispatchPipeline(r.Context(), run)
-	writeJSON(w, http.StatusAccepted, s.ownerLabelsFor(r).run(run))
+	s.writeRun(w, r, run, nil, http.StatusAccepted)
 }
 
 func firstFailure(result PreflightResult) string {
