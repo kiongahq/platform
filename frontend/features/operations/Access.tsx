@@ -454,7 +454,7 @@ function IAM({ tab }: { tab: string }) {
     groups.reload();
     policies.reload();
     attachments.reload();
-  });
+  }, tab);
   return (
     <>
       {action.feedback}
@@ -502,6 +502,7 @@ function IAM({ tab }: { tab: string }) {
                   <button onClick={() => setGroup(row)}>Edit</button>
                   <button
                     className="danger"
+                    disabled={action.busy}
                     onClick={() => {
                       if (
                         window.confirm(
@@ -570,6 +571,7 @@ function IAM({ tab }: { tab: string }) {
                   {!row.managed && (
                     <>
                       <button
+                        disabled={action.busy}
                         onClick={() =>
                           void action
                             .run(
@@ -579,11 +581,11 @@ function IAM({ tab }: { tab: string }) {
                                 ),
                               "History loaded.",
                               row.id,
+                              (value) => {
+                                setSelectedPolicy(row);
+                                setHistory(items(value));
+                              },
                             )
-                            .then((value) => {
-                              setSelectedPolicy(row);
-                              setHistory(items(value));
-                            })
                             .catch(() => {})
                         }
                       >
@@ -591,6 +593,7 @@ function IAM({ tab }: { tab: string }) {
                       </button>
                       <button
                         className="danger"
+                        disabled={action.busy}
                         onClick={() => {
                           if (
                             window.confirm(
@@ -677,6 +680,7 @@ function IAM({ tab }: { tab: string }) {
               actions={(row) => (
                 <button
                   className="danger"
+                  disabled={action.busy}
                   onClick={() => {
                     if (
                       window.confirm(

@@ -3,7 +3,7 @@ import { CodeBlock } from "@/components/ui/CodeBlock";
 import { DownloadButton } from "@/components/ui/DownloadButton";
 import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
-import { useEffect, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
 import { Logs } from "./Logs";
 import { ExecutionGraph } from "./ExecutionGraph";
@@ -117,22 +117,24 @@ export function Pipelines({
     });
     onNavigate("pipelines", "");
   }
+  // The run or flow whose dialog is open. Its messages go when it closes.
+  const subject = `${resource}|${definition?.id || ""}`;
   const action = useAction(() => {
     runs.reload();
     definitions.reload();
     revisions.reload();
     run.reload();
-  });
+  }, subject);
   // Reads one document of a definition. Nothing on the page changes with it.
-  const reader = useAction();
+  const reader = useAction(undefined, subject);
   const read = (path: string, place: string) =>
     void reader
       .run(
         () => request(`/api/v1/pipelines/definitions/${path}`),
         "Loaded.",
         place,
+        setRevision,
       )
-      .then(setRevision)
       .catch(() => {});
   return (
     <>
@@ -400,6 +402,7 @@ export function Pipelines({
                       {["queued", "running"].includes(run.data.status) && (
                         <button
                           className="danger"
+                          disabled={action.busy}
                           onClick={() => {
                             if (
                               window.confirm(
@@ -423,6 +426,7 @@ export function Pipelines({
                         </button>
                       )}
                       <button
+                        disabled={action.busy}
                         onClick={() =>
                           void action
                             .run(
@@ -507,13 +511,14 @@ export function Pipelines({
           {(definition.triggers || []).map(
             (trigger: RecordData, index: number) =>
               trigger.type === "schedule" && (
-                <div className="toolbar" key={index}>
+                <Fragment key={index}>
+                <div className="toolbar">
                   <code>{trigger.cron}</code>
                   <span>{trigger.timezone || "UTC"}</span>
                   <Status value={trigger.paused ? "paused" : "active"} />
                   <span>Next {date(trigger.next_run_at)}</span>
                   <button
-                    disabled={!can(identity, "pipelines_write")}
+                    disabled={!can(identity, "pipelines_write") || action.busy}
                     onClick={() =>
                       void action
                         .run(
@@ -523,18 +528,19 @@ export function Pipelines({
                               { method: "POST", body: {} },
                             ),
                           "Schedule updated.",
-                          "definition",
+                          `schedule:${index}`,
+                          setDefinition,
                         )
-                        .then((value) => setDefinition(value))
                         .catch(() => {})
                     }
                   >
                     {trigger.paused ? "Resume" : "Pause"}
                   </button>
                 </div>
+                {action.feedbackAt(`schedule:${index}`)}
+                </Fragment>
               ),
           )}
-          {action.feedbackAt("definition")}
           <h3>Revision history</h3>
           <State {...revisions} retry={revisions.reload}>
             <Table
@@ -566,7 +572,7 @@ export function Pipelines({
                     View revision
                   </button>
                   <button
-                    disabled={!can(identity, "pipelines_write")}
+                    disabled={!can(identity, "pipelines_write") || action.busy}
                     onClick={() => {
                       if (
                         window.confirm(
@@ -582,11 +588,8 @@ export function Pipelines({
                               ),
                             "Revision restored.",
                             `revision:${row.revision}`,
+                            () => setDefinition(null),
                           )
-                          .then(() => {
-                            revisions.reload();
-                            setDefinition(null);
-                          })
                           .catch(() => {});
                     }}
                   >

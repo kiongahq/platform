@@ -8,6 +8,7 @@ import {
   Fragment,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -565,51 +566,86 @@ export function Table({
     </div>
   );
 }
+const NO_ERRORS: Record<string, string> = {};
 /**
- * Runs a page's actions one at a time. Give `run` the place of a control that can
- * be far from the page's own `feedback`, such as a table row's id. A failure then
- * shows where the page puts `feedbackAt(place)`, beside that control.
+ * Runs a page's actions and keeps what each one reported.
+ *
+ * Give `run` the place of the control, such as a table row's id. Its failure then
+ * shows only where the page puts `feedbackAt(place)`. A place keeps the result of
+ * the action started there last, so an older answer that arrives late is dropped.
+ * Disable controls that share a place while `busy`.
+ *
+ * `subject` names what the controls act on, such as the item a dialog shows. Once
+ * it changes, placed errors are gone, and a late failure is reported in `feedback`
+ * as one from before. Use `done` for a result that changes the page: it is called
+ * only for the last such action, and only while its subject is still on screen.
  */
-export function useAction(reload?: () => void) {
-  const [error, setError] = useState(""),
-    [place, setPlace] = useState(""),
-    [message, setMessage] = useState(""),
-    [busy, setBusy] = useState(false);
+export function useAction(reload?: () => void, subject = "") {
+  const [errors, setErrors] = useState(NO_ERRORS),
+    [page, setPage] = useState({ error: "", message: "" }),
+    [pending, setPending] = useState<{ id: number; subject: string }[]>([]);
+  const started = useRef(0),
+    lastAt = useRef(new Map<string, number>()),
+    lastDone = useRef(0),
+    onScreen = useRef<string | null>(null);
+  const busy = pending.some((item) => item.subject === subject);
   useHeldFocus(busy);
-  async function run(action: () => Promise<any>, success = "Saved.", at = "") {
-    setError("");
-    setPlace(at);
-    setMessage("");
-    setBusy(true);
+  useLayoutEffect(() => {
+    onScreen.current = subject;
+    return () => {
+      onScreen.current = null;
+      setErrors(NO_ERRORS);
+    };
+  }, [subject]);
+  async function run<T = any>(
+    action: () => Promise<T>,
+    success = "Saved.",
+    at = "",
+    done?: (result: T) => void,
+  ): Promise<T> {
+    const id = ++started.current;
+    lastAt.current.set(at, id);
+    if (done) lastDone.current = id;
+    setErrors(({ [at]: _, ...rest }) => rest);
+    setPage({ error: "", message: "" });
+    setPending((old) => [...old, { id, subject }]);
     try {
       const result = await action();
-      setMessage(success);
+      setPage((old) => ({ ...old, message: success }));
       reload?.();
+      if (lastDone.current === id && onScreen.current === subject)
+        done?.(result);
       return result;
-    } catch (error) {
-      setError((error as Error).message);
-      throw error;
+    } catch (failure) {
+      const error = (failure as Error).message;
+      if (!at) setPage((old) => ({ ...old, error }));
+      else if (onScreen.current !== subject)
+        setPage((old) => ({
+          ...old,
+          error: `An action you started earlier did not succeed: ${error}`,
+        }));
+      else if (lastAt.current.get(at) === id)
+        setErrors((old) => ({ ...old, [at]: error }));
+      throw failure;
     } finally {
-      setBusy(false);
+      setPending((old) => old.filter((item) => item.id !== id));
     }
   }
   return {
     run,
     busy,
-    error,
-    message,
     feedbackAt: (at: string) =>
-      error && at && at === place ? <Feedback error={error} /> : null,
+      errors[at] ? <Feedback error={errors[at]} /> : null,
     feedback: (
       <>
-        {error && !place && (
+        {page.error && (
           <p className="feedback error" role="alert">
-            {error}
+            {page.error}
           </p>
         )}
-        {message && (
+        {page.message && (
           <p className="feedback" role="status">
-            {message}
+            {page.message}
           </p>
         )}
       </>

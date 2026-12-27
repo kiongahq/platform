@@ -307,6 +307,7 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
       )}
       {resource && (
         <ApplicationDetail
+          key={resource}
           name={resource}
           summary={selected}
           writable={writable}
@@ -374,8 +375,7 @@ function ApplicationDetail({
           onClick={() => {
             if (!window.confirm(`Delete ${name}? Its pods, address and autoscaler are removed.`)) return;
             void action
-              .run(() => request(`/api/v1/applications/${encode(name)}`, { method: "DELETE" }), "Application deleted.")
-              .then(onClose)
+              .run(() => request(`/api/v1/applications/${encode(name)}`, { method: "DELETE" }), "Application deleted.", "", onClose)
               .catch(() => {});
           }}
         >

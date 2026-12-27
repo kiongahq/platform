@@ -35,6 +35,7 @@ Articles use a narrow reading measure, strong heading hierarchy and clear author
 - Statuses, codes and record field names from the gateway go through `frontend/lib/labels.ts`. Never print a raw value such as `not_configured` as the text.
 - Name a project wherever one is shown. The id is the fallback when the name is not available.
 - An error stands beside the control that caused it, is announced to screen readers and stays until that part of the page changes or the action runs again. Use `usePlacedFeedback` for a page with several parts, and the place argument of `useAction` with the table's `note` for row actions. The top of a page is only for messages about the whole page.
+- A message belongs to one item. Give `useAction` the item on screen as its subject, and put an answer on screen through `done`, not after `await`. Then a late answer or an error from an item that the person left cannot appear in the dialog of another.
 - Destructive operations require confirmation or a recoverable action.
 - Mobile layouts preserve access to navigation, forms, tables and workflow actions.
 

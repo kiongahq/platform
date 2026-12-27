@@ -194,7 +194,9 @@ export function PipelineEditor({
     );
   const [dirty, setDirty] = useState(false);
   // Schedules and revisions stand far below Save, so each reports beside itself.
+  // The place names the flow, so a late answer never shows beside another one.
   const notes = usePlacedFeedback();
+  const here = (place: string) => `${resource}/${place}`;
   useUnsaved(dirty);
   const [definition, setDefinition] = useState<Definition>(() =>
       defaultDefinition(project),
@@ -211,6 +213,7 @@ export function PipelineEditor({
     [validation, setValidation] = useState<Validation | null>(null),
     [selectedNode, setSelectedNode] = useState<Job | null>(null),
     [diff, setDiff] = useState<{
+      definition: string;
       revision: number;
       parts: ReturnType<typeof pipelineLineDiff>;
     } | null>(null);
@@ -1087,7 +1090,7 @@ export function PipelineEditor({
               <h2>Active schedules</h2>
               {schedules.length ? (
                 schedules.map((schedule) => {
-                  const place = `schedule:${schedule.index}`;
+                  const place = here(`schedule:${schedule.index}`);
                   return <Fragment key={schedule.index}>
                   <div className="toolbar">
                     <span className="status">
@@ -1180,11 +1183,12 @@ export function PipelineEditor({
                                 ),
                               ]);
                               setDiff({
+                                definition: resource,
                                 revision: revision.revision,
                                 parts: pipelineLineDiff(old.yaml, current.yaml),
                               });
                             } catch (failure) {
-                              notes.fail(`revision:${revision.revision}`, errorMessage(failure));
+                              notes.fail(here(`revision:${revision.revision}`), errorMessage(failure));
                             }
                           }}
                         >
@@ -1210,11 +1214,11 @@ export function PipelineEditor({
                               definitionQuery.reload();
                               revisions.reload();
                               notes.say(
-                                `revision:${revision.revision}`,
+                                here(`revision:${revision.revision}`),
                                 `Restored revision ${revision.revision}.`,
                               );
                             } catch (failure) {
-                              notes.fail(`revision:${revision.revision}`, errorMessage(failure));
+                              notes.fail(here(`revision:${revision.revision}`), errorMessage(failure));
                             } finally {
                               setBusy(false);
                             }
@@ -1222,7 +1226,7 @@ export function PipelineEditor({
                         >
                           Roll back
                         </button>
-                        {notes.at(`revision:${revision.revision}`)}
+                        {notes.at(here(`revision:${revision.revision}`))}
                       </>
                     ) : (
                       <span>Current revision</span>
@@ -1230,7 +1234,7 @@ export function PipelineEditor({
                   }
                 />
               </DataState>
-              {diff && (
+              {diff?.definition === resource && (
                 <div role="region" aria-label="Line differences">
                   <h3>Revision {diff.revision} to current</h3>
                   <CodeBlock
@@ -1259,7 +1263,7 @@ export function PipelineEditor({
                     setYaml(saved.yaml);
                     setMode("yaml");
                   } catch (failure) {
-                    notes.fail("yaml", errorMessage(failure));
+                    notes.fail(here("yaml"), errorMessage(failure));
                   }
                 }}
               >
@@ -1273,15 +1277,15 @@ export function PipelineEditor({
                       `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
                     );
                     await navigator.clipboard.writeText(saved.yaml);
-                    notes.say("yaml", "YAML copied.");
+                    notes.say(here("yaml"), "YAML copied.");
                   } catch (failure) {
-                    notes.fail("yaml", errorMessage(failure));
+                    notes.fail(here("yaml"), errorMessage(failure));
                   }
                 }}
               >
                 Copy saved YAML
               </button>
-              {notes.at("yaml")}
+              {notes.at(here("yaml"))}
             </section>
           </>
         )}

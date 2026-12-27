@@ -215,3 +215,171 @@ test("the designer keeps canvas, validation and test case messages beside their 
   beside(await view.findByText("Too many test cases"), save);
   assert.equal(view.container.querySelector("#design-message")?.textContent, "");
 });
+
+/** Two flows with two revisions and two schedules each. */
+const flow = (id: string, name: string) => ({
+  id, name, project_id: "p1", version: "1", jobs: [],
+  triggers: [{ type: "schedule", cron: "0 1 * * *" }, { type: "schedule", cron: "0 2 * * *" }],
+});
+const FLOWS = {
+  "GET /api/v1/pipelines/definitions": { items: [flow("a", "Flow A"), flow("b", "Flow B")] },
+  "GET /api/v1/pipelines/definitions/a/revisions": { items: [{ revision: 1 }, { revision: 2 }] },
+  "GET /api/v1/pipelines/definitions/b/revisions": { items: [{ revision: 1 }, { revision: 2 }] },
+};
+type View = ReturnType<typeof render>;
+async function openFlow(view: View, name: string) {
+  const row = (await view.findAllByText(name)).map((cell) => cell.closest("tr")).find(Boolean)!;
+  fireEvent.click(within(row).getByRole("button", { name: "Details" }));
+  const dialog = await view.findByRole("dialog", { name, hidden: true });
+  await within(dialog).findAllByRole("button", { name: "View revision", hidden: true });
+  return within(dialog);
+}
+const button = (scope: any, name: string, index = 0) =>
+  scope.getAllByRole("button", { name, hidden: true })[index] as HTMLButtonElement;
+const settle = () => act(() => new Promise((done) => setTimeout(done, 20)));
+
+test("closing a flow drops its messages, so the next flow opens without them", async () => {
+  gateway({
+    ...FLOWS,
+    "GET /api/v1/pipelines/definitions/a/yaml": refused("YAML not available", 503),
+    "GET /api/v1/pipelines/definitions/a/revisions/1": refused("Revision not found", 404),
+    "POST /api/v1/pipelines/definitions/a/triggers/0/pause": refused("The engine is offline", 503),
+  });
+  const view = page("pipelines");
+  for (const next of ["Flow B", "Flow A"])
+    for (const [name, message] of [
+      ["View YAML", "YAML not available"], ["View revision", "Revision not found"], ["Pause", "The engine is offline"],
+    ]) {
+      const first = await openFlow(view, "Flow A");
+      fireEvent.click(button(first, name));
+      beside(await view.findByText(message), button(first, name));
+      fireEvent.click(button(first, "Close Flow A"));
+      const second = await openFlow(view, next);
+      assert.deepEqual(second.queryAllByRole("alert", { hidden: true }).map((item) => item.textContent), []);
+      fireEvent.click(button(second, `Close ${next}`));
+    }
+  const dialog = await openFlow(view, "Flow A");
+  fireEvent.click(button(dialog, "View YAML"));
+  await view.findByText("YAML not available");
+  fireEvent.click(button(dialog, "View revision"));
+  await view.findByText("Revision not found");
+  assert.ok(view.queryByText("YAML not available"), "another place keeps its own message");
+});
+
+test("a late answer about one flow never appears in the dialog of another", async () => {
+  const yaml = held(), pause = held(), restore = held();
+  gateway({
+    ...FLOWS,
+    "GET /api/v1/pipelines/definitions/a/yaml": yaml.answer,
+    "POST /api/v1/pipelines/definitions/a/triggers/0/pause": pause.answer,
+    "POST /api/v1/pipelines/definitions/a/revisions/1/rollback": restore.answer,
+  });
+  const view = page("pipelines");
+  const leave = async (name: string, asked: unknown[], count: number) => {
+    const first = await openFlow(view, "Flow A");
+    fireEvent.click(button(first, name));
+    await waitFor(() => assert.equal(asked.length, count));
+    fireEvent.click(button(first, "Close Flow A"));
+    return openFlow(view, "Flow B");
+  };
+  const close = () => fireEvent.click(button(view, "Close Flow B"));
+
+  let second = await leave("View YAML", yaml.asked, 1);
+  yaml.asked[0](refused("YAML not available", 503));
+  await settle();
+  assert.equal(view.queryByText("YAML not available")?.textContent, undefined);
+  close();
+
+  second = await leave("View YAML", yaml.asked, 2);
+  yaml.asked[1]({ yaml: "name: flow-a" });
+  await settle();
+  assert.doesNotMatch(view.getByRole("dialog", { hidden: true }).textContent!, /flow-a/, "the YAML of A is not offered as that of B");
+  close();
+
+  second = await leave("Pause", pause.asked, 1);
+  assert.equal(button(second, "Pause").disabled, false, "B does not wait for A");
+  pause.asked[0](refused("The engine is offline", 503));
+  // The person is told, in words that cannot be read as an error of flow B.
+  const late = await view.findByText("An action you started earlier did not succeed: The engine is offline");
+  assert.equal(late.closest("dialog")?.textContent, undefined);
+  assert.equal(second.queryAllByRole("alert", { hidden: true }).length, 0);
+  close();
+
+  second = await leave("Pause", pause.asked, 2);
+  pause.asked[1](flow("a", "Flow A"));
+  await settle();
+  assert.equal(view.getByRole("dialog", { hidden: true }).getAttribute("aria-label"), "Flow B", "the dialog stays on B");
+  close();
+
+  second = await leave("Restore revision", restore.asked, 1);
+  restore.asked[0]({});
+  await settle();
+  assert.ok(view.queryByRole("dialog", { name: "Flow B", hidden: true }), "restoring A does not close B");
+});
+
+test("answers that arrive out of order stay with the revision they are about", async () => {
+  const one = held(), two = held();
+  gateway({
+    ...FLOWS,
+    "GET /api/v1/pipelines/definitions/a/revisions/1": one.answer,
+    "GET /api/v1/pipelines/definitions/a/revisions/2": two.answer,
+  });
+  const view = page("pipelines");
+  const dialog = await openFlow(view, "Flow A");
+  const first = button(dialog, "View revision", 0), second = button(dialog, "View revision", 1);
+  fireEvent.click(first);
+  fireEvent.click(second);
+  await waitFor(() => assert.equal(one.asked.length + two.asked.length, 2));
+  two.asked[0]({ yaml: "name: second" });
+  await waitFor(() => assert.match(view.getByRole("dialog", { hidden: true }).textContent!, /name: second/));
+  one.asked[0](refused("Revision not found", 404));
+  beside(await view.findByText("Revision not found"), first);
+  assert.ok(view.getByText("Revision not found").closest("tr") !== second.closest("tr")!.nextElementSibling, "revision 2 shows no error");
+
+  // The older of two answers for the same revision no longer counts.
+  fireEvent.click(first);
+  fireEvent.click(first);
+  await waitFor(() => assert.equal(one.asked.length, 3));
+  one.asked[2]({ yaml: "name: newest" });
+  await waitFor(() => assert.match(view.getByRole("dialog", { hidden: true }).textContent!, /name: newest/));
+  one.asked[1](refused("Revision not found", 404));
+  await settle();
+  assert.equal(view.queryByText("Revision not found")?.textContent, undefined);
+  fireEvent.click(first);
+  fireEvent.click(second);
+  await waitFor(() => assert.equal(two.asked.length, 2));
+  two.asked[1]({ yaml: "name: second" });
+  await settle();
+  one.asked[3]({ yaml: "name: late" });
+  await settle();
+  assert.doesNotMatch(view.getByRole("dialog", { hidden: true }).textContent!, /name: late/, "the revision asked for last stays");
+});
+
+test("a schedule that cannot be paused says so under that schedule", async () => {
+  gateway({ ...FLOWS, "POST /api/v1/pipelines/definitions/a/triggers/0/pause": refused("The engine is offline", 503) });
+  const view = page("pipelines");
+  const dialog = await openFlow(view, "Flow A");
+  fireEvent.click(button(dialog, "Pause", 0));
+  const message = await view.findByText("The engine is offline");
+  beside(message, button(dialog, "Pause", 0));
+  assert.ok(message.nextElementSibling?.contains(button(dialog, "Pause", 1)), "the message comes before the second schedule");
+});
+
+test("the pipeline editor keeps a message with the flow it is about", async () => {
+  const compare = held();
+  const answers: Record<string, unknown> = { "GET /api/v1/pipelines/definitions/a/revisions/1": compare.answer };
+  for (const id of ["a", "b"]) {
+    answers[`GET /api/v1/pipelines/definitions/${id}`] = { ...flow(id, id), revision: 2 };
+    answers[`GET /api/v1/pipelines/definitions/${id}/revisions`] = { items: [{ revision: 2 }, { revision: 1 }] };
+  }
+  gateway(answers);
+  const editor = (resource: string) => <PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource={resource} onNavigate={() => {}} />;
+  const view = render(editor("a"));
+  fireEvent.click(await view.findByRole("button", { name: "Compare with current" }));
+  await waitFor(() => assert.equal(compare.asked.length, 1));
+  view.rerender(editor("b"));
+  await view.findByRole("button", { name: "Compare with current" });
+  compare.asked[0](refused("Revision not found", 404));
+  await settle();
+  assert.equal(view.queryByText("Revision not found")?.textContent, undefined);
+});

@@ -53,7 +53,14 @@ export function Projects(props: OperationsProps) {
   const jobs = useResource(
     resource ? `/api/v1/projects/${encode(resource)}/scaffold-jobs` : null,
   );
-  const action = useAction(query.reload);
+  const action = useAction(
+    () => {
+      query.reload();
+      // A scaffold that starts after its dialog was closed still shows here.
+      jobs.reload();
+    },
+    `${resource}|${plan ? "plan" : ""}`,
+  );
   const entry =
     selected.data || items(query.data).find((item) => item.id === resource);
   useEffect(() => {
@@ -257,8 +264,8 @@ export function Projects(props: OperationsProps) {
                               ),
                             "Scaffold plan loaded.",
                             "scaffold",
+                            setPlan,
                           )
-                          .then(setPlan)
                           .catch(() => {})
                       }
                     >
@@ -518,11 +525,11 @@ export function Projects(props: OperationsProps) {
                     ),
                   "Scaffold started.",
                   "plan",
+                  (value) => {
+                    setJob(value);
+                    setPlan(null);
+                  },
                 )
-                .then((value) => {
-                  setJob(value);
-                  setPlan(null);
-                })
                 .catch(() => {})
             }
           >
