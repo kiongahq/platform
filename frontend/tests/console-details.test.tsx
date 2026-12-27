@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { AgentsView, DeployAgentForm } from "../features/agents/AgentsView";
-import { stepTime } from "../features/operations/Pipelines";
+import { Pipelines, stepTime } from "../features/operations/Pipelines";
 import { PipelineEditor } from "../features/pipelines/PipelineEditor";
 import { lateFailures } from "../lib/lateFailure";
 
@@ -16,6 +16,8 @@ const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body)
 beforeEach(() => {
   history.replaceState(null, "", "/console");
   Object.assign(globalThis, { localStorage: dom.window.localStorage });
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
   lateFailures.dismiss();
 });
 afterEach(cleanup);
@@ -34,6 +36,22 @@ test("a step without a time says why", () => {
     assert.deepEqual([stepTime(step, "started_at"), stepTime(step, "ended_at")], [started, ended], JSON.stringify(step));
 });
 
+test("the run page shows why a step has no time", async () => {
+  const at = "2026-12-27T10:00:00Z", never = "0001-01-01T00:00:00Z";
+  const run = {
+    id: "run-1", name: "nightly", status: "succeeded", project_id: "p1", created_at: at,
+    steps: [{ name: "extract", status: "succeeded", started_at: at }, { name: "train", status: "pending", started_at: never, ended_at: never }],
+  };
+  globalThis.fetch = async (input) => reply(String(input).endsWith("/pipelines/runs/run-1") ? run : { items: [] });
+  const view = render(<Pipelines view="pipelines" identity={identity} project="" resource="run-1" onNavigate={() => {}} />);
+  const times = (node: string) => {
+    const row = [...view.container.querySelectorAll("tr")].find((line) => line.querySelector("td")?.textContent === node);
+    return [...(row?.querySelectorAll("td") || [])].slice(4, 6).map((cell) => cell.textContent);
+  };
+  await waitFor(() => assert.deepEqual(times("extract"), [new Date(at).toLocaleString(), "Not recorded"]));
+  assert.deepEqual(times("train"), ["Not started yet", "—"]);
+});
+
 test("each empty table of the container agents says what is missing", async () => {
   globalThis.fetch = async () => reply({ items: [] });
   for (const [writes, agents] of [[true, "No agent is deployed yet. Use Deploy agent to add one."], [false, "No agent is deployed yet."]] as const) {
@@ -45,6 +63,31 @@ test("each empty table of the container agents says what is missing", async () =
     assert.equal(!!view.queryByRole("button", { name: "Deploy agent" }), writes);
     view.unmount();
   }
+});
+
+test("sessions and traces that were not read are never called absent", async () => {
+  const cells = (view: ReturnType<typeof render>) => [...view.container.querySelectorAll("td.empty-state")].map((cell) => cell.textContent);
+  const two = [{ id: "a1", name: "One", project_id: "p1" }, { id: "a2", name: "Two", project_id: "p1" }];
+  const show = () => render(<AgentsView view="agents" identity={identity} project="" resource="" onNavigate={() => {}} />);
+  let answer: Array<() => void> = [];
+  globalThis.fetch = async (input) => {
+    const path = String(input);
+    if (/\/agents\/a\d\//.test(path))
+      return new Promise<Response>((done) => {
+        const refused = path.includes("/traces") || path.includes("/a2/sessions");
+        answer.push(() => done(refused ? reply({ message: "not now" }, 503) : reply({ items: [] })));
+      });
+    return reply({ items: path.endsWith("/api/v1/agents") ? two : [] });
+  };
+  let view = show();
+  await waitFor(() => assert.equal(answer.length, 6));
+  assert.deepEqual(cells(view), ["Loading sessions…", "Loading traces…"]);
+  answer.forEach((go) => go());
+  await waitFor(() => assert.deepEqual(cells(view), ["The sessions of 1 of 2 agents could not be read.", "The traces of 2 of 2 agents could not be read."]));
+  view.unmount();
+  globalThis.fetch = async (input) => String(input).endsWith("/api/v1/agents") ? reply({ message: "not now" }, 503) : reply({ items: [] });
+  view = show();
+  await waitFor(() => assert.deepEqual(cells(view).slice(-2), ["The agents could not be read, so their sessions are not known.", "The agents could not be read, so their traces are not known."]));
 });
 
 test("a deployment that is refused after its form was closed is still reported", async () => {
@@ -98,4 +141,21 @@ test("a new flow does not pick one of several projects by itself", async () => {
     if (!chosen) await view.findByText("Choose a project for this flow.", {}, { timeout: 5000 });
     view.unmount();
   }
+});
+
+test("projects that arrive late leave the edits of a new flow alone", async () => {
+  let arrive: (() => void) | undefined;
+  globalThis.fetch = async (input) => {
+    if (String(input).endsWith("/pipelines/validate")) return reply({ valid: true, issues: [], stages: [], node_count: 2 });
+    if (String(input).includes("project")) return new Promise<Response>((done) => { arrive = () => done(reply({ items: [{ id: "p1", name: "One" }] })); });
+    return reply({ items: [] });
+  };
+  const view = render(<PipelineEditor view="pipeline-editor" identity={identity} project="" resource="" onNavigate={() => {}} />);
+  const field = <T extends HTMLElement>(name: string) => view.container.querySelector<T>(`[name="${name}"]`)!;
+  await waitFor(() => assert.ok(field("name"), "the editor is there"));
+  fireEvent.change(field("name"), { target: { value: "my flow" } });
+  assert.equal(field<HTMLSelectElement>("project_id").value, "");
+  arrive!();
+  await waitFor(() => assert.equal(field<HTMLSelectElement>("project_id").value, "p1"));
+  assert.equal(field<HTMLInputElement>("name").value, "my flow");
 });

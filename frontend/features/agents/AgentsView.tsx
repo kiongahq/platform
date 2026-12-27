@@ -59,6 +59,8 @@ const NO_TELEMETRY = {
   traces: [] as Entity[],
   metrics: {} as Entity,
   unavailable: 0,
+  // How many agents were asked and did not answer. Null until the answers are in.
+  asked: null as { agents: number; sessions: number; traces: number } | null,
 };
 export function AgentsView({ identity, project, resource, onNavigate }: ViewProps) {
   const agents = useQuery<Entity>("/api/v1/agents"),
@@ -72,8 +74,13 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
   const [telemetryLoading,setTelemetryLoading]=useState(false);
   // One answer for one project. Another project never shows it.
   const [telemetry, setTelemetry] = useState({ of: project, ...NO_TELEMETRY });
-  const { sessions, traces, metrics, unavailable } =
+  const { sessions, traces, metrics, unavailable, asked } =
     telemetry.of === project ? telemetry : NO_TELEMETRY;
+  // "None" is a claim about the runtime, so it needs an answer from every agent.
+  const nothing = (kind: "sessions" | "traces", none: string) => {
+    if (!asked) return agents.error ? `The agents could not be read, so their ${kind} are not known.` : `Loading ${kind}…`;
+    return asked[kind] ? `The ${kind} of ${asked[kind]} of ${asked.agents} agents could not be read.` : none;
+  };
   const [dialog, setDialog] = useState<{ kind: string; item?: Entity } | null>(
       null,
     ),
@@ -115,6 +122,11 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
           .flatMap((g) => items(g.traces))
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
         metrics: Object.fromEntries(groups.map((g) => [g.agent.id, g.metrics])),
+        asked: {
+          agents: groups.length,
+          sessions: groups.filter((g) => g.sessions.available === false).length,
+          traces: groups.filter((g) => g.traces.available === false).length,
+        },
       });
     });
     return () => abort.abort();
@@ -236,7 +248,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
         <h2>Sessions</h2>
         <ResourceTable
           rows={sessions}
-          empty="No conversation has been recorded yet."
+          empty={nothing("sessions", "No conversation has been recorded yet.")}
           columns={[
             { key: "id", label: "Session" },
             { key: "agent_id", label: "Agent" },
@@ -268,7 +280,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
         <h2>Recent traces</h2>
         <ResourceTable
           rows={traces.slice(0, 30)}
-          empty="No request has been traced yet."
+          empty={nothing("traces", "No request has been traced yet.")}
           columns={[
             { key: "created_at", label: "Time" },
             { key: "agent_id", label: "Agent" },
