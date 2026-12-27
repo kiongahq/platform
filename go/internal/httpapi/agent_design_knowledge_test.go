@@ -419,7 +419,7 @@ func TestLiveTokensStopWithKnowledgeAccess(t *testing.T) {
 			lose(f)
 			// Straight to the subscribers, well inside the 250 ms between the
 			// stream's own checks.
-			deltas.publish(run.ID, []byte(`{"seq":90,"type":"node.delta","node_id":"model","delta":"Monday."}`))
+			deltas.publish(run.ID, 0, []byte(`{"seq":90,"type":"node.delta","node_id":"model","delta":"Monday."}`))
 			f.say("Monday.")
 			rest := f.until(lines, "")
 			if strings.Contains(rest, "Monday") || !strings.Contains(rest, `"missing"`) {
@@ -554,7 +554,7 @@ func TestQueuedTokensArriveBeforeTheEnd(t *testing.T) {
 			if reads++; reads == 2 { // the first read opens the stream
 				for seq := range last {
 					if !stored[seq] {
-						deltas.publish(run.ID, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","node_id":"model","delta":"."}`, seq))
+						deltas.publish(run.ID, 0, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","node_id":"model","delta":"."}`, seq))
 					}
 				}
 			}
@@ -576,6 +576,76 @@ func TestQueuedTokensArriveBeforeTheEnd(t *testing.T) {
 	}
 }
 
+// A token overtakes the event before it, because events are stored in groups.
+// The stream sends it after that event, and loses nothing when a run ends or
+// stores no more events.
+func TestTokensWaitForTheEventBeforeThem(t *testing.T) {
+	for name, tc := range map[string]struct {
+		store func(*designRun)
+		want  string
+	}{
+		"event stored later": {func(run *designRun) {
+			run.Events = append(run.Events, json.RawMessage(`{"seq":1,"type":"node.started"}`))
+		}, "0 1 2:Orders 3:arrive"},
+		"later event stored in the same group": {func(run *designRun) {
+			run.Events = append(run.Events, json.RawMessage(`{"seq":1,"type":"node.started"}`), json.RawMessage(`{"seq":4,"type":"node.completed"}`))
+		}, "0 1 2:Orders 3:arrive 4"},
+		"run ended without it": {func(run *designRun) { run.Status = "failed" }, "0 2:Orders 3:arrive"},
+		"no room for events": {func(run *designRun) {
+			for len(run.Events) < maxRunEvents {
+				run.Events = append(run.Events, json.RawMessage(`{"seq":0}`))
+			}
+		}, "0 2:Orders 3:arrive"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesignerKnowledge(t)
+			design := f.save(f.design(f.p1, f.ref))
+			// Only this test writes to the run.
+			run := designRun{ID: "agr-" + strings.Repeat("a", 24), DesignID: strings.TrimPrefix(design, "/api/v1/agent-designs/"), ProjectID: f.p1, Mode: "playground", Status: "running", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+				LocalKnowledge: []string{f.ref}, Events: []json.RawMessage{json.RawMessage(`{"seq":0,"type":"run.started"}`)}}
+			write := func(change func(*designRun)) {
+				t.Helper()
+				if _, err := store.UpdateDoc(f.repo, designRunKind, run.ID, func(current designRun, exists bool) (designRun, error) {
+					if !exists {
+						current = run
+					}
+					change(&current)
+					return current, nil
+				}, "test", "test"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(func(*designRun) {})
+			lines := f.follow(design + "/runs/" + run.ID)
+			got := f.until(lines, "run.started")
+			deltas.publish(run.ID, 1, []byte(`{"seq":2,"type":"node.delta","delta":"Orders"}`))
+			time.Sleep(2 * knowledgeCheckAge) // long enough to be sent too early
+			deltas.publish(run.ID, 1, []byte(`{"seq":3,"type":"node.delta","delta":"arrive"}`))
+			write(tc.store)
+			marker := "arrive"
+			if strings.HasSuffix(tc.want, " 4") {
+				marker = "node.completed"
+			}
+			got += f.until(lines, marker)
+			order := []string{}
+			for _, line := range strings.Split(got, "\n") {
+				var event struct {
+					Seq   *int
+					Delta string
+				}
+				if data, ok := strings.CutPrefix(line, "data: "); ok && json.Unmarshal([]byte(data), &event) == nil && event.Seq != nil {
+					order = append(order, strings.TrimSuffix(fmt.Sprintf("%d:%s", *event.Seq, event.Delta), ":"))
+				}
+			}
+			if strings.Join(order, " ") != tc.want {
+				t.Fatalf("sent %v, want %s", order, tc.want)
+			}
+			write(func(run *designRun) { run.Status = "succeeded" })
+			f.until(lines, "")
+		})
+	}
+}
+
 // Steady tokens share access checks instead of reading the store for each one.
 func TestPacedTokensShareAccessChecks(t *testing.T) {
 	f := newDesignerKnowledge(t)
@@ -592,7 +662,7 @@ func TestPacedTokensShareAccessChecks(t *testing.T) {
 	})
 	started := time.Now()
 	for i := range 300 {
-		deltas.publish(run.ID, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","node_id":"model","delta":"t%d."}`, 100+i, i))
+		deltas.publish(run.ID, 0, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","node_id":"model","delta":"t%d."}`, 100+i, i))
 		time.Sleep(time.Millisecond)
 	}
 	f.until(lines, "t299.")

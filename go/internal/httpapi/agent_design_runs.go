@@ -442,7 +442,7 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 	var mu, flushMu sync.Mutex
 	pending := []json.RawMessage{}
 	final := run
-	lastSeq := -1
+	lastSeq, lastStored := -1, -1
 	finish := func(status, output, message string, usage designRunUsage) {
 		final.Status, final.Output, final.Error, final.Usage = status, output, message, usage
 	}
@@ -511,9 +511,10 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		if head.Type == "node.delta" {
 			// Token deltas go live to stream subscribers on this replica and
 			// are not stored; node.completed carries the full text.
-			deltas.publish(run.ID, raw)
+			deltas.publish(run.ID, lastStored, raw)
 			return
 		}
+		lastStored = head.Seq
 		mu.Lock()
 		defer mu.Unlock()
 		pending = append(pending, append(json.RawMessage(nil), raw...))
@@ -785,12 +786,17 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
 		flusher.Flush()
 	}
-	queued := func() [][]byte {
-		tokens := make([][]byte, len(live))
-		for i := range tokens {
-			tokens[i] = <-live
+	// Tokens are live and stored events come a little later, so a token waits
+	// here until the event before it was sent. all also gives the waiting ones.
+	var held []liveToken
+	arrived := func(sent int, all bool) (ready [][]byte) {
+		for range len(live) {
+			held = append(held, <-live)
 		}
-		return tokens
+		for len(held) > 0 && (all || held[0].previous <= sent) {
+			ready, held = append(ready, held[0].raw), held[1:]
+		}
+		return ready
 	}
 	var checked time.Time
 	// Access counts from before the check, so a change during it is seen next time.
@@ -801,14 +807,14 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		current, err := store.GetDoc[designRun](s.store, designRunKind, run.ID)
 		run.LocalKnowledge = current.LocalKnowledge
+		events, last := page(current)
 		// Taken after the run was read: once its end is stored, every token of
-		// it is here.
-		tokens := queued()
+		// it is here. No event follows the end or the limit of stored events.
+		tokens := arrived(last, current.view().terminal() || len(current.Events) >= maxRunEvents)
 		if err != nil || !readable() {
 			missing()
 			return
 		}
-		events, last := page(current)
 		for _, item := range runFrames(events, tokens) {
 			// A slow reader can hold up a write for long enough to lose access.
 			if time.Since(checked) > knowledgeCheckAge && !readable() {
@@ -849,7 +855,12 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 				case <-time.After(pause):
 				}
 			}
-			text := strings.Join(runFrames(nil, append([][]byte{raw}, queued()...)), "")
+			held = append(held, raw)
+			ready := arrived(after, false)
+			if len(ready) == 0 {
+				goto wait
+			}
+			text := strings.Join(runFrames(nil, ready), "")
 			if !readable() {
 				missing()
 				return
@@ -891,16 +902,23 @@ func runFrames(events []json.RawMessage, tokens [][]byte) []string {
 // events.
 type deltaHub struct {
 	mu   sync.Mutex
-	subs map[string]map[chan []byte]struct{}
+	subs map[string]map[chan liveToken]struct{}
 }
 
-var deltas = &deltaHub{subs: map[string]map[chan []byte]struct{}{}}
+// liveToken is a token delta and the sequence number of the last event before
+// it that is stored, or -1.
+type liveToken struct {
+	previous int
+	raw      []byte
+}
 
-func (h *deltaHub) subscribe(runID string) (<-chan []byte, func()) {
-	ch := make(chan []byte, 256)
+var deltas = &deltaHub{subs: map[string]map[chan liveToken]struct{}{}}
+
+func (h *deltaHub) subscribe(runID string) (<-chan liveToken, func()) {
+	ch := make(chan liveToken, 256)
 	h.mu.Lock()
 	if h.subs[runID] == nil {
-		h.subs[runID] = map[chan []byte]struct{}{}
+		h.subs[runID] = map[chan liveToken]struct{}{}
 	}
 	h.subs[runID][ch] = struct{}{}
 	h.mu.Unlock()
@@ -914,12 +932,12 @@ func (h *deltaHub) subscribe(runID string) (<-chan []byte, func()) {
 	}
 }
 
-func (h *deltaHub) publish(runID string, raw []byte) {
+func (h *deltaHub) publish(runID string, previous int, raw []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch := range h.subs[runID] {
 		select {
-		case ch <- append([]byte(nil), raw...):
+		case ch <- liveToken{previous, append([]byte(nil), raw...)}:
 		default:
 		}
 	}
