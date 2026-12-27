@@ -248,7 +248,8 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
 function Answer({result, bases}: {result: Result; bases: Base[]}) {
   const prefix = useId();
   const quotes = new Map<number,string>();
-  for (const part of result.answer?.split(/\n\n(?=[^\n])/g) || []) {
+  // A quote can contain a blank line, so split only after a citation.
+  for (const part of result.answer?.split(/(?<= \[\d+\])\n\n/) || []) {
     const match = part.match(/^([\s\S]+) \[(\d+)\]$/);
     if (match) quotes.set(Number(match[2]), match[1]);
   }

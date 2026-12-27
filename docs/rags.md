@@ -42,8 +42,17 @@ texts, can produce long single tokens with poor recall. Use segmented
 input or evaluate a configured external index for those languages.
 An unbroken token over 16 KiB cannot fit in a passage and fails indexing.
 Extractive mode quotes a sentence or line with the most distinct query terms
-in each passage. Ties favor the first match, except that a longer match or
-a number takes precedence over a one- or two-word heading without numbers. Read the full citations for exceptions
+in each passage. Ties favor the first match, except that a fact takes
+precedence over a heading. A heading is a Markdown heading, a line that ends
+with a colon, or one or two words without a number. `Refunds: never.` and
+`Refund: 30 days.` carry a value, so they count as facts. If a heading or a line
+that stops without punctuation is still the best match, the quote continues
+to the end of the next sentence or line. A complete two-word sentence such as `Office closed.`
+looks like a heading and also brings the next sentence with it.
+The method does not understand meaning. It misses a fact that uses other
+words than the question, sits further below its heading, or has an equal
+number of matching words but comes second. `TestExtractionTable` lists examples of both.
+Read the full citations for exceptions
 and neighboring context. Choose **Show evidence** to open the source passage with the matching quote highlighted. Extractive mode does not run a language model or interpret prompt edits.
 
 | Setting | Default | Range |

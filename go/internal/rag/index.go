@@ -170,41 +170,96 @@ func Extract(citations []Citation) string {
 	return result.String()
 }
 
+// segment is one sentence or line of a passage, by byte offsets. A wrapped
+// line without closing punctuation is a segment of its own.
+type segment struct {
+	start, end int
+	text       string
+	line       bool
+}
+
+func segments(text string) []segment {
+	parts := []segment{}
+	start := 0
+	add := func(end int, newline bool) {
+		if part := strings.TrimSpace(text[start:end]); part != "" {
+			begins := strings.LastIndexByte(text[:start], '\n') == start-1
+			parts = append(parts, segment{start: start, end: end, text: part, line: begins && newline})
+		}
+		start = end
+	}
+	for i, r := range text {
+		if r == '\n' || ((r == '.' || r == '!' || r == '?') && i+1 < len(text) && strings.ContainsAny(text[i+1:i+2], " \t\r\n")) {
+			add(i+1, r == '\n' || text[i+1] == '\r' || text[i+1] == '\n')
+		}
+	}
+	add(len(text), true)
+	return parts
+}
+
+// heading reports text that names a topic instead of stating a fact: Markdown
+// headings, a lead-in that ends with a colon, and one or two words without a
+// number. "Refunds: never." and "Refund: 30 days." carry a value and are facts.
+func (s segment) heading() bool {
+	marks := strings.TrimLeft(s.text, "#")
+	if depth := len(s.text) - len(marks); depth > 0 && depth <= 6 && (marks == "" || marks[0] == ' ' || marks[0] == '\t') {
+		return true
+	}
+	if strings.HasSuffix(s.text, ":") {
+		return true
+	}
+	return !s.value() && len(strings.Fields(s.text)) <= 2
+}
+
+// value reports a number or a "label: value" pair.
+func (s segment) value() bool {
+	return strings.Contains(s.text, ": ") || strings.IndexFunc(s.text, unicode.IsNumber) >= 0
+}
+
+// open reports a segment that can depend on the text after it: a heading, or a
+// whole line that stops without punctuation. List items and table rows stand
+// alone.
+func (s segment) open() bool {
+	return s.heading() || (s.line && !s.value() && !strings.ContainsAny(s.text[:1], "-*+|>") && !strings.ContainsAny(s.text[len(s.text)-1:], ".!?"))
+}
+
 // ExtractForQuestion quotes the strongest matching line or sentence per
 // source passage. Keep the complete citation for context and provenance.
+// Every quote is one unbroken part of its passage.
 func ExtractForQuestion(question string, citations []Citation) string {
 	terms := embedding(question)
 	quotes := slices.Clone(citations)
 	for i, c := range citations {
-		best := 0
-		bestHeading := false
-		start := 0
-		consider := func(end int) {
-			sentence := strings.TrimSpace(c.Text[start:end])
-			start = end
-			if sentence == "" {
-				return
-			}
+		parts := segments(c.Text)
+		best, chosen := 0, -1
+		for j, part := range parts {
 			score := 0
-			for word := range embedding(sentence) {
+			for word := range embedding(part.text) {
 				if terms[word] > 0 {
 					score++
 				}
 			}
-			// Break equal scores against short, non-numeric headings.
-			// Never demote compact numeric facts such as "Refund: 30 days."
-			heading := len(strings.Fields(sentence)) <= 2 && strings.IndexFunc(sentence, unicode.IsNumber) < 0
-			if score > best || (score == best && score > 0 && bestHeading && !heading) {
-				bestHeading = heading
-				best, quotes[i].Text = score, sentence
+			// Equal scores keep the first match, except that a fact beats a heading.
+			if score > best || (score == best && score > 0 && parts[chosen].heading() && !part.heading()) {
+				best, chosen = score, j
 			}
 		}
-		for j, r := range c.Text {
-			if r == '\n' || ((r == '.' || r == '!' || r == '?') && j+1 < len(c.Text) && strings.ContainsAny(c.Text[j+1:j+2], " \t\r\n")) {
-				consider(j + 1)
+		if chosen < 0 {
+			continue
+		}
+		last := chosen
+		// Without a grammar, "Refund policy." and "Office closed." look the same.
+		// Quote such a match together with the text it introduces, so neither the
+		// short fact nor the sentence below a heading is lost.
+		if parts[chosen].open() {
+			for j := chosen + 1; j < len(parts); j++ {
+				if !parts[j].heading() {
+					last = j
+					break
+				}
 			}
 		}
-		consider(len(c.Text))
+		quotes[i].Text = strings.TrimSpace(c.Text[parts[chosen].start:parts[last].end])
 	}
 	return Extract(quotes)
 }

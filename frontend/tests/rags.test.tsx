@@ -62,6 +62,9 @@ function setup({viewer = false, saved = false, resource = ""} = {}) {
     if (url === "/api/v1/rags/a/preview") return json({status:"preview",system:body.settings.system_prompt,user:"Rendered question"});
     if (url === "/api/v1/rags/a/query") {
       if (body.question === "forbidden") return json({message:"Guardrail denied request"},403);
+      if (body.question === "heading") return json({status:"answered",answer:"Refund policy\n\nCustomers have 21 days. [1]\n\nOpen on Monday [2]",citations:[
+        {source_id:"doc",source_name:"Refunds",knowledge_base_id:"kb",text:"Intro. Refund policy\n\nCustomers have 21 days. Keep the receipt.",revision:1,chunk:1,score:.9},
+        {source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:2,score:.8}]});
       if (body.question === "unknown") return json({status:"no_evidence"});
       return json({status:"answered",answer:"Monday [1]",citations:[{source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.9}]});
     }
@@ -202,4 +205,16 @@ test("saved RAG links reopen the editor and clear the resource on return", async
   assert.equal(new URL(window.location.href).searchParams.get("resource"),"a");
   await click("All RAGs");
   assert.equal(new URL(window.location.href).searchParams.has("resource"),false);
+});
+
+test("evidence highlights a quote that spans a heading and the text below it", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  fill("Source name","Refunds"); fill("Source text","Refund policy");
+  await click("Add & index");
+  await find(/revision 1 · ready/);
+  fill("Question","heading"); await click("Ask RAG");
+  await click("Show evidence [1]");
+  const marks = [...view.container.querySelectorAll("blockquote mark")].map(mark => mark.textContent);
+  assert.deepEqual(marks,["Refund policy\n\nCustomers have 21 days.","Open on Monday"]);
 });
