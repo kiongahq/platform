@@ -61,6 +61,31 @@ export function ownerLabel(
     (email !== "" && email.toLowerCase() === owner.toLowerCase());
   return mine && email ? email : owner;
 }
+const unfinished = (run?: RecordData) =>
+  ["queued", "running"].includes(run?.status);
+/** Refusals and missing runs are final; anything else may pass. */
+const passing = (status?: number) => !status || status === 429 || status >= 500;
+/** How long a run may wait for its first step before the page says why. */
+const SLOW_START_MS = 60_000;
+/** What to tell someone whose run is queued and has not started for a while. */
+export function slowStart(run: RecordData, now = Date.now()): string {
+  const waited = now - new Date(run.created_at).getTime();
+  if (run.status !== "queued" || !(waited >= SLOW_START_MS)) return "";
+  const minutes = Math.floor(waited / 60_000);
+  const since = `No step has started in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+  return run.engine_run_id
+    ? `${since} The pipeline engine has this run, but the pipeline runner has not reported a step. Check that the runner is running and can sign in to the gateway (KIONGA_TOKEN), or cancel the run.`
+    : `${since} The run may be waiting for free capacity. Check the pipeline engine, or cancel the run.`;
+}
+/** Why a run ended, when the end did not come from one of its steps. */
+export function endReason(run: RecordData): string {
+  const level = { failed: "error", cancelled: "warning" }[String(run.status)];
+  return (
+    (run.logs || []).findLast(
+      (line: RecordData) => level && !line.step && line.level === level,
+    )?.message || ""
+  );
+}
 export function Pipelines({
   identity,
   project,
@@ -85,11 +110,26 @@ export function Pipelines({
   useEffect(() => {
     setStep("");
   }, [resource]);
+  // The last known state stays on screen while it refreshes, but never for
+  // another run or after access to this one was refused.
+  const shown =
+    run.data?.id === resource && (!run.error || passing(run.status))
+      ? run.data
+      : undefined;
+  // One failed refresh must not end the refreshing, so this follows every
+  // completed request, not only the ones that brought new data.
   useEffect(() => {
-    if (!run.data || !["running", "queued"].includes(run.data.status)) return;
-    const timer = setTimeout(run.reload, 2000);
+    if (run.loading || !shown || !unfinished(shown)) return;
+    const timer = setTimeout(run.reload, run.error ? 5000 : 2000);
     return () => clearTimeout(timer);
-  }, [run.data]);
+  }, [run.loading, run.answers, shown]);
+  const listed =
+    !runs.error || passing(runs.status) ? runs.data : undefined;
+  useEffect(() => {
+    if (runs.loading || !items(listed).some(unfinished)) return;
+    const timer = setTimeout(runs.reload, 10000);
+    return () => clearTimeout(timer);
+  }, [runs.loading, runs.answers, listed]);
   const activeDefinition = items(definitions.data).find(
     (item) => item.id === run.data?.definition_id,
   );
@@ -199,9 +239,13 @@ export function Pipelines({
       </section>
       <section className="panel">
         <h2>Run history</h2>
-        <State {...runs} retry={runs.reload}>
+        <State
+          loading={runs.loading && !listed}
+          error={listed ? "" : runs.error}
+          retry={runs.reload}
+        >
           <Table
-            rows={scoped(items(runs.data), project)}
+            rows={scoped(items(listed), project)}
             columns={[
               { key: "name", label: "Run" },
               { key: "project_id", label: "Project" },
@@ -245,37 +289,62 @@ export function Pipelines({
       </section>
       {resource && (
         <Modal
-          title={run.data?.name || "Pipeline run"}
+          title={shown?.name || "Pipeline run"}
           onClose={() => onNavigate("pipelines", "")}
         >
-          <State {...run} retry={run.reload}>
-            {run.data && (
+          <State
+            loading={run.loading && !shown}
+            error={shown ? "" : run.error}
+            retry={run.reload}
+          >
+            {shown && (
               <>
-                <Status value={run.data.status} />
+                <Status value={shown.status} />
+                {run.error && (
+                  <p role="status" className="feedback">
+                    Could not refresh this run: {run.error} Showing its last
+                    known state.
+                  </p>
+                )}
+                {slowStart(shown) && (
+                  <p role="status" className="feedback">
+                    {slowStart(shown)}
+                  </p>
+                )}
+                {endReason(shown) && (
+                  <p
+                    className={
+                      shown.status === "failed" ? "feedback error" : "feedback"
+                    }
+                  >
+                    {endReason(shown)}
+                  </p>
+                )}
                 <Facts
                   value={{
-                    run_id: run.data.id,
-                    project: run.data.project_id,
+                    run_id: shown.id,
+                    project: shown.project_id,
                     owner: ownerLabel(
-                      run.data.owner_subject,
+                      shown.owner_subject,
                       identity,
-                      run.data.owner_label,
+                      shown.owner_label,
                     ),
-                    trigger: triggerLabel(run.data.trigger),
-                    engine_run_id: run.data.engine_run_id,
-                    execution_mode: run.data.execution_mode,
-                    progress: run.data.progress,
-                    provenance: run.data.provenance,
+                    trigger: triggerLabel(shown.trigger),
+                    engine_run_id: shown.engine_run_id,
+                    execution_mode: shown.execution_mode,
+                    progress: shown.progress,
+                    ended: date(shown.ended_at),
+                    provenance: shown.provenance,
                   }}
                 />
                 <h3>Execution graph</h3>
                 <ExecutionGraph
-                  jobs={run.data.steps || []}
+                  jobs={shown.steps || []}
                   selected={step}
                   onSelect={setStep}
                 />
                 <Table
-                  rows={run.data.steps || []}
+                  rows={shown.steps || []}
                   columns={[
                     { key: "name", label: "Node" },
                     {
@@ -315,14 +384,14 @@ export function Pipelines({
                     </header>
                     <Facts
                       value={
-                        (run.data.steps || []).find(
+                        (shown.steps || []).find(
                           (item: RecordData) => item.name === step,
                         ) || {}
                       }
                     />
                     {can(identity, "pipelines_write") &&
-                      run.data.definition_id &&
-                      ["failed", "cancelled"].includes(run.data.status) && (
+                      shown.definition_id &&
+                      ["failed", "cancelled"].includes(shown.status) && (
                         <div className="stack">
                           <p>
                             Resume with recorded successful outputs from this
@@ -337,7 +406,7 @@ export function Pipelines({
                             }
                             onClick={resumeFromNode}
                           >
-                            {(run.data.steps || []).find(
+                            {(shown.steps || []).find(
                               (item: RecordData) => item.name === step,
                             )?.status === "succeeded"
                               ? "Resume after"
@@ -355,9 +424,10 @@ export function Pipelines({
                       )}
                     <h4>Node logs</h4>
                     <Logs
-                      project={run.data.project_id}
-                      run={run.data.id}
+                      project={shown.project_id}
+                      run={shown.id}
                       node={step}
+                      refresh={shown}
                     />
                   </section>
                 ) : (
@@ -366,13 +436,17 @@ export function Pipelines({
                     <p>
                       Select a graph node for its details and filtered logs.
                     </p>
-                    <Logs project={run.data.project_id} run={run.data.id} />
+                    <Logs
+                      project={shown.project_id}
+                      run={shown.id}
+                      refresh={shown}
+                    />
                   </section>
                 )}
                 <div className="button-row">
                   {can(identity, "pipelines_write") && (
                     <>
-                      {["queued", "running"].includes(run.data.status) && (
+                      {["queued", "running"].includes(shown.status) && (
                         <button
                           className="danger"
                           onClick={() => {
@@ -412,14 +486,14 @@ export function Pipelines({
                       >
                         Retry whole run
                       </button>
-                      {["failed", "cancelled"].includes(run.data.status) &&
-                        run.data.definition_id && (
+                      {["failed", "cancelled"].includes(shown.status) &&
+                        shown.definition_id && (
                           <button
                             onClick={() => {
                               setRunConfig({
-                                definition_id: run.data!.definition_id,
-                                project_id: run.data!.project_id,
-                                rerun_from: run.data!.id,
+                                definition_id: shown.definition_id,
+                                project_id: shown.project_id,
+                                rerun_from: shown.id,
                               });
                               onNavigate("pipelines", "");
                             }}
