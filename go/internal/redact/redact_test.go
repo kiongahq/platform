@@ -73,7 +73,7 @@ func TestRedactsKnownValuesAndKeepsOrdinaryText(t *testing.T) {
 func TestKeepsWhatIsNotASecret(t *testing.T) {
 	for _, text := range []string{
 		`{"max_tokens":77,"use_token":true}`,
-		"max_tokens=77 use_token=false",
+		"max_tokens=77 use_token=false usage.cached_tokens=5",
 		"llm.max_output_tokens: 512, maxTokens=77 max_new_tokens=5 --total-tokens 900",
 		"a basic introduction to basic information about basic services",
 		"the password is stored elsewhere, the token was removed",
@@ -133,7 +133,21 @@ func TestRedactionIsStableAndFast(t *testing.T) {
 	}
 }
 
-func TestArgument(t *testing.T) {
+// arguments masks a list of strings.
+func arguments(list ...string) []string {
+	items := make([]any, len(list))
+	for i, text := range list {
+		items[i] = text
+	}
+	Arguments(items, func(any) any { panic("not a string") })
+	for i, item := range items {
+		list[i] = item.(string)
+	}
+	return list
+}
+
+func TestArguments(t *testing.T) {
+	// The last argument, after the one before it.
 	for _, tc := range [][3]string{
 		{"", "--password=first,private", "--password=[REDACTED]"},
 		{"", "--password=,private", "--password=[REDACTED]"},
@@ -150,9 +164,10 @@ func TestArgument(t *testing.T) {
 		{"curl", "-H", "-H"},
 		{"docker", "--env=DB_PASSWORD=first,private x", "--env=DB_PASSWORD=[REDACTED]"},
 		{"docker", "-eDB_PASSWORD=first,private x", "-eDB_PASSWORD=[REDACTED]"},
-		{"-c", "DB_PASSWORD=first,private deploy production --force", "DB_PASSWORD=[REDACTED] deploy production --force"},
-		{"-lc", "echo ok", "echo ok"},
+		{"-c", "db.password=first,private second", "db.password=[REDACTED]"},
 		{"", "--recovery-tokens=123456", "--recovery-tokens=[REDACTED]"},
+		{"", "--password-reset-cached-tokens=123456", "--password-reset-cached-tokens=[REDACTED]"},
+		{"docker", "--build-arg=ENV=TOKEN=a b", "--build-arg=ENV=TOKEN=[REDACTED]"},
 		{"--header", "Accept: text/html,text/plain", "Accept: text/html,text/plain"},
 		{"", "--max-tokens=77", "--max-tokens=77"},
 		{"", "--use-token=true", "--use-token=true"},
@@ -162,8 +177,59 @@ func TestArgument(t *testing.T) {
 		{"", "token: see the guide, page 2", "token: [REDACTED] the guide, page 2"},
 		{"", "--password=", "--password="},
 	} {
-		if got := Argument(tc[0], tc[1]); got != tc[2] {
+		if got := arguments(tc[0], tc[1])[1]; got != tc[2] {
 			t.Errorf("%q after %q became %q, want %q", tc[1], tc[0], got, tc[2])
+		}
+	}
+	// Program text is not one value: what it runs has to stay readable. Only a
+	// program that runs such text has it, and only in one argument.
+	const script, masked, hidden = "DB_PASSWORD=a,b deploy production --force", "DB_PASSWORD=[REDACTED] deploy production --force", "DB_PASSWORD=[REDACTED]"
+	for _, tc := range []struct {
+		before string
+		want   string
+	}{
+		{"sh -c", masked}, {"bash -ce", masked}, {"/bin/bash -lc", masked}, {"zsh -xec", masked}, {"bash -o pipefail -c", masked}, {"docker exec web sh -c", masked},
+		{"python3.11 -c", masked}, {"node -e", masked}, {"/usr/bin/ruby -e", masked},
+		{"git -c", hidden}, {"tar -czf", hidden}, {"bash", hidden}, {"bash -x", hidden}, {"python3 -m", hidden}, {"sh -c true -c", hidden},
+	} {
+		list := append(strings.Fields(tc.before), script)
+		if got := arguments(list...); got[len(got)-1] != tc.want {
+			t.Errorf("after %s: %q, want %q", tc.before, got[len(got)-1], tc.want)
+		}
+	}
+	// Something else between two strings separates them.
+	list := []any{"--password", 5, "production"}
+	if Arguments(list, func(any) any { return "other" }); list[1] != "other" || list[2] != "production" {
+		t.Errorf("a mixed list became %v", list)
+	}
+}
+
+// A secret that the process knows can contain what separates a name from its
+// value, so it is looked for in the whole argument.
+func TestArgumentsMaskKnownSecretsInWhole(t *testing.T) {
+	known()
+	before := knownValue
+	defer func() { knownValue = before }()
+	knownValue = []string{"abcdefgh==", "a=b:c=defgh"}
+	for text, want := range map[string]string{
+		"--data=abcdefgh==":             "--data=[REDACTED]",
+		"--data=x=abcdefgh==&page=2":    "--data=x=[REDACTED]&page=2",
+		"--header=X-Trace: a=b:c=defgh": "--header=X-Trace: [REDACTED]",
+		"a=b:c=defgh":                   "[REDACTED]",
+	} {
+		if got := arguments("curl", text)[1]; got != want {
+			t.Errorf("%q became %q, want %q", text, got, want)
+		}
+	}
+}
+
+// Twice the text takes about twice the time, not four times.
+func TestArgumentsAreFast(t *testing.T) {
+	for _, part := range []string{"a=", "a:", "--a=", "--header=", "-H", "token:", "password", "x"} {
+		began := time.Now()
+		arguments("curl", strings.Repeat(part, 1_000_000/len(part))+"x")
+		if spent := time.Since(began); spent > 5*time.Second {
+			t.Errorf("%q: %v", part, spent)
 		}
 	}
 }

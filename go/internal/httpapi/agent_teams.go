@@ -562,17 +562,7 @@ func redactValue(value any) any {
 			return redact.Mask
 		}
 	case []any:
-		before := ""
-		for i := range typed {
-			// ["--password", "..."], as in a command given as a list.
-			next := typed[i]
-			if text, ok := next.(string); ok {
-				typed[i] = redact.Argument(before, text)
-			} else {
-				typed[i] = redactValue(next)
-			}
-			before, _ = next.(string)
-		}
+		redact.Arguments(typed, redactValue)
 	case map[string]any:
 		out, same := make(map[string]any, len(typed)), map[string]int{}
 		for _, key := range slices.Sorted(maps.Keys(typed)) {

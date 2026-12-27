@@ -54,37 +54,54 @@ func Plain(name, value string) bool {
 	return countName.MatchString(name) && count.MatchString(value)
 }
 
-// Argument masks one argument of a command that is given as a list. Its end is
-// known, so a value goes as a whole, with every comma and space in it. The
-// command after sh -c is text of its own, where other words follow a value.
-func Argument(before, text string) string {
-	if shell.MatchString(before) {
-		return String(text)
+// Arguments masks the strings in a list that may be the arguments of a command,
+// and passes everything else to other. The end of an argument is known, so a
+// secret in it goes with every comma and space, to the end of the argument.
+func Arguments(list []any, other func(any) any) {
+	before, program := "", ""
+	for i, item := range list {
+		text, ok := item.(string)
+		switch {
+		case !ok:
+			list[i] = other(item)
+		case program != "" && code[program].MatchString(before):
+			// The command after sh -c is text of its own, where other words
+			// follow a value.
+			list[i], program = String(text), ""
+		case strings.HasPrefix(before, "-") && !strings.ContainsAny(before, "=: ") && optionValue(before, text):
+			list[i] = Mask
+		default:
+			list[i] = argument(String(text), header.MatchString(before))
+			if name := versions.ReplaceAllString(text[strings.LastIndex(text, "/")+1:], ""); code[name] != nil {
+				program = name
+			}
+		}
+		before = text
 	}
-	if strings.HasPrefix(before, "-") && !strings.ContainsAny(before, "=: ") && optionValue(before, text) {
-		return Mask
-	}
-	return argument(text, header.MatchString(before))
 }
 
-// argument looks for a secret name at the start of text, also behind an option
-// that is written together with it: --header=X-Api-Key: a or --env=TOKEN=a.
+// argument masks what follows a secret name at the start of text, also behind
+// other names and options that are written together with it, as in
+// --header=X-Api-Key: a or --env=TOKEN=a.
 func argument(text string, isHeader bool) string {
-	if option := attachedHeader.FindString(text); option != "" && !isHeader {
-		return option + argument(text[len(option):], true)
+	for at := 0; ; {
+		if option := attachedHeader.FindString(text[at:]); option != "" && !isHeader {
+			at, isHeader = at+len(option), true
+		}
+		found := inline.FindStringSubmatchIndex(text[at:])
+		if found == nil {
+			return text
+		}
+		name, assigned := text[at+found[2]:at+found[3]], text[at+found[4]] == '='
+		at += found[1]
+		switch {
+		case !Key(name) && assigned:
+		case Key(name) && (isHeader || assigned) && text[at:] != "" && !Plain(name, text[at:]):
+			return text[:at] + Mask
+		default:
+			return text
+		}
 	}
-	at := inline.FindStringSubmatchIndex(text)
-	if at == nil {
-		return String(text)
-	}
-	name, value := text[at[2]:at[3]], text[at[1]:]
-	switch assigned := text[at[4]] == '='; {
-	case !Key(name) && assigned:
-		return String(text[:at[1]]) + argument(value, isHeader)
-	case Key(name) && value != "" && !Plain(name, value) && (isHeader || assigned):
-		return String(text[:at[1]]) + Mask
-	}
-	return String(text)
 }
 
 // optionValue reports whether next, the argument after a command-line option,
@@ -98,15 +115,28 @@ func optionValue(option, next string) bool {
 }
 
 var (
-	shell          = regexp.MustCompile(`^-[a-z]*c$`)
 	header         = regexp.MustCompile(`^(?:-H|--(?:[a-z]+-)*header)$`)
 	attachedHeader = regexp.MustCompile(`^(?:-H=?|--(?:[a-z]+-)*header=) *`)
-	countName      = regexp.MustCompile(`(?i)^-*(?:[a-z0-9]+[_.-])*(?:(?:max[_-]?new|max|min|total|input|output|prompt|completion|context|reasoning|thinking|cached?|used|num|chunk|budget)[_-]?)+tokens$`)
+	countName      = regexp.MustCompile(`(?i)^-*(?:(?:llm|model|usage|limits|config|params)[_.])*(?:(?:max[_-]?new|max|min|total|input|output|prompt|completion|context|reasoning|thinking|cached?|used|num|chunk|budget)[_-]?)+tokens$`)
 	inline         = regexp.MustCompile(`^(-{0,2}[A-Za-z0-9_.-]+)(=|:\s*)`)
 	count          = regexp.MustCompile(`^[0-9]+$`)
 	switchName     = regexp.MustCompile(`(?i)^-*(?:use|no|has|is|with|without|enable|disable|allow|require|show|hide|print|skip)[_-]`)
 	otherOption    = regexp.MustCompile(`^(?:-[A-Za-z]|--[a-z]+(?:-[a-z]+)*(?:=.*)?)$`)
 )
+
+// code holds the programs that run an argument as program text, each with the
+// options that announce it. Shells take several letters in one option: -lc, -ce.
+var code = func() map[string]*regexp.Regexp {
+	programs := map[string]*regexp.Regexp{}
+	for option, names := range map[string]string{`^-[A-Za-z]*c[A-Za-z]*$`: "sh bash dash zsh ksh ash fish", `^-(?:c|e|r)$`: "python pypy node perl ruby php"} {
+		for _, name := range strings.Fields(names) {
+			programs[name] = regexp.MustCompile(option)
+		}
+	}
+	return programs
+}()
+
+var versions = regexp.MustCompile(`[0-9.]+$`) // python3.11
 
 // assignment finds a secret name and what separates it from its value:
 // key=value, key: value, "key": "value", the same with escaped quotes, and
