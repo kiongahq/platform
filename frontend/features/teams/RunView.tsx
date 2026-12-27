@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Portrait, Speak } from "../persona/Persona";
 import type { Persona } from "../persona/profiles";
 import { CheckProgress } from "./CheckedSteps";
-import { SwarmProgress, workerPersona } from "./Orchestration";
+import { TeamProgress, workerPersona } from "./Orchestration";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { Select } from "@/components/ui/Select";
 import { APIError, errorMessage } from "@/lib/api";
@@ -107,7 +107,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
                 <Speak text={report} voice={coordinator?.voice} avatar={coordinator?.avatar} label="Listen to final report" />
               </section>
             )}
-            <SwarmProgress run={run} workers={workers} selected={chosen?.id} onSelect={selectWorker} />
+            <TeamProgress run={run} workers={workers} events={events} plan={live.planMode} selected={chosen?.id} onSelect={selectWorker} />
             <h2>Workers</h2>
             <WorkerTable
               workers={workers}

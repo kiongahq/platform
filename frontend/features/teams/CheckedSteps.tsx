@@ -1,5 +1,5 @@
 import { Select } from "@/components/ui/Select";
-import type { CheckFailure, Team, AgentDefinition, RunEvent, TeamRun } from "./types";
+import type { CheckFailure, Team, AgentDefinition, RunEvent, TeamRun, TeamWorker } from "./types";
 import { isTerminalRun } from "./runState";
 import { eligible, newStep, type DraftStep } from "./checkedPlan";
 import { blocked, type Capability } from "./capabilities";
@@ -65,7 +65,25 @@ export function CheckedSteps({team, members, steps, change, sample, busy, judge}
 }
 
 /** Names the checks that ran. A step without a judge only had its format checked. */
-export const passedLabel = (judged: boolean) => judged ? "Format and judge checks passed" : "Format checked";
+const passedLabel = (judged: boolean) => judged ? "Format and judge checks passed" : "Format checked";
+
+/** A score or a passed judge check on the same attempt is the evidence that a judge ran. */
+const wasJudged = (events: RunEvent[], judgments: TeamRun["judgments"], step?: string, attempt?: number) =>
+  !!judgments?.some(j => j.step === step && j.attempt === attempt) ||
+  events.some(e => e.step_id === step && e.attempt === attempt && e.type === "step.check_passed" && e.check_index === 1);
+
+/** What a step's worker is doing now, for the run graph. A stopped worker keeps its own status instead of its last step. */
+export function stepProgress(run: TeamRun, events: RunEvent[], worker: TeamWorker) {
+  const event = events.findLast(e => e.worker_id === worker.id && e.step_id && e.type.startsWith("step."));
+  if (!event) return {};
+  const passed = event.type === "step.verified", failed = event.type === "step.failed";
+  if (!passed && !failed && (isTerminalRun(run) || worker.status === "cancelled" || worker.status === "failed")) return { step: event.step_id };
+  return {
+    step: event.step_id,
+    label: passed ? passedLabel(wasJudged(events, run.judgments, event.step_id, event.attempt)) : describe(event),
+    state: passed ? "completed" : failed ? "failed" : event.type === "step.repairing" ? "waiting_repair" : "running",
+  };
+}
 
 function describe(event: RunEvent) {
   const check = event.check_index === 1 ? "Judge" : event.check_index === 0 ? "Schema" : "Check";
@@ -134,13 +152,12 @@ export function CheckProgress({events, status, judgments, failures}: {failures?:
       {!rows.size && <p>{ended ? "Run " + status + ". No step events recorded." : "Waiting for step events…"}</p>}
       {Array.from(rows, ([key, history]) => {
         const j = scores.get(key);
-        const judged = !!j || history.some(e => e.type === "step.check_passed" && e.check_index === 1);
         // The failed check and the stop that follows it both carry an error. The last one is the outcome.
         const last = history.findLast(e => e.error)?.error;
         const errors = new Set(reasons.get(key) || (last ? [last.message + " (" + last.code + ")"] : []));
         return <div key={key}>
         <strong>{key}</strong>
-        <p>{history.map(e => e.type === "step.verified" ? passedLabel(judged) : describe(e)).join(" → ")}</p>
+        <p>{history.map(e => e.type === "step.verified" ? passedLabel(wasJudged(history, judgments, e.step_id, e.attempt)) : describe(e)).join(" → ")}</p>
         {j && <p>Judge score {j.score} / 1 · Threshold {j.threshold} · {j.tokens} judge tokens · {j.outcome === "passed" ? "Passed" : j.score >= j.threshold ? "Previously rejected identical report" : "Below threshold"}</p>}
         {ended && history.length > 0 && !["step.verified", "step.failed", "step.repairing"].includes(history.at(-1)!.type) &&
           <p>Run {status}. No verification result recorded for this attempt.</p>}

@@ -300,6 +300,16 @@ for failed checks. Exhaustion fails the run. Messages and manual resume
 are locked. The plan applies to this run only. The event history gives
 pass or fail decisions and does not expose numeric model scores.
 
+The run page draws every run as a live graph above the **Workers** table.
+Swarms show each member, adaptive teams show each started worker and the
+members not used, and checked plans show each step with the check it last
+passed or failed. The graph uses the run, worker and event responses described
+here. Each station is a button with its name and state as text. The same counts
+appear in a sentence above the drawing, and lines do not move when the device
+asks for reduced motion. Graphs show at most 16 stations, current work first.
+Step dependencies are not drawn, because the run response does not return the
+plan.
+
 ### Start a checked run through the API
 
 Replace the example IDs with an accessible team and its member definition.

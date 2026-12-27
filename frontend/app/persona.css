@@ -102,12 +102,13 @@
 }
 .strategy-map .swarm-station:disabled { opacity: 1; border-style: dashed; }
 .swarm-station small { color: #bfd4e9; font: 400 13px/1.4 var(--font-body); display: block; }
-.station-status { text-transform: capitalize; }
+.station-status::first-letter { text-transform: uppercase; }
 .station-status[data-state="running"] { color: #8ceaff; }
 .station-status[data-state="completed"] { color: #71edcc; }
 .station-status[data-state="failed"] { color: #ffaaa4; }
 .station-status[data-state^="waiting"] { color: #ffce81; }
 .swarm-progress { margin-block: 16px; }
+.swarm-totals { margin: 4px 0 10px; font-size: 14px; }
 @container (max-width: 540px) {
   .strategy-map .swarm-station { flex-direction: column; text-align: center; justify-content: center; gap: 5px; padding: 8px 5px; font-size: 15px; }
 }

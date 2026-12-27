@@ -7,7 +7,7 @@ import React from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { Icon } from "../components/ui/Icon";
 import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
-import { SwarmProgress } from "../features/teams/Orchestration";
+import { TeamProgress } from "../features/teams/Orchestration";
 import { RunView } from "../features/teams/RunView";
 import { checkedPlan, initialSteps, newStep, validateRunSize } from "../features/teams/checkedPlan";
 import { CheckProgress } from "../features/teams/CheckedSteps";
@@ -1096,7 +1096,7 @@ test("the swarm map distinguishes queued, waiting, active and terminal workers a
     {id: "3", agent: "three", status: "completed"},
   ];
   let selected = "";
-  const map = () => <SwarmProgress run={run} workers={workers} onSelect={id => { selected = id; }} />;
+  const map = () => <TeamProgress run={run} workers={workers} onSelect={id => { selected = id; }} />;
   const view = render(map());
   const pulses = () => view.container.querySelectorAll(".route-pulse").length;
   assert.equal(pulses(), 1);
@@ -1545,4 +1545,88 @@ test("a failed attempt shows one heading and one error while its reason is still
   assert.equal(view.getAllByText(/a · Attempt 3/).length, 1);
   assert.equal(view.getAllByText(/verification_failed/).length, 1);
   view.getByText(/within the allowed attempts/);
+});
+
+test("an adaptive run draws each started worker, repeats included, and names members it has not used", () => {
+  const run: TeamRun = { id: "r", team_id: "t", status: "running", coordinator_id: "lead",
+    snapshot: { team: {}, members: [{ id: "m1", name: "writer" }, { id: "m2", name: "editor" }] } };
+  const workers: TeamWorker[] = [
+    { id: "lead", agent: "coordinator", status: "running" },
+    { id: "w1", agent: "writer", status: "completed" },
+    { id: "w2", agent: "writer", status: "running" },
+  ];
+  let opened = "";
+  const map = () => <TeamProgress run={run} workers={workers} onSelect={id => { opened = id; }} />;
+  const view = render(map());
+  const group = within(view.getByRole("region", { name: "Team progress" }));
+  group.getByRole("heading", { name: "Adaptive team" });
+  assert.equal(group.getByRole("status").textContent, "1 completed · 1 running · 1 not started");
+  group.getByText("1 of 2 completed");
+  const again = group.getByRole("button", { name: /writer.*Worker 2.*running/ }) as HTMLButtonElement;
+  again.focus();
+  assert.equal(document.activeElement, again, "stations take keyboard focus");
+  fireEvent.click(again);
+  assert.equal(opened, "w2");
+  const idle = group.getByRole("button", { name: /editor.*Not started/ }) as HTMLButtonElement;
+  assert.equal(idle.disabled, true);
+  assert.equal(view.container.querySelectorAll(".swarm-routes g").length, 2, "an unused member has no line");
+  assert.equal(view.container.querySelectorAll(".route-pulse").length, 1);
+  run.status = "succeeded";
+  workers[2].status = "completed";
+  view.rerender(map());
+  group.getByRole("button", { name: /editor.*Not used/ });
+  assert.equal(view.container.querySelectorAll(".route-pulse").length, 0);
+});
+
+test("a checked run draws each step with the checks it passed and ignores steps a stop left unfinished", () => {
+  const run: TeamRun = { id: "r", team_id: "t", status: "running", coordinator_id: "lead", worker_ids: ["lead", "a", "b", "c"],
+    judgments: [{ step: "review", attempt: 2, score: 1, threshold: 0.8, outcome: "passed", tokens: 9 }],
+    snapshot: { team: { orchestration: "swarm" }, members: [{ name: "writer" }] } };
+  const workers: TeamWorker[] = ["lead", "a", "b", "c"].map(id => ({ id, agent: id === "lead" ? "coordinator" : "writer", status: "running" }));
+  workers[3].status = "queued";
+  const events = [
+    { seq: 1, type: "step.verified", attempt: 1, step_id: "step-1", worker_id: "a" },
+    { seq: 2, type: "step.repairing", attempt: 1, step_id: "review", worker_id: "b" },
+  ];
+  const map = () => <TeamProgress run={run} workers={workers} events={events} plan="checked" onSelect={() => {}} />;
+  const view = render(map());
+  view.getByRole("heading", { name: "Checked plan" });
+  view.getByRole("button", { name: /Step 1\s*Format checked/ });
+  view.getByRole("button", { name: /Step 2 · review\s*Repair requested/ });
+  view.getByRole("button", { name: /Step 3\s*queued/ });
+  view.getByText("1 of 3 passed their checks");
+  assert.equal(view.queryByRole("status"), null, "report checks already announces these steps");
+  events.push({ seq: 3, type: "step.verified", attempt: 2, step_id: "review", worker_id: "b" });
+  view.rerender(map());
+  view.getByRole("button", { name: /Step 2 · review\s*Format and judge checks passed/ });
+  events.push({ seq: 4, type: "step.started", attempt: 1, step_id: "step-3", worker_id: "c" });
+  run.status = "cancelled";
+  workers[3].status = "cancelled";
+  view.rerender(map());
+  view.getByRole("button", { name: /Step 3\s*cancelled/ });
+});
+
+test("a long run keeps current work in the graph and says what is left out", () => {
+  const run: TeamRun = { id: "r", team_id: "t", status: "running", coordinator_id: "lead", snapshot: { members: [{ name: "writer" }] } };
+  const workers: TeamWorker[] = [{ id: "lead", agent: "coordinator", status: "running" },
+    ...Array.from({ length: 20 }, (_, i) => ({ id: "w" + i, agent: "writer", status: i < 18 ? "completed" as const : "running" as const }))];
+  const view = render(<TeamProgress run={run} workers={workers} onSelect={() => {}} />);
+  assert.equal(view.container.querySelectorAll(".swarm-workers button").length, 16);
+  assert.equal(view.container.querySelectorAll(".route-pulse").length, 2);
+  view.getByText("18 of 20 completed");
+  view.getByText(/Showing 16 of 20/);
+});
+
+test("the run page draws adaptive and checked runs from the events it already receives", async () => {
+  liveRun({ run: { snapshot: { team: {}, members: [{ name: "bug-fixer" }] } }, events: [{ seq: 1, type: "run.started", input_preview: "x" }] });
+  let view = openRun();
+  await view.findByRole("heading", { name: "Adaptive team" });
+  const graph = () => within(view.getByRole("region", { name: "Team progress" }));
+  fireEvent.click(graph().getByRole("button", { name: /bug-fixer/ }));
+  assert.equal(new URLSearchParams(location.search).get("worker"), "atw-f");
+  cleanup();
+  liveRun({ events: [{ seq: 1, type: "plan.set" }, { seq: 2, type: "step.verifying", step_id: "step-1", worker_id: "atw-f", attempt: 1 }] });
+  view = openRun();
+  await view.findByRole("heading", { name: "Checked plan" });
+  graph().getByRole("button", { name: /bug-fixer.*Step 1.*Checking report/ });
 });
