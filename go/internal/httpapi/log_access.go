@@ -1,7 +1,8 @@
 package httpapi
 
 import (
-	"errors"
+	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -14,38 +15,55 @@ import (
 // pipeline:Read and logs:Read on the entry's pipeline, as on the run page. next
 // is where a reader in ascending order continues.
 //
+// The order is what keeps a denied line in: first the newest sequence there is,
+// then the policies, then the entries up to that sequence. An entry on the page
+// was therefore written before the policies were loaded. A denial that applied
+// when a line was written applies to it here, whenever it was attached, and a
+// reader never moves past a line that was judged by policies older than the line.
+//
 // Nothing is remembered between pages, so every page follows the policies of its
-// moment. What the caller may not read is left out by the store before it cuts
-// the page. The work is the same whatever a search matches, because neither the
-// number of store calls nor the decisions depend on what is searched for.
+// moment. When they cannot be read, the page is an error and next stays where it
+// was: a missing policy may be one that denies. What the caller may not read is
+// left out by the store before it cuts the page. The work is the same whatever a
+// search matches, because neither the number of store calls nor the decisions
+// depend on what is searched for.
 //
 // A caller with only a role has the same access to every pipeline of a project,
-// so one query is enough. It also returns entries that name neither a pipeline nor
-// a run that still exists: whichever pipeline of the project they came from, this
-// caller may read it. With a policy attached that cannot be known, because the
-// policy may deny just that pipeline, so those entries stay hidden. Neither case
-// filters a page afterwards: a page shorter than its limit tells the client that
-// no more follow.
+// so the owners of the entries do not matter. The page also holds entries that
+// name neither a pipeline nor a run that still exists: whichever pipeline of the
+// project they came from, this caller may read it. With a policy attached that
+// cannot be known, because the policy may deny just that pipeline, so those
+// entries stay hidden. Neither case filters a page afterwards: a page shorter than
+// its limit tells the client that no more follow.
 func (s *Server) logPage(r *http.Request, logs store.LogStore, filter api.LogFilter) (entries []api.LogEntry, next int64, err error) {
 	next = filter.After
-	if a := s.authorizerFor(r); hasAttachedPolicy(a) {
-		owners, last, err := logs.LogOwners(r.Context(), filter)
+	last, err := logs.LastLog(r.Context())
+	if err != nil {
+		return nil, next, err
+	}
+	if filter.Before <= 0 || filter.Before > last+1 {
+		filter.Before = last + 1
+	}
+	a, some := s.authorizerFor(r), true
+	if hasAttachedPolicy(a) {
+		owners, err := logs.LogOwners(r.Context(), filter)
 		if err != nil {
 			return nil, next, err
 		}
-		// Load the policies again, after the owners. Otherwise a line written
-		// just after a permission was restored could be judged by the older
-		// policies, and the reader would move past it.
-		readable, err := s.readableOwners(s.authorizerFor(r), owners)
+		readable, err := s.readableOwners(r.Context(), a, owners)
 		if err != nil {
 			return nil, next, err
 		}
-		filter.Allowed = &api.LogAllowance{Owners: readable, Last: last}
+		filter.Allowed = &api.LogAllowance{Owners: readable}
 	} else {
-		var some bool
-		if filter.ProjectIDs, some = a.projectsWithLogs(filter.ProjectIDs); !some {
-			return []api.LogEntry{}, next, nil
-		}
+		filter.ProjectIDs, some = a.projectsWithLogs(filter.ProjectIDs)
+	}
+	// Ask after the decisions, because they read project tags.
+	if a.unavailable {
+		return nil, next, fmt.Errorf("%w: the caller's access", store.ErrUnavailable)
+	}
+	if !some {
+		return []api.LogEntry{}, next, nil
 	}
 	if entries, err = logs.QueryLogsContext(r.Context(), filter); err != nil {
 		return nil, next, err
@@ -53,52 +71,42 @@ func (s *Server) logPage(r *http.Request, logs store.LogStore, filter api.LogFil
 	if len(entries) > 0 {
 		next = entries[len(entries)-1].Sequence
 	}
-	if filter.Allowed != nil && len(entries) < filter.Limit {
-		// Everything up to Last was decided and searched.
-		next = max(next, filter.Allowed.Last)
+	if len(entries) < filter.Limit {
+		// Everything up to last was decided and searched.
+		next = max(next, last)
 	}
 	return entries, next, nil
 }
 
-// listRunsAbove is the number of runs from which reading all runs at once is
-// cheaper than reading them one by one.
-const listRunsAbove = 50
-
 // readableOwners returns the owners whose entries a may read. No lock and no
 // database connection is held here: the store has already answered.
-func (s *Server) readableOwners(a *authorizer, owners []api.LogOwner) (map[api.LogOwner]struct{}, error) {
-	readable := map[api.LogOwner]struct{}{}
-	resources := map[string]string{} // by run id
-	unnamed := 0
+func (s *Server) readableOwners(ctx context.Context, a *authorizer, owners []api.LogOwner) (map[api.LogOwner]struct{}, error) {
+	var unnamed []string // runs whose entries name no pipeline
 	for _, owner := range owners {
 		if owner.PipelineID == "" {
-			unnamed++
+			unnamed = append(unnamed, owner.RunID)
 		}
 	}
-	if unnamed > listRunsAbove {
-		for _, run := range s.store.Runs() {
+	resources := map[string]string{} // by run id
+	if len(unnamed) > 0 {
+		runs, err := s.store.RunsByID(ctx, unnamed)
+		if err != nil {
+			// Hiding the entries would let a stream move past them.
+			return nil, err
+		}
+		for _, run := range runs {
 			resources[run.ID] = runResource(run)
 		}
 	}
+	readable := map[api.LogOwner]struct{}{}
 	for _, owner := range owners {
-		resource := policy.PipelineResource(owner.ProjectID, owner.PipelineID)
+		resource, known := policy.PipelineResource(owner.ProjectID, owner.PipelineID), true
 		if owner.PipelineID == "" {
 			// A run without a saved pipeline is protected under its own name,
 			// which its entries do not carry.
-			var known bool
-			if resource, known = resources[owner.RunID]; !known {
-				run, err := s.store.Run(owner.RunID)
-				if errors.Is(err, store.ErrNotFound) {
-					continue
-				}
-				if err != nil {
-					// Hiding the entries would let a stream move past them.
-					return nil, err
-				}
-				resource = runResource(run)
-			}
+			resource, known = resources[owner.RunID]
 		}
-		if a.readsLogsOf(resource) {
+		if known && a.readsLogsOf(resource) {
 			readable[owner] = struct{}{}
 		}
 	}

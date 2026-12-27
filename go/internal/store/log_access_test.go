@@ -95,3 +95,15 @@ func TestPostgresPoliciesThatCannotBeRead(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresRunsThatCannotBeRead(t *testing.T) {
+	for name, answer := range map[string]func(string) ([]string, string){
+		"a failed query": func(string) ([]string, string) { return nil, "the database system is shutting down" },
+		"a damaged run":  func(string) ([]string, string) { return []string{`{"id":"run-1"}`, `{"id":2}`}, "" },
+	} {
+		db, _ := newScriptedPostgres(t, answer)
+		if runs, err := db.RunsByID(t.Context(), []string{"run-1", "run-2"}); len(runs) != 0 || !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s: %+v, %v; want ErrUnavailable", name, runs, err)
+		}
+	}
+}

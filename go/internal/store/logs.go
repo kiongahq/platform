@@ -23,12 +23,14 @@ type LogStore interface {
 	AppendLogsContext(ctx context.Context, entries []api.LogEntry) error
 	QueryLogs(filter api.LogFilter) ([]api.LogEntry, error)
 	QueryLogsContext(ctx context.Context, filter api.LogFilter) ([]api.LogEntry, error)
-	// LogOwners returns each owner that has an entry in the filter's window,
-	// and the highest sequence there, 0 when it is empty. Projects, pipeline,
-	// run and cursors make the window. What a search looks for (text, node,
-	// source, severity, time, page size) is ignored, so the answer says nothing
-	// about which entries a search matches.
-	LogOwners(ctx context.Context, filter api.LogFilter) (owners []api.LogOwner, last int64, err error)
+	// LastLog returns a sequence that no stored entry exceeds and that every entry
+	// appended later does. It is cheap, whatever the log holds.
+	LastLog(ctx context.Context) (int64, error)
+	// LogOwners returns each owner that has an entry in the filter's window.
+	// Projects, pipeline, run and cursors make the window. What a search looks for
+	// (text, node, source, severity, time, page size) is ignored, so the answer
+	// says nothing about which entries a search matches. It reads the whole window.
+	LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, error)
 	// PurgeLogs deletes entries older than before and returns the count.
 	PurgeLogs(before time.Time) (int64, error)
 }
@@ -67,7 +69,7 @@ func allowedEntry(entry api.LogEntry, allowed *api.LogAllowance) bool {
 		return true
 	}
 	_, ok := allowed.Owners[entry.Owner()]
-	return ok && entry.Sequence <= allowed.Last
+	return ok
 }
 
 func matchesFilter(entry api.LogEntry, filter api.LogFilter) bool {
@@ -131,27 +133,29 @@ func (s *Store) AppendLogsContext(ctx context.Context, entries []api.LogEntry) e
 	return nil
 }
 
-func (s *Store) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, int64, error) {
+func (s *Store) LastLog(ctx context.Context) (int64, error) {
+	logs := s.logs()
+	logs.mu.RLock()
+	defer logs.mu.RUnlock()
+	return logs.sequence, ctx.Err()
+}
+
+func (s *Store) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, error) {
 	logs := s.logs()
 	logs.mu.RLock()
 	defer logs.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	var owners []api.LogOwner
-	var last int64
 	seen := map[api.LogOwner]bool{}
 	for _, entry := range logs.entries {
-		if !inWindow(entry, filter) {
-			continue
-		}
-		last = max(last, entry.Sequence)
-		if owner := entry.Owner(); !seen[owner] {
+		if owner := entry.Owner(); inWindow(entry, filter) && !seen[owner] {
 			seen[owner] = true
 			owners = append(owners, owner)
 		}
 	}
-	return owners, last, nil
+	return owners, nil
 }
 
 func (s *Store) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
@@ -285,7 +289,6 @@ func (c *logConditions) allow(allowed *api.LogAllowance) {
 	if allowed == nil {
 		return
 	}
-	c.add("sequence <= $%d", allowed.Last)
 	projects, pipelines, runs := []string{}, []string{}, []string{}
 	for owner := range allowed.Owners {
 		projects, pipelines, runs = append(projects, owner.ProjectID), append(pipelines, owner.PipelineID), append(runs, owner.RunID)
@@ -298,26 +301,29 @@ func (c *logConditions) allow(allowed *api.LogAllowance) {
 // logOwnerRun is api.LogOwner.RunID in SQL.
 const logOwnerRun = `CASE WHEN pipeline_id = '' THEN run_id ELSE '' END`
 
-// LogOwners reads the owners and the highest sequence in one statement, so both
-// come from the same snapshot.
-func (p *Postgres) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, int64, error) {
+// LastLog reads the end of the primary key. Numbers are given out in ascending
+// order, so an entry appended after this read has a higher one.
+func (p *Postgres) LastLog(ctx context.Context) (last int64, err error) {
+	err = p.pool.QueryRow(ctx, `SELECT COALESCE(max(sequence), 0) FROM log_entries WHERE tenant_id = $1`, p.tenant).Scan(&last)
+	return last, err
+}
+
+func (p *Postgres) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, error) {
 	window := p.logWindow(filter)
-	rows, err := p.pool.Query(ctx, `SELECT project_id, pipeline_id, `+logOwnerRun+`, max(sequence) FROM log_entries WHERE `+window.sql()+` GROUP BY 1, 2, 3`, window.args...)
+	rows, err := p.pool.Query(ctx, `SELECT DISTINCT project_id, pipeline_id, `+logOwnerRun+` FROM log_entries WHERE `+window.sql(), window.args...)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 	var owners []api.LogOwner
-	var last int64
 	for rows.Next() {
 		var owner api.LogOwner
-		var newest int64
-		if err := rows.Scan(&owner.ProjectID, &owner.PipelineID, &owner.RunID, &newest); err != nil {
-			return nil, 0, err
+		if err := rows.Scan(&owner.ProjectID, &owner.PipelineID, &owner.RunID); err != nil {
+			return nil, err
 		}
-		owners, last = append(owners, owner), max(last, newest)
+		owners = append(owners, owner)
 	}
-	return owners, last, rows.Err()
+	return owners, rows.Err()
 }
 
 func (p *Postgres) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {

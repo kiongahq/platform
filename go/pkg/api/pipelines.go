@@ -65,12 +65,9 @@ type LogFilter struct {
 	Allowed *LogAllowance
 }
 
-// LogAllowance names the only entries a query may return: those of Owners with
-// a sequence of at most Last. An entry that was written after the owners were
-// decided is never returned, so no page can move past an undecided one.
+// LogAllowance names the owners whose entries a query may return.
 type LogAllowance struct {
 	Owners map[LogOwner]struct{}
-	Last   int64
 }
 
 // LogOwner is what decides who may read a log entry: its pipeline or, when the

@@ -53,7 +53,7 @@ func TestPostgresLogLinesBecomeVisibleInOrder(t *testing.T) {
 	if err := first.AppendLogs([]api.LogEntry{line("start")}); err != nil {
 		t.Fatal(err)
 	}
-	_, start, err := second.LogOwners(ctx, api.LogFilter{})
+	start, err := second.LastLog(ctx)
 	if err != nil || start == 0 {
 		t.Fatalf("start %d %v", start, err)
 	}
@@ -114,6 +114,10 @@ func TestPostgresLogLinesBecomeVisibleInOrder(t *testing.T) {
 	}
 	if got := messages(start); len(got) != 0 {
 		t.Fatalf("visible before either append committed: %v", got)
+	}
+	// Lines that are on their way are newer than what a reader takes for the end.
+	if last, err := second.LastLog(ctx); err != nil || last != start {
+		t.Fatalf("newest sequence %d (%v), want %d", last, err, start)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)

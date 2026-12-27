@@ -446,6 +446,28 @@ func (p *Postgres) SubmitPipeline(req api.SubmitPipelineRequest, actors ...strin
 func (p *Postgres) Run(runID string) (api.PipelineRun, error) {
 	return get[api.PipelineRun](p, "pipeline_run", runID)
 }
+
+func (p *Postgres) RunsByID(ctx context.Context, ids []string) ([]api.PipelineRun, error) {
+	rows, err := p.pool.Query(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind='pipeline_run' AND id = ANY($2)`, p.tenant, ids)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	defer rows.Close()
+	var runs []api.PipelineRun
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, unavailable(err)
+		}
+		run, err := decodeStoredValue[api.PipelineRun](raw)
+		if err != nil {
+			return nil, unavailable(err)
+		}
+		runs = append(runs, run)
+	}
+	return runs, unavailable(rows.Err())
+}
+
 func (p *Postgres) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 	return mutate(p, "pipeline_run", runID, func(run *api.PipelineRun) error {
 		return cancelRun(run, by, time.Now().UTC())

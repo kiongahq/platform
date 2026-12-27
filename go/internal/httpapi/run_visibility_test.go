@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -160,15 +161,40 @@ func TestLogsAndStepAnswersHideWhatTheRunPageHides(t *testing.T) {
 	}
 }
 
-// tracedStore records the store calls behind one answer. before, when set, runs
-// ahead of each log call.
+// tracedStore records the store calls behind one answer, and can fail them.
 type tracedStore struct {
 	*store.Store
-	mu     sync.Mutex
-	calls  []string
-	after  []int64 // where each LogOwners call started
+	mu    sync.Mutex
+	calls []string
+	after []int64 // where each LogOwners call started
+	// before, when set, runs ahead of each log call and each list of documents,
+	// which it gets as "read:" and the kind.
 	before func(call string)
-	runErr error
+	// failing holds what cannot be read: "runs", "access", "project" or a kind of
+	// document. A failed list ends after partial documents, which is all that a
+	// caller of ListDocuments can see of it.
+	failing map[string]bool
+	partial int
+}
+
+var errStoreDown = errors.New("connection to db-7.internal lost")
+
+func (c *tracedStore) fail(partial int, what ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.partial, c.failing = partial, map[string]bool{}
+	for _, name := range what {
+		c.failing[name] = true
+	}
+}
+
+func (c *tracedStore) failure(what string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failing[what] {
+		return fmt.Errorf("%w: %w", store.ErrUnavailable, errStoreDown)
+	}
+	return nil
 }
 
 func (c *tracedStore) note(call string) {
@@ -190,7 +216,62 @@ func (c *tracedStore) trace() (string, int) {
 	return calls, strings.Count(calls, "log:")
 }
 
-func (c *tracedStore) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, int64, error) {
+func (c *tracedStore) reading(kind string) {
+	if kind == store.GroupKind {
+		c.note("policies") // the first of the reads that load them
+	}
+	c.mu.Lock()
+	before := c.before
+	c.mu.Unlock()
+	if before != nil {
+		before("read:" + kind)
+	}
+}
+
+func (c *tracedStore) ReadDocuments(kind string) ([]json.RawMessage, error) {
+	c.reading(kind)
+	if err := c.failure(kind); err != nil {
+		return nil, err
+	}
+	return c.Store.ReadDocuments(kind)
+}
+
+func (c *tracedStore) ListDocuments(kind string) []json.RawMessage {
+	c.reading(kind)
+	items := c.Store.ListDocuments(kind)
+	if c.failure(kind) != nil {
+		return items[:min(c.partial, len(items))]
+	}
+	return items
+}
+
+func (c *tracedStore) GetDocument(kind, id string) (json.RawMessage, error) {
+	if err := c.failure(kind); err != nil {
+		return nil, err
+	}
+	return c.Store.GetDocument(kind, id)
+}
+
+func (c *tracedStore) AccessFor(subject string) (api.UserAccess, error) {
+	if err := c.failure("access"); err != nil {
+		return api.UserAccess{}, err
+	}
+	return c.Store.AccessFor(subject)
+}
+
+func (c *tracedStore) Project(id string) (api.Project, error) {
+	if err := c.failure("project"); err != nil {
+		return api.Project{}, err
+	}
+	return c.Store.Project(id)
+}
+
+func (c *tracedStore) LastLog(ctx context.Context) (int64, error) {
+	c.note("log:last")
+	return c.Store.LastLog(ctx)
+}
+
+func (c *tracedStore) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, error) {
 	c.mu.Lock()
 	c.after = append(c.after, filter.After)
 	c.mu.Unlock()
@@ -207,17 +288,12 @@ func (c *tracedStore) QueryLogsContext(ctx context.Context, filter api.LogFilter
 	return c.Store.QueryLogsContext(ctx, filter)
 }
 
-func (c *tracedStore) Run(id string) (api.PipelineRun, error) {
-	c.note("run")
-	if c.runErr != nil {
-		return api.PipelineRun{}, c.runErr
-	}
-	return c.Store.Run(id)
-}
-
-func (c *tracedStore) Runs() []api.PipelineRun {
+func (c *tracedStore) RunsByID(ctx context.Context, ids []string) ([]api.PipelineRun, error) {
 	c.note("runs")
-	return c.Store.Runs()
+	if err := c.failure("runs"); err != nil {
+		return nil, err
+	}
+	return c.Store.RunsByID(ctx, ids)
 }
 
 // A search must not tell whether a hidden line matches, by its cursor, its size
@@ -262,7 +338,7 @@ func TestLogPagesDoNotRevealHiddenLines(t *testing.T) {
 					counted.trace()
 					response := f.as("eve", []string{auth.RoleEngineer}, http.MethodGet, "/api/v1/logs?"+query, "")
 					calls, logCalls := counted.trace()
-					if response.Code == http.StatusOK && logCalls != 2 {
+					if response.Code == http.StatusOK && logCalls != 3 {
 						t.Errorf("%s: store calls %q", query, calls)
 					}
 					work = calls

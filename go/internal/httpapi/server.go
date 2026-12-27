@@ -2094,6 +2094,15 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, api.APIError{Error: code, Message: message})
 }
 
+// writeUnavailable answers a request that failed because the platform's own
+// records could not be read or written, so the caller may try again. The cause
+// can name hosts and tables: it goes to the log, never to the caller.
+func writeUnavailable(w http.ResponseWriter, what string, err error) {
+	log.Printf("%s failed: %q", what, err.Error())
+	w.Header().Set("Cache-Control", "no-store")
+	writeError(w, http.StatusServiceUnavailable, "unavailable", "The platform could not read or save its records. Try again.")
+}
+
 // securityHeaders applies the browser hardening every response needs:
 // no MIME sniffing (function output and logs are served as JSON), no
 // cross-origin framing of the console, and no full URLs in Referer. Proxied

@@ -157,7 +157,8 @@ func (s *Server) ingestRunLogs(w http.ResponseWriter, r *http.Request) {
 
 // logFilterFor builds a filter from the query string and restricts it to the
 // caller's readable projects. It returns a status and message when the caller
-// asked for a run or project they cannot read, by the same rule as the run page.
+// asked for a run or project they cannot read, by the same rule as the run page,
+// or when that could not be checked. refuseLogs answers with them.
 func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	q := r.URL.Query()
 	filter := api.LogFilter{RunID: q.Get("run_id"), Node: q.Get("node"), PipelineID: q.Get("pipeline_id"), Query: strings.TrimSpace(q.Get("q"))}
@@ -188,8 +189,17 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	caller := principal(r)
 	allowed := allowedProjectIDs(s.store, caller)
 	if filter.RunID != "" {
-		run, err := s.store.Run(filter.RunID)
-		if err != nil || !projectAllowed(s.store, caller, run.ProjectID) || !s.authorizerFor(r).allowed(policy.PipelineRead, runResource(run)) {
+		runs, err := s.store.RunsByID(r.Context(), []string{filter.RunID})
+		if err != nil {
+			log.Printf("logs: reading a run failed: %q", err.Error())
+			return filter, http.StatusServiceUnavailable, logsUnavailable
+		}
+		a := s.authorizerFor(r)
+		readable := len(runs) == 1 && projectAllowed(s.store, caller, runs[0].ProjectID) && a.allowed(policy.PipelineRead, runResource(runs[0]))
+		if a.unavailable {
+			return filter, http.StatusServiceUnavailable, logsUnavailable
+		}
+		if !readable {
 			return filter, http.StatusNotFound, "run not found"
 		}
 	}
@@ -210,6 +220,17 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	return filter, 0, ""
 }
 
+const logsUnavailable = "Your access could not be checked. Try again."
+
+func refuseLogs(w http.ResponseWriter, status int, message string) {
+	code := "invalid_request"
+	if status == http.StatusServiceUnavailable {
+		code = "unavailable"
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeError(w, status, code, message)
+}
+
 func splitList(value string) []string {
 	var out []string
 	for _, item := range strings.Split(value, ",") {
@@ -228,13 +249,17 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, status, message := s.logFilterFor(r)
 	if status != 0 {
-		writeError(w, status, "invalid_request", message)
+		refuseLogs(w, status, message)
 		return
 	}
 	if filter.Limit <= 0 || filter.Limit > store.MaxLogQuery {
 		filter.Limit = store.DefaultLogQuery
 	}
 	entries, _, err := s.logPage(r, logs, filter)
+	if errors.Is(err, store.ErrUnavailable) {
+		writeUnavailable(w, "reading a log page", err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
@@ -266,7 +291,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, status, message := s.logFilterFor(r)
 	if status != 0 {
-		writeError(w, status, "invalid_request", message)
+		refuseLogs(w, status, message)
 		return
 	}
 	if last, err := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64); err == nil && last > filter.After {

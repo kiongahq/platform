@@ -156,9 +156,26 @@ Anyone with a policy attached, directly or through a group, does not see it,
 because the gateway cannot tell which pipeline the policy should be checked
 against.
 
-An open log stream applies the current policies to every page. After a denial
-is removed, it sends the lines written from then on. Lines written while the
-denial applied appear when the page is loaded again.
+Every page of logs, and every page of an open log stream, applies the policies of
+its moment. It holds only lines that were written before the policies were read,
+so a line written after a denial was attached is not sent, not even once. After a
+denial is removed, a stream sends the lines written from then on. Lines written
+while the denial applied appear when the page is loaded again.
+
+If the policies, groups, access profile, project or runs that decide a page
+cannot be read, a log query answers 503 and an open stream ends with an `error`
+event. Neither moves the reader's position, so asking again, or connecting again
+with the last event id, continues where it stopped.
+
+For someone with a policy attached, each page first looks up which pipelines and
+runs have entries between the reader's position and the newest line. The gateway
+cannot stop earlier: a page shorter than its limit means that no more entries
+follow, so a short page would have to be explained, and that would tell that
+hidden entries exist. Paging through a long history therefore reads the rest of
+it again for every page. Choosing a run or a pipeline makes that part smaller. A
+time range or a search does not. An open stream is not affected once it has caught
+up, because each page starts after the last line it looked at. People whose access
+comes from their role alone skip this step.
 
 The answer to a step report, cancel, retry or submission leaves out the run's
 logs without `logs:Read`, and everything but the run's identity and status

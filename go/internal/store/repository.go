@@ -55,6 +55,9 @@ type Repository interface {
 	ConnectionsContext(context.Context) ([]api.Connection, error)
 	Audit() []api.AuditEvent
 	Run(string) (api.PipelineRun, error)
+	// RunsByID returns the runs with these ids that exist, in no fixed order. A
+	// run that could not be read is an error, never a missing run.
+	RunsByID(context.Context, []string) ([]api.PipelineRun, error)
 	// CancelRun(runID, by, actor): by names the canceller in the run's log
 	// (a subject, never an email); actor is the audit actor.
 	CancelRun(string, string, string) (api.PipelineRun, error)

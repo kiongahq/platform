@@ -108,9 +108,9 @@ func TestLogSearchesDoTheSameWork(t *testing.T) {
 			if !same(hidden, "alpha beta") || !same(other, "alpha beta") || len(none) != 0 {
 				t.Fatalf("%s: %v %v %v", step, hidden, other, none)
 			}
-			want := 2
+			want := 3
 			if step == "no policy" {
-				want = 1
+				want = 2
 			}
 			if hiddenCalls != otherCalls || hiddenCalls != noneCalls || logCalls != want {
 				t.Fatalf("%s: a hidden match changes the work:\n%s\n%s\n%s", step, hiddenCalls, otherCalls, noneCalls)
@@ -156,16 +156,16 @@ func TestLogSearchesDoTheSameWork(t *testing.T) {
 }
 
 // A search that finds nothing must cost the same when nothing at all is
-// readable: skipping the second call would tell the two apart.
+// readable: skipping the last call would tell the two apart.
 func TestLogPageWithNothingReadableStillQueries(t *testing.T) {
 	l := newLogPages(t)
 	l.deny("hidden-flow")
 	filter := api.LogFilter{ProjectIDs: []string{l.p1}, Limit: 5}
-	if got, calls, logCalls := l.page(&filter); len(got) != 0 || logCalls != 2 {
+	if got, calls, logCalls := l.page(&filter); len(got) != 0 || logCalls != 3 {
 		t.Fatalf("empty log: %v %s", got, calls)
 	}
 	l.write(l.runOf("hidden-flow"), "", "secret")
-	if got, calls, logCalls := l.page(&filter); len(got) != 0 || logCalls != 2 {
+	if got, calls, logCalls := l.page(&filter); len(got) != 0 || logCalls != 3 {
 		t.Fatalf("only hidden lines: %v %s", got, calls)
 	}
 }
@@ -194,23 +194,228 @@ func TestRestoredPermissionLosesNoLine(t *testing.T) {
 			t.Fatalf("after the denial was removed: %v", got)
 		}
 	})
-	// The page has loaded the old policies when the permission returns.
-	t.Run("while a page is read", func(t *testing.T) {
-		l, filter := setup(t)
-		once := false
-		l.traced.before = func(call string) {
-			if call != "log:owners" || once {
-				return
+	// The permission returns in the middle of a page. Whether the page used the old
+	// policies or the new ones, it and the next one hold both lines, once.
+	for _, moment := range logMoments {
+		t.Run("while a page is read, at "+moment, func(t *testing.T) {
+			l, filter := setup(t)
+			l.once(moment, func() {
+				l.restore()
+				l.write(l.run1, l.def1, "restored")
+				l.write(l.run1, "", "open again")
+			})
+			first, _, _ := l.page(filter)
+			second, _, _ := l.page(filter)
+			if got := append(first, second...); !same(got, "restored", "open again") {
+				t.Fatalf("restored during the page: %v", got)
 			}
-			once = true
-			l.restore()
-			l.write(l.run1, l.def1, "restored")
-			l.write(l.run1, "", "open again")
+		})
+	}
+}
+
+// logMoments are the points in a page at which another gateway can change
+// something: before each read that the page is made of.
+var logMoments = []string{"log:last", "read:" + store.GroupKind, "read:" + store.PolicyAttachmentKind, "log:owners", "log:query"}
+
+// once runs change ahead of the next call.
+func (l *logPages) once(call string, change func()) {
+	l.traced.before = func(now string) {
+		if now == call {
+			l.traced.before = nil
+			change()
 		}
-		if got, _, _ := l.page(filter); !same(got, "restored", "open again") {
-			t.Fatalf("restored during the page: %v", got)
+	}
+}
+
+// A line written after its denial is never sent, at whatever moment of a page
+// both happen. The reader has no policy until then, or already has another one.
+func TestLogPageKeepsALineBehindADenialMadeMeanwhile(t *testing.T) {
+	for _, principal := range []string{store.PrincipalUser, store.PrincipalGroup} {
+		for _, attached := range []bool{false, true} {
+			for _, moment := range logMoments {
+				if moment == "log:owners" && !attached {
+					continue // without a policy there is no such call
+				}
+				t.Run(fmt.Sprintf("%s policy, attached before=%v, at %s", principal, attached, moment), func(t *testing.T) {
+					l := newLogPages(t)
+					if attached {
+						l.deny("something-else")
+					}
+					attach := l.denial(principal)
+					l.write(l.run1, l.def1, "allowed")
+					done := false
+					l.once(moment, func() {
+						done = true
+						attach()
+						l.write(l.run1, l.def1, "secret")
+						l.write(l.run1, "", "open")
+					})
+					filter := &api.LogFilter{ProjectIDs: []string{l.p1}, Limit: 5}
+					first, calls, _ := l.page(filter)
+					second, _, _ := l.page(filter)
+					got := append(first, second...)
+					if !done {
+						t.Fatalf("no call %s in %s", moment, calls)
+					}
+					// A line from before the denial may be sent or not, depending on
+					// the policies the page was decided by.
+					got = slices.DeleteFunc(got, func(message string) bool { return message == "allowed" })
+					if !same(got, "open") {
+						t.Fatalf("got %v, want only the open line", got)
+					}
+				})
+			}
 		}
-	})
+	}
+}
+
+// denial prepares a policy that denies the saved pipeline's logs, and returns
+// what attaches it, to eve or to a group she is in.
+func (l *logPages) denial(principal string) (attach func()) {
+	l.t.Helper()
+	createPolicy(l.t, l.iamFixture, `{"name":"hide-saved","statements":[{"sid":"Hide","effect":"deny","actions":["logs:Read"],"resources":["kionga:project/`+l.p1+`/pipeline/`+l.def1+`"]}]}`)
+	id := "eve"
+	if principal == store.PrincipalGroup {
+		id = "readers"
+		if _, err := store.SaveGroup(l.repo, store.Group{ID: id, Name: "Readers", Members: []string{"eve"}}, true, "admin"); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+	return func() {
+		if _, err := store.Attach(l.repo, "hide-saved", principal, id, "admin"); err != nil {
+			l.t.Error(err)
+		}
+	}
+}
+
+// What decides a page and cannot be read may be a denial. The page is an error,
+// the reader stays where it was, and nothing is lost once the store is back.
+func TestLogPageFailsWhenAccessCannotBeRead(t *testing.T) {
+	for name, test := range map[string]struct {
+		partial int
+		what    string
+	}{
+		"the groups":                      {0, store.GroupKind},
+		"the end of the groups":           {1, store.GroupKind},
+		"the attachments":                 {0, store.PolicyAttachmentKind},
+		"the end of the attachments":      {1, store.PolicyAttachmentKind},
+		"the policy":                      {0, store.PolicyKind},
+		"the access profile":              {0, "access"},
+		"the project a condition is on":   {0, "project"},
+		"the runs that entries belong to": {0, "runs"},
+	} {
+		for _, principal := range []string{store.PrincipalUser, store.PrincipalGroup} {
+			t.Run(name+", "+principal+" policy", func(t *testing.T) {
+				l := newLogPages(t)
+				l.request = l.request.WithContext(auth.WithPrincipal(l.request.Context(), auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}, Provisioned: true, ProjectIDs: []string{l.p1}}))
+				l.denial(principal)()
+				// Newer records, which a list that ends early still holds.
+				time.Sleep(time.Millisecond)
+				if _, err := store.SaveGroup(l.repo, store.Group{ID: "others", Name: "Others"}, true, "admin"); err != nil {
+					t.Fatal(err)
+				}
+				l.deny("something-else")
+				l.write(l.run1, "", "first")
+				filter := &api.LogFilter{ProjectIDs: []string{l.p1}, Limit: 5}
+				if got, _, _ := l.page(filter); !same(got, "first") {
+					t.Fatalf("before the failure: %v", got)
+				}
+				start := filter.After
+				l.write(l.run1, l.def1, "secret")
+				l.write(l.run1, "", "second")
+
+				l.traced.fail(test.partial, test.what)
+				entries, next, err := l.server.logPage(l.request, l.traced, *filter)
+				if !errors.Is(err, store.ErrUnavailable) || len(entries) != 0 || next != start {
+					t.Errorf("page: %+v, position %d after %d, error %v", entries, next, start, err)
+				}
+				handler := New(l.traced, nil)
+				queries := []string{"", "?run_id=" + l.run1}
+				if test.what == "access" {
+					queries = nil // the sign-in layer reads the profile before the route does
+				}
+				for _, query := range queries {
+					request := newTestRequest(http.MethodGet, "/api/v1/logs"+query, nil)
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request.WithContext(l.request.Context()))
+					body := response.Body.String()
+					if response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != "no-store" || !strings.Contains(body, `"unavailable"`) {
+						t.Errorf("logs%s: %d %q %s", query, response.Code, response.Header(), body)
+					}
+					if strings.Contains(body, "db-7") || strings.Contains(body, "secret") {
+						t.Errorf("logs%s tells too much: %s", query, body)
+					}
+				}
+
+				l.traced.fail(0)
+				if got, _, _ := l.page(filter); !same(got, "second") {
+					t.Fatalf("after the store came back: %v", got)
+				}
+			})
+		}
+	}
+}
+
+// openStream reads the log stream as eve. next returns what arrives up to and
+// with a line that holds marker, or up to the end when marker is empty.
+func (l *logPages) openStream(lastEventID string) (next func(marker string) string) {
+	l.t.Helper()
+	handler := New(l.traced, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}})))
+	}))
+	l.t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(l.t.Context(), 10*time.Second)
+	l.t.Cleanup(cancel)
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/logs/stream", nil)
+	request.Header.Set("Last-Event-ID", lastEventID)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.t.Cleanup(func() { _ = response.Body.Close() })
+	lines := bufio.NewScanner(response.Body)
+	return func(marker string) string {
+		l.t.Helper()
+		var text strings.Builder
+		for lines.Scan() {
+			text.WriteString(lines.Text() + "\n")
+			if marker != "" && strings.Contains(lines.Text(), marker) {
+				return text.String()
+			}
+		}
+		if marker != "" || ctx.Err() != nil {
+			l.t.Fatalf("no %q in %s (%v)", marker, text.String(), ctx.Err())
+		}
+		return text.String()
+	}
+}
+
+// An open stream ends with an error and no event id when the policies cannot be
+// read. A client that connects again with its last id gets what it missed.
+func TestLogStreamEndsWhenPoliciesCannotBeRead(t *testing.T) {
+	for _, principal := range []string{store.PrincipalUser, store.PrincipalGroup} {
+		for _, kind := range []string{store.GroupKind, store.PolicyAttachmentKind, store.PolicyKind} {
+			t.Run(principal+" policy, "+kind+" unreadable", func(t *testing.T) {
+				l := newLogPages(t)
+				l.denial(principal)()
+				l.write(l.run1, "", "first")
+				read := l.openStream("")
+				text := read("first")
+				id, _, _ := strings.Cut(strings.TrimPrefix(text, "id: "), "\n")
+				l.traced.fail(0, kind)
+				l.write(l.run1, l.def1, "secret")
+				l.write(l.run1, "", "second")
+				if rest := read(""); !strings.Contains(rest, "event: error") || strings.Contains(rest, "id:") || strings.Contains(rest, "secret") || strings.Contains(rest, "db-7") {
+					t.Fatalf("after the failure: %q", rest)
+				}
+				l.traced.fail(0)
+				if text := l.openStream(id)("second"); strings.Contains(text, "secret") || strings.Contains(text, "first") {
+					t.Fatalf("connected again: %q", text)
+				}
+			})
+		}
+	}
 }
 
 // Lines that arrive between the decision and the query belong to the next page.
@@ -264,10 +469,10 @@ func TestLogPagesLoseAndRepeatNothing(t *testing.T) {
 							want = append(want, message)
 						}
 					}
-					logCalls := 1
+					logCalls := 2
 					if attached {
 						l.deny("hidden-flow")
-						logCalls = 2
+						logCalls = 3
 					}
 					if descending {
 						slices.Reverse(want)
@@ -308,12 +513,12 @@ func TestLogPagesLoseAndRepeatNothing(t *testing.T) {
 	}
 }
 
-// Many runs are read in one call. The answer is the same as one by one.
+// However many runs there are, they are read in one call.
 func TestLogPageDecidesManyRuns(t *testing.T) {
 	l := newLogPages(t)
 	l.deny("hidden-flow")
 	var want []string
-	for i := range listRunsAbove {
+	for i := range 60 {
 		l.write(l.runOf("hidden-flow"), "", "secret")
 		message := fmt.Sprintf("open %d", i)
 		l.write(l.runOf("open-flow"), "", message)
@@ -321,29 +526,13 @@ func TestLogPageDecidesManyRuns(t *testing.T) {
 	}
 	l.write("run-that-is-gone", "", "secret")
 	got, calls, _ := l.page(&api.LogFilter{ProjectIDs: []string{l.p1}, Limit: 200})
-	if !slices.Equal(got, want) || calls != "log:owners runs run log:query" {
+	if !slices.Equal(got, want) || calls != "log:last policies log:owners runs log:query" {
 		t.Fatalf("%d lines after %s", len(got), calls)
 	}
 }
 
-// A run that cannot be read is not a run that is gone: hiding its lines would
-// let a stream move past them for good.
-func TestLogPageFailsWhenARunCannotBeRead(t *testing.T) {
-	l := newLogPages(t)
-	l.deny("hidden-flow")
-	l.write(l.run1, "", "one")
-	filter := &api.LogFilter{ProjectIDs: []string{l.p1}, Limit: 5}
-	l.traced.runErr = errors.New("connection lost")
-	if entries, next, err := l.server.logPage(l.request, l.traced, *filter); err == nil || next != 0 {
-		t.Fatalf("%v, position %d, error %v", entries, next, err)
-	}
-	l.traced.runErr = nil
-	if got, _, _ := l.page(filter); !same(got, "one") {
-		t.Fatalf("after the store came back: %v", got)
-	}
-}
-
-// Without a policy one query is made, and only when the role opens logs.
+// Without a policy the owners are not asked for, and nothing is read when the
+// role does not open logs.
 func TestLogPageFollowsTheRoleWithoutAPolicy(t *testing.T) {
 	l := newLogPages(t)
 	l.write(l.run1, "", "one")
@@ -357,11 +546,11 @@ func TestLogPageFollowsTheRoleWithoutAPolicy(t *testing.T) {
 		calls    int
 		want     []string
 	}{
-		{"engineer of the project", auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}, Provisioned: true, ProjectIDs: []string{l.p1}}, []string{l.p1}, 1, []string{"one"}},
-		{"every project", auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}}, nil, 1, []string{"one"}},
-		{"engineer of another project", auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}, Provisioned: true, ProjectIDs: []string{l.p2}}, []string{l.p1}, 0, nil},
-		{"no pipelines service", auth.Principal{Subject: "user-2", Roles: []string{auth.RoleUser}, Provisioned: true, ProjectIDs: []string{l.p1}, Services: []string{"projects"}}, []string{l.p1}, 0, nil},
-		{"no role", auth.Principal{Subject: "nobody"}, nil, 0, nil},
+		{"engineer of the project", auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}, Provisioned: true, ProjectIDs: []string{l.p1}}, []string{l.p1}, 2, []string{"one"}},
+		{"every project", auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}}, nil, 2, []string{"one"}},
+		{"engineer of another project", auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}, Provisioned: true, ProjectIDs: []string{l.p2}}, []string{l.p1}, 1, nil},
+		{"no pipelines service", auth.Principal{Subject: "user-2", Roles: []string{auth.RoleUser}, Provisioned: true, ProjectIDs: []string{l.p1}, Services: []string{"projects"}}, []string{l.p1}, 1, nil},
+		{"no role", auth.Principal{Subject: "nobody"}, nil, 1, nil},
 	} {
 		as(test.caller)
 		if got, calls, logCalls := l.page(&api.LogFilter{ProjectIDs: test.projects, Limit: 5}); !same(got, test.want...) || logCalls != test.calls {
@@ -370,17 +559,51 @@ func TestLogPageFollowsTheRoleWithoutAPolicy(t *testing.T) {
 	}
 }
 
-// The request's end reaches the store.
+// The request's end reaches every read of the log and of the runs behind it.
 func TestLogPageStopsWithItsRequest(t *testing.T) {
+	for _, attached := range []bool{false, true} {
+		for _, call := range []string{"log:last", "log:owners", "runs", "log:query"} {
+			if !attached && (call == "log:owners" || call == "runs") {
+				continue
+			}
+			l := newLogPages(t)
+			if attached {
+				l.deny("hidden-flow")
+			}
+			l.write(l.run1, "", "one")
+			ctx, cancel := context.WithCancel(l.request.Context())
+			l.once(call, cancel)
+			if entries, next, err := l.server.logPage(l.request.WithContext(ctx), l.traced, api.LogFilter{Limit: 5}); !errors.Is(err, context.Canceled) || len(entries) != 0 || next != 0 {
+				t.Errorf("policy=%v, ended at %s: %+v, position %d, %v", attached, call, entries, next, err)
+			}
+			cancel()
+		}
+	}
+}
+
+// A page that holds everything there is moves the reader to the newest line, also
+// past lines it was not asked for, so an idle stream has nothing to search again.
+func TestLogPageMovesPastWhatItSearched(t *testing.T) {
 	for _, attached := range []bool{false, true} {
 		l := newLogPages(t)
 		if attached {
 			l.deny("hidden-flow")
 		}
-		ctx, cancel := context.WithCancel(l.request.Context())
-		cancel()
-		if _, _, err := l.server.logPage(l.request.WithContext(ctx), l.traced, api.LogFilter{Limit: 5}); !errors.Is(err, context.Canceled) {
-			t.Errorf("policy=%v: %v", attached, err)
+		l.write(l.run1, "", "one", "two")
+		newest, err := l.repo.LastLog(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		filter := &api.LogFilter{ProjectIDs: []string{l.p1}, Query: "one", Limit: 5}
+		if got, _, _ := l.page(filter); !same(got, "one") || filter.After != newest {
+			t.Errorf("policy=%v: %v up to %d, want %d", attached, got, filter.After, newest)
+		}
+		// A purge can leave the newest line below a reader's position.
+		if _, err := l.repo.PurgeLogs(time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := l.page(filter); len(got) != 0 || filter.After != newest {
+			t.Errorf("policy=%v, after a purge: %v up to %d", attached, got, filter.After)
 		}
 	}
 }

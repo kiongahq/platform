@@ -316,6 +316,25 @@ func (s *Store) Run(runID string) (api.PipelineRun, error) {
 	return api.PipelineRun{}, ErrNotFound
 }
 
+func (s *Store) RunsByID(ctx context.Context, ids []string) ([]api.PipelineRun, error) {
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, unavailable(err)
+	}
+	var runs []api.PipelineRun
+	for _, run := range s.data.Runs {
+		if wanted[run.ID] {
+			runs = append(runs, clonePipelineRun(run))
+		}
+	}
+	return runs, nil
+}
+
 // cancelRun ends a run on a person's request. A run that already ended, also
 // when its engine cancelled it, keeps its outcome and reason.
 func cancelRun(run *api.PipelineRun, by string, now time.Time) error {
