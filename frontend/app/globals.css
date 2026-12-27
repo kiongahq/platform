@@ -287,7 +287,8 @@ button, .button, .button-link { white-space: nowrap; }
 
 .graph-minimap rect { fill: var(--color-rule-2); stroke: var(--color-muted); }
 .graph-minimap rect.selected { fill: var(--color-accent); }
-@media (max-width: 640px) { .stat-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-3) var(--space-4); } }
+/* Facts fit two to a line on a phone. The overview uses the same row for buttons, which need the width. */
+@media (max-width: 640px) { dl.stat-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-3) var(--space-4); overflow-wrap: anywhere; } }
 /* On a phone a record is a card with one labelled line per column, so no value hides behind another
    column. The markup states the table roles, because display: block removes them. */
 @media (max-width: 640px) {
@@ -583,7 +584,7 @@ button, .button, .button-link { white-space: nowrap; }
 .team-send .button-row { margin-top: 0; }
 .team-event-log { margin-top: var(--space-5); }
 @media (max-width: 960px) { .team-run-grid { grid-template-columns: minmax(0, 1fr); } }
-#team-workers td:nth-child(6) .team-text { display: block; min-width: 200px; }
+@media (min-width: 641px) { #team-workers td:nth-child(6) .team-text { display: block; min-width: 200px; } }
 @media (max-width: 640px) { .team-git-row { grid-template-columns: minmax(0, 1fr); } .team-git-row > button { margin-top: 0; justify-self: start; } }
 .team-setup-notes h3 { margin: 0 0 var(--space-1); font-size: 14px; font-weight: 500; }
 .team-setup-notes ul { margin: 0; padding-left: var(--space-5); color: var(--color-muted); font-size: 14px; }
