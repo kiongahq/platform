@@ -286,7 +286,7 @@ func (f tokenFixture) profile(subject, role string, disabled bool) {
 	}
 }
 
-// anyHash is the hash of a password that no test signs in with.
+// anyHash is the hash of "long-enough-password".
 var anyHash = sync.OnceValue(func() string {
 	hash, err := bcrypt.GenerateFromPassword([]byte("long-enough-password"), bcrypt.MinCost)
 	if err != nil {
@@ -692,21 +692,27 @@ func TestLastAdministratorLoginIsKept(t *testing.T) {
 		}
 	}
 	// Nobody signs in with a hash that cannot be verified.
-	t.Run("the other password is broken", func(t *testing.T) {
-		f, _, do := setup(t, "")
-		f.passwordHash("ada", "x")
-		if store.VerifyLocalPassword(f.repository, "ada", "x") {
-			t.Fatal("a broken hash signs in")
-		}
-		refused(t, do("olga", suspend))
-		if access, err := f.repository.AccessFor("admin"); err != nil || access.Disabled {
-			t.Errorf("the bootstrap administrator is gone: %+v %v", access, err)
-		}
-		f.password("ada")
-		if response := do("olga", suspend); response.Code != http.StatusOK {
-			t.Errorf("with a password that works = %d: %s", response.Code, response.Body.String())
-		}
-	})
+	for name, broken := range map[string]string{
+		"the other password is broken":           "x",
+		"the other password has a damaged end":   anyHash()[:59] + "B",
+		"the other password is one letter short": anyHash()[:59],
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, do := setup(t, "")
+			f.passwordHash("ada", broken)
+			if store.VerifyLocalPassword(f.repository, "ada", "long-enough-password") {
+				t.Fatal("a broken hash signs in")
+			}
+			refused(t, do("olga", suspend))
+			if access, err := f.repository.AccessFor("admin"); err != nil || access.Disabled {
+				t.Errorf("the bootstrap administrator is gone: %+v %v", access, err)
+			}
+			f.password("ada")
+			if response := do("olga", suspend); response.Code != http.StatusOK {
+				t.Errorf("with a password that works = %d: %s", response.Code, response.Body.String())
+			}
+		})
+	}
 	t.Run("at the same moment", func(t *testing.T) {
 		for range 10 {
 			f, lookup, do := setup(t, "")

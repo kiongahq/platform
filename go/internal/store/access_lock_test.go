@@ -118,7 +118,9 @@ func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accounts := []string{listed("ada", `{"subject":"eve","password_hash":"`+string(hash)+`"}`), listed("bea", `{"subject":"bea"}`), listed("cleo", `{"password_hash":7}`), listed("dora", `{"password_hash":"x"}`)}
+	accounts := []string{listed("ada", `{"subject":"eve","password_hash":"`+string(hash)+`"}`), listed("bea", `{"subject":"bea"}`), listed("cleo", `{"password_hash":7}`), listed("dora", `{"password_hash":"x"}`),
+		// The last character of a checksum is never a B.
+		listed("elsa", `{"password_hash":"`+string(hash[:len(hash)-1])+`B"}`)}
 	for name, test := range map[string]struct {
 		single, list []string
 		unreadable   []string

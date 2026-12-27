@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,18 +84,32 @@ func VerifyLocalPassword(docs Documents, subject, password string) bool {
 }
 
 // AcceptsPassword reports whether there is a password that signs in to the
-// account: its hash is one that bcrypt can verify. bcrypt.Cost reads the
-// version, the cost and the least length. After them come 53 characters of
-// bcrypt's own alphabet, the salt and the checksum. bcrypt ignores the rest.
+// account: its hash is one that bcrypt can verify. It takes the hash apart the
+// way bcrypt.CompareHashAndPassword does. That decodes the salt, and compares
+// the text of the checksum with one that it encodes itself, so only a checksum
+// that is its own encoding can match. Bits of the salt that decoding drops, and
+// anything after the checksum, do not stop a sign-in and are not refused here.
 func (a LocalAccount) AcceptsPassword() bool {
+	const saltLength, checksumLength = 22, 31
 	if _, err := bcrypt.Cost([]byte(a.PasswordHash)); err != nil {
 		return false
 	}
-	parts := strings.SplitN(a.PasswordHash, "$", 4) // "", version, cost, digits
-	return len(parts) == 4 && len(parts[3]) >= 53 && !strings.ContainsFunc(parts[3][:53], func(r rune) bool {
-		return !strings.ContainsRune("./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", r)
-	})
+	digits := a.PasswordHash[len("$2a$10$"):]
+	if a.PasswordHash[2] == '$' { // a version without a letter
+		digits = a.PasswordHash[len("$2$10$"):]
+	}
+	if len(digits) < saltLength+checksumLength {
+		return false
+	}
+	checksum := digits[saltLength:saltLength+checksumLength] + "="
+	_, saltErr := bcryptEncoding.DecodeString(digits[:saltLength] + "==")
+	decoded, err := bcryptEncoding.DecodeString(checksum)
+	return saltErr == nil && err == nil && bcryptEncoding.EncodeToString(decoded) == checksum
 }
+
+// bcryptEncoding is the base64 variant inside a bcrypt hash, which leaves out
+// the padding.
+var bcryptEncoding = base64.NewEncoding("./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 
 // acceptsPassword reports whether VerifyLocalPassword can succeed for a stored
 // account.
