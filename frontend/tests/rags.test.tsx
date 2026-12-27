@@ -62,6 +62,7 @@ function setup({viewer = false, saved = false, resource = ""} = {}) {
     if (url === "/api/v1/rags/a/preview") return json({status:"preview",system:body.settings.system_prompt,user:"Rendered question"});
     if (url === "/api/v1/rags/a/query") {
       if (body.question === "forbidden") return json({message:"Guardrail denied request"},403);
+      if (body.question === "uncovered") return json({status:"no_evidence",answer:"",citations:[{source_id:"doc",source_name:"harbor.md",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.185}]});
       if (body.question === "heading") return json({status:"answered",answer:"Refund policy\n\nCustomers have 21 days. [1]\n\nOpen on Monday [2]",citations:[
         {source_id:"doc",source_name:"Refunds",knowledge_base_id:"kb",text:"Intro. Refund policy\n\nCustomers have 21 days. Keep the receipt.",revision:1,chunk:1,score:.9},
         {source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:2,score:.8}]});
@@ -112,13 +113,15 @@ test("RAG editor scopes knowledge, previews draft roles and queries only the sav
   assert.deepEqual(calls.find(c => c.method === "PUT")?.body.settings.blocked_terms,["secret","forbidden"]);
   assert.deepEqual(calls.find(c => c.url.endsWith("/query"))?.body,{question:"When?"});
   await find("Monday [1]");
-  await click("Show evidence [1]");
+  view.getByRole("heading",{name:"Evidence"});
+  fireEvent.click(view.getByText(/^\[1\] Hours/));
   const passage = view.container.querySelector("blockquote");
   assert.equal(passage?.textContent,"Open on Monday");
   assert.equal(passage?.querySelector("mark")?.textContent,"Monday");
   assert.equal(passage?.closest("details")?.open,true);
   fill("Question","unknown"); await click("Ask RAG");
-  await find(/No matching evidence/);
+  await find(/No passage reached the minimum score/);
+  assert.ok(!view.queryByText("Closest passages"));
   fill("Question","forbidden"); await click("Ask RAG");
   await find("Guardrail denied request");
   assert.equal(view.queryByText("Monday [1]"),null);
@@ -214,7 +217,7 @@ test("evidence highlights a quote that spans a heading and the text below it", a
   await click("Add & index");
   await find(/revision 1 · ready/);
   fill("Question","heading"); await click("Ask RAG");
-  await click("Show evidence [1]");
+  assert.equal((await view.findAllByText(/^\[1\]/)).length,1);
   const marks = [...view.container.querySelectorAll("blockquote mark")].map(mark => mark.textContent);
   assert.deepEqual(marks,["Refund policy\n\nCustomers have 21 days.","Open on Monday"]);
 });
@@ -234,4 +237,43 @@ test("a Word file is sent to the gateway unread and other binary files are refus
   await find(/revision 1 · ready/);
   assert.deepEqual(calls.find(c => c.url.endsWith("/sources"))?.body,{knowledge_base_id:"kb",name:"Refunds.docx",file:"UEsDBP8A"});
   await waitFor(() => assert.equal(view.getByLabelText("Source text").matches(":disabled"),false));
+});
+
+test("passages that do not answer the question are not reported as a low score", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  fill("Source name","Hours"); fill("Source text","Open on Monday");
+  await click("Add & index");
+  await find(/revision 1 · ready · 1 chunk$/);
+  await find(/· 1 local chunk$/);
+  fill("Question","uncovered"); await click("Ask RAG");
+  await find(/The sources found do not answer this question/);
+  view.getByRole("heading",{name:"Closest passages"});
+  view.getByText("[1] harbor.md · 0.185");
+  assert.ok(!view.queryByText(/minimum score\./));
+});
+
+test("each passage has one control", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  fill("Source name","Hours"); fill("Source text","Open on Monday");
+  await click("Add & index");
+  await find(/revision 1 · ready/);
+  fill("Question","When?"); await click("Ask RAG");
+  await find("Monday [1]");
+  assert.equal(view.container.querySelectorAll("details blockquote").length,1);
+  assert.ok(!view.queryByRole("button",{name:/evidence/i}));
+});
+
+test("deleting sits apart from testing and base rows and selects share one style", async () => {
+  const {view,click} = setup({saved:true});
+  await click("Open Help");
+  const section = view.getByRole("region",{name:"Delete this RAG"});
+  const remove = view.getByRole("button",{name:"Delete RAG"});
+  assert.ok(section.contains(remove) && remove.closest(".button-row"));
+  assert.ok(!section.contains(view.getByLabelText("Question")));
+  for (const label of ["Project","Answer mode","Local knowledge base"])
+    assert.ok(view.getByLabelText(label).closest(".select-control"),label);
+  const rows = [...view.container.querySelectorAll(".rag-option")].filter(row => row.textContent?.includes("·"));
+  assert.ok(rows.length && rows.every(row => row.parentElement?.className === "rag-base"));
 });

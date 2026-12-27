@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Feedback } from "@/features/shared/View";
 import { request } from "@/lib/api";
-import type { Rag, Base, Source } from "./types";
+import { Select } from "@/components/ui/Select";
+import { chunkCount, type Rag, type Base, type Source } from "./types";
 
 export function SourcePanel({saved, local, locked, writable, run, setUploading, url}: {
   saved: Rag; local: Base[]; locked: boolean; writable: boolean;
@@ -59,7 +60,7 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
             await request(path(s) + "/selection", {method: "PUT", body: {enabled, revision: s.revision}});
           });
         }}/> Include in retrieval</label>}
-      <p className="team-muted">{local.find(b => b.id === s.knowledge_base_id)?.name || s.knowledge_base_id} · revision {s.revision} · {s.status} · {s.chunks} chunks</p>
+      <p className="team-muted">{local.find(b => b.id === s.knowledge_base_id)?.name || s.knowledge_base_id} · revision {s.revision} · {s.status} · {chunkCount(s.chunks)}</p>
       {s.message && <p>{s.message}</p>}
       {writable && <div className="button-row">
         <button disabled={locked || !!target || !!text || !!word || !!name || reading} onClick={() => start(s)}>Replace</button>
@@ -72,9 +73,9 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
     {writable && !!local.length && <fieldset className="action-form" disabled={locked || reading}>
       <legend>{target ? "Replace " + target.name : "Add local source"}</legend>
       <p className="team-muted">Paste text or select a UTF-8 file. CSV rows keep their column names if the first row holds unique names and every row has the same number of fields. Any other CSV is indexed as plain text. Formulas are never evaluated. From a Word file only the body text is kept, without images, headers, footers, notes and comments. PDF is not supported. Up to eight sources, 256 KiB each and 512 KiB combined. Source contents are stored with this RAG. Separate words with spaces for local retrieval. A single unbroken passage over 16 KiB cannot be indexed.</p>
-      <label className="field">Local knowledge base<select disabled={!!target} value={selected} onChange={e => select(e.target.value)}>
+      <label className="field">Local knowledge base<Select disabled={!!target} value={selected} onChange={e => select(e.target.value)}>
         {local.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-      </select></label>
+      </Select></label>
       <label className="field">Text, Markdown, CSV or Word file<input type="file" accept=".txt,.md,.markdown,.csv,.docx" onChange={e => {
         void load(e.target.files?.[0]); e.target.value = "";
       }}/></label>

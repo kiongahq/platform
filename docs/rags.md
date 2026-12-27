@@ -74,7 +74,7 @@ The method does not understand meaning. It misses a fact that uses other
 words than the question, sits further below its heading, or has an equal
 number of matching words but comes second. `TestExtractionTable` lists examples of both.
 Read the full citations for exceptions
-and neighboring context. Choose **Show evidence** to open the source passage with the matching quote highlighted. Extractive mode does not run a language model or interpret prompt edits.
+and neighboring context. Open a passage under **Evidence** to see the matching quote highlighted. Extractive mode does not run a language model or interpret prompt edits.
 
 | Setting | Default | Range |
 | --- | --- | --- |
@@ -258,7 +258,8 @@ Use the returned IDs rather than labels.
 - `POST /{id}/preview` optionally accepts full draft `settings`.
   `POST /{id}/query` accepts only `question`. Inspect `status`, `answer`,
   `revision` and ordered `citations`. Empty or irrelevant evidence returns
-  `no_evidence` and an empty answer. Invalid input returns 400/422,
+  `no_evidence` and an empty answer. If `citations` is empty, no passage reached
+  the minimum score. If it lists passages, the model found no answer in them. Invalid input returns 400/422,
   unavailable dependencies 503, blocked requests 403 and hidden objects 404.
 - `DELETE /{id}/sources/{source}` removes its text and vectors. Remove
   local sources before deselecting their base. `DELETE /{id}` removes
