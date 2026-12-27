@@ -2,7 +2,7 @@
 import {publicationHref} from "@/lib/publication";
 import {useWebsiteURL} from "@/lib/site";
 import {Select} from "@/components/ui/Select";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   editorial,
@@ -14,27 +14,44 @@ import {
   type Media,
   type Member,
 } from "@/lib/editorial";
+import { FormLock, useHeldFocus } from "@/features/shared/View";
 import { useStudio, type StudioView } from "./StudioShell";
 const date = (value: string) => new Date(value).toLocaleString();
 function useLoad<T>(path: string) {
-  const [data, setData] = useState<T | null>(null),
-    [error, setError] = useState(""),
+  // An answer keeps its address, so one list is never shown as another.
+  const [answer, setAnswer] = useState<{ path: string; data: T | null; error: string }>({
+      path,
+      data: null,
+      error: "",
+    }),
     [loading, setLoading] = useState(true);
+  const asked = useRef(0);
   const reload = useCallback(async () => {
+    const mine = ++asked.current;
     setLoading(true);
-    setError("");
+    setAnswer((old) => ({ path, data: old.path === path ? old.data : null, error: "" }));
+    let next: { data?: T; error: string };
     try {
-      setData(await editorial<T>(path));
+      next = { data: await editorial<T>(path), error: "" };
     } catch (failure) {
-      setError((failure as Error).message);
-    } finally {
-      setLoading(false);
+      next = { error: (failure as Error).message };
     }
+    // A later request answers for this one.
+    if (mine !== asked.current) return false;
+    setAnswer((old) => ({ path, data: next.data ?? old.data, error: next.error }));
+    setLoading(false);
+    return !next.error;
   }, [path]);
   useEffect(() => {
     void reload();
   }, [reload]);
-  return { data, error, loading, reload };
+  const shown = answer.path === path;
+  return {
+    data: shown ? answer.data : null,
+    error: shown ? answer.error : "",
+    loading: loading || !shown,
+    reload,
+  };
 }
 function State({
   loading,
@@ -163,10 +180,13 @@ export function PostsView({ view }: { view: StudioView }) {
     </>
   );
 }
-function MediaCard({ media, refresh }: { media: Media; refresh: () => void }) {
+function MediaCard({ media, refresh }: { media: Media; refresh: () => Promise<boolean> }) {
   const { notify } = useStudio();
-  const [value, setValue] = useState(media),
+  // Only what was typed is kept here, so a reload never drops it.
+  const [edits, setEdits] = useState<Partial<Media>>({}),
     [busy, setBusy] = useState(false);
+  const value = { ...media, ...edits };
+  useHeldFocus(busy);
   return (
     <li className="panel" data-media={media.id}>
       <img
@@ -193,7 +213,8 @@ function MediaCard({ media, refresh }: { media: Media; refresh: () => void }) {
           <input
             value={value[key]}
             maxLength={key === "attribution" ? 200 : 300}
-            onChange={(e) => setValue({ ...value, [key]: e.target.value })}
+            disabled={busy}
+            onChange={(e) => setEdits({ ...edits, [key]: e.target.value })}
           />
         </label>
       ))}
@@ -215,7 +236,7 @@ function MediaCard({ media, refresh }: { media: Media; refresh: () => void }) {
                 },
               );
               notify("Image details saved.");
-              refresh();
+              if (await refresh()) setEdits({});
             } catch (failure) {
               notify((failure as Error).message);
             } finally {
@@ -249,24 +270,27 @@ export function MediaView() {
     "/api/v1/editorial/media",
   );
   const [uploads, setUploads] = useState<
-    { name: string; progress: number; error?: string }[]
+    { id: number; name: string; progress: number; error?: string }[]
   >([]);
+  const uploadIds = useRef(0);
   async function send(files: File[]) {
     for (const file of files) {
-      setUploads((current) => [...current, { name: file.name, progress: 0 }]);
+      // Two files can have the same name.
+      const id = ++uploadIds.current;
+      setUploads((current) => [...current, { id, name: file.name, progress: 0 }]);
       try {
         await uploadMedia(file, {
           onProgress: (progress) =>
             setUploads((current) =>
               current.map((row) =>
-                row.name === file.name ? { ...row, progress } : row,
+                row.id === id ? { ...row, progress } : row,
               ),
             ),
         });
       } catch (failure) {
         setUploads((current) =>
           current.map((row) =>
-            row.name === file.name
+            row.id === id
               ? { ...row, error: (failure as Error).message }
               : row,
           ),
@@ -303,8 +327,8 @@ export function MediaView() {
         }}
       >
         <p>Drop JPEG, PNG, WebP or GIF images here. Maximum 10 MB each.</p>
-        {uploads.map((row, i) => (
-          <p key={i}>
+        {uploads.map((row) => (
+          <p key={row.id}>
             {row.name}
             <progress max={100} value={row.progress} />
             {row.error && <span role="alert">{row.error}</span>}
@@ -316,9 +340,9 @@ export function MediaView() {
         <ul className="media-grid ed-media-grid">
           {data.items.map((media) => (
             <MediaCard
-              key={`${media.id}-${media.alt}`}
+              key={media.id}
               media={media}
-              refresh={() => void reload()}
+              refresh={reload}
             />
           ))}
         </ul>
@@ -337,6 +361,7 @@ export function AuthorsView() {
     can_manage: boolean;
   }>("/api/v1/editorial/members");
   const [busy, setBusy] = useState(false);
+  useHeldFocus(busy);
   async function put(member: Member, patch: Partial<Member>) {
     setBusy(true);
     try {
@@ -399,6 +424,7 @@ export function AuthorsView() {
             }
           }}
         >
+          <FormLock busy={busy}>
           <label>
             Platform identity
             <input name="subject" required autoComplete="off" />
@@ -420,6 +446,7 @@ export function AuthorsView() {
           <button disabled={busy} className="primary">
             Add member
           </button>
+          </FormLock>
         </form>
       )}
       {data && (
@@ -489,6 +516,7 @@ export function AuthorsView() {
                               )
                             )
                               return;
+                            setBusy(true);
                             try {
                               await editorial(
                                 `/api/v1/editorial/members/${encodeURIComponent(member.subject)}`,
@@ -498,6 +526,8 @@ export function AuthorsView() {
                               notify("Member removed.");
                             } catch (failure) {
                               notify((failure as Error).message);
+                            } finally {
+                              setBusy(false);
                             }
                           }}
                         >
@@ -527,7 +557,9 @@ export function SettingsView() {
     title: string;
     description: string;
   }>("/api/v1/editorial/settings");
-  const [value, setValue] = useState({ title: "", description: "" });
+  const [value, setValue] = useState({ title: "", description: "" }),
+    [busy, setBusy] = useState(false);
+  useHeldFocus(busy);
   useEffect(() => {
     if (data) setValue(data);
   }, [data]);
@@ -543,6 +575,7 @@ export function SettingsView() {
           className="panel"
           onSubmit={async (e) => {
             e.preventDefault();
+            setBusy(true);
             try {
               await editorial("/api/v1/editorial/settings", {
                 method: "PUT",
@@ -551,9 +584,12 @@ export function SettingsView() {
               notify("Settings saved.");
             } catch (failure) {
               notify((failure as Error).message);
+            } finally {
+              setBusy(false);
             }
           }}
         >
+          <FormLock busy={busy}>
           <h2>Blog identity</h2>
           <label>
             Blog headline
@@ -581,6 +617,7 @@ export function SettingsView() {
           ) : (
             <p>Only editorial administrators can change these settings.</p>
           )}
+          </FormLock>
         </form>
       )}
       <section className="panel">
