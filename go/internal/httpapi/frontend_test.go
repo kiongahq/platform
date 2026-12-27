@@ -54,8 +54,12 @@ func TestUnknownAddressShowsAPage(t *testing.T) {
 		{"HTML is refused", http.MethodGet, "/missing", "application/json, text/html;q=0", false},
 		{"HTML is refused with decimals", http.MethodGet, "/missing", "text/html; q=0.000, */*", false},
 		{"HTML as second choice", http.MethodGet, "/missing", "application/json, text/html;q=0.1", true},
+		{"HTML between two others", http.MethodGet, "/missing", "application/json, text/html, */*", true},
 		{"capital letters", http.MethodGet, "/missing", "TEXT/HTML", true},
 		{"another type with that name in it", http.MethodGet, "/missing", "text/html-fragment", false},
+		{"HTML in a quoted value, then refused", http.MethodGet, "/missing", `application/json;profile="a,text/html,b", text/html;q=0`, false},
+		{"HTML behind a quoted quote", http.MethodGet, "/missing", `application/json;profile="a\",text/html,b"`, false},
+		{"HTML after a quoted value", http.MethodGet, "/missing", `application/json;profile="a,b", text/html`, true},
 		{"an unknown API route", http.MethodGet, "/api/v1/nothing", browser, false},
 		{"a write", http.MethodPost, "/missing", browser, false},
 	} {
@@ -84,7 +88,7 @@ func TestUnknownAddressShowsAPage(t *testing.T) {
 	r := newTestRequest(http.MethodGet, "/missing", nil)
 	r.Header.Set("Accept", browser)
 	frontendHandler(fstest.MapFS{}).ServeHTTP(w, r)
-	if w.Code != http.StatusNotFound || w.Body.String() != "404 page not found\n" {
-		t.Fatalf("an export without the page: got %d %q", w.Code, w.Body.String())
+	if w.Code != http.StatusNotFound || w.Body.String() != "404 page not found\n" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Vary") != "Accept" {
+		t.Fatalf("an export without the page: got %d %q %v", w.Code, w.Body.String(), w.Header())
 	}
 }

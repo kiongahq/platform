@@ -11,7 +11,7 @@ import (
 // acceptsHTML reports whether an Accept header names HTML pages, as browsers do
 // when a person opens an address. A wildcard is no such request.
 func acceptsHTML(header http.Header) bool {
-	for _, item := range strings.Split(strings.Join(header.Values("Accept"), ","), ",") {
+	for _, item := range headerItems(strings.Join(header.Values("Accept"), ",")) {
 		kind, parameters, err := mime.ParseMediaType(item)
 		if err != nil || kind != "text/html" {
 			continue
@@ -20,6 +20,24 @@ func acceptsHTML(header http.Header) bool {
 		return parameters["q"] == "" || err == nil && quality > 0
 	}
 	return false
+}
+
+// headerItems splits a header at its commas. One in a quoted value does not count.
+func headerItems(value string) []string {
+	var items []string
+	start, quoted := 0, false
+	for at := 0; at < len(value); at++ {
+		switch {
+		case value[at] == '"':
+			quoted = !quoted
+		case quoted && value[at] == '\\':
+			at++
+		case value[at] == ',' && !quoted:
+			items = append(items, value[start:at])
+			start = at + 1
+		}
+	}
+	return append(items, value[start:])
 }
 
 // Application pages are authored in React and exported by Next.js. The gateway
