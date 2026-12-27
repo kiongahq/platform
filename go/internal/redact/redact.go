@@ -54,30 +54,55 @@ func Plain(name, value string) bool {
 	return countName.MatchString(name) && count.MatchString(value)
 }
 
+// hiddenRest is the mask of an argument that may have held more than a secret.
+const hiddenRest = Mask + " and the rest of this argument"
+
 // Arguments masks the strings in a list that may be the arguments of a command,
 // and passes everything else to other. The end of an argument is known, so a
 // secret in it goes with every comma and space, to the end of the argument.
+//
+// That can hide program text, as in node -e "TOKEN='a'; deploy()". Which
+// argument is a program depends on the command, and a wrong guess would show a
+// secret, so there is no guess: the mask says that more than one word is hidden.
+// Only a list that starts with a shell and -c is read as a command.
 func Arguments(list []any, other func(any) any) {
-	before, program := "", ""
+	command := shellCommand(list)
+	before := ""
 	for i, item := range list {
 		text, ok := item.(string)
 		switch {
 		case !ok:
 			list[i] = other(item)
-		case program != "" && code[program].MatchString(before):
-			// The command after sh -c is text of its own, where other words
-			// follow a value.
-			list[i], program = String(text), ""
+		case i == command:
+			list[i] = String(text)
 		case strings.HasPrefix(before, "-") && !strings.ContainsAny(before, "=: ") && optionValue(before, text):
-			list[i] = Mask
+			list[i] = hide(String(text))
 		default:
 			list[i] = argument(String(text), header.MatchString(before))
-			if name := versions.ReplaceAllString(text[strings.LastIndex(text, "/")+1:], ""); code[name] != nil {
-				program = name
-			}
 		}
 		before = text
 	}
+}
+
+// shellCommand returns the index of the command in sh -c command, or -1.
+func shellCommand(list []any) int {
+	if len(list) < 3 {
+		return -1
+	}
+	program, _ := list[0].(string)
+	option, _ := list[1].(string)
+	if !shell.MatchString(program) || !shellOption.MatchString(option) {
+		return -1
+	}
+	return 2
+}
+
+// hide returns the mask for a value that goes to the end of its argument.
+func hide(value string) string {
+	if strings.ContainsAny(value, " \t\r\n;|&<>()`") {
+		return hiddenRest
+	}
+	return Mask
 }
 
 // argument masks what follows a secret name at the start of text, also behind
@@ -97,7 +122,7 @@ func argument(text string, isHeader bool) string {
 		switch {
 		case !Key(name) && assigned:
 		case Key(name) && (isHeader || assigned) && text[at:] != "" && !Plain(name, text[at:]):
-			return text[:at] + Mask
+			return text[:at] + hide(text[at:])
 		default:
 			return text
 		}
@@ -121,22 +146,10 @@ var (
 	inline         = regexp.MustCompile(`^(-{0,2}[A-Za-z0-9_.-]+)(=|:\s*)`)
 	count          = regexp.MustCompile(`^[0-9]+$`)
 	switchName     = regexp.MustCompile(`(?i)^-*(?:use|no|has|is|with|without|enable|disable|allow|require|show|hide|print|skip)[_-]`)
+	shell          = regexp.MustCompile(`^(?:/[A-Za-z0-9._/-]*/)?(?:sh|bash|dash|zsh|ksh|ash|fish)$`)
+	shellOption    = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`) // also -lc and -ce
 	otherOption    = regexp.MustCompile(`^(?:-[A-Za-z]|--[a-z]+(?:-[a-z]+)*(?:=.*)?)$`)
 )
-
-// code holds the programs that run an argument as program text, each with the
-// options that announce it. Shells take several letters in one option: -lc, -ce.
-var code = func() map[string]*regexp.Regexp {
-	programs := map[string]*regexp.Regexp{}
-	for option, names := range map[string]string{`^-[A-Za-z]*c[A-Za-z]*$`: "sh bash dash zsh ksh ash fish", `^-(?:c|e|r)$`: "python pypy node perl ruby php"} {
-		for _, name := range strings.Fields(names) {
-			programs[name] = regexp.MustCompile(option)
-		}
-	}
-	return programs
-}()
-
-var versions = regexp.MustCompile(`[0-9.]+$`) // python3.11
 
 // assignment finds a secret name and what separates it from its value:
 // key=value, key: value, "key": "value", the same with escaped quotes, and
@@ -158,7 +171,7 @@ func maskAssignments(text string) string {
 	var out strings.Builder
 	from, to := 0, 0 // the masked part that is not written yet
 	fresh := border{at: 1}
-	ends := valueEnds{word: fresh, gap: fresh, second: fresh, line: fresh}
+	ends := valueEnds{word: fresh, gap: fresh, second: fresh, line: fresh, pairs: fresh}
 	flush := func() {
 		if to > from {
 			out.WriteString(Mask)
@@ -170,7 +183,7 @@ func maskAssignments(text string) string {
 		if flag && (at[2] < 0 || !optionValue(name, text[start:ends.word.next(text, start, wordEnd)])) {
 			continue // ordinary words, or an option without a value
 		}
-		end := ends.value(text, start, name, at[6] >= 0, quoteBefore(text, at[0]), literal.MatchString(separator))
+		end := ends.value(text, start, name, at[6] >= 0, quoteBefore(text, at[0]), literal.MatchString(separator), strings.TrimSpace(separator) == "=")
 		if end <= to || end == start {
 			continue
 		}
@@ -216,6 +229,11 @@ const maxDepth = 15
 
 func lineEnd(text string) int { return strings.IndexByte(text, '\n') }
 
+// pairsEnd finds the end of cookies without quotes: a=b; c=d.
+func pairsEnd(text string) int { return pairs.FindStringIndex(text)[1] }
+
+var pairs = regexp.MustCompile(`^[^\s;]*(?:;\s*[A-Za-z0-9_.-]+=[^\s;]*)*`)
+
 func gapEnd(text string) int {
 	return strings.IndexFunc(text, func(r rune) bool { return r != ' ' && r != '\t' })
 }
@@ -235,12 +253,13 @@ func (b *border) next(text string, start int, find func(string) int) int {
 	return b.end
 }
 
-type valueEnds struct{ word, gap, second, line border }
+type valueEnds struct{ word, gap, second, line, pairs border }
 
 // value returns the end of the value at start, or start when there is nothing
 // to mask. outer is the quote before the name. json says that the name is quoted
-// itself, so a bracket after a number or true is not part of the value.
-func (e *valueEnds) value(text string, start int, name string, header bool, outer byte, json bool) int {
+// itself, so a bracket after a number or true is not part of the value. assigned
+// says that = follows the name, as in the command COOKIE=a deploy.
+func (e *valueEnds) value(text string, start int, name string, header bool, outer byte, json, assigned bool) int {
 	if open := opening.FindString(text[start:]); open != "" {
 		end := start + len(open) + quotedLength(text[start+len(open):], open)
 		if strings.Trim(text[start:end], `\"'`) == Mask {
@@ -262,13 +281,17 @@ func (e *valueEnds) value(text string, start int, name string, header bool, oute
 	case value[0] == '{' || value[0] == '[':
 		return start // a definition, such as a JSON schema, not a header
 	}
+	cookie := strings.HasSuffix(strings.TrimSuffix(strings.ToLower(name), "s"), "cookie")
 	line := e.line.next(text, start, lineEnd)
+	if cookie && assigned {
+		line = e.pairs.next(text, start, pairsEnd)
+	}
 	if outer != 0 {
 		if i := strings.IndexByte(text[start:line], outer); i >= 0 {
 			return start + i // 'Authorization: ...'
 		}
 	}
-	if strings.HasSuffix(strings.TrimSuffix(strings.ToLower(name), "s"), "cookie") || list.MatchString(text[start:line]) {
+	if cookie || list.MatchString(text[start:line]) {
 		return line
 	}
 	// A scheme and a credential.

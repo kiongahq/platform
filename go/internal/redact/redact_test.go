@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,6 +93,10 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 		// Known: this looks like "token <credential>".
 		"deploy --use-token production-europe":                 "deploy --use-token [REDACTED]",
 		"password=abc,user=bob, city=Nairobi":                  "password=[REDACTED],user=bob, city=Nairobi",
+		"COOKIE=abc deploy production --force":                 "COOKIE=[REDACTED] deploy production --force",
+		"cookie=a=b; session=private; deploy":                  "cookie=[REDACTED]; deploy",
+		"curl -b 'cookie=a=b; session=private' https://x":      "curl -b 'cookie=[REDACTED]' https://x",
+		"Cookie: a=b; session=private\nHost: example.com":      "Cookie: [REDACTED]\nHost: example.com",
 		`login --password -v --region eu`:                      `login --password -v --region eu`,
 		`login --password --private123 eu`:                     `login --password [REDACTED] eu`,
 		`--password 'a b' --amount 500`:                        `--password [REDACTED] --amount 500`,
@@ -120,7 +125,7 @@ func TestRedactionIsStableAndFast(t *testing.T) {
 			t.Errorf("%.20q and more: %v", text, time.Since(began))
 		}
 	}
-	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `} {
+	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "cookie=a;", "cookie=a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `} {
 		text := strings.Repeat(part, 200_000/len(part))
 		began := time.Now()
 		once := With(text, nil)
@@ -151,9 +156,10 @@ func TestArguments(t *testing.T) {
 	for _, tc := range [][3]string{
 		{"", "--password=first,private", "--password=[REDACTED]"},
 		{"", "--password=,private", "--password=[REDACTED]"},
-		{"env", "DB_PASSWORD=a b;c", "DB_PASSWORD=[REDACTED]"},
+		{"env", "DB_PASSWORD=a b;c", "DB_PASSWORD=" + hiddenRest},
 		{"--password", "first,private", Mask},
 		{"--password", "-private", Mask},
+		{"--password", "first private", hiddenRest},
 		{"--password", "--region", "--region"},
 		{"-H", "X-Api-Key: a,private", "X-Api-Key: [REDACTED]"},
 		{"--proxy-header", "X-Api-Key: a,private", "X-Api-Key: [REDACTED]"},
@@ -162,12 +168,12 @@ func TestArguments(t *testing.T) {
 		{"curl", "-HX-Api-Key: first,private", "-HX-Api-Key: [REDACTED]"},
 		{"curl", "--header=Accept: text/html,text/plain", "--header=Accept: text/html,text/plain"},
 		{"curl", "-H", "-H"},
-		{"docker", "--env=DB_PASSWORD=first,private x", "--env=DB_PASSWORD=[REDACTED]"},
-		{"docker", "-eDB_PASSWORD=first,private x", "-eDB_PASSWORD=[REDACTED]"},
-		{"-c", "db.password=first,private second", "db.password=[REDACTED]"},
+		{"docker", "--env=DB_PASSWORD=first,private x", "--env=DB_PASSWORD=" + hiddenRest},
+		{"docker", "-eDB_PASSWORD=first,private x", "-eDB_PASSWORD=" + hiddenRest},
+		{"-c", "db.password=first,private second", "db.password=" + hiddenRest},
 		{"", "--recovery-tokens=123456", "--recovery-tokens=[REDACTED]"},
 		{"", "--password-reset-cached-tokens=123456", "--password-reset-cached-tokens=[REDACTED]"},
-		{"docker", "--build-arg=ENV=TOKEN=a b", "--build-arg=ENV=TOKEN=[REDACTED]"},
+		{"docker", "--build-arg=ENV=TOKEN=a b", "--build-arg=ENV=TOKEN=" + hiddenRest},
 		{"--header", "Accept: text/html,text/plain", "Accept: text/html,text/plain"},
 		{"", "--max-tokens=77", "--max-tokens=77"},
 		{"", "--use-token=true", "--use-token=true"},
@@ -181,20 +187,25 @@ func TestArguments(t *testing.T) {
 			t.Errorf("%q after %q became %q, want %q", tc[1], tc[0], got, tc[2])
 		}
 	}
-	// Program text is not one value: what it runs has to stay readable. Only a
-	// program that runs such text has it, and only in one argument.
-	const script, masked, hidden = "DB_PASSWORD=a,b deploy production --force", "DB_PASSWORD=[REDACTED] deploy production --force", "DB_PASSWORD=[REDACTED]"
+	// The command of a shell is not one value: what it runs has to stay readable.
+	// Anywhere else a secret can go on after a space, and the mask says that more
+	// is hidden. Neither is ever silent.
+	const script, masked, hidden = "DB_PASSWORD=a,b deploy production --force", "DB_PASSWORD=[REDACTED] deploy production --force", "DB_PASSWORD=" + hiddenRest
 	for _, tc := range []struct {
 		before string
 		want   string
 	}{
-		{"sh -c", masked}, {"bash -ce", masked}, {"/bin/bash -lc", masked}, {"zsh -xec", masked}, {"bash -o pipefail -c", masked}, {"docker exec web sh -c", masked},
-		{"python3.11 -c", masked}, {"node -e", masked}, {"/usr/bin/ruby -e", masked},
-		{"git -c", hidden}, {"tar -czf", hidden}, {"bash", hidden}, {"bash -x", hidden}, {"python3 -m", hidden}, {"sh -c true -c", hidden},
+		{"sh -c", masked}, {"bash -ce", masked}, {"/bin/bash -lc", masked}, {"zsh -xec", masked},
+		{"bash -o pipefail -c", hidden}, {"docker exec web sh -c", hidden}, {"python3.11 -c", hidden}, {"node -r dotenv/config -e", hidden},
+		{"git -C /tmp/bash -c", hidden}, {"bash", hidden}, {"bash -x", hidden}, {"sh -c true -c", hidden}, {"notbash -c", hidden}, {"-c", hidden},
 	} {
 		list := append(strings.Fields(tc.before), script)
-		if got := arguments(list...); got[len(got)-1] != tc.want {
+		got := arguments(list...)
+		if got[len(got)-1] != tc.want {
 			t.Errorf("after %s: %q, want %q", tc.before, got[len(got)-1], tc.want)
+		}
+		if again := arguments(slices.Clone(got)...); !slices.Equal(again, got) {
+			t.Errorf("after %s: a second pass made %q of %q", tc.before, again, got)
 		}
 	}
 	// Something else between two strings separates them.
@@ -223,7 +234,7 @@ func TestArgumentsMaskKnownSecretsInWhole(t *testing.T) {
 	}
 }
 
-// Twice the text takes about twice the time, not four times.
+// Crafted text of a megabyte must not keep the gateway busy.
 func TestArgumentsAreFast(t *testing.T) {
 	for _, part := range []string{"a=", "a:", "--a=", "--header=", "-H", "token:", "password", "x"} {
 		began := time.Now()
