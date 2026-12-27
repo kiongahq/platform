@@ -21,8 +21,12 @@ type Documents interface {
 	DocumentUpdater
 	// GetDocument returns the stored JSON or ErrNotFound.
 	GetDocument(kind, id string) (json.RawMessage, error)
-	// ListDocuments returns every document of a kind, newest first.
+	// ListDocuments returns every document of a kind, newest first. A failed
+	// read looks like an empty list; use ReadDocuments to decide access.
 	ListDocuments(kind string) []json.RawMessage
+	// ReadDocuments is ListDocuments, but returns ErrUnavailable when the
+	// documents could not all be read.
+	ReadDocuments(kind string) ([]json.RawMessage, error)
 	// DeleteDocument removes a document or returns ErrNotFound.
 	DeleteDocument(kind, id, action, actor string) error
 }
@@ -59,8 +63,21 @@ func GetDoc[T any](docs Documents, kind, id string) (T, error) {
 
 // ListDocs decodes every document of a kind, skipping undecodable rows.
 func ListDocs[T any](docs Documents, kind string) []T {
+	return decodeDocs[T](docs.ListDocuments(kind))
+}
+
+// ReadDocs is ListDocs, but returns the error of a failed read.
+func ReadDocs[T any](docs Documents, kind string) ([]T, error) {
+	raws, err := docs.ReadDocuments(kind)
+	if err != nil {
+		return nil, err
+	}
+	return decodeDocs[T](raws), nil
+}
+
+func decodeDocs[T any](raws []json.RawMessage) []T {
 	out := []T{}
-	for _, raw := range docs.ListDocuments(kind) {
+	for _, raw := range raws {
 		var value T
 		if json.Unmarshal(raw, &value) == nil {
 			out = append(out, value)
@@ -126,6 +143,10 @@ func (s *Store) GetDocument(kind, id string) (json.RawMessage, error) {
 		return nil, ErrNotFound
 	}
 	return append(json.RawMessage(nil), doc.Payload...), nil
+}
+
+func (s *Store) ReadDocuments(kind string) ([]json.RawMessage, error) {
+	return s.ListDocuments(kind), nil
 }
 
 func (s *Store) ListDocuments(kind string) []json.RawMessage {
@@ -276,19 +297,38 @@ func (p *Postgres) GetDocumentContext(ctx context.Context, kind, resourceID stri
 }
 
 func (p *Postgres) ListDocuments(kind string) []json.RawMessage {
-	rows, err := p.pool.Query(context.Background(), `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
+	out, err := p.ReadDocuments(kind)
 	if err != nil {
 		return nil
+	}
+	return out
+}
+
+func (p *Postgres) ReadDocuments(kind string) ([]json.RawMessage, error) {
+	return p.readDocuments(context.Background(), p.pool, kind)
+}
+
+func (p *Postgres) readDocuments(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, kind string) ([]json.RawMessage, error) {
+	rows, err := db.Query(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
+	if err != nil {
+		return nil, unavailable(err)
 	}
 	defer rows.Close()
 	out := []json.RawMessage{}
 	for rows.Next() {
 		var raw []byte
-		if rows.Scan(&raw) == nil {
-			out = append(out, raw)
+		if err := rows.Scan(&raw); err != nil {
+			return nil, unavailable(err)
 		}
+		out = append(out, raw)
 	}
-	return out
+	// The connection may also fail part way through the list.
+	if err := rows.Err(); err != nil {
+		return nil, unavailable(err)
+	}
+	return out, nil
 }
 
 func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {

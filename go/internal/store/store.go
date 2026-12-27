@@ -22,6 +22,19 @@ import (
 var ErrNotFound = errors.New("resource not found")
 var ErrConflict = errors.New("resource already exists")
 
+// ErrUnavailable reports that stored records could not be read or written. It
+// says nothing about whether a record exists. The wrapped cause is for logs.
+var ErrUnavailable = errors.New("storage is unavailable")
+
+// unavailable marks a storage failure. A missing record is an answer, not a
+// failure, and keeps its own error.
+func unavailable(err error) error {
+	if err == nil || errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnavailable, err)
+}
+
 type state struct {
 	HubAccounts    map[string]HubAccount    `json:"hub_accounts,omitempty"`
 	UserAccess     []api.UserAccess         `json:"user_access"`
