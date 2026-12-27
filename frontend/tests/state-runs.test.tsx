@@ -1,6 +1,8 @@
 import "./setup-dom";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
@@ -56,7 +58,7 @@ test("an open run stays as it is while it is read again", async () => {
   lines.push({ sequence: 2, ts: "2026-12-27T08:00:01Z", message: "second line" });
   answers.asked[1](run("r1", { status: "running", progress: 40 }));
   await dialog.findByText("second line");
-  assert.ok(dialog.getAllByText("40").length, "the new state is shown");
+  assert.ok(dialog.getAllByText("40%").length, "the new state is shown");
   kept("after the answer");
 });
 
@@ -132,4 +134,31 @@ test("a flow that allows no changes says so once", async () => {
   choose("open");
   await waitFor(() => assert.equal(dialog.queryAllByLabelText(/^CPU/).length, 2));
   assert.ok(dialog.getByLabelText(/^epochs/).matches(":enabled"));
+});
+
+test("a queued run says since when, and that no worker has started it", async () => {
+  const words = /No worker has started it yet/;
+  const shown = async (extra: object) => {
+    gateway({ [RUN]: run("r1", { created_at: new Date().toISOString(), ...extra }) });
+    const view = render(at("r1"));
+    const text = (await view.findByRole("dialog", { name: "run-r1", hidden: true })).textContent || "";
+    cleanup();
+    return text;
+  };
+  const queued = await shown({});
+  assert.match(queued, /Queued since \d{1,2}[:.]\d{2}.*\. No worker has started it yet\./);
+  assert.match(queued, /Progress0%/i);
+  assert.doesNotMatch(await shown({ status: "running" }), words);
+  assert.doesNotMatch(await shown({ status: "succeeded" }), words);
+  assert.doesNotMatch(await shown({ steps: [{ name: "train", status: "running", started_at: "2026-12-27T08:00:00Z" }] }), words);
+  assert.match(await shown({ created_at: undefined }), /Queued\. No worker has started it yet\./);
+});
+
+test("a long run name wraps and a short progress bar leave room for the date", async () => {
+  gateway({ ...FLOWS, "GET /api/v1/pipelines/runs": { items: [run("r1", { created_at: "2026-12-27T17:03:11Z" })] } });
+  const view = page("pipelines");
+  assert.ok((await view.findByText("run-r1")).classList.contains("run-name"));
+  const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
+  assert.match(css, /\.table-wrap progress \{ width: 72px;/);
+  assert.match(css, /\.run-name \{[^}]*overflow-wrap: anywhere;/);
 });

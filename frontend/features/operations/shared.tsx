@@ -199,6 +199,8 @@ export function Facts({ value }: { value: RecordData }) {
                 <StoragePath value={v} />
               ) : label.endsWith("_at") && v ? (
                 date(v)
+              ) : label === "progress" && typeof v === "number" ? (
+                `${v}%`
               ) : typeof v === "string" && isStateField(label) ? (
                 <span className="fact-state">{statusText(v)}</span>
               ) : (

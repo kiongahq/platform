@@ -40,6 +40,19 @@ export function triggerLabel(value: unknown): string {
   const key = typeof value === "string" ? value.trim() : "";
   return key ? (triggerLabels[key] ?? key) : "Unknown";
 }
+/** Says that nothing has picked up a queued run, from what the run itself records. */
+export function waiting(run: RecordData, now = new Date()): string {
+  const begun = (run.steps || []).some(
+    (step: RecordData) => step.started_at || !["pending", "queued"].includes(step.status || "pending"),
+  );
+  if (run.status !== "queued" || begun) return "";
+  const at = new Date(run.created_at || NaN),
+    since = Number.isNaN(at.getTime()) || at.getFullYear() < 1971 ? ""
+      : at.toDateString() === now.toDateString()
+        ? ` since ${at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+        : ` since ${at.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`;
+  return `Queued${since}. No worker has started it yet.`;
+}
 /** What carries out the jobs, named as in the pipeline editor. */
 const engineLabel = (mode?: string) =>
   ({ prefect: "Containers / pipeline runner", functions: "Functions / OpenFaaS" })[mode || "prefect"] ??
@@ -229,7 +242,7 @@ export function Pipelines({
           <Table
             rows={scoped(items(runs.data), project)}
             columns={[
-              { key: "name", label: "Run" },
+              { key: "name", label: "Run", render: (row) => <span className="run-name">{row.name}</span> },
               {
                 key: "project_id",
                 label: "Project",
@@ -295,6 +308,7 @@ export function Pipelines({
                     known state.
                   </p>
                 )}
+                {waiting(run.data) && <p>{waiting(run.data)}</p>}
                 <Facts
                   value={{
                     run_id: run.data.id,
