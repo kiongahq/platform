@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
@@ -366,5 +369,142 @@ func TestSlowImportOutlivesTheServersLimits(t *testing.T) {
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != 201 || files["team-data/orders/a.csv"] != "id\n1\n" {
 		t.Errorf("%d, stored %v", response.StatusCode, files)
+	}
+}
+
+// importRepo fails the parts of the store that a test names.
+type importRepo struct {
+	*store.Store
+	accessErr error
+	hold      chan struct{} // While open, no import record is saved.
+	from      string        // The first action to hold.
+}
+
+// UserAccess answers like PostgreSQL does when the query fails.
+func (r *importRepo) UserAccess() []api.UserAccess { return nil }
+
+func (r *importRepo) AccessFor(subject string) (api.UserAccess, error) {
+	if r.accessErr != nil {
+		return api.UserAccess{}, r.accessErr
+	}
+	return r.Store.AccessFor(subject)
+}
+
+func (r *importRepo) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if kind == datasetImportKind && r.hold != nil && (r.from == "" || r.from == action) {
+		<-r.hold
+	}
+	return r.Store.UpdateDocument(kind, id, fn, action, actor)
+}
+
+func TestImportRefusesATokenWhoseOwnerCannotBeChecked(t *testing.T) {
+	files, _ := importStore(t)
+	f := newIAMFixture(t)
+	id, _ := registerDataset(t, f, f.p1, "orders", "team-data", "orders")
+	allowImport(t, f, f.userName, policy.DatasetBucketResource(f.p1, "team-data"))
+	if _, err := f.repo.UpsertUserAccess(f.userName, api.UpsertUserAccessRequest{Role: "viewer", Services: []string{"langflow"}, ProjectIDs: []string{f.p1}, Storage: api.StorageGrant{SizeGB: 1, Buckets: []string{"team-data"}}}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	created, err := f.repo.CreateAPIToken(f.userName, api.CreateAPITokenRequest{Name: "cli", Services: []string{"langflow"}, ProjectIDs: []string{f.p1}, ExpiresInDays: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &importRepo{Store: f.repo}
+	static, _ := fs.Sub(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}}, ".")
+	request := importRequest(importPath(id, "a.csv"), strings.NewReader("id\n1\n"))
+	request.Header.Set("Authorization", "Bearer "+created.Secret)
+	response := httptest.NewRecorder()
+	auth.APITokenMiddleware(f.repo.ResolveAPIToken, New(repo, static)).ServeHTTP(response, request)
+	expectStatus(t, response, 403, "a viewer's token while the list of people is empty")
+	if len(files) != 0 {
+		t.Errorf("stored %v", files)
+	}
+
+	person := auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}}
+	token := person
+	token.Credential = "api_token"
+	for name, test := range map[string]struct {
+		caller auth.Principal
+		err    error
+		want   bool
+	}{
+		"failed lookup":        {token, errors.New("connection reset"), false},
+		"no profile":           {token, store.ErrNotFound, true},
+		"a session, no lookup": {person, errors.New("connection reset"), true},
+	} {
+		if got := tokenMayWrite(&authorizer{store: &importRepo{Store: f.repo, accessErr: test.err}, principal: test.caller}); got != test.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// A stalled database must not hold an import slot, and the answer must stay true.
+func TestImportRecordsAreBounded(t *testing.T) {
+	previous := datasetRecordTime
+	datasetRecordTime = 50 * time.Millisecond
+	t.Cleanup(func() { datasetRecordTime = previous })
+	for from, want := range map[string]int{"dataset.import_started": 500, "dataset.imported": 201} {
+		t.Run(from, func(t *testing.T) {
+			files, _ := importStore(t)
+			f := newIAMFixture(t)
+			id, _ := registerDataset(t, f, f.p1, "orders", "team-data", "orders")
+			repo := &importRepo{Store: f.repo, hold: make(chan struct{}), from: from}
+			static, _ := fs.Sub(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}}, ".")
+			request := importRequest(importPath(id, "a.csv"), strings.NewReader("id\n1\n"))
+			response, done := httptest.NewRecorder(), make(chan struct{})
+			go func() {
+				defer close(done)
+				New(repo, static).ServeHTTP(response, request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}})))
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				close(repo.hold)
+				t.Fatal("the import waited for the database")
+			}
+			close(repo.hold)
+			expectStatus(t, response, want, from)
+			if (len(files) == 1) != (want == 201) || len(datasetImports) != 0 {
+				t.Errorf("stored %v, %d slots held", files, len(datasetImports))
+			}
+		})
+	}
+}
+
+// An upload that stops halfway ends at the limit and gives its slot back.
+func TestStalledImportEnds(t *testing.T) {
+	previous := datasetImportTime
+	datasetImportTime = 200 * time.Millisecond
+	t.Cleanup(func() { datasetImportTime = previous })
+	files, _ := importStore(t)
+	f := newIAMFixture(t)
+	id, _ := registerDataset(t, f, f.p1, "orders", "team-data", "orders")
+	ended := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(ended)
+		f.handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}})))
+	}))
+	defer server.Close()
+	body, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	go func() { _, _ = writer.Write([]byte("id\n")) }()
+	request, err := http.NewRequest("POST", server.URL+importPath(id, "a.csv"), body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "text/csv")
+	go func() {
+		if response, err := server.Client().Do(request); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		_ = writer.Close()
+		t.Fatal("the stalled upload kept its slot")
+	}
+	if len(files) != 0 || len(datasetImports) != 0 {
+		t.Errorf("stored %v, %d slots held", files, len(datasetImports))
 	}
 }

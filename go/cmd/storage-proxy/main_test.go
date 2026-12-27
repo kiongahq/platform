@@ -65,6 +65,21 @@ func TestRefuseKeepsStoreDetailsPrivate(t *testing.T) {
 	}
 }
 
+func TestUnknownStoreCodesAreNotLogged(t *testing.T) {
+	for code, want := range map[string]string{"NoSuchBucket": "NoSuchBucket", "": "none", "customer 4411 was refused": "unrecognized"} {
+		if got := knownCode(code); got != want {
+			t.Errorf("%q became %q, want %q", code, got, want)
+		}
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	refuse(httptest.NewRecorder(), &storage.StoreError{Status: 500, Code: "customer-4411"})
+	if text := logged.String(); strings.Contains(text, "4411") || !strings.Contains(text, "unrecognized") {
+		t.Errorf("logged %q", text)
+	}
+}
+
 func TestPutObjectStoresOneWholeFile(t *testing.T) {
 	t.Setenv("KIONGA_INTERNAL_TOKEN", "internal")
 	stored := map[string]string{}

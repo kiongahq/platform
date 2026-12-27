@@ -23,7 +23,6 @@ import (
 	"github.com/kiongahq/platform/internal/storage"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/internal/tabular"
-	"github.com/kiongahq/platform/pkg/api"
 )
 
 const datasetImportKind = "dataset_import"
@@ -61,6 +60,27 @@ var datasetWrites sync.Map
 // datasetImportTime bounds receiving one file. A variable so tests can shorten it.
 var datasetImportTime = time.Minute
 
+// datasetRecordTime bounds saving one record, so a stalled database cannot hold
+// every import slot. A variable so tests can shorten it.
+var datasetRecordTime = 10 * time.Second
+
+var errRecordTime = errors.New("the record was not saved in time")
+
+// within waits for run up to a limit. The store has no way to cancel a write, so
+// run may still finish later.
+func within(limit time.Duration, run func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- run() }()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return errRecordTime
+	}
+}
+
 // Characters that every S3 store signs the same way, in folders and names.
 var importName = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._ -]*/)*[A-Za-z0-9][A-Za-z0-9._ -]*\.[cC][sS][vV]$`)
 
@@ -70,16 +90,23 @@ const datasetFolderLimit = 512
 // canImport is the one rule for adding files: a role that may write, and a
 // policy that allows dataset:Import for this project and bucket.
 func canImport(a *authorizer, dataset projectDataset) bool {
-	return auth.Allowed(a.principal, http.MethodPost, "/api/v1/datasets") && !viewerToken(a) &&
+	return auth.Allowed(a.principal, http.MethodPost, "/api/v1/datasets") && tokenMayWrite(a) &&
 		a.allowed(policy.DatasetImport, policy.DatasetBucketResource(dataset.ProjectID, dataset.Bucket))
 }
 
-// viewerToken reports whether the caller is an API token of someone who is a
-// viewer now. A token carries the user role, whatever its owner's role is.
-func viewerToken(a *authorizer) bool {
-	return a.principal.Credential == "api_token" && slices.ContainsFunc(a.store.UserAccess(), func(owner api.UserAccess) bool {
-		return owner.Subject == a.principal.Subject && owner.Role == auth.RoleViewer
-	})
+// tokenMayWrite refuses an API token whose owner is a viewer now. A token
+// carries the user role, whatever its owner's role is. If the owner cannot be
+// looked up, the answer is no. An owner without a profile is an administrator
+// from sign-in, because deleting a profile also revokes its tokens.
+func tokenMayWrite(a *authorizer) bool {
+	if a.principal.Credential != "api_token" {
+		return true
+	}
+	owner, err := a.store.AccessFor(a.principal.Subject)
+	if errors.Is(err, store.ErrNotFound) {
+		return true
+	}
+	return err == nil && owner.Role != auth.RoleViewer
 }
 
 // importDatasetFile adds one CSV file to a dataset. The body is the file. It
@@ -95,7 +122,7 @@ func (s *Server) importDatasetFile(w http.ResponseWriter, r *http.Request) {
 			writeDenied(w, decision)
 			return
 		}
-		writeError(w, http.StatusForbidden, "access_denied", "The owner of this API token is a viewer, so it cannot add files.")
+		writeError(w, http.StatusForbidden, "access_denied", "This API token cannot add files. Its owner is a viewer, or their access could not be checked.")
 		return
 	}
 	// A browser asks before it sends this type to another origin, unlike plain text.
@@ -124,7 +151,7 @@ func (s *Server) importDatasetFile(w http.ResponseWriter, r *http.Request) {
 	// The server's own limits are too short for a file on a slow connection.
 	// The write limit also covers the store's answer.
 	controller, now := http.NewResponseController(w), time.Now()
-	for _, err := range []error{controller.SetReadDeadline(now.Add(datasetImportTime)), controller.SetWriteDeadline(now.Add(datasetImportTime + 65*time.Second))} {
+	for _, err := range []error{controller.SetReadDeadline(now.Add(datasetImportTime)), controller.SetWriteDeadline(now.Add(datasetImportTime + 2*datasetRecordTime + 60*time.Second))} {
 		if err != nil && !errors.Is(err, http.ErrNotSupported) {
 			writeError(w, 500, "internal", "The import could not start. Nothing was saved.")
 			return
@@ -158,8 +185,11 @@ func (s *Server) importDatasetFile(w http.ResponseWriter, r *http.Request) {
 	defer datasetWrites.Delete(target)
 	save := func(state, action string) error {
 		record.State = state
-		_, err := store.UpdateDoc(s.store, datasetImportKind, record.ID, func(datasetImport, bool) (datasetImport, error) { return record, nil }, action, record.Actor)
-		return err
+		entry := record // A write that outlives its limit keeps its own copy.
+		return within(datasetRecordTime, func() error {
+			_, err := store.UpdateDoc(s.store, datasetImportKind, entry.ID, func(datasetImport, bool) (datasetImport, error) { return entry, nil }, action, entry.Actor)
+			return err
+		})
 	}
 	if err := save("started", "dataset.import_started"); err != nil {
 		writeError(w, 500, "internal", "The import could not be recorded. Nothing was saved.")

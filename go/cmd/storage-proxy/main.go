@@ -122,11 +122,26 @@ func refuse(w http.ResponseWriter, err error) {
 	code := storage.Problem(err)
 	var store *storage.StoreError
 	if errors.As(err, &store) {
-		log.Printf("object store request failed: %s, status %d, store code %.64q", code, store.Status, store.Code)
+		log.Printf("object store request failed: %s, status %d, store code %s", code, store.Status, knownCode(store.Code))
 	} else {
 		log.Printf("object store request failed: %s", code)
 	}
 	write(w, http.StatusBadGateway, map[string]string{"error": "The object store request failed.", "code": code})
+}
+
+// knownCode keeps the store's code only if it is one of S3's own, because a
+// store or a proxy in front of it can put any text there.
+func knownCode(code string) string {
+	switch code {
+	case "AccessDenied", "BadDigest", "EntityTooLarge", "ExpiredToken", "InternalError", "InvalidAccessKeyId", "InvalidArgument",
+		"InvalidBucketName", "InvalidDigest", "InvalidObjectName", "InvalidRequest", "InvalidToken", "KeyTooLongError", "MethodNotAllowed",
+		"MissingContentLength", "NoSuchBucket", "NoSuchKey", "NotImplemented", "PermanentRedirect", "PreconditionFailed", "RequestTimeTooSkewed",
+		"RequestTimeout", "ServiceUnavailable", "SignatureDoesNotMatch", "SlowDown", "TemporaryRedirect", "XAmzContentSHA256Mismatch":
+		return code
+	case "":
+		return "none"
+	}
+	return "unrecognized"
 }
 
 func write(w http.ResponseWriter, status int, value any) {

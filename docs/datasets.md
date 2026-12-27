@@ -56,7 +56,8 @@ attaches the policy to a person or group:
 ```
 
 The person must also be able to see the dataset. A viewer cannot import, even
-with this policy, and neither can an API token that belongs to a viewer. A policy
+with this policy, and neither can an API token that belongs to a viewer. If
+Kionga cannot look up the token's owner, it refuses the import. A policy
 that already allows `*` on `kionga:project/prj-demo/*` or on `*` also allows
 importing. One on `kionga:project/prj-demo` alone does not.
 
@@ -76,7 +77,7 @@ outcome:
 
 | Audit action | Meaning |
 | --- | --- |
-| `dataset.import_started` | Recorded before the store is asked. If no outcome follows, the gateway stopped or could not record it, and the file may be there. Check the file list. |
+| `dataset.import_started` | Recorded before the store is asked. If no outcome follows, the gateway stopped or could not record it within 10 seconds, and the file may be there. Check the file list. |
 | `dataset.imported` | The store confirmed the file. |
 | `dataset.import_refused` | Nothing was saved. |
 | `dataset.import_unknown` | The store did not confirm it, so the file may be there. Check the file list before you try again. |
