@@ -66,6 +66,14 @@ const userFields: Field[] = [
   },
   { name: "disabled", label: "Suspend account", type: "checkbox" },
 ];
+function accessSaved(subject: string, body: RecordData) {
+  const who =
+    body.email && body.email !== subject ? `${body.email} (${subject})` : subject;
+  const services = body.services?.length
+    ? `services ${body.services.join(", ")}`
+    : "no services";
+  return `Access saved for ${who}: role ${body.role}, ${services}, ${body.disabled ? "suspended" : "active"}.`;
+}
 export function Access({ identity }: OperationsProps) {
   const users = useResource("/api/v1/admin/users"),
     requests = useResource("/api/v1/admin/access-requests"),
@@ -73,7 +81,8 @@ export function Access({ identity }: OperationsProps) {
   const [tab, setTab] = useState("users"),
     [edit, setEdit] = useState<RecordData | null>(null),
     [profile, setProfile] = useState("custom"),
-    [reject, setReject] = useState<RecordData | null>(null);
+    [reject, setReject] = useState<RecordData | null>(null),
+    [saved, setSaved] = useState("");
   const action = useAction(() => {
     users.reload();
     requests.reload();
@@ -94,6 +103,7 @@ export function Access({ identity }: OperationsProps) {
     return () => window.removeEventListener("popstate", read);
   }, []);
   function open(entry: RecordData) {
+    setSaved("");
     setEdit(entry);
     setProfile(entry.compute?.profile || "starter");
   }
@@ -120,6 +130,11 @@ export function Access({ identity }: OperationsProps) {
         )}
       </div>
       {action.feedback}
+      {saved && (
+        <p className="feedback" role="status">
+          {saved}
+        </p>
+      )}
       {tab === "users" ? (
         <>
           <section className="panel">
@@ -182,6 +197,7 @@ export function Access({ identity }: OperationsProps) {
                         )
                           void action
                             .run(async () => {
+                              setSaved("");
                               await request(
                                 `/api/v1/admin/users/${encode(row.subject)}`,
                                 { method: "DELETE" },
@@ -366,15 +382,23 @@ export function Access({ identity }: OperationsProps) {
                     method: "PUT",
                     body,
                   });
-                  if (value.local_password)
+                  // The access is stored from here on, also when a later step fails.
+                  const done = [accessSaved(subject, body)];
+                  users.reload();
+                  const failed = (step: string) => (error: Error) => {
+                    throw new Error(`${done.join(" ")} ${step} ${error.message}`);
+                  };
+                  if (value.local_password) {
                     await request(
                       `/api/v1/admin/users/${encode(subject)}/local-password`,
                       {
                         method: "PUT",
                         body: { password: value.local_password },
                       },
-                    );
-                  if (edit.request_id)
+                    ).catch(failed("The password was not set:"));
+                    done.push("Password set.");
+                  }
+                  if (edit.request_id) {
                     await request(
                       `/api/v1/admin/access-requests/${encode(edit.request_id)}`,
                       {
@@ -384,7 +408,10 @@ export function Access({ identity }: OperationsProps) {
                           note: "Provisioned through the admin console",
                         },
                       },
-                    );
+                    ).catch(failed("The access request was not approved:"));
+                    done.push("Access request approved.");
+                  }
+                  setSaved(done.join(" "));
                   setEdit(null);
                   users.reload();
                   requests.reload();

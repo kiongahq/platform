@@ -109,3 +109,44 @@ test("the simulator says so when the gateway reports the policies only", async (
   assert.ok(view.getByText("Allowed by policies"));
 });
 
+async function save(answers: Record<string, any>, fill: Record<string, string>) {
+  const view = page("users", answers);
+  await waitFor(() => assert.ok(view.getByRole("button", { name: "Provision user" })));
+  fireEvent.click(view.getByRole("button", { name: "Provision user" }));
+  for (const [label, value] of Object.entries(fill))
+    fireEvent.change(view.getByLabelText(new RegExp(`^${label}`)), { target: { value } });
+  fireEvent.click(view.getByRole("button", { name: "Save access" }));
+  return view;
+}
+
+test("saving access says what was saved and for whom", async () => {
+  const view = await save({}, { "Account subject": "eve", Email: "eve@example.com", Role: "engineer", "Local password": "a long enough password" });
+  const status = await waitFor(() => view.getByText(/^Access saved for/));
+  assert.equal(status.getAttribute("role"), "status");
+  assert.equal(status.textContent, "Access saved for eve@example.com (eve): role engineer, no services, active. Password set.");
+  assert.equal(view.queryByRole("button", { name: "Save access" }), null);
+  // The next dialog starts without the old message.
+  fireEvent.click(view.getByRole("button", { name: "Provision user" }));
+  assert.equal(view.queryByText(/^Access saved for/), null);
+});
+
+test("a password that was refused does not hide that the access was saved", async () => {
+  const view = await save(
+    { "PUT /api/v1/admin/users/eve/local-password": [400, { error: "invalid_password", message: "password must be at least 12 characters" }] },
+    { "Account subject": "eve", "Local password": "short" },
+  );
+  const alert = await waitFor(() => view.getByRole("alert"));
+  assert.match(alert.textContent || "", /^Access saved for eve: .* The password was not set: .*at least 12 characters/);
+  assert.ok(view.getByRole("button", { name: "Save access" }));
+});
+
+test("nothing is reported as saved when the access was refused", async () => {
+  const view = await save(
+    { "PUT /api/v1/admin/users/eve": [409, { error: "last_admin", message: "this is the last enabled administrator" }] },
+    { "Account subject": "eve" },
+  );
+  const alert = await waitFor(() => view.getByRole("alert"));
+  assert.match(alert.textContent || "", /last enabled administrator/);
+  assert.equal(view.queryByText(/Access saved/), null);
+});
+
