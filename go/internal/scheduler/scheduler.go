@@ -32,6 +32,7 @@ const (
 // Store is the subset of the repository the scheduler uses.
 type Store interface {
 	store.Documents
+	store.ContextDocumentUpdater
 	PipelineDefinitions() []api.PipelineDefinition
 	SetPipelineTriggerState(string, int, store.TriggerState) (api.PipelineDefinition, error)
 }
@@ -109,7 +110,7 @@ var ErrNotLeader = errors.New("another replica holds the lease")
 // Tick fires every due schedule once. It is safe to call concurrently from
 // several replicas.
 func (s *Scheduler) Tick(ctx context.Context) error {
-	if err := s.acquireLease(); err != nil {
+	if err := s.acquireLease(ctx); err != nil {
 		return err
 	}
 	now := s.now()
@@ -202,19 +203,19 @@ func (s *Scheduler) recordClaim(definitionID string, index int, slot time.Time, 
 	}, "schedule.slot_fired", "scheduler")
 }
 
-func (s *Scheduler) acquireLease() error {
+func (s *Scheduler) acquireLease(ctx context.Context) error {
 	ttl := s.LeaseTTL
 	if ttl <= 0 {
 		ttl = 45 * time.Second
 	}
-	return AcquireLease(s.Store, leaseID, s.Holder, s.now(), ttl)
+	return AcquireLease(ctx, s.Store, leaseID, s.Holder, s.now(), ttl)
 }
 
 // AcquireLease takes or renews the named lease for holder, or returns
 // ErrNotLeader while another holder's lease is live. Every background loop
 // that must run on one replica at a time shares it.
-func AcquireLease(docs store.DocumentUpdater, id, holder string, now time.Time, ttl time.Duration) error {
-	_, err := store.UpdateDoc(docs, LeaseKind, id, func(current lease, exists bool) (lease, error) {
+func AcquireLease(ctx context.Context, docs store.ContextDocumentUpdater, id, holder string, now time.Time, ttl time.Duration) error {
+	_, err := store.UpdateDocContext(ctx, docs, LeaseKind, id, func(current lease, exists bool) (lease, error) {
 		if exists && current.Holder != holder && current.ExpiresAt.After(now) {
 			return current, ErrNotLeader
 		}

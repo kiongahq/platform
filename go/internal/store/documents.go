@@ -37,6 +37,12 @@ type DocumentUpdater interface {
 	UpdateDocument(kind, id string, fn func(current json.RawMessage) (any, error), action, actor string) (json.RawMessage, error)
 }
 
+// ContextDocumentUpdater is DocumentUpdater for work that must end by a
+// deadline: nothing is written once ctx has ended.
+type ContextDocumentUpdater interface {
+	UpdateDocumentContext(ctx context.Context, kind, id string, fn func(current json.RawMessage) (any, error), action, actor string) (json.RawMessage, error)
+}
+
 // ErrSkipWrite lets an UpdateDocument callback decline to write.
 var ErrSkipWrite = errors.New("skip write")
 
@@ -65,8 +71,19 @@ func ListDocs[T any](docs Documents, kind string) []T {
 // UpdateDoc is the typed form of UpdateDocument. exists reports whether a
 // current value was found.
 func UpdateDoc[T any](docs DocumentUpdater, kind, id string, fn func(current T, exists bool) (T, error), action, actor string) (T, error) {
+	return updateDoc(docs.UpdateDocument, kind, id, fn, action, actor)
+}
+
+// UpdateDocContext is UpdateDoc bounded by ctx.
+func UpdateDocContext[T any](ctx context.Context, docs ContextDocumentUpdater, kind, id string, fn func(current T, exists bool) (T, error), action, actor string) (T, error) {
+	return updateDoc(func(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+		return docs.UpdateDocumentContext(ctx, kind, id, fn, action, actor)
+	}, kind, id, fn, action, actor)
+}
+
+func updateDoc[T any](update func(string, string, func(json.RawMessage) (any, error), string, string) (json.RawMessage, error), kind, id string, fn func(current T, exists bool) (T, error), action, actor string) (T, error) {
 	var result T
-	raw, err := docs.UpdateDocument(kind, id, func(current json.RawMessage) (any, error) {
+	raw, err := update(kind, id, func(current json.RawMessage) (any, error) {
 		var value T
 		exists := current != nil
 		if exists {
@@ -126,8 +143,15 @@ func (s *Store) ListDocuments(kind string) []json.RawMessage {
 }
 
 func (s *Store) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	return s.UpdateDocumentContext(context.Background(), kind, id, fn, action, actor)
+}
+
+func (s *Store) UpdateDocumentContext(ctx context.Context, kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	existing, ok := s.data.Documents[kind][id]
 	var current json.RawMessage
 	if ok {
@@ -264,12 +288,15 @@ func (p *Postgres) ListDocuments(kind string) []json.RawMessage {
 }
 
 func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
-	ctx := context.Background()
+	return p.UpdateDocumentContext(context.Background(), kind, resourceID, fn, action, actor)
+}
+
+func (p *Postgres) UpdateDocumentContext(ctx context.Context, kind, resourceID string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	payload, err := p.updateDocumentTx(ctx, tx, kind, resourceID, fn, action, actor)
 	if err != nil {
 		return nil, err

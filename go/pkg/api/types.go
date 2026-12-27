@@ -202,8 +202,11 @@ type PipelineRun struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// EndedAt is when the run succeeded, failed or was cancelled. Runs that
 	// ended before the gateway recorded it have none.
-	EndedAt     *time.Time `json:"ended_at,omitempty"`
-	ParentRunID string     `json:"parent_run_id,omitempty"`
+	EndedAt *time.Time `json:"ended_at,omitempty"`
+	// EndReason says, in the gateway's own words, why a run ended when no step
+	// report ended it: a person cancelled it or the engine finished it.
+	EndReason   string `json:"end_reason,omitempty"`
+	ParentRunID string `json:"parent_run_id,omitempty"`
 	// EngineRunID links the control-plane run to the execution engine's run
 	// (the Prefect flow run id on Compose; empty when the gateway runs nodes
 	// as Kubernetes Jobs itself).

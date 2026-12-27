@@ -42,6 +42,10 @@ func (s *Server) logStore() store.LogStore {
 // because logging must not break execution.
 func (s *Server) appendLogs(entries []api.LogEntry) {
 	logs := s.logStore()
+	s.appendLogsContext(context.Background(), entries)
+}
+
+func (s *Server) appendLogsContext(ctx context.Context, entries []api.LogEntry) {
 	if logs == nil || len(entries) == 0 {
 		return
 	}
@@ -51,7 +55,7 @@ func (s *Server) appendLogs(entries []api.LogEntry) {
 			entries[i].Timestamp = time.Now().UTC()
 		}
 	}
-	if err := logs.AppendLogs(entries); err != nil {
+	if err := logs.AppendLogsContext(ctx, entries); err != nil {
 		log.Printf("append %d log entries: %v", len(entries), err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiongahq/platform/internal/integrations"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -25,16 +27,22 @@ type stubEngine struct {
 	message string
 	status  int
 	asked   []string
+	stateID string // identifies this occurrence of the state
+	answers string // the flow run id in the answer, when not the one asked for
 	during  func() // runs while the gateway waits for the answer
 }
 
 func newStubEngine(t *testing.T, state, message string) *stubEngine {
 	t.Helper()
-	engine := &stubEngine{state: state, message: message, status: http.StatusOK}
+	engine := &stubEngine{state: state, stateID: "state-1", message: message, status: http.StatusOK}
 	engine.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		engine.mu.Lock()
-		state, message, status, during := engine.state, engine.message, engine.status, engine.during
-		engine.asked = append(engine.asked, strings.TrimPrefix(r.URL.Path, "/api/flow_runs/"))
+		state, stateID, message, status, during := engine.state, engine.stateID, engine.message, engine.status, engine.during
+		id := strings.TrimPrefix(r.URL.Path, "/api/flow_runs/")
+		engine.asked = append(engine.asked, id)
+		if engine.answers != "" {
+			id = engine.answers
+		}
 		engine.mu.Unlock()
 		if r.Method != http.MethodGet {
 			t.Errorf("the engine watch must only read, got %s %s", r.Method, r.URL.Path)
@@ -43,7 +51,7 @@ func newStubEngine(t *testing.T, state, message string) *stubEngine {
 			during()
 		}
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": "flow", "detail": "secret-looking body", "state": map[string]any{"type": state, "message": message}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "detail": "secret-looking body", "state": map[string]any{"type": state, "id": stateID, "timestamp": "2026-01-01T00:00:00Z", "message": message}})
 	}))
 	t.Cleanup(engine.Close)
 	t.Setenv("PREFECT_API_URL", engine.URL+"/api")
@@ -141,11 +149,11 @@ func TestEngineStatesDecideUnfinishedRuns(t *testing.T) {
 		{"paused", "PAUSED", nil, "queued", "pending pending pending pending", nil},
 		{"cancelling", "CANCELLING", nil, "queued", "pending pending pending pending", nil},
 		{"unknown state", "SOMETHING", nil, "queued", "pending pending pending pending", nil},
-		{"failed before any report", "FAILED", nil, "failed", "skipped skipped skipped skipped", []string{"reported that this run failed", "KIONGA_TOKEN", "engine says no"}},
-		{"failed between steps", "FAILED", all[:2], "failed", "succeeded succeeded skipped skipped", []string{"reported that this run failed", "engine says no"}},
-		{"crashed during a step", "CRASHED", []string{all[0], "train-model=running"}, "failed", "succeeded failed skipped skipped", []string{"crashed", "engine says no"}},
-		{"cancelled in the engine", "CANCELLED", []string{all[0], "train-model=running"}, "cancelled", "succeeded skipped skipped skipped", []string{"cancelled in the pipeline engine"}},
-		{"completed without results", "COMPLETED", nil, "failed", "skipped skipped skipped skipped", []string{"finished this run", "never reached Kionga", "KIONGA_TOKEN"}},
+		{"failed before any report", "FAILED", nil, "failed", "skipped skipped skipped skipped", []string{"reported that this run failed", "KIONGA_TOKEN", "in Prefect"}},
+		{"failed between steps", "FAILED", all[:2], "failed", "succeeded succeeded skipped skipped", []string{"reported that this run failed", "in Prefect"}},
+		{"crashed during a step", "CRASHED", []string{all[0], "train-model=running"}, "failed", "succeeded failed skipped skipped", []string{"crashed", "in Prefect"}},
+		{"cancelled in the engine", "CANCELLED", []string{all[0], "train-model=running"}, "cancelled", "succeeded skipped skipped skipped", []string{"cancelled in the pipeline engine", "in Prefect"}},
+		{"completed without results", "COMPLETED", nil, "failed", "skipped skipped skipped skipped", []string{"finished this run", "never reached Kionga", "KIONGA_TOKEN", "in Prefect"}},
 		{"completed with some results", "COMPLETED", all[:3], "failed", "succeeded succeeded succeeded skipped", []string{"never reached Kionga"}},
 		{"completed with all results", "COMPLETED", all, "succeeded", "succeeded succeeded succeeded succeeded", nil},
 		{"failed after all results", "FAILED", all, "succeeded", "succeeded succeeded succeeded succeeded", nil},
@@ -166,7 +174,10 @@ func TestEngineStatesDecideUnfinishedRuns(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.reason == nil {
-				if len(got.Logs) != before || len(entries) != 0 {
+				if test.status == "succeeded" && engine.questions() != 0 {
+					t.Fatalf("the engine was asked %d times about a finished run", engine.questions())
+				}
+				if len(got.Logs) != before || len(entries) != 0 || got.EndReason != "" {
 					t.Fatalf("an unchanged run was logged: %+v %+v", got.Logs, entries)
 				}
 				return
@@ -175,7 +186,7 @@ func TestEngineStatesDecideUnfinishedRuns(t *testing.T) {
 				t.Fatalf("ended %v progress %d", got.EndedAt, got.Progress)
 			}
 			// One line in the run's own log and one in the log the run page reads.
-			if len(got.Logs) != before+1 || len(entries) != 1 || entries[0].Message != got.Logs[before].Message || entries[0].ProjectID != "prj-demo" {
+			if len(got.Logs) != before+1 || len(entries) != 1 || entries[0].Message != got.Logs[before].Message || got.EndReason != entries[0].Message || entries[0].ProjectID != "prj-demo" {
 				t.Fatalf("the end must be logged once: %+v %+v", got.Logs, entries)
 			}
 			for _, want := range test.reason {
@@ -241,6 +252,81 @@ func TestEngineRetryRestartsTheWait(t *testing.T) {
 	watch.tick(context.Background())
 	if got := stored(t, repo, run.ID); got.Status != "queued" {
 		t.Fatalf("a run the engine retried was closed as %s without a new wait", got.Status)
+	}
+	// The next retry starts and fails between two ticks: only the state's own
+	// identity tells the two failures apart.
+	clock.at = clock.at.Add(engineFailedGrace - time.Second)
+	engine.mu.Lock()
+	engine.stateID = "state-2"
+	engine.mu.Unlock()
+	watch.tick(context.Background())
+	clock.at = clock.at.Add(2 * time.Second)
+	watch.tick(context.Background())
+	if got := stored(t, repo, run.ID); got.Status != "queued" {
+		t.Fatalf("a new failure was closed as %s on the wait of the old one", got.Status)
+	}
+	clock.at = clock.at.Add(engineFailedGrace)
+	watch.tick(context.Background())
+	if got := stored(t, repo, run.ID); got.Status != "failed" {
+		t.Fatalf("still %s after the new failure's own wait", got.Status)
+	}
+}
+
+// An already finished run is never asked about, and a replica that still holds
+// an old copy of it cannot close it.
+func TestEngineCloseFromAnOldCopyIsRefused(t *testing.T) {
+	last := api.UpdateRunStepRequest{Step: "register-model", Status: "succeeded"}
+	for name, finish := range map[string]func(store.Repository, string) error{
+		"succeeded": func(repo store.Repository, id string) error {
+			_, err := repo.UpdateRunStep(id, last, "engine")
+			return err
+		},
+		"failed": func(repo store.Repository, id string) error {
+			failed := last
+			failed.Status = "failed"
+			_, err := repo.UpdateRunStep(id, failed, "engine")
+			return err
+		},
+		"cancelled": func(repo store.Repository, id string) error {
+			_, err := repo.CancelRun(id, "tester", "tester")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			newStubEngine(t, "CRASHED", "")
+			repo := store.New()
+			old := engineRun(t, repo, "flow-1", "validate-data=succeeded", "train-model=succeeded", "evaluate=succeeded")
+			if err := finish(repo, old.ID); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := json.Marshal(stored(t, repo, old.ID))
+			clock := &watchClock{time.Now().UTC()}
+			watch := testWatch(repo, "a", clock)
+			for range 2 {
+				watch.check(context.Background(), watch.s.prefectClient(), old)
+				clock.at = clock.at.Add(time.Hour)
+			}
+			after, _ := json.Marshal(stored(t, repo, old.ID))
+			if string(before) != string(after) || stored(t, repo, old.ID).Status != name {
+				t.Fatalf("a finished run was changed:\n%s\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestEngineAnswerForAnotherRunIsIgnored(t *testing.T) {
+	engine := newStubEngine(t, "FAILED", "")
+	engine.answers = "flow-other"
+	out := captureLog(t)
+	repo := store.New()
+	run := engineRun(t, repo, "flow-1")
+	clock := &watchClock{time.Now().UTC()}
+	clock.tickFor(10*time.Minute, testWatch(repo, "a", clock))
+	if got := stored(t, repo, run.ID); got.Status != "queued" || engine.questions() == 0 {
+		t.Fatalf("another run's state closed this one as %s", got.Status)
+	}
+	if strings.Count(out.String(), "\n") != 1 || strings.Contains(out.String(), "flow-other") {
+		t.Fatalf("want one plain line: %s", out)
 	}
 }
 
@@ -364,12 +450,121 @@ func TestEngineTimeoutIsBoundedAndEndsOnShutdown(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the watch kept waiting for the engine after shutdown")
 	}
-	// A deadline while the engine hangs is no answer either.
-	short, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer stop()
-	testWatch(repo, "a", clock).tick(short)
+	// One hanging question ends long before the tick's own deadline.
+	out := captureLog(t)
+	watch := testWatch(repo, "a", clock)
+	watch.request = 20 * time.Millisecond
+	started := time.Now()
+	watch.tick(context.Background())
+	if took := time.Since(started); took > engineTickBudget/2 || !strings.Contains(out.String(), "no answer in time") {
+		t.Fatalf("one question took %s: %s", took, out)
+	}
 	if got := stored(t, repo, run.ID); got.Status != "queued" {
 		t.Fatalf("a hanging engine changed the run to %s", got.Status)
+	}
+}
+
+// slowStore hangs in one call until that call's context ends, like a database
+// that stopped answering.
+type slowStore struct {
+	*store.Store
+	hang  string
+	hangs chan string
+}
+
+func (s *slowStore) wait(ctx context.Context, call string) error {
+	if s.hang != call {
+		return nil
+	}
+	select {
+	case s.hangs <- call:
+	default:
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (s *slowStore) UnfinishedEngineRuns(ctx context.Context) ([]api.PipelineRun, error) {
+	if err := s.wait(ctx, "list"); err != nil {
+		return nil, err
+	}
+	return s.Store.UnfinishedEngineRuns(ctx)
+}
+
+func (s *slowStore) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
+	if err := s.wait(ctx, "connections"); err != nil {
+		return nil, err
+	}
+	return s.Store.ConnectionsContext(ctx)
+}
+
+func (s *slowStore) UpdateDocumentContext(ctx context.Context, kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if err := s.wait(ctx, "lease"); err != nil {
+		return nil, err
+	}
+	return s.Store.UpdateDocumentContext(ctx, kind, id, fn, action, actor)
+}
+
+func (s *slowStore) CloseEngineRun(ctx context.Context, id string, end store.EngineClose, actor string) (api.PipelineRun, bool, error) {
+	if err := s.wait(ctx, "close"); err != nil {
+		return api.PipelineRun{}, false, err
+	}
+	return s.Store.CloseEngineRun(ctx, id, end, actor)
+}
+
+func (s *slowStore) AppendLogsContext(ctx context.Context, entries []api.LogEntry) error {
+	if err := s.wait(ctx, "log"); err != nil {
+		return err
+	}
+	return s.Store.AppendLogsContext(ctx, entries)
+}
+
+func TestEngineTickEndsWhenTheStoreHangs(t *testing.T) {
+	for _, call := range []string{"list", "connections", "lease", "close", "log"} {
+		t.Run(call, func(t *testing.T) {
+			newStubEngine(t, "FAILED", "")
+			out := captureLog(t)
+			repo := &slowStore{Store: store.New(), hang: call, hangs: make(chan string, 1)}
+			run := engineRun(t, repo.Store, "flow-1")
+			clock := &watchClock{time.Now().UTC()}
+			prepared := func() *engineWatch {
+				watch := testWatch(repo, "a", clock)
+				watch.ended[run.ID] = engineEnd{state: integrations.FlowRunState{Type: "FAILED", ID: "state-1", Timestamp: "2026-01-01T00:00:00Z"}, updatedAt: run.UpdatedAt, since: clock.at.Add(-time.Hour)}
+				return watch
+			}
+			ends := func(tick func(), why string) {
+				t.Helper()
+				done := make(chan struct{})
+				go func() { defer close(done); tick() }()
+				select {
+				case <-repo.hangs:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("the tick never reached the %s call", call)
+				}
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("the tick outlived %s", why)
+				}
+			}
+			if call != "log" { // a closed run is not looked at twice
+				stopped, stop := context.WithCancel(context.Background())
+				ends(func() { time.AfterFunc(20*time.Millisecond, stop); prepared().tick(stopped) }, "the shutdown")
+				if text := out.String(); call != "close" && text != "" {
+					t.Fatalf("a shutdown is not a problem to log: %s", text)
+				}
+			}
+			watch := prepared()
+			watch.budget = 200 * time.Millisecond
+			ends(func() { watch.tick(context.Background()) }, "its deadline")
+			want := "queued"
+			if call == "log" {
+				want = "failed"
+			}
+			if got := stored(t, repo, run.ID); got.Status != want || out.Len() == 0 {
+				t.Fatalf("run is %s, want %s, log %q", got.Status, want, out)
+			}
+		})
 	}
 }
 
@@ -386,7 +581,7 @@ func TestTwoReplicasCloseARunOnce(t *testing.T) {
 	}
 	// Without the lease's help: both replicas decided on the same run.
 	for _, watch := range []*engineWatch{a, b} {
-		watch.ended[run.ID] = engineEnd{state: "FAILED", updatedAt: run.UpdatedAt, since: clock.at.Add(-time.Hour)}
+		watch.ended[run.ID] = engineEnd{state: integrations.FlowRunState{Type: "FAILED", ID: "state-1", Timestamp: "2026-01-01T00:00:00Z"}, updatedAt: run.UpdatedAt, since: clock.at.Add(-time.Hour)}
 	}
 	var wg sync.WaitGroup
 	for _, watch := range []*engineWatch{a, b} {
@@ -439,34 +634,60 @@ func TestEngineTickIsBoundedAndReachesEveryRun(t *testing.T) {
 	}
 }
 
-func TestEngineMessageIsRedactedBoundedAndPlain(t *testing.T) {
-	secret := "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
-	// The secret starts before the cut and ends after it: cutting first would
-	// leave a part that no longer looks like a secret.
-	message := "bad\x00 \x1b[31mnews\u202e\r\n<b>password=hunter2-long</b> " + strings.Repeat("é", engineMessageLimit-70) + " " + secret + strings.Repeat(" tail", 5000)
-	newStubEngine(t, "FAILED", message)
-	repo := store.New()
-	run := engineRun(t, repo, "flow-1", "validate-data=running")
-	clock := &watchClock{time.Now().UTC()}
-	clock.tickFor(time.Minute, testWatch(repo, "a", clock))
-	got := stored(t, repo, run.ID)
-	entries, _ := repo.QueryLogs(api.LogFilter{RunID: run.ID, Limit: 10})
-	if got.Status != "failed" || len(entries) != 1 {
-		t.Fatalf("run %s with %d entries", got.Status, len(entries))
+// The engine's text comes from the flow's own code. None of it may reach the run,
+// the logs, the audit trail or the gateway's log, whatever it looks like.
+func TestEngineTextIsNeverStored(t *testing.T) {
+	message := "Authorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l from db-7.corp.internal for Jane Customer"
+	parts := []string{"YWxhZGRpbjpvcGVuc2VzYW1l", "db-7.corp.internal", "Jane Customer", "Authorization"}
+	for _, state := range []string{"FAILED", "CRASHED", "CANCELLED", "COMPLETED"} {
+		t.Run(state, func(t *testing.T) {
+			newStubEngine(t, state, message)
+			out := captureLog(t)
+			repo := store.New()
+			run := engineRun(t, repo, "flow-1", "validate-data=running")
+			clock := &watchClock{time.Now().UTC()}
+			clock.tickFor(5*time.Minute, testWatch(repo, "a", clock))
+			got := stored(t, repo, run.ID)
+			entries, err := repo.QueryLogs(api.LogFilter{RunID: run.ID, Limit: 10})
+			if err != nil || got.EndedAt == nil || len(entries) != 1 {
+				t.Fatalf("run %s with %d entries, %v", got.Status, len(entries), err)
+			}
+			raw, _ := json.Marshal([]any{got, entries, repo.Audit()})
+			for _, part := range parts {
+				if strings.Contains(string(raw), part) || strings.Contains(out.String(), part) {
+					t.Fatalf("the engine's text %q was kept: %s\n%s", part, raw, out)
+				}
+			}
+		})
 	}
-	raw, _ := json.Marshal(got)
-	for _, text := range []string{string(raw), entries[0].Message} {
-		if strings.Contains(text, "ghp_") || strings.Contains(text, "hunter2") {
-			t.Fatalf("a secret was stored: %s", text)
+	// An unreadable answer is not quoted in the gateway's log either.
+	t.Run("not HTTP", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	reason := entries[0].Message
-	if strings.ContainsAny(reason, "\x00\x1b\r\n\u202e") || !strings.Contains(reason, "[REDACTED]") || !strings.HasSuffix(reason, "[truncated]") {
-		t.Fatalf("reason is not one plain bounded line: %q", reason)
-	}
-	if size := len([]rune(reason)); size > engineMessageLimit+150 {
-		t.Fatalf("reason has %d characters", size)
-	}
+		defer listener.Close()
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				_, _ = conn.Write([]byte(parts[0] + "\r\n\r\n"))
+				_ = conn.Close()
+			}
+		}()
+		t.Setenv("PREFECT_API_URL", "http://"+listener.Addr().String()+"/api")
+		out := captureLog(t)
+		repo := store.New()
+		engineRun(t, repo, "flow-1")
+		testWatch(repo, "a", &watchClock{time.Now().UTC()}).tick(context.Background())
+		for _, part := range parts {
+			if out.Len() == 0 || strings.Contains(out.String(), part) {
+				t.Fatalf("log: %q", out)
+			}
+		}
+	})
 }
 
 // Kubernetes, function and local runs have no engine run to ask about.

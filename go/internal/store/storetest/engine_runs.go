@@ -39,7 +39,7 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 	}
 	unfinished := func() map[string]bool {
 		t.Helper()
-		runs, err := repo.UnfinishedEngineRuns()
+		runs, err := repo.UnfinishedEngineRuns(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			closed, ok, err := repo.CloseEngineRun(run.ID, end(run, "failed"), "watch")
+			closed, ok, err := repo.CloseEngineRun(t.Context(), run.ID, end(run, "failed"), "watch")
 			if err != nil {
 				t.Error(err)
 			}
@@ -100,7 +100,7 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 	if closed.Status != "failed" || closed.EndedAt == nil || closed.Progress != 25 {
 		t.Fatalf("closed run: status %s ended %v progress %d", closed.Status, closed.EndedAt, closed.Progress)
 	}
-	if last := closed.Logs[len(closed.Logs)-1]; last.Level != "error" || last.Message != "the engine gave up" {
+	if last := closed.Logs[len(closed.Logs)-1]; last.Level != "error" || last.Message != "the engine gave up" || closed.EndReason != last.Message {
 		t.Fatalf("run log: %+v", last)
 	}
 	got := steps(closed)
@@ -129,7 +129,7 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(retry.Steps) != 4 || retry.EndedAt != nil {
+	if len(retry.Steps) != 4 || retry.EndedAt != nil || retry.EndReason != "" {
 		t.Fatalf("retry: %+v", retry)
 	}
 	for _, step := range retry.Steps {
@@ -154,7 +154,7 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 	} {
 		read := submit("flow-" + name)
 		change(read.ID)
-		after, ok, err := repo.CloseEngineRun(read.ID, end(read, "failed"), "watch")
+		after, ok, err := repo.CloseEngineRun(t.Context(), read.ID, end(read, "failed"), "watch")
 		stored, _ := repo.Run(read.ID)
 		if err != nil || ok || after.Status != name || stored.Status != name || audited(read.ID) != 0 {
 			t.Fatalf("a run that became %s was overwritten: %s %v %v", name, stored.Status, ok, err)
@@ -164,7 +164,7 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 		}
 		// Even a caller that read the finished run may not reopen the question.
 		if name != "running" {
-			if _, ok, _ := repo.CloseEngineRun(read.ID, end(stored, "failed"), "watch"); ok {
+			if _, ok, _ := repo.CloseEngineRun(t.Context(), read.ID, end(stored, "failed"), "watch"); ok {
 				t.Fatalf("a %s run was closed again", name)
 			}
 		}
@@ -173,7 +173,7 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 	// Cancelled in the engine: nothing reads as failed or succeeded.
 	run = submit("flow-cancel")
 	run = report(run.ID, "validate-data", "running")
-	cancelled, ok, err := repo.CloseEngineRun(run.ID, end(run, "cancelled"), "watch")
+	cancelled, ok, err := repo.CloseEngineRun(t.Context(), run.ID, end(run, "cancelled"), "watch")
 	if err != nil || !ok || cancelled.Status != "cancelled" {
 		t.Fatalf("cancelled in the engine: %s %v %v", cancelled.Status, ok, err)
 	}
@@ -185,15 +185,15 @@ func EngineRuns(t *testing.T, repo store.Repository, projectID string) {
 
 	// An engine cannot declare success, and must match the run it was given.
 	run = submit("flow-last")
-	if _, ok, err := repo.CloseEngineRun(run.ID, end(run, "succeeded"), "watch"); ok || err == nil {
+	if _, ok, err := repo.CloseEngineRun(t.Context(), run.ID, end(run, "succeeded"), "watch"); ok || err == nil {
 		t.Fatal("an engine state closed a run as succeeded")
 	}
 	other := end(run, "failed")
 	other.EngineRunID = "flow-other"
-	if _, ok, err := repo.CloseEngineRun(run.ID, other, "watch"); ok || err != nil {
+	if _, ok, err := repo.CloseEngineRun(t.Context(), run.ID, other, "watch"); ok || err != nil {
 		t.Fatalf("closed for another engine run: %v %v", ok, err)
 	}
-	if _, _, err := repo.CloseEngineRun("run-missing", end(run, "failed"), "watch"); err != store.ErrNotFound {
+	if _, _, err := repo.CloseEngineRun(t.Context(), "run-missing", end(run, "failed"), "watch"); err != store.ErrNotFound {
 		t.Fatalf("missing run: %v", err)
 	}
 }

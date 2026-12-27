@@ -105,7 +105,10 @@ func (p *Postgres) Models() []api.Model           { return list[api.Model](p, "m
 func (p *Postgres) Agents() []api.Agent           { return list[api.Agent](p, "agent") }
 func (p *Postgres) Tools() []api.Tool             { return list[api.Tool](p, "tool") }
 func (p *Postgres) Connections() []api.Connection { return list[api.Connection](p, "connection") }
-func (p *Postgres) UserAccess() []api.UserAccess  { return list[api.UserAccess](p, "user_access") }
+func (p *Postgres) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
+	return listContext[api.Connection](ctx, p, "connection")
+}
+func (p *Postgres) UserAccess() []api.UserAccess { return list[api.UserAccess](p, "user_access") }
 func (p *Postgres) AccessRequests() []api.AccessRequest {
 	return list[api.AccessRequest](p, "access_request")
 }
@@ -712,17 +715,20 @@ func (p *Postgres) write(kind, resourceID string, value any, action, actor strin
 	return tx.Commit(ctx)
 }
 
+	return mutateContext(context.Background(), p, kind, resourceID, fn, action, actor, metadata)
+}
+
+func mutateContext[T any](ctx context.Context, p *Postgres, kind, resourceID string, fn func(*T) error, action, actor string, metadata map[string]any) (T, error) {
 // mutate is write with a row lock: fn sees the current value and returns
 // the next one, so concurrent reporters (parallel pipeline nodes) cannot
 // overwrite each other's changes.
 func mutate[T any](p *Postgres, kind, resourceID string, fn func(*T) error, action, actor string, metadata map[string]any) (T, error) {
 	var value T
-	ctx := context.Background()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return value, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var raw []byte
 	err = tx.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3 FOR UPDATE`, p.tenant, kind, resourceID).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -822,9 +828,15 @@ func (p *Postgres) MarkFailed(ctx context.Context, sequence int64, publishErr er
 }
 
 func list[T any](p *Postgres, kind string) []T {
-	rows, err := p.pool.Query(context.Background(), `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
+	values, _ := listContext[T](context.Background(), p, kind)
+	return values
+}
+
+// listContext returns what could be read, and the error that cut it short.
+func listContext[T any](ctx context.Context, p *Postgres, kind string) ([]T, error) {
+	rows, err := p.pool.Query(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
 	if err != nil {
-		return []T{}
+		return []T{}, err
 	}
 	defer rows.Close()
 	result := make([]T, 0)
@@ -838,7 +850,7 @@ func list[T any](p *Postgres, kind string) []T {
 			result = append(result, value)
 		}
 	}
-	return result
+	return result, rows.Err()
 }
 
 func get[T any](p *Postgres, kind, resourceID string) (T, error) {

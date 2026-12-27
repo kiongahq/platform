@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -203,6 +204,10 @@ func (s *Store) Connections() []api.Connection {
 }
 func (s *Store) Audit() []api.AuditEvent {
 	s.mu.RLock()
+
+func (s *Store) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
+	return s.Connections(), ctx.Err()
+}
 	defer s.mu.RUnlock()
 	return clone(s.data.Audit)
 }

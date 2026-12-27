@@ -11,6 +11,7 @@ type Repository interface {
 	TeamRunTransactions
 	Documents
 	GetDocumentContext(context.Context, string, string) (json.RawMessage, error)
+	ContextDocumentUpdater
 	SignInState
 	HubAccount(string) (HubAccount, error)
 	SaveHubAccount(string, HubAccount) error
@@ -49,6 +50,8 @@ type Repository interface {
 	Tools() []api.Tool
 	ServiceHealth(context.Context, bool) ([]ServiceHealth, error)
 	Connections() []api.Connection
+	// ConnectionsContext is Connections with a deadline and the read error.
+	ConnectionsContext(context.Context) ([]api.Connection, error)
 	Audit() []api.AuditEvent
 	Run(string) (api.PipelineRun, error)
 	// CancelRun(runID, by, actor): by names the canceller in the run's log
@@ -61,11 +64,11 @@ type Repository interface {
 	UpdateRunStep(string, api.UpdateRunStepRequest, string) (api.PipelineRun, error)
 	// UnfinishedEngineRuns returns the queued and running runs submitted to
 	// the pipeline engine, ordered by id.
-	UnfinishedEngineRuns() ([]api.PipelineRun, error)
-	// CloseEngineRun(runID, end, actor) ends a run its engine finished. The
+	UnfinishedEngineRuns(context.Context) ([]api.PipelineRun, error)
+	// CloseEngineRun(ctx, runID, end, actor) ends a run its engine finished. The
 	// bool is false when the run finished or changed since the caller read it;
 	// nothing is written then, so of several replicas exactly one closes it.
-	CloseEngineRun(string, EngineClose, string) (api.PipelineRun, bool, error)
+	CloseEngineRun(context.Context, string, EngineClose, string) (api.PipelineRun, bool, error)
 	CreateProject(api.CreateProjectRequest, ...string) (api.Project, error)
 	SubmitPipeline(api.SubmitPipelineRequest, ...string) (api.PipelineRun, error)
 	RegisterModel(api.RegisterModelRequest, string) (api.Model, error)

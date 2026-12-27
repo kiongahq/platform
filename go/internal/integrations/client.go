@@ -264,19 +264,29 @@ func (p Prefect) CancelFlowRun(ctx context.Context, flowRunID string) error {
 
 // FlowRunState is what Prefect reports about a flow run. Type is one of
 // SCHEDULED, PENDING, RUNNING, PAUSED, CANCELLING, COMPLETED, FAILED, CRASHED or
-// CANCELLED. Message comes from the flow's own code: treat it as untrusted.
+// CANCELLED. ID and Timestamp tell one failure from the next one of the same
+// type. Prefect's message is left out on purpose: it comes from the flow's own
+// code and can hold anything, secrets included.
 type FlowRunState struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Timestamp string `json:"timestamp"`
 }
+
+// ErrOtherFlowRun means the answer was about a flow run nobody asked for.
+var ErrOtherFlowRun = errors.New("prefect answered for another flow run")
 
 // FlowRunState reads the current state of a flow run.
 func (p Prefect) FlowRunState(ctx context.Context, flowRunID string) (FlowRunState, error) {
 	var flowRun struct {
+		ID    string        `json:"id"`
 		State *FlowRunState `json:"state"`
 	}
 	if err := p.client.JSON(ctx, http.MethodGet, "/api/flow_runs/"+url.PathEscape(flowRunID), nil, &flowRun); err != nil {
 		return FlowRunState{}, err
+	}
+	if !strings.EqualFold(flowRun.ID, flowRunID) {
+		return FlowRunState{}, ErrOtherFlowRun
 	}
 	if flowRun.State == nil || flowRun.State.Type == "" {
 		return FlowRunState{}, errors.New("prefect did not return a flow run state")

@@ -22,8 +22,8 @@ type EngineClose struct {
 	Status string
 	// EngineState is the engine's own word for the outcome, for the audit.
 	EngineState string
-	// Reason is the plain line added to the run log. The caller bounds and
-	// redacts it.
+	// Reason is why the run ended, in the gateway's own words. It is kept on
+	// the run and added to the run log.
 	Reason string
 }
 
@@ -85,17 +85,20 @@ func closeEngineRun(run *api.PipelineRun, end EngineClose, now time.Time) bool {
 		level = "warning"
 	}
 	run.Logs = appendBoundedLog(run.Logs, api.RunLog{Timestamp: now, Level: level, Message: end.Reason})
-	run.Status, run.UpdatedAt = end.Status, now
+	run.Status, run.UpdatedAt, run.EndReason = end.Status, now, end.Reason
 	markEnded(run, now)
 	return true
 }
 
 // UnfinishedEngineRuns returns the queued and running runs that were handed to
 // the pipeline engine, ordered by id.
-func (s *Store) UnfinishedEngineRuns() ([]api.PipelineRun, error) {
+func (s *Store) UnfinishedEngineRuns(ctx context.Context) ([]api.PipelineRun, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []api.PipelineRun{}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for _, run := range s.data.Runs {
 		if unfinishedRun(run) && run.EngineRunID != "" && run.ExecutionMode == "prefect" {
 			out = append(out, clonePipelineRun(run))
@@ -107,13 +110,16 @@ func (s *Store) UnfinishedEngineRuns() ([]api.PipelineRun, error) {
 
 // CloseEngineRun closes a run under the store lock. It returns false, and
 // changes nothing, when the run finished or changed since the caller read it.
-func (s *Store) CloseEngineRun(runID string, end EngineClose, actor string) (api.PipelineRun, bool, error) {
+func (s *Store) CloseEngineRun(ctx context.Context, runID string, end EngineClose, actor string) (api.PipelineRun, bool, error) {
 	if err := end.validate(); err != nil {
 		return api.PipelineRun{}, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.Runs {
+	if err := ctx.Err(); err != nil {
+		return api.PipelineRun{}, false, err
+	}
 		if s.data.Runs[i].ID != runID {
 			continue
 		}
@@ -127,8 +133,8 @@ func (s *Store) CloseEngineRun(runID string, end EngineClose, actor string) (api
 	return api.PipelineRun{}, false, ErrNotFound
 }
 
-func (p *Postgres) UnfinishedEngineRuns() ([]api.PipelineRun, error) {
-	rows, err := p.pool.Query(context.Background(), `SELECT payload FROM platform_resources
+func (p *Postgres) UnfinishedEngineRuns(ctx context.Context) ([]api.PipelineRun, error) {
+	rows, err := p.pool.Query(ctx, `SELECT payload FROM platform_resources
 		WHERE tenant_id=$1 AND kind='pipeline_run' AND payload->>'status' IN ('queued','running')
 		AND payload->>'execution_mode'='prefect' AND COALESCE(payload->>'engine_run_id','')<>'' ORDER BY id COLLATE "C"`, p.tenant)
 	if err != nil {
@@ -152,11 +158,11 @@ func (p *Postgres) UnfinishedEngineRuns() ([]api.PipelineRun, error) {
 
 // CloseEngineRun closes a run under its row lock, with the audit event and
 // outbox records in the same transaction. See the file store for the contract.
-func (p *Postgres) CloseEngineRun(runID string, end EngineClose, actor string) (api.PipelineRun, bool, error) {
+func (p *Postgres) CloseEngineRun(ctx context.Context, runID string, end EngineClose, actor string) (api.PipelineRun, bool, error) {
 	if err := end.validate(); err != nil {
 		return api.PipelineRun{}, false, err
 	}
-	run, err := mutate(p, "pipeline_run", runID, func(run *api.PipelineRun) error {
+	run, err := mutateContext(ctx, p, "pipeline_run", runID, func(run *api.PipelineRun) error {
 		if !closeEngineRun(run, end, time.Now().UTC()) {
 			return ErrSkipWrite
 		}

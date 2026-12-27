@@ -17,8 +17,12 @@ import (
 )
 
 func (s *Server) activeConnection(kind string) *api.Connection {
+	return newestActive(s.store.Connections(), kind)
+}
+
+func newestActive(connections []api.Connection, kind string) *api.Connection {
 	var selected *api.Connection
-	for _, c := range s.store.Connections() {
+	for _, c := range connections {
 		if c.Type == kind && c.ActivatedAt != nil && (selected == nil || c.ActivatedAt.After(*selected.ActivatedAt)) {
 			copy := c
 			selected = &copy
@@ -47,8 +51,14 @@ func connectionToken(c api.Connection) (string, error) {
 var connectionHTTPClient = &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (s *Server) prefectClient() integrations.Prefect {
+	return prefectFor(s.activeConnection("prefect"))
+}
+
+// prefectFor returns the client for the active connection, or for
+// PREFECT_API_URL when there is none.
+func prefectFor(c *api.Connection) integrations.Prefect {
 	base, token := os.Getenv("PREFECT_API_URL"), ""
-	if c := s.activeConnection("prefect"); c != nil {
+	if c != nil {
 		base = c.Endpoint
 		var err error
 		token, err = connectionToken(*c)

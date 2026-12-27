@@ -3,6 +3,7 @@ package integrations
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -79,7 +80,7 @@ func TestPrefectMissingDeploymentFailsClosed(t *testing.T) {
 }
 
 func TestPrefectFlowRunState(t *testing.T) {
-	answer, status := `{"id":"fr-9","state":{"type":"FAILED","name":"Failed","message":"boom"}}`, http.StatusOK
+	answer, status := `{"id":"fr-9","state":{"type":"FAILED","id":"st-1","timestamp":"2026-01-01T00:00:00Z","name":"Failed","message":"boom"}}`, http.StatusOK
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/flow_runs/fr-9" || r.Header.Get("Authorization") != "Bearer key" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -90,14 +91,24 @@ func TestPrefectFlowRunState(t *testing.T) {
 	defer server.Close()
 	prefect := NewPrefect(server.URL+"/api", "key")
 	state, err := prefect.FlowRunState(context.Background(), "fr-9")
-	if err != nil || state.Type != "FAILED" || state.Message != "boom" {
+	if err != nil || state != (FlowRunState{Type: "FAILED", ID: "st-1", Timestamp: "2026-01-01T00:00:00Z"}) {
 		t.Fatalf("state %+v %v", state, err)
 	}
-	for _, unclear := range []string{`{}`, `{"state":null}`, `{"state":{}}`, `<html>sign in</html>`} {
+	for _, unclear := range []string{`{}`, `{"id":"fr-9","state":null}`, `{"id":"fr-9","state":{}}`, `<html>sign in</html>`} {
 		answer = unclear
 		if state, err := prefect.FlowRunState(context.Background(), "fr-9"); err == nil || HTTPStatus(err) != 0 {
 			t.Fatalf("%s read as %+v %v", unclear, state, err)
 		}
+	}
+	for _, id := range []string{`"id":"fr-8",`, ""} {
+		answer = `{` + id + `"state":{"type":"FAILED"}}`
+		if state, err := prefect.FlowRunState(context.Background(), "fr-9"); !errors.Is(err, ErrOtherFlowRun) {
+			t.Fatalf("%s read as %+v %v", answer, state, err)
+		}
+	}
+	answer = `{"id":"FR-9","state":{"type":"RUNNING"}}`
+	if _, err := prefect.FlowRunState(context.Background(), "fr-9"); err != nil {
+		t.Fatalf("the same id in capitals: %v", err)
 	}
 	status = http.StatusNotFound
 	if _, err := prefect.FlowRunState(context.Background(), "fr-9"); HTTPStatus(err) != http.StatusNotFound {
