@@ -108,6 +108,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 		spec = map[string]any{"version": resource["version"], "description": resource["description"], "tags": resource["tags"], "inputSchema": resource["input_schema"]}
 	case "connection":
 		plural, kind = "kiongaconnections", "KiongaConnection"
+		name = connectionObjectName(command.Tenant, command.ID)
 		spec = map[string]any{"type": resource["type"], "endpoint": resource["endpoint"], "secretRef": map[string]any{"name": resource["secret_ref"]}}
 	case "user_access":
 		plural, kind = "kiongaworkspaces", "KiongaWorkspace"
@@ -127,6 +128,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 		"metadata": map[string]any{"name": dnsName(name, command.ID), "namespace": d.namespace, "labels": map[string]any{"kionga.dev/tenant": command.Tenant, "kionga.dev/resource-id": command.ID}},
 		"spec":     spec,
 	}}
+	if command.Kind == "connection" {
+		object.SetAnnotations(map[string]string{"kionga.dev/connection-name": fmt.Sprint(resource["name"])})
+	}
 	gvr := schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: plural}
 	resources := d.client.Resource(gvr).Namespace(d.namespace)
 	if command.Kind == "user_access" && command.Action == "access.deleted" {
@@ -137,43 +141,55 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 		return err
 	}
 	if command.Kind == "connection" && command.Action == "connection.removed" {
-		// Objects are named after the connection, so one that was renamed has
-		// left others behind, and another connection may use the name by now.
-		// The labels tell which objects are this connection's. IDs are unique in
-		// one tenant only, and tenants can share a namespace. Every copy has both
-		// labels from the start, so one without a tenant label was changed by
-		// hand. Nothing says whose it is: it is left alone and logged.
-		owned, err := resources.List(ctx, metav1.ListOptions{LabelSelector: labels.Set{"kionga.dev/resource-id": command.ID}.String()})
-		if err != nil {
-			return err
-		}
-		for _, item := range owned.Items {
-			tenant, labelled := item.GetLabels()["kionga.dev/tenant"]
-			if !labelled {
-				log.Printf("connection %s was removed, but its copy %q has no tenant label and was kept: delete it by hand if it is not in use", command.ID, item.GetName())
-			}
-			if !labelled || tenant != command.Tenant {
-				continue
-			}
-			uid, version := item.GetUID(), item.GetResourceVersion()
-			err := resources.Delete(ctx, item.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
-			if err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
-		}
-		return nil
+		return deleteConnectionCopies(ctx, resources, command, "")
 	}
 	existing, err := resources.Get(ctx, object.GetName(), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		_, err = resources.Create(ctx, object, metav1.CreateOptions{})
-		return err
+	} else if err == nil {
+		object.SetResourceVersion(existing.GetResourceVersion())
+		_, err = resources.Update(ctx, object, metav1.UpdateOptions{})
 	}
+	if err == nil && command.Kind == "connection" {
+		err = deleteConnectionCopies(ctx, resources, command, object.GetName())
+	}
+	return err
+}
+
+// connectionObjectName names the cluster copy of a connection. Tenants can share
+// a namespace and give their connections the same name, and IDs are unique in
+// one tenant only. So the name comes from both the tenant and the ID, and it
+// stays when the connection is renamed.
+func connectionObjectName(tenant, id string) string {
+	return fmt.Sprintf("connection-%x", sha256.Sum256([]byte(tenant+"\x00"+id)))[:len("connection-")+32]
+}
+
+// deleteConnectionCopies deletes the copies of the command's connection, except
+// the one named keep. Earlier releases named a copy after the connection, so a
+// renamed connection has several, and another connection may use such a name by
+// now. The labels tell which copies are this connection's. Every copy has both
+// labels from the start, so one without a tenant label was changed by hand.
+// Nothing says whose it is: it is left alone and logged.
+func deleteConnectionCopies(ctx context.Context, resources dynamic.ResourceInterface, command LifecycleCommand, keep string) error {
+	copies, err := resources.List(ctx, metav1.ListOptions{LabelSelector: labels.Set{"kionga.dev/resource-id": command.ID}.String()})
 	if err != nil {
 		return err
 	}
-	object.SetResourceVersion(existing.GetResourceVersion())
-	_, err = resources.Update(ctx, object, metav1.UpdateOptions{})
-	return err
+	for _, item := range copies.Items {
+		tenant, labelled := item.GetLabels()["kionga.dev/tenant"]
+		if !labelled {
+			log.Printf("the copy %q of connection %s has no tenant label and was kept: delete it by hand if it is not in use", item.GetName(), command.ID)
+		}
+		if !labelled || tenant != command.Tenant || item.GetName() == keep {
+			continue
+		}
+		uid, version := item.GetUID(), item.GetResourceVersion()
+		err := resources.Delete(ctx, item.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func toolRefs(value any) []any {

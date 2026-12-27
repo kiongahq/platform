@@ -142,7 +142,7 @@ func TestDispatcherRemovesTheCopiesOfARemovedConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(left.Items) != 1 || left.Items[0].GetName() != "shared" || left.Items[0].GetLabels()["kionga.dev/resource-id"] != "conn-2" {
+	if len(left.Items) != 1 || left.Items[0].GetLabels()["kionga.dev/resource-id"] != "conn-2" {
 		t.Fatalf("cluster copies after the removal: %+v", left.Items)
 	}
 }
@@ -166,27 +166,78 @@ func TestDispatcherRemovalStaysInItsTenant(t *testing.T) {
 	send("team-a", "a-first", "connection.created")
 	send("team-a", "a-renamed", "connection.updated")
 	send("team-b", "b-only", "connection.created")
-	send("team-a", "unlabelled", "connection.updated")
-	copy, err := resources.Get(ctx, "unlabelled", metav1.GetOptions{})
-	if err != nil {
+	unlabelled := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kionga.dev/v1alpha1", "kind": "KiongaConnection",
+		"metadata": map[string]any{"name": "unlabelled", "namespace": "shared", "labels": map[string]any{"kionga.dev/resource-id": "conn-1"}}}}
+	if _, err := resources.Create(ctx, unlabelled, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	copy.SetLabels(map[string]string{"kionga.dev/resource-id": "conn-1"})
-	if _, err := resources.Update(ctx, copy, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	send("team-a", "a-renamed", "connection.updated")
 	send("team-a", "a-renamed", "connection.removed")
 	left, err := resources.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{}
+	kept := []string{}
 	for _, item := range left.Items {
-		names = append(names, item.GetName())
+		kept = append(kept, item.GetLabels()["kionga.dev/tenant"]+"/"+item.GetAnnotations()["kionga.dev/connection-name"])
 	}
-	slices.Sort(names)
-	if !slices.Equal(names, []string{"b-only", "unlabelled"}) {
-		t.Fatalf("copies after the removal in team-a: %v", names)
+	slices.Sort(kept)
+	if !slices.Equal(kept, []string{"/", "team-b/b-only"}) {
+		t.Fatalf("copies after the removal in team-a: %v", kept)
+	}
+}
+
+// Tenants that share a namespace can give their connections the same name, and
+// their IDs can be equal too. Neither may replace or delete the other's copy.
+func TestDispatcherKeepsSameNamedConnectionsOfTwoTenants(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: "kiongaconnections"}
+	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "KiongaConnectionList"})
+	dispatcher, resources := NewDispatcher(client, "shared"), client.Resource(gvr).Namespace("shared")
+	ctx := context.Background()
+	send := func(tenant, id, name, action string) {
+		t.Helper()
+		resource, _ := json.Marshal(map[string]any{"name": name, "type": "prefect", "endpoint": "http://" + tenant + ":4200/api", "secret_ref": "none"})
+		command, _ := json.Marshal(LifecycleCommand{ID: id, Kind: "connection", Action: action, Resource: resource, Tenant: tenant})
+		if err := dispatcher.Dispatch(ctx, KafkaRecord{Topic: "kionga.connection.commands", Value: command}); err != nil {
+			t.Fatalf("%s %s: %v", tenant, action, err)
+		}
+	}
+	// copies lists "tenant id name endpoint" of every object.
+	copies := func() []string {
+		t.Helper()
+		list, err := resources.List(ctx, metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := []string{}
+		for _, item := range list.Items {
+			endpoint, _, _ := unstructured.NestedString(item.Object, "spec", "endpoint")
+			found = append(found, strings.Join([]string{item.GetLabels()["kionga.dev/tenant"], item.GetLabels()["kionga.dev/resource-id"], item.GetAnnotations()["kionga.dev/connection-name"], endpoint}, " "))
+		}
+		slices.Sort(found)
+		return found
+	}
+	// Earlier releases named a copy after its connection.
+	for name, tenant := range map[string]string{"prefect": "team-a", "other": "team-b"} {
+		old := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kionga.dev/v1alpha1", "kind": "KiongaConnection",
+			"metadata": map[string]any{"name": name, "namespace": "shared", "labels": map[string]any{"kionga.dev/tenant": tenant, "kionga.dev/resource-id": "conn-1"}}, "spec": map[string]any{"endpoint": "http://old"}}}
+		if _, err := resources.Create(ctx, old, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("team-a", "conn-1", "prefect", "connection.updated")
+	if got, want := copies(), []string{"team-a conn-1 prefect http://team-a:4200/api", "team-b conn-1  http://old"}; !slices.Equal(got, want) {
+		t.Fatalf("after an update in team-a: %q, want %q", got, want)
+	}
+	send("team-b", "conn-1", "prefect", "connection.updated")
+	send("team-b", "conn-2", "prefect", "connection.created")
+	send("team-a", "conn-1", "renamed", "connection.updated")
+	if got, want := copies(), []string{"team-a conn-1 renamed http://team-a:4200/api", "team-b conn-1 prefect http://team-b:4200/api", "team-b conn-2 prefect http://team-b:4200/api"}; !slices.Equal(got, want) {
+		t.Fatalf("after all updates: %q, want %q", got, want)
+	}
+	send("team-b", "conn-1", "prefect", "connection.removed")
+	if got, want := copies(), []string{"team-a conn-1 renamed http://team-a:4200/api", "team-b conn-2 prefect http://team-b:4200/api"}; !slices.Equal(got, want) {
+		t.Fatalf("after the removal in team-b: %q, want %q", got, want)
 	}
 }
 

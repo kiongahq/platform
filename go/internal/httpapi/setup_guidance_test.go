@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/k8sexec"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -56,6 +59,7 @@ func TestDashboardSeparatesAHealthyConnectionFromAnActiveEngine(t *testing.T) {
 // answers does not make it healthy, and the component grid, the dashboard and
 // the readiness list agree.
 func TestEngineStatusDescribesTheEngineInUse(t *testing.T) {
+	// "never" is a connection that nobody has tested.
 	type connection struct{ kind, endpoint, check string }
 	prefect := func(check string) connection { return connection{"prefect", "http://prefect:4200/api", check} }
 	other := func(check string) connection { return connection{"prefect", "http://other:4200/api", check} }
@@ -65,26 +69,36 @@ func TestEngineStatusDescribesTheEngineInUse(t *testing.T) {
 		others         []connection
 		address        string
 		executor       string
+		clusterFails   bool
 		want, prefect  string
 		missingInSetup bool
+		description    string
 	}{
-		"nothing connected":                            {want: "not_configured", prefect: "pending", missingInSetup: true},
-		"connected, not in use":                        {others: []connection{prefect("healthy")}, want: "inactive", prefect: "ready"},
-		"active and healthy":                           {active: &connection{"prefect", "http://prefect:4200/api", "healthy"}, want: "healthy", prefect: "ready"},
-		"active and healthy, another one down":         {active: &connection{"prefect", "http://prefect:4200/api", "healthy"}, others: []connection{other("unhealthy")}, want: "healthy", prefect: "ready"},
-		"active one down, another one healthy":         {active: &connection{"prefect", "http://prefect:4200/api", "unhealthy"}, others: []connection{other("healthy")}, want: "unhealthy", prefect: "unhealthy"},
-		"active one down, a cluster healthy":           {active: &connection{"prefect", "http://prefect:4200/api", "unhealthy"}, others: []connection{cluster("healthy")}, want: "unhealthy", prefect: "unhealthy"},
-		"only a cluster, which starts nothing here":    {others: []connection{cluster("healthy")}, want: "not_configured", prefect: "pending", missingInSetup: true},
-		"gateway address, never checked":               {address: "http://prefect:4200/api", want: "configured", prefect: "pending"},
-		"gateway address, its connection healthy":      {address: "http://prefect:4200/api/", others: []connection{prefect("healthy")}, want: "healthy", prefect: "ready"},
-		"gateway address, its connection down":         {address: "http://prefect:4200/api", others: []connection{prefect("unhealthy"), other("healthy")}, want: "unhealthy", prefect: "unhealthy"},
-		"cluster executor, another engine connected":   {executor: "kubernetes", others: []connection{prefect("healthy")}, want: "configured", prefect: "ready"},
-		"cluster executor, its connection healthy":     {executor: "kubernetes", others: []connection{cluster("healthy")}, want: "healthy", prefect: "pending"},
-		"cluster executor, down while Prefect answers": {executor: "kubernetes", others: []connection{cluster("unhealthy"), prefect("healthy")}, want: "unhealthy", prefect: "ready"},
+		"nothing connected":                          {want: "not_configured", prefect: "pending", missingInSetup: true},
+		"connected, not in use":                      {others: []connection{prefect("healthy")}, want: "inactive", prefect: "ready"},
+		"active and healthy":                         {active: &connection{"prefect", "http://prefect:4200/api", "healthy"}, want: "healthy", prefect: "ready"},
+		"active and healthy, another one down":       {active: &connection{"prefect", "http://prefect:4200/api", "healthy"}, others: []connection{other("unhealthy")}, want: "healthy", prefect: "ready"},
+		"active one down, another one healthy":       {active: &connection{"prefect", "http://prefect:4200/api", "unhealthy"}, others: []connection{other("healthy")}, want: "unhealthy", prefect: "unhealthy"},
+		"active one down, a cluster healthy":         {active: &connection{"prefect", "http://prefect:4200/api", "unhealthy"}, others: []connection{cluster("healthy")}, want: "unhealthy", prefect: "unhealthy"},
+		"only a cluster, which starts nothing here":  {others: []connection{cluster("healthy")}, want: "not_configured", prefect: "pending", missingInSetup: true},
+		"gateway address, never checked":             {address: "http://prefect:4200/api", want: "configured", prefect: "pending"},
+		"gateway address, its connection healthy":    {address: "http://prefect:4200/api/", others: []connection{prefect("healthy")}, want: "healthy", prefect: "ready"},
+		"gateway address, its connection down":       {address: "http://prefect:4200/api", others: []connection{prefect("unhealthy"), other("healthy")}, want: "unhealthy", prefect: "unhealthy"},
+		"gateway address, its connection not tested": {address: "http://prefect:4200/api", others: []connection{prefect("never")}, want: "configured", prefect: "untested"},
+		"gateway address, a failure after a success": {address: "http://prefect:4200/api", others: []connection{prefect("healthy"), prefect("unhealthy")}, want: "unhealthy", prefect: "unhealthy"},
+		"gateway address, a success after a failure": {address: "http://prefect:4200/api", others: []connection{prefect("unhealthy"), prefect("healthy"), prefect("never")}, want: "healthy", prefect: "ready"},
+		"cluster executor, another engine connected": {executor: "kubernetes", others: []connection{prefect("healthy")}, want: "configured", prefect: "ready", description: "Built-in training needs Prefect, and none is in use."},
+		"cluster executor, a gateway answers":        {executor: "kubernetes", others: []connection{{"kubernetes", "http://gateway:8080/api/v1/health", "healthy"}}, want: "configured", prefect: "pending"},
+		"cluster executor, a gateway is down":        {executor: "kubernetes", others: []connection{{"kubernetes", "http://gateway:8080/api/v1/health", "unhealthy"}}, want: "configured", prefect: "pending"},
+		"cluster executor without a cluster":         {executor: "kubernetes", clusterFails: true, others: []connection{cluster("healthy"), prefect("healthy")}, want: "unhealthy", prefect: "ready"},
+		"both engines, Prefect healthy":              {executor: "kubernetes", address: "http://prefect:4200/api", others: []connection{prefect("healthy")}, want: "configured", prefect: "ready", description: "Built-in training runs on Prefect (healthy). Container flows run as Kubernetes Jobs (not checked)."},
+		"both engines, Prefect down":                 {executor: "kubernetes", address: "http://prefect:4200/api", others: []connection{prefect("unhealthy")}, want: "unhealthy", prefect: "unhealthy", description: "Prefect (unhealthy). Container flows run as Kubernetes Jobs (not checked)."},
+		"both engines, no cluster":                   {executor: "kubernetes", clusterFails: true, address: "http://prefect:4200/api", others: []connection{prefect("healthy")}, want: "unhealthy", prefect: "ready", description: "Prefect (healthy). Container flows run as Kubernetes Jobs (unhealthy)."},
 	} {
 		t.Setenv("KIONGA_RUNTIME", "")
 		t.Setenv("PREFECT_API_URL", tc.address)
 		t.Setenv("KIONGA_EXECUTOR", tc.executor)
+		useKubernetesExecutor(t, tc.clusterFails)
 		repository := store.New()
 		add := func(label string, c connection, activate bool) {
 			item := connectionFixture(t, repository, label, c.kind, c.endpoint)
@@ -94,6 +108,9 @@ func TestEngineStatusDescribesTheEngineInUse(t *testing.T) {
 					t.Fatal(err)
 				}
 				item = activated
+			}
+			if c.check == "never" {
+				return
 			}
 			if _, err := repository.RecordConnectionCheck(item, c.check, "checked", "admin"); err != nil {
 				t.Fatal(err)
@@ -110,17 +127,29 @@ func TestEngineStatusDescribesTheEngineInUse(t *testing.T) {
 		if dashboard.PipelineStatus != tc.want || slices.Contains(dashboard.MissingConnections, "Pipeline Engine") != tc.missingInSetup {
 			t.Errorf("%s: dashboard says %q, missing %v; want %q", name, dashboard.PipelineStatus, dashboard.MissingConnections, tc.want)
 		}
-		for _, component := range decodeInto[[]api.Component](t, call(t, asAdmin(server.components), http.MethodGet, "/api/v1/components", "")) {
-			if component.Name == "Pipeline Engine" && component.Status != tc.want {
-				t.Errorf("%s: component says %q, want %q", name, component.Status, tc.want)
-			}
+		components := decodeInto[[]api.Component](t, call(t, asAdmin(server.components), http.MethodGet, "/api/v1/components", ""))
+		engine := slices.IndexFunc(components, func(c api.Component) bool { return c.Name == "Pipeline Engine" })
+		if engine < 0 || components[engine].Status != tc.want || components[engine].Description == "" || !strings.Contains(components[engine].Description, tc.description) {
+			t.Errorf("%s: components %+v, want %q", name, components, tc.want)
 		}
-		for _, item := range readinessFor(repository).Items {
-			if item.Key == "prefect" && item.Status != tc.prefect {
-				t.Errorf("%s: readiness says %q, want %q", name, item.Status, tc.prefect)
-			}
+		items := readinessFor(repository).Items
+		setup := slices.IndexFunc(items, func(item api.ReadinessItem) bool { return item.Key == "prefect" })
+		if setup < 0 || items[setup].Status != tc.prefect {
+			t.Errorf("%s: readiness %+v, want %q", name, items, tc.prefect)
 		}
 	}
+}
+
+// useKubernetesExecutor replaces the gateway's cluster client for one test.
+func useKubernetesExecutor(t *testing.T, fails bool) {
+	t.Helper()
+	k8sOnce, k8sExecutor, k8sErr = sync.Once{}, nil, nil
+	k8sOnce.Do(func() {
+		if k8sExecutor = (&k8sexec.Executor{}); fails {
+			k8sExecutor, k8sErr = nil, errors.New("no cluster")
+		}
+	})
+	t.Cleanup(func() { k8sOnce, k8sExecutor, k8sErr = sync.Once{}, nil, nil })
 }
 
 // Storage that was never set up is not a fault. A set address that does not

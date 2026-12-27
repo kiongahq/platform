@@ -1075,7 +1075,7 @@ const failedPipelines = { projects: 1, pipeline_status: "unhealthy", missing_con
 test("failed pipeline connections retain actionable setup guidance", async () => {
   setup({ "/api/v1/dashboard?project_id=p1": failedPipelines });
   const view = app("overview", { identity: { ...identity, permissions: { connections_write: true }, services: ["overview", "platform"] } });
-  await view.findByText(/pipeline connection has not been verified/);
+  await view.findByText(/pipeline engine has not passed a check/);
   view.getByText(/Connect Prefect or Kubernetes before starting a training pipeline/);
   view.getByText(/Missing platform connections · Experiment Tracker, Object Store/);
   view.getByText(/Agent trials and checked plans use a separate runner/);
@@ -1087,7 +1087,7 @@ for (const role of ["viewer", "user"])
     setup({ "/api/v1/dashboard?project_id=p1": failedPipelines });
     const view = app("overview", { identity: { ...identity, roles: [role], permissions: { connections_write: false }, services: ["overview", "platform"] } });
     await view.findByText(/not available yet. Ask an administrator to connect an engine. Agent trials and checked plans use a separate runner/);
-    for (const text of [/Connect Prefect/, /Missing platform connections/, /has not been verified/])
+    for (const text of [/Connect Prefect/, /Missing platform connections/, /has not passed a check/])
       assert.equal(view.queryByText(text), null);
     assert.equal(view.queryByRole("button", { name: "Review connections" }), null);
   });
@@ -1110,7 +1110,7 @@ test("a connected engine that is not in use says to activate it", async () => {
   setup({ "/api/v1/dashboard?project_id=p1": { projects: 1, pipeline_status: "inactive" } });
   const view = app("overview", { identity: { ...manager, services: ["overview", "platform"] } });
   await view.findByText(/passed its check but is not in use/);
-  assert.equal(view.queryByText(/has not been verified/), null);
+  assert.equal(view.queryByText(/has not passed a check/), null);
 });
 
 test("storage that was never set up is not shown as a fault", async () => {

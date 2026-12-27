@@ -43,14 +43,20 @@ Until then the Overview, and the services that a project needs, say that the
 connection is not in use.
 
 The state of the pipeline engine is the state of the engine in use. Another
-connection that answers does not count. On **Platform** it can be:
+connection that answers does not count, and of several connections to the same
+address the one checked last counts. On **Platform** it can be:
 
 | Status | Meaning |
 | --- | --- |
-| `healthy`, `unhealthy` | The last check of the engine in use. |
-| `configured` | An engine is in use, from `PREFECT_API_URL` or on Kubernetes, but no connection checks it. Add one with the same address to see its state. |
+| `healthy`, `unhealthy` | The last check of the engine in use. Also `unhealthy`: the gateway cannot use the cluster that it should run flows on, or no engine is in use and no Prefect connection has passed a check. |
+| `configured` | An engine is in use, but nothing has checked it. For a Prefect from `PREFECT_API_URL`, add a connection with the same address and test it. |
 | `inactive` | A Prefect connection passed its check, but no engine is in use. |
 | `not_configured` | There is no engine. |
+
+On Kubernetes, container flows run as Jobs that the gateway starts itself. No
+connection checks that: one of type `kubernetes` may point at any service. So this
+engine is at best `configured`. Built-in training still runs on Prefect. When both
+are in use, **Platform** names both states and shows the worse one.
 
 A failed check is shown as an error with its reason: no server has that name,
 nothing accepts connections at that address, the certificate is not trusted, or

@@ -21,12 +21,12 @@ const viewer = person({ agents_write: false, connections_write: false });
 const message = "This install cannot deploy agents.";
 const steps = ["Install Kionga on Kubernetes with the Helm chart."];
 
-function api(answer: { deployment?: any }) {
+function api(answer: { deployment?: any }, agents: any[] = []) {
   const calls: string[] = [];
   globalThis.fetch = (async (input: any, init: any) => {
     const url = String(input);
     calls.push(`${init?.method || "GET"} ${url}`);
-    const body = url === "/api/v1/agents" ? { items: [], total: 0, ...answer } : { items: [{ id: "p1", name: "Project one" }] };
+    const body = url === "/api/v1/agents" ? { items: agents, total: agents.length, ...answer } : { items: [{ id: "p1", name: "Project one" }] };
     return { ok: true, status: 200, text: async () => JSON.stringify(body) } as Response;
   }) as typeof fetch;
   return calls;
@@ -56,10 +56,11 @@ test("an install that cannot deploy agents explains it by role and offers no for
 });
 
 test("a person who may not deploy agents is not told how to set them up", async () => {
-  const calls = api({ deployment: { mode: "none", message, steps: [] } });
+  api({ deployment: { mode: "none", message, steps: [] } }, [{ id: "a1", name: "Support bot", version: "1", status: "running" }]);
   const view = show(viewer);
-  await waitFor(() => assert.ok(calls.includes("GET /api/v1/agents")));
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The list and the deployment state come in one answer: once the agent is on
+  // screen, instructions would be too.
+  await view.findAllByText("Support bot");
   assert.equal(view.queryByText(message), null);
   assert.equal(view.queryByRole("button", { name: "Deploy agent" }), null);
 });

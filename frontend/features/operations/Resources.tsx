@@ -43,7 +43,7 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
         <h2>Pipeline training needs setup</h2>
         <p>{can(identity, "connections_write") ? "Connect Prefect or Kubernetes before starting a training pipeline." : "Pipeline training is not available yet. Ask an administrator to connect an engine."} Agent trials and checked plans use a separate runner.</p>
         {can(identity, "connections_write") && <>
-          {data.pipeline_status === "unhealthy" && <p>The pipeline connection has not been verified. Check its address and test it again.</p>}
+          {data.pipeline_status === "unhealthy" && <p>The pipeline engine has not passed a check. Test its connection again on Platform. On Kubernetes, also check that the gateway can reach the cluster.</p>}
           {data.pipeline_status === "inactive" && <p>The pipeline connection passed its check but is not in use. On Platform, select Use for new operations on the Prefect connection.</p>}
           {!!data.missing_connections?.length && <p>Missing platform connections · {data.missing_connections.join(", ")}</p>}
           <button onClick={() => onNavigate("platform")}>Review connections</button>

@@ -88,6 +88,18 @@ func prefectInUse(connections []api.Connection, c api.Connection) bool {
 	return base != "" && address(c.Endpoint) == address(base)
 }
 
+// prefectEngine is the connection that describes the Prefect in use, or nil. Of
+// several to the same address, the one checked last knows most.
+func prefectEngine(connections []api.Connection) *api.Connection {
+	var found *api.Connection
+	for i, c := range connections {
+		if prefectInUse(connections, c) && (found == nil || c.CheckedAt != nil && (found.CheckedAt == nil || c.CheckedAt.After(*found.CheckedAt))) {
+			found = &connections[i]
+		}
+	}
+	return found
+}
+
 // connectionSecretIssue is the credential reference rule create and update
 // share: an env: reference must be one the platform scope permits, so the
 // gateway's own secrets can never be attached to a connection.

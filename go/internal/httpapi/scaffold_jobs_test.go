@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -271,6 +272,47 @@ func TestScaffoldJobFailureModesAreActionable(t *testing.T) {
 			t.Fatalf("token mismatch: %+v", done)
 		}
 	})
+}
+
+// An engineer can start a scaffold job and read its history, but cannot repair
+// the workspace. The steps and the variable stay with those who can.
+func TestScaffoldRepairStepsReachOnlyPeopleWhoCanFollowThem(t *testing.T) {
+	engineer := auth.Principal{Subject: "eng", Roles: []string{auth.RoleEngineer}}
+	private := regexp.MustCompile(`[A-Z]+_[A-Z_]+|make -C|sidecar`)
+	var calls atomic.Int32
+	runner := fakeWorkspaceRunner(t, http.StatusNotFound, ``, &calls, nil)
+	defer runner.Close()
+	t.Setenv("KIONGA_JUPYTER_UPSTREAM", runner.URL+"/{subject}")
+	t.Setenv("KIONGA_IDE_UPSTREAM", runner.URL+"/{subject}")
+	t.Setenv("KIONGA_JUPYTER_TOKEN", "")
+	t.Setenv("KIONGA_IDE_PASSWORD", "")
+	repository := store.New()
+	project := scaffoldProjectFixture(t, repository)
+	jobs := "/api/v1/projects/" + project.ID + "/scaffold-jobs"
+	paths := map[string]string{"plan": "/api/v1/projects/" + project.ID + "/scaffold-plan", "history": jobs}
+	for _, failure := range []string{scaffoldNoRunner, scaffoldTokenRejected} {
+		job, err := store.CreateScaffoldJob(repository, api.ScaffoldJob{ProjectID: project.ID, RequestedBy: "eng"}, "eng")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.FinishScaffoldJob(repository, job.ID, api.ScaffoldJob{Status: "failed", Error: failure}, "eng"); err != nil {
+			t.Fatal(err)
+		}
+		paths[failure] = jobs + "/" + job.ID
+	}
+	t.Setenv("KIONGA_WORKSPACE_JOB_TOKEN", "")
+	for name, path := range paths {
+		if body := call(t, domainServer(repository, localAdmin), http.MethodGet, path, "").Body.String(); !private.MatchString(body) {
+			t.Errorf("%s: an administrator is not told how to repair it: %s", name, body)
+		}
+		if response := call(t, domainServer(repository, engineer), http.MethodGet, path, ""); response.Code != http.StatusOK || private.MatchString(response.Body.String()) || !strings.Contains(response.Body.String(), "Ask an administrator") {
+			t.Errorf("%s for an engineer: %d %s", name, response.Code, response.Body.String())
+		}
+	}
+	refused := call(t, domainServer(repository, engineer), http.MethodPost, jobs, `{}`)
+	if refused.Code != http.StatusServiceUnavailable || private.MatchString(refused.Body.String()) {
+		t.Errorf("a refused job: %d %s", refused.Code, refused.Body.String())
+	}
 }
 
 func TestScaffoldJobAccessAndConcurrency(t *testing.T) {

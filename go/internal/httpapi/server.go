@@ -452,10 +452,9 @@ func readinessFor(repository store.Repository) api.Readiness {
 	// never checked (untested), checked and failing (unhealthy), and ready.
 	// Once a connection describes the engine in use, only that one counts:
 	// another Prefect that answers does not make it ready.
-	if slices.ContainsFunc(connections, func(c api.Connection) bool { return prefectInUse(connections, c) }) {
-		all := connections
-		connections = slices.DeleteFunc(slices.Clone(all), func(c api.Connection) bool {
-			return c.Type == "prefect" && !prefectInUse(all, c)
+	if engine := prefectEngine(connections); engine != nil {
+		connections = slices.DeleteFunc(slices.Clone(connections), func(c api.Connection) bool {
+			return c.Type == "prefect" && c.ID != engine.ID
 		})
 	}
 	status := func(types ...string) string {
@@ -857,45 +856,68 @@ func (s *Server) platformComponents() []api.Component {
 	components := platform.Components(s.store.Connections())
 	for i := range components {
 		if components[i].Name == pipelineEngine {
-			components[i].Status = s.pipelineEngineStatus()
+			status, description := s.pipelineEngineState()
+			components[i].Status = status
+			if description != "" {
+				components[i].Description = description
+			}
 		}
 	}
 	return components
 }
 
-// pipelineEngineStatus describes the engine that new runs use, not another
-// connection that happens to answer:
+// pipelineEngineState describes the engines that new runs use, not another
+// connection that happens to answer. Built-in training always runs on Prefect.
+// Container flows run as Kubernetes Jobs where that executor is on, otherwise
+// on Prefect too. Each engine is one of:
 //
-//   - an activated Prefect connection: its last check
-//   - PREFECT_API_URL, or the Kubernetes executor: the last check of a
-//     connection to that engine, or "configured" when there is none, because
-//     nothing has checked it
-//   - no engine in use: "inactive" when a Prefect connection passed its check
-//     but was never activated, otherwise "unhealthy" or "not_configured"
-func (s *Server) pipelineEngineStatus() string {
+//   - "healthy" or "unhealthy": the last check of the Prefect in use. The
+//     executor is "unhealthy" when the gateway has no working cluster client.
+//   - "configured": in use, but nothing has checked it. No connection checks
+//     the executor: one of type kubernetes may point at any service.
+//
+// With two engines the status is the worse one, and the description names both.
+// With none it is "inactive" when a Prefect connection passed its check but was
+// never activated, otherwise "unhealthy" or "not_configured".
+func (s *Server) pipelineEngineState() (status, description string) {
 	connections := s.store.Connections()
-	// lastCheck summarises the matching connections, or answers none.
-	lastCheck := func(none string, match func(api.Connection) bool) string {
-		status := none
-		for _, c := range connections {
-			if !match(c) {
-				continue
-			}
-			if c.Status == "healthy" {
-				return "healthy"
-			}
-			status = "unhealthy"
-		}
-		return status
-	}
+	training, flows := "", ""
 	if s.prefectConfigured() {
-		return lastCheck("configured", func(c api.Connection) bool { return prefectInUse(connections, c) })
+		training = "configured"
+		if c := prefectEngine(connections); c != nil && c.CheckedAt != nil {
+			training = choose(c.Status == "healthy", "healthy", "unhealthy")
+		}
 	}
 	if kubernetesExecutorEnabled() {
-		return lastCheck("configured", func(c api.Connection) bool { return c.Type == "kubernetes" })
+		_, err := s.kubernetesExecutor()
+		flows = choose(err == nil, "configured", "unhealthy")
 	}
-	status := lastCheck("not_configured", func(c api.Connection) bool { return c.Type == "prefect" })
-	return choose(status == "healthy", "inactive", status)
+	switch {
+	case training != "" && flows != "":
+		status = "healthy"
+		for _, state := range []string{"configured", "unhealthy"} {
+			if training == state || flows == state {
+				status = state
+			}
+		}
+		said := map[string]string{"healthy": "healthy", "unhealthy": "unhealthy", "configured": "not checked"}
+		return status, fmt.Sprintf("Built-in training runs on Prefect (%s). Container flows run as Kubernetes Jobs (%s).", said[training], said[flows])
+	case training != "":
+		return training, ""
+	case flows != "":
+		return flows, "Container flows run as Kubernetes Jobs. Built-in training needs Prefect, and none is in use."
+	}
+	status = "not_configured"
+	for _, c := range connections {
+		switch {
+		case c.Type != "prefect":
+		case c.Status == "healthy":
+			return "inactive", ""
+		default:
+			status = "unhealthy"
+		}
+	}
+	return status, ""
 }
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
