@@ -591,9 +591,9 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               ) : view === "rags" ? (
                 <RagsView key={JSON.stringify([identity.subject, project])} {...props} />
               ) : view === "agent-teams" ? (
-                <TeamsView {...props} />
+                <TeamsView key={identity.subject} {...props} />
               ) : view === "team-runs" ? (
-                <TeamRunsView {...props} />
+                <TeamRunsView key={identity.subject} {...props} />
               ) : view === "pipeline-editor" ? (
                 <PipelineEditor {...props} />
               ) : (

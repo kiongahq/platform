@@ -31,7 +31,14 @@ var patterns = []*regexp.Regexp{
 
 // keyValue redacts the value in key=value / key: value pairs whose key names
 // a secret, keeping the key so logs stay readable.
-var keyValue = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[a-z0-9_.-]*)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)`)
+var keyValue = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[a-z0-9_.-]*)(["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&"']+)`)
+
+// secretKey matches the same names as keyValue.
+var secretKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)`)
+
+// Key reports whether a field of this name holds a secret, for callers that
+// have the field's whole value and need no pattern to find its end.
+func Key(name string) bool { return secretKey.MatchString(name) }
 
 var secretEnv = regexp.MustCompile(`(?i)(SECRET|PASSWORD|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL)`)
 

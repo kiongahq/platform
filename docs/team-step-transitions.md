@@ -288,6 +288,12 @@ criteria and a passing score above zero and at most one (default 0.8).
 Budget above the sum of member token limits across steps plus 216,000 per
 judged step. This covers three possible judge calls at 72,000 each.
 
+A plan is written for the members you saw. The console sends the team's
+`team_revision` with it, and the gateway answers `409 team_changed` if someone
+saved the team since. The console then loads the team again. It keeps your steps
+if the members are the same and clears them if not. API clients can send the
+field too. Without it, the plan runs with the team as saved.
+
 For a synthetic trial, start with a blank task on an adaptive team and
 choose **Use example steps and criteria**. The example requests a draft
 and a revised label after rejection. Model behavior can vary. Choose

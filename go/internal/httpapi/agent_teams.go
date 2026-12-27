@@ -158,6 +158,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		} `json:"recovery"`
 		Plan             json.RawMessage `json:"plan"`
 		TeamID           string          `json:"team_id"`
+		TeamRevision     *int            `json:"team_revision"`
 		Input            string          `json:"input"`
 		AllowSideEffects bool            `json:"allow_side_effects"`
 		IdempotencyKey   string          `json:"idempotency_key"`
@@ -199,6 +200,11 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, s.teamRunDetail(r, prior))
 			return
 		}
+	}
+	// A plan names members. Its author must have seen the team it runs with.
+	if req.TeamRevision != nil && *req.TeamRevision != team.Revision {
+		writeError(w, 409, "team_changed", "This team was changed since you opened it. Check its members and your plan, then start again.")
+		return
 	}
 	snapshot, issues := s.buildSnapshot(team)
 	if len(issues) > 0 {
@@ -535,8 +541,16 @@ func redactValue(value any) any {
 			typed[i] = redactValue(typed[i])
 		}
 	case map[string]any:
-		for key := range typed {
-			typed[key] = redactValue(typed[key])
+		for key, item := range typed {
+			// The whole value goes, whatever it contains. A flag is not a
+			// secret, and neither is a count such as max_tokens.
+			_, flag := item.(bool)
+			_, number := item.(float64)
+			if item != nil && !flag && redact.Key(key) && !(number && strings.HasSuffix(strings.ToLower(key), "tokens")) {
+				typed[key] = redact.Mask
+				continue
+			}
+			typed[key] = redactValue(item)
 		}
 	}
 	return value

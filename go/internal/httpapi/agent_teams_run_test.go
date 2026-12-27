@@ -1039,6 +1039,18 @@ func TestTeamApprovalSaysWhenTheCallIsShortened(t *testing.T) {
 	if !strings.Contains(detail, "pay everything") {
 		t.Fatal("the transcript does not hold the whole call")
 	}
+	secrets := map[string]any{"password": `prefix"sensitive-suffix`, "nested": []any{map[string]any{"api_key": map[string]any{"part": "sensitive-suffix"}, "pin_token": 424242}}, "max_tokens": 77, "z": strings.Repeat("y", 3000)}
+	h = newTeamHarness(t, store.New())
+	connection, _ = h.connectionStub(nil)
+	secretRun, secret := approvalRunWith(t, h, connection, secrets)
+	for _, text := range []string{secret.Message, string(h.api("GET", "/api/v1/team-runs/"+secretRun+"/workers/"+secret.WorkerID, "", 200)), string(h.api("GET", "/api/v1/team-runs/"+secretRun+"/events", "", 200))} {
+		if strings.Contains(text, "sensitive-suffix") || strings.Contains(text, "424242") || !strings.Contains(text, "REDACTED") {
+			t.Fatalf("a secret is readable: %.600s", text)
+		}
+	}
+	if detail := string(redactArguments([]byte(`{"max_tokens":77,"use_token":true,"password":null}`))); detail != `{"max_tokens":77,"password":null,"use_token":true}` {
+		t.Fatal(detail)
+	}
 	exact := strings.Repeat("x", 2000)
 	if approvalMessage(exact) != exact || approvalMessage(exact+"y") == exact {
 		t.Fatal("the limit is not 2,000 characters")

@@ -1357,6 +1357,46 @@ test("closing the start dialog keeps the plan until it starts, and drops steps w
   assert.equal((await view.findByLabelText("Step instructions") as HTMLTextAreaElement).value, "");
 });
 
+test("a plan is not run with a team that changed while its dialog was open", async () => {
+  const team = { ...blankTeam("one"), id: "one", name: "one", members: ["writer"], revision: 1 };
+  let saved = { ...team, revision: 2, limits: { ...team.limits, max_tokens: team.limits.max_tokens + 1 } };
+  const started: string[] = [];
+  const kept: RunDrafts = new Map();
+  gateway(
+    on("GET", "/api/v1/agent-definitions", { items: ["writer", "editor"].map(id => ({ ...blankDefinition("one"), id, name: id })) }),
+    on("GET", "/api/v1/agent-teams/one", () => json(saved)),
+    on("POST", "/api/v1/team-runs", (call: Call) => {
+      return call.body.team_revision === saved.revision ? json({ id: "atr-1" }, 202) : json({ error: "team_changed", message: "changed" }, 409);
+    }),
+  );
+  const view = render(<StartRunDialog team={team} kept={kept} onClose={() => {}} onStarted={id => started.push(id)} />);
+  fill(view, "Task", "Label the draft");
+  fireEvent.click(view.getByLabelText("Checked plan with automatic healing"));
+  const instructions = async () => await view.findByLabelText("Step instructions") as HTMLTextAreaElement;
+  await instructions();
+  fill(view, "Step instructions", "Write DRAFT first");
+  const start = () => fireEvent.click(view.getByRole("button", { name: "Start run" }));
+  // Only a limit changed: the plan is kept, and nothing starts by itself.
+  start();
+  await view.findByText(/members are the same and your plan is kept/);
+  assert.equal((await instructions()).value, "Write DRAFT first");
+  assert.deepEqual(started, []);
+  // Now a member was added: the steps are cleared.
+  saved = { ...saved, revision: 3, members: ["writer", "editor"] };
+  start();
+  await view.findByText(/members of this team changed/);
+  assert.equal((await instructions()).value, "");
+  assert.equal((view.getByLabelText("Task") as HTMLTextAreaElement).value, "Label the draft");
+  assert.deepEqual(started, []);
+  fill(view, "Step instructions", "Write it again");
+  // A draft that was kept while the dialog was closed goes once its run starts.
+  kept.set("one", { input: "Label the draft", checked: true, steps: [], roster: "" });
+  start();
+  await waitFor(() => assert.deepEqual(started, ["atr-1"]));
+  assert.equal(kept.has("one"), false);
+  assert.equal(calls.filter(call => call.method === "POST").length, 3);
+});
+
 test("a checked plan starts with a member that can take the step", async () => {
   const team = { ...blankTeam("one"), id: "one", name: "one", members: ["searcher", "writer"] };
   gateway(on("GET", "/api/v1/agent-definitions", { items: [
@@ -1381,6 +1421,8 @@ test("a page keeps the run draft and widens the agent name column", () => {
   const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
   assert.equal(read("features/teams/TeamsView.tsx").match(/<StartRunDialog [^>]*kept=\{runDrafts\.current\}/g)?.length, 2);
   assert.match(read("features/teams/TeamRunsView.tsx"), /<StartRunDialog [^>]*kept=\{runDrafts\.current\}/);
+  // Another person signing in on the same page starts with no drafts.
+  for (const page of ["TeamsView", "TeamRunsView"]) assert.ok(read("components/pages/ConsolePage.tsx").includes(`<${page} key={identity.subject} `), page);
   assert.match(read("app/persona.css"), /\.agent-name \{ min-width: 220px; \}/);
   assert.match(read("features/teams/AgentDefinitionsView.tsx"), /persona-identity agent-name/);
 });

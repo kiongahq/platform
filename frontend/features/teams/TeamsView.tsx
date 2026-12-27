@@ -247,7 +247,9 @@ export function StartRunDialog({
     [sideEffects, setSideEffects] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const selectedTeam = team || teams?.find(item => item.id === teamId);
+  // The saved team, read again after the gateway said that it had changed.
+  const [latest, setLatest] = useState<Team>();
+  const selectedTeam = latest && latest.id === teamId ? latest : team || teams?.find(item => item.id === teamId);
   const [checked, setChecked] = useState(first?.checked ?? false);
   const [steps, setSteps] = useState<DraftStep[]>(first?.steps ?? []);
   const definitions = useQuery<List<AgentDefinition>>(checked ? DEFINITIONS_PATH : null);
@@ -286,7 +288,7 @@ export function StartRunDialog({
           try {
             const base = { team_id: teamId, input, allow_side_effects: !checked && sideEffects };
             const body = checked
-              ? { ...base, ...checkedPlan(selectedTeam, steps, definitions.data?.items || []) }
+              ? { ...base, team_revision: selectedTeam.revision, ...checkedPlan(selectedTeam, steps, definitions.data?.items || []) }
               : base;
             const request = { ...body, idempotency_key: key.current };
             validateRunSize(request);
@@ -294,6 +296,21 @@ export function StartRunDialog({
             drafts.delete(teamId);
             onStarted(run.id);
           } catch (failure) {
+            if (failure instanceof APIError && failure.code === "team_changed") {
+              try {
+                const saved = await teamsApi.get(teamId);
+                const same = roster(saved) === roster(selectedTeam);
+                if (!same) setSteps(initialSteps(saved));
+                setLatest(saved);
+                setError(same
+                  ? "This team was saved again since you opened it. Its members are the same and your plan is kept. Start again to use the saved team."
+                  : "The members of this team changed since you opened it, so the steps were cleared. Write them for the current members, then start again.");
+              } catch (reload) {
+                setError(`This team changed since you opened it, and it could not be loaded again: ${errorMessage(reload)}`);
+              }
+              setBusy(false);
+              return;
+            }
             const hint = checked && failure instanceof APIError && failure.code === "invalid_plan" && steps.some(s => s.judge)
               ? " Ask your operator to check the configured judge model, or turn off judging to run schema checks only."
               : "";
