@@ -75,18 +75,32 @@ func SetLocalPassword(docs Documents, subject, password, actor string) error {
 // VerifyLocalPassword reports whether password matches subject's account.
 func VerifyLocalPassword(docs Documents, subject, password string) bool {
 	account, err := GetDoc[LocalAccount](docs, LocalAccountKind, subject)
-	if err != nil || account.PasswordHash == "" {
+	if err != nil || !account.AcceptsPassword() {
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return false
 	}
 	return bcrypt.CompareHashAndPassword([]byte(account.PasswordHash), []byte(password)) == nil
 }
 
+// AcceptsPassword reports whether there is a password that signs in to the
+// account: its hash is one that bcrypt can verify. bcrypt.Cost reads the
+// version, the cost and the least length. After them come 53 characters of
+// bcrypt's own alphabet, the salt and the checksum. bcrypt ignores the rest.
+func (a LocalAccount) AcceptsPassword() bool {
+	if _, err := bcrypt.Cost([]byte(a.PasswordHash)); err != nil {
+		return false
+	}
+	parts := strings.SplitN(a.PasswordHash, "$", 4) // "", version, cost, digits
+	return len(parts) == 4 && len(parts[3]) >= 53 && !strings.ContainsFunc(parts[3][:53], func(r rune) bool {
+		return !strings.ContainsRune("./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", r)
+	})
+}
+
 // acceptsPassword reports whether VerifyLocalPassword can succeed for a stored
 // account.
 func acceptsPassword(raw json.RawMessage) bool {
 	var account LocalAccount
-	return json.Unmarshal(raw, &account) == nil && account.PasswordHash != ""
+	return json.Unmarshal(raw, &account) == nil && account.AcceptsPassword()
 }
 
 func (s *Store) DeleteLocalPassword(subject, actor string, checks ...AccessCheck) error {

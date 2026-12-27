@@ -62,7 +62,7 @@ func (s *Server) withoutPassword(caller auth.Principal) (func(subject string) bo
 	}
 	has := map[string]bool{bootstrapUsername(): true}
 	for _, account := range accounts {
-		if account.PasswordHash != "" {
+		if account.AcceptsPassword() {
 			has[account.Subject] = true
 		}
 	}

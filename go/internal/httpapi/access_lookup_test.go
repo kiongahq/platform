@@ -13,6 +13,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
@@ -284,12 +286,25 @@ func (f tokenFixture) profile(subject, role string, disabled bool) {
 	}
 }
 
-// password gives subject a password login. The hash matches no password: these
-// tests ask whether there is one.
+// anyHash is the hash of a password that no test signs in with.
+var anyHash = sync.OnceValue(func() string {
+	hash, err := bcrypt.GenerateFromPassword([]byte("long-enough-password"), bcrypt.MinCost)
+	if err != nil {
+		panic(err)
+	}
+	return string(hash)
+})
+
+// password gives subject a password login.
 func (f tokenFixture) password(subject string) {
 	f.t.Helper()
+	f.passwordHash(subject, anyHash())
+}
+
+func (f tokenFixture) passwordHash(subject, hash string) {
+	f.t.Helper()
 	if _, err := store.UpdateDoc(f.repository, store.LocalAccountKind, subject, func(store.LocalAccount, bool) (store.LocalAccount, error) {
-		return store.LocalAccount{Subject: subject, PasswordHash: "x"}, nil
+		return store.LocalAccount{Subject: subject, PasswordHash: hash}, nil
 	}, "test", "root"); err != nil {
 		f.t.Fatal(err)
 	}
@@ -676,6 +691,22 @@ func TestLastAdministratorLoginIsKept(t *testing.T) {
 			})
 		}
 	}
+	// Nobody signs in with a hash that cannot be verified.
+	t.Run("the other password is broken", func(t *testing.T) {
+		f, _, do := setup(t, "")
+		f.passwordHash("ada", "x")
+		if store.VerifyLocalPassword(f.repository, "ada", "x") {
+			t.Fatal("a broken hash signs in")
+		}
+		refused(t, do("olga", suspend))
+		if access, err := f.repository.AccessFor("admin"); err != nil || access.Disabled {
+			t.Errorf("the bootstrap administrator is gone: %+v %v", access, err)
+		}
+		f.password("ada")
+		if response := do("olga", suspend); response.Code != http.StatusOK {
+			t.Errorf("with a password that works = %d: %s", response.Code, response.Body.String())
+		}
+	})
 	t.Run("at the same moment", func(t *testing.T) {
 		for range 10 {
 			f, lookup, do := setup(t, "")

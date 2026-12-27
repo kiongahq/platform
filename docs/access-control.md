@@ -44,7 +44,9 @@ isolation. The applicable API also checks those constraints.
 
 A profile grants access but does not create a sign-in. Without single sign-on the
 user list tells administrators when a profile has no local password, because
-nobody can sign in with that account until one is set. With single sign-on
+nobody can sign in with that account until one is set. A stored password hash
+that cannot be verified, for example after a damaged restore, counts as no
+password, here and for the last administrator. With single sign-on
 configured the gateway cannot know which subjects the identity provider has, so
 the list says nothing.
 

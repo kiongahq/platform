@@ -52,12 +52,17 @@ func TestUserListTellsWhoHasNoPassword(t *testing.T) {
 	t.Setenv("KIONGA_LOCAL_LOGIN", "")
 	t.Setenv("KIONGA_LOCAL_USERNAME", "root")
 	data := store.New()
-	for _, subject := range []string{"root", "with", "without"} {
+	for _, subject := range []string{"root", "with", "without", "broken"} {
 		if _, err := data.UpsertUserAccess(subject, api.UpsertUserAccessRequest{Role: "user"}, "root"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := store.SetLocalPassword(data, "with", "long-enough-password", "root"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateDoc(data, store.LocalAccountKind, "broken", func(store.LocalAccount, bool) (store.LocalAccount, error) {
+		return store.LocalAccount{Subject: "broken", PasswordHash: "x"}, nil
+	}, "test", "root"); err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{store: data}
@@ -85,13 +90,13 @@ func TestUserListTellsWhoHasNoPassword(t *testing.T) {
 			}
 			signIn[item.Subject] = item.SignIn
 		}
-		if len(signIn) != 3 {
+		if len(signIn) != 4 {
 			t.Fatalf("list: %s", raw)
 		}
 		return signIn, raw
 	}
 	got, raw := list(auth.RoleAdmin)
-	if got["without"] != "no_password" || got["with"] != "" || got["root"] != "" {
+	if got["without"] != "no_password" || got["broken"] != "no_password" || got["with"] != "" || got["root"] != "" {
 		t.Errorf("sign-in state: %v", got)
 	}
 	if strings.Contains(raw, "hash") || strings.Contains(raw, "$2a$") {

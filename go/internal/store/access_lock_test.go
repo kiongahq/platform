@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -112,7 +114,11 @@ func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
 	listed := func(id, payload string) string { return `{"id":"` + id + `","payload":` + payload + `}` }
 	ada, bea := listed("ada", profile("ada")), listed("bea", profile("bea"))
 	// Sign-in accepts neither an account without a hash nor a broken one.
-	accounts := []string{listed("ada", `{"subject":"eve","password_hash":"x"}`), listed("bea", `{"subject":"bea"}`), listed("cleo", `{"password_hash":7}`)}
+	hash, err := bcrypt.GenerateFromPassword([]byte("long-enough-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts := []string{listed("ada", `{"subject":"eve","password_hash":"`+string(hash)+`"}`), listed("bea", `{"subject":"bea"}`), listed("cleo", `{"password_hash":7}`), listed("dora", `{"password_hash":"x"}`)}
 	for name, test := range map[string]struct {
 		single, list []string
 		unreadable   []string
