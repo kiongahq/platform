@@ -28,6 +28,8 @@ type StudioProps = {
   dirty: boolean;
   writable: boolean;
   validation: Entity | null;
+  /** The validation is about the graph as it is now. */
+  validated?: boolean;
   onValidate: () => Promise<unknown>;
   onIssueNode: (id: string) => void;
   onSettingsChange: (settings: Entity) => void;
@@ -72,6 +74,7 @@ function StudioPanels({
   dirty,
   writable,
   validation,
+  validated = true,
   onValidate,
   onIssueNode,
   onSettingsChange,
@@ -630,9 +633,18 @@ function StudioPanels({
             </button>
             {validation ? (
               <>
+                {/* The list stays while a person works through it, but it no
+                    longer says anything about the graph that is shown. */}
                 <p role="status">
-                  {validation.runnable ? "Runnable" : "Not runnable"}
+                  {!validated
+                    ? "The graph changed after this validation. Validate it again."
+                    : validation.runnable
+                      ? "Runnable"
+                      : "Not runnable"}
                 </p>
+                {!validated && (validation.issues || []).length > 0 && (
+                  <p>Found before the change:</p>
+                )}
                 <ul>
                   {(validation.issues || []).map((issue: Entity, i: number) => (
                     <li key={i}>

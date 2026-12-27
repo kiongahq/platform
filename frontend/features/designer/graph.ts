@@ -134,10 +134,21 @@ export function graphIssues(draft: GraphDraft) {
     draft.nodes.some((n) => !n.name.trim()) ? "Give every node a name." : "",
   ].filter(Boolean);
 }
+/** A value in one spelling. The gateway sorts the names of fields and leaves
+ * out empty ones, so a saved graph comes back in another spelling. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== "object") return value || undefined;
+  const fields = Object.entries(value)
+    .map(([key, item]) => [key, canonical(item)] as const)
+    .filter(([, item]) => item !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  return fields.length ? Object.fromEntries(fields) : undefined;
+}
 /** The parts of a draft that validation checks, as text to compare. */
 export function checkedGraph(draft: GraphDraft) {
   const { project_id, nodes, edges, settings } = graphPayload(draft);
-  return JSON.stringify([project_id, nodes, edges, settings]);
+  return JSON.stringify(canonical([project_id, nodes, edges, settings]));
 }
 /** Says whether a graph can run, using only a validation of exactly that graph. */
 export function runState(validation: Entity | null, current: boolean) {

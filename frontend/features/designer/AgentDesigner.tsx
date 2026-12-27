@@ -414,16 +414,16 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }
   async function validate() {
     const started = generation.current,
-      asked = ++validations.current,
-      revision = draft.revision;
+      asked = ++validations.current;
     setError("");
     const graph = checkedGraph(draft);
-    // Also late: an answer about a graph that a later saved revision has replaced.
-    const late = () =>
-      generation.current !== started ||
-      validations.current !== asked ||
-      (current.current.revision !== revision &&
-        checkedGraph(current.current) !== graph);
+    const late = () => {
+      if (generation.current !== started || validations.current !== asked)
+        return true;
+      if (checkedGraph(current.current) === graph) return false;
+      setMessage("The graph changed while it was being checked. Validate it again.");
+      return true;
+    };
     try {
       const result = await request<Entity>(
         draft.id
@@ -1380,6 +1380,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           dirty={dirty}
           writable={writable}
           validation={validation}
+          validated={validated === checkedGraph(draft)}
           onValidate={validate}
           onIssueNode={(id) => setSelected([id])}
           onSettingsChange={(settings) => update({ ...draft, settings })}

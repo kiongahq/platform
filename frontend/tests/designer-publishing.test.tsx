@@ -6,7 +6,7 @@ import React, { useState } from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
 import { DesignStudio } from "../features/designer/DesignStudio";
-import { fromGraph, graphPayload, type GraphDraft } from "../features/designer/graph";
+import { checkedGraph, fromGraph, graphPayload, type GraphDraft } from "../features/designer/graph";
 
 Object.assign(globalThis, { FormData: window.FormData });
 Object.assign(window.HTMLDialogElement.prototype, {
@@ -456,8 +456,8 @@ test("a validation answers only for the design it was asked about", async () => 
   await view.findAllByText(/Chat has no model/);
 
   // Saving what is being checked does not lose the answer either. One about a
-  // graph that a corrected revision has replaced is not shown.
-  const save = async (revision: number, nodes = design.nodes) => {
+  // graph that was corrected since, saved or not, is not shown.
+  const save = async (revision: number, nodes: any[] = design.nodes) => {
     const saved = { ...design, revision, nodes };
     routes[`PUT ${base}`] = () => saved;
     routes["GET /api/v1/agent-designs"] = () => ({ items: [saved] });
@@ -465,13 +465,46 @@ test("a validation answers only for the design it was asked about", async () => 
     await view.findByText(`Saved revision ${revision}.`);
   };
   const about = (message: string) => ({ runnable: false, issues: [{ severity: "error", code: "x", message }] });
+  const chat = (config: Record<string, string>) => design.nodes.map((node) => (node.id === "chat" ? { ...node, config } : node));
+  await save(2, chat({ system: "Be kind.", model: "m0" }));
   const same = await ask();
-  await save(2);
+  // The gateway sorts the names of fields.
+  await save(3, chat({ model: "m0", system: "Be kind." }));
   await same.answer(about("The reply is not connected."));
   await view.findAllByText(/The reply is not connected/);
 
   const replaced = await ask();
-  await save(3, design.nodes.map((node) => (node.id === "chat" ? { ...node, config: { model: "m1" } } : node)));
+  await save(4, chat({ model: "m1", system: "Be kind." }));
   await replaced.answer(about("The model is missing."));
   assert.equal(view.queryAllByText(/The model is missing/).length, 0, "findings about a replaced graph appeared");
+
+  const edited = await ask();
+  fireEvent.click(view.container.querySelector('[data-design-select="chat"]')!);
+  fireEvent.click(view.getByRole("button", { name: "Remove node" }));
+  await edited.answer(about("This was corrected."));
+  assert.equal(view.queryAllByText(/This was corrected/).length, 0, "findings about a graph from before an edit appeared");
+  await view.findByText(/The graph changed while it was being checked/);
+});
+
+test("two spellings of one graph are the same graph", () => {
+  const graph = (nodes: any[], more = {}) => checkedGraph({ ...design, nodes, ...more } as any);
+  const node = { id: "chat", kind: "llm", name: "Chat", x: 0, y: 10 };
+  const one = graph([{ ...node, config: { system: "Be kind.", model: "m1" } }], { edges: [{ from: "in", to: "chat", from_port: "" }], settings: { max_steps: 5, timeout: 0 } });
+  assert.equal(graph([{ config: { model: "m1", system: "Be kind." }, y: 10, x: 0, name: "Chat", kind: "llm", id: "chat" }], { edges: [{ to: "chat", from: "in" }], settings: { max_steps: 5 } }), one);
+  assert.equal(graph([node], { settings: {} }), graph([{ ...node, config: {} }]));
+  assert.notEqual(graph([{ ...node, config: { system: "Be kind.", model: "m2" } }], { edges: [{ from: "in", to: "chat" }], settings: { max_steps: 5 } }), one);
+  assert.notEqual(graph([node, { ...node, id: "b" }]), graph([{ ...node, id: "b" }, node]), "the order of the nodes counts");
+});
+
+test("findings from before an edit say so", () => {
+  const studio = (validated: boolean) => <DesignStudio draft={design as any} dirty={false} writable validation={{ runnable: false, issues: [{ severity: "error", message: "Chat has no model." }] }} validated={validated}
+    onValidate={async () => {}} onIssueNode={() => {}} onSettingsChange={() => {}} onOutputChange={() => {}} nodeStatus={{}} onNodeStatus={() => {}} />;
+  const view = render(studio(true));
+  tab(view, "Validation");
+  assert.ok(view.getByText("Not runnable"));
+  assert.equal(view.queryByText("Found before the change:"), null);
+  view.rerender(studio(false));
+  assert.ok(view.getByText("The graph changed after this validation. Validate it again."));
+  assert.ok(view.getByText("Found before the change:") && view.getByText(/Chat has no model/));
+  assert.equal(view.queryByText(/unnable$/), null);
 });
