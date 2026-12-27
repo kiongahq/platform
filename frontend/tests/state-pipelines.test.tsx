@@ -1,0 +1,115 @@
+import "./setup-dom";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { PipelineEditor } from "../features/pipelines/PipelineEditor";
+import { PROJECT, admin, checked, editor, flow, freshPage, gateway, held, loseFocus, settle } from "./console.gateway";
+
+freshPage();
+const VALIDATE = "POST /api/v1/pipelines/validate", SAVE = "PUT /api/v1/pipelines/definitions/a/yaml", CREATE = "POST /api/v1/pipelines/definitions/yaml", READ = "GET /api/v1/pipelines/definitions/a";
+const saved = (revision: number, name = "flow-a") => ({ ...flow("a", name), revision });
+
+test("a check that was asked for before an edit does not switch the editor over it", async () => {
+  const check = held();
+  const { view, name, mode } = await editor({ [VALIDATE]: check.answer });
+  fireEvent.click(view.getByRole("tab", { name: "YAML" }));
+  await waitFor(() => assert.equal(check.asked.length, 1));
+  fireEvent.change(name(), { target: { value: "edited" } });
+  check.asked[0](checked({ request: { ...saved(2), name: "flow-a" } }));
+  await waitFor(() => assert.equal(check.asked.length, 2), { timeout: 2000 });
+  assert.equal(mode(), "Form", "the answer was about the earlier text");
+  check.asked[1](checked({ request: { ...saved(2), name: "edited" } }));
+  await waitFor(() => assert.equal(mode(), "YAML"));
+  assert.match((view.getByLabelText(/YAML/, { selector: "textarea" }) as HTMLTextAreaElement).value, /name: edited/);
+});
+
+test("Save flow keeps the keyboard focus while the saved flow is read again", async () => {
+  const reads = held();
+  let first = true;
+  const { view, name } = await editor({
+    ...PROJECT, [VALIDATE]: checked, [SAVE]: { id: "a", revision: 3 },
+    [READ]: () => (first ? ((first = false), saved(2)) : reads.answer()),
+  });
+  await view.findByRole("option", { name: "Project" });
+  const save = view.getByRole("button", { name: "Save flow" }) as HTMLButtonElement;
+  save.focus();
+  fireEvent.click(save);
+  await loseFocus(save);
+  await waitFor(() => assert.ok(reads.asked.length > 0, "the flow is read again"));
+  await settle();
+  assert.ok(save.isConnected, "the form stays on screen");
+  assert.ok(name().matches(":disabled"), "nothing can be typed that the answer would replace");
+  for (const answer of reads.asked) answer(saved(3));
+  await waitFor(() => assert.equal(save.matches(":disabled"), false));
+  assert.ok(document.activeElement === save, "the keyboard stays on Save flow");
+  await view.findByText("Saved as revision 3.");
+});
+
+test("Save flow keeps the keyboard focus when a new flow gets its address", async () => {
+  gateway({ ...PROJECT, [VALIDATE]: checked, [CREATE]: { id: "a", revision: 1 }, [READ]: saved(1, "new-flow") });
+  const at = (resource: string) => <PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource={resource} onNavigate={() => {}} />;
+  const view = render(at(""));
+  await view.findByRole("option", { name: "Project" });
+  const save = view.getByRole("button", { name: "Save flow" }) as HTMLButtonElement;
+  save.focus();
+  fireEvent.click(save);
+  await loseFocus(save);
+  await view.findByText("Saved as revision 1.");
+  view.rerender(at("a"));
+  await waitFor(() => assert.equal((view.getByLabelText("Name") as HTMLInputElement).value, "new-flow"));
+  assert.ok(save.isConnected, "the form stays on screen");
+  await waitFor(() => assert.equal(save.matches(":disabled"), false));
+  assert.ok(document.activeElement === save, "the keyboard stays on Save flow");
+});
+
+test("a refresh of the page leaves an unsaved flow on screen", async () => {
+  const { view, name } = await editor();
+  const field = name();
+  fireEvent.change(field, { target: { value: "edited" } });
+  act(() => { window.dispatchEvent(new window.Event("kionga:refresh")); });
+  await settle();
+  assert.ok(field.isConnected, "the form is not replaced");
+  assert.equal(name().value, "edited");
+  view.getByRole("button", { name: "Save flow" });
+});
+
+test("pausing a schedule or rolling back asks before unsaved edits are lost", async () => {
+  const sent: string[] = [];
+  const { view, name } = await editor({
+    "GET /api/v1/pipelines/definitions/a/revisions": { items: [{ revision: 2 }, { revision: 1 }] },
+    "POST /api/v1/pipelines/definitions/a/triggers/0/pause": () => { sent.push("pause"); return {}; },
+    "POST /api/v1/pipelines/definitions/a/revisions/1/rollback": () => { sent.push("roll back"); return { revision: 3 }; },
+  });
+  fireEvent.change(name(), { target: { value: "edited" } });
+  const asked: string[] = [];
+  globalThis.confirm = window.confirm = (text = "") => { asked.push(text); return false; };
+  fireEvent.click(view.getAllByRole("button", { name: /^Pause/ })[0]);
+  fireEvent.click(await view.findByRole("button", { name: "Roll back" }));
+  await settle();
+  assert.equal(asked.length, 2);
+  for (const text of asked) assert.match(text, /unsaved changes to this flow will be discarded/);
+  assert.deepEqual(sent, []);
+  assert.equal(name().value, "edited");
+});
+
+test("the schedules that can be paused are those of the saved flow", async () => {
+  const { view } = await editor();
+  const active = within(view.getByRole("heading", { name: "Active schedules" }).closest("section")!);
+  active.getByText("0 1 * * *");
+  fireEvent.change(view.getAllByLabelText("Cron expression")[0], { target: { value: "5 5 * * *" } });
+  active.getByText("0 1 * * *");
+  assert.equal(active.queryAllByText("5 5 * * *").length, 0, "an edit that is not saved does not run yet");
+});
+
+test("the saved YAML does not replace what was typed while it was loading", async () => {
+  const yaml = held();
+  const { view, name, mode } = await editor({ "GET /api/v1/pipelines/definitions/a/yaml": yaml.answer });
+  fireEvent.click(view.getByRole("button", { name: "View saved YAML" }));
+  await waitFor(() => assert.equal(yaml.asked.length, 1));
+  fireEvent.change(name(), { target: { value: "edited" } });
+  yaml.asked[0]({ yaml: "name: saved" });
+  await view.findByText(/You changed the flow while its saved YAML was loading/);
+  assert.equal(mode(), "Form");
+  assert.equal(name().value, "edited");
+});

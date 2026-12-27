@@ -51,6 +51,8 @@ type Validation = {
   layers?: string[][];
   issues: Issue[];
 };
+const DISCARD =
+  "Your unsaved changes to this flow will be discarded.";
 const blankNode = (index: number): Job => ({
   name: index === 0 ? "extract" : `step-${index + 1}`,
   kind: "container",
@@ -228,13 +230,18 @@ function FlowEditor({
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
+    // Something to edit is on screen. It stays there while the flow is read again.
+    [ready, setReady] = useState(!resource),
+    // The saved flow is about to replace the fields, so they take no input.
+    [rereading, setRereading] = useState(false),
     [validation, setValidation] = useState<Validation | null>(null),
-    [selectedNode, setSelectedNode] = useState<Job | null>(null),
+    [selectedName, setSelectedName] = useState(""),
     [diff, setDiff] = useState<{
       revision: number;
       parts: ReturnType<typeof pipelineLineDiff>;
     } | null>(null);
-  useHeldFocus(busy);
+  const locked = busy || rereading;
+  useHeldFocus(locked);
   const comparing = useRef(0),
     switching = useRef(0);
   /** A comparison is with the current revision, so a new revision ends it. */
@@ -265,16 +272,19 @@ function FlowEditor({
     setParameters(JSON.stringify(value.parameters || {}, null, 2));
     setOverridable((value.overridable?.parameters || []).join(", "));
     setCommandDrafts({});
-    setDirty(false);
+    setReady(true);
+    setRereading(false);
   }, []);
   useEffect(() => {
     // Empty after a save or a restore: the same flow is read again.
     if (resource && definitionQuery.data && loaded.current !== resource) {
       loaded.current = resource;
       adopt(definitionQuery.data);
+      setDirty(false);
     } else if (!resource && !loaded.current) {
       loaded.current = "new";
       adopt(defaultDefinition(project || items(projects.data)[0]?.id || ""));
+      setDirty(false);
     }
   }, [resource, definitionQuery.data, projects.data, project, adopt]);
   useEffect(() => {
@@ -284,6 +294,12 @@ function FlowEditor({
         project_id: project || items(projects.data)[0].id,
       }));
   }, [projects.data, project, resource, definition.project_id]);
+  /** Brings the saved flow into the fields, once it has been read again. */
+  function reread() {
+    loaded.current = "";
+    setRereading(true);
+    definitionQuery.reload();
+  }
   function buildRequest(): Definition {
     let parsed;
     try {
@@ -345,6 +361,9 @@ function FlowEditor({
     const timer = setTimeout(() => void validate(), 300);
     return () => clearTimeout(timer);
   }, [validate, resource, definitionQuery.data]);
+  // Changes with every edit, so it tells whether an answer still fits the source.
+  const latest = useRef(validate);
+  latest.current = validate;
   function patch(patch: Partial<Definition>) {
     setDefinition((current) => ({ ...current, ...patch }));
   }
@@ -357,11 +376,16 @@ function FlowEditor({
     }));
   }
   async function switchMode(next: "form" | "yaml") {
-    // The switch waits for a check. Only the tab that was chosen last counts.
+    // The switch waits for a check. Only the tab that was chosen last counts, and
+    // only a check of what the editor holds now. An edit in between is checked too.
     const chosen = ++switching.current;
     if (next === mode) return;
-    const result = await validate();
-    if (!result || switching.current !== chosen) return;
+    let checked: typeof validate, result: Validation | null;
+    do {
+      checked = latest.current;
+      result = await checked();
+      if (!result || switching.current !== chosen) return;
+    } while (latest.current !== checked);
     if (next === "yaml") {
       if (!result.yaml) {
         setError("Fix the form before opening YAML.");
@@ -383,6 +407,7 @@ function FlowEditor({
   }
   async function save(event: React.FormEvent) {
     event.preventDefault();
+    switching.current++;
     setBusy(true);
     setNotice("");
     setError("");
@@ -405,8 +430,7 @@ function FlowEditor({
       if (!onScreen.current) return;
       dropComparison();
       setNotice(`Saved as revision ${saved.revision || 1}.`);
-      loaded.current = "";
-      definitionQuery.reload();
+      reread();
       revisions.reload();
       setDirty(false);
       if (!resource) {
@@ -428,11 +452,16 @@ function FlowEditor({
     }
   }
   const graphJobs = validation?.request?.jobs || definition.jobs;
-  const schedules = (definition.triggers || [])
-    .map(
-      (trigger, index) => ({ ...trigger, index }) as Entity & { index: number },
-    )
-    .filter((trigger) => trigger.type === "schedule");
+  const selectedNode = graphJobs.find((job) => job.name === selectedName);
+  const schedulesOf = (triggers: Entity[] = []) =>
+    triggers
+      .map(
+        (trigger, index) => ({ ...trigger, index }) as Entity & { index: number },
+      )
+      .filter((trigger) => trigger.type === "schedule");
+  const schedules = schedulesOf(definition.triggers);
+  // Pause and resume act on the saved flow by position, so they list what is saved.
+  const activeSchedules = schedulesOf(definitionQuery.data?.triggers);
   return (
     <>
       <header className="page-header">
@@ -450,7 +479,7 @@ function FlowEditor({
         </button>
       </header>
       <DataState
-        loading={!!resource && definitionQuery.loading}
+        loading={!ready}
         error={definitionQuery.error || projects.error}
         onRetry={() => {
           definitionQuery.reload();
@@ -496,7 +525,7 @@ function FlowEditor({
           <TabPanel id="definition-panel" value={mode}>
           <div hidden={mode !== "form"}>
             <fieldset
-              disabled={!writable || busy || mode === "yaml"}
+              disabled={!writable || locked || mode === "yaml"}
               className="panel"
             >
               <legend>Flow</legend>
@@ -564,7 +593,7 @@ function FlowEditor({
                 <button
                   type="button"
                   id="definition-add-node"
-                  disabled={!writable || busy}
+                  disabled={!writable || locked}
                   onClick={() => {
                     const job = blankNode(definition.jobs.length);
                     job.depends_on = definition.jobs.length
@@ -580,7 +609,7 @@ function FlowEditor({
                 {definition.jobs.map((job, index) => (
                   <fieldset
                     key={index}
-                    disabled={!writable || busy || mode === "yaml"}
+                    disabled={!writable || locked || mode === "yaml"}
                     className={`node-editor${validation?.issues?.some((issue) => issue.node === job.name) ? " has-issue" : ""}`}
                     data-node-index={index}
                   >
@@ -846,7 +875,7 @@ function FlowEditor({
             </section>
             <fieldset
               className="panel"
-              disabled={!writable || busy || mode === "yaml"}
+              disabled={!writable || locked || mode === "yaml"}
             >
               <legend>Parameters and run overrides</legend>
               <div className="field">
@@ -897,7 +926,7 @@ function FlowEditor({
             </fieldset>
             <fieldset
               className="panel"
-              disabled={!writable || busy || mode === "yaml"}
+              disabled={!writable || locked || mode === "yaml"}
             >
               <legend>Schedule</legend>
               <label className="inline-check">
@@ -974,7 +1003,7 @@ function FlowEditor({
                 id="definition-yaml"
                 rows={24}
                 value={yaml}
-                disabled={!writable || busy}
+                disabled={!writable || locked}
                 spellCheck={false}
                 onChange={(e) => setYaml(e.target.value)}
               />
@@ -1035,7 +1064,7 @@ function FlowEditor({
             <button
               type="submit"
               className="primary"
-              disabled={!writable || busy}
+              disabled={!writable || locked}
             >
               {busy ? "Saving…" : "Save flow"}
             </button>
@@ -1045,7 +1074,7 @@ function FlowEditor({
           <h2>Dependency graph</h2>
           <DefinitionGraph
             jobs={graphJobs}
-            onSelect={setSelectedNode}
+            onSelect={(job) => setSelectedName(job.name)}
             selected={selectedNode?.name}
           />
           {selectedNode && (
@@ -1102,8 +1131,8 @@ function FlowEditor({
           <>
             <section className="panel">
               <h2>Active schedules</h2>
-              {schedules.length ? (
-                schedules.map((schedule) => {
+              {activeSchedules.length ? (
+                activeSchedules.map((schedule) => {
                   const place = `schedule:${schedule.index}`;
                   return <Fragment key={schedule.index}>
                   <div className="toolbar">
@@ -1127,8 +1156,9 @@ function FlowEditor({
                         : "never"}
                     </span>
                     <button
-                      disabled={!writable || busy}
+                      disabled={!writable || locked}
                       onClick={async () => {
+                        if (dirty && !confirm(DISCARD)) return;
                         setBusy(true);
                         notes.clear();
                         try {
@@ -1136,8 +1166,9 @@ function FlowEditor({
                             `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/triggers/${schedule.index}/${schedule.paused ? "resume" : "pause"}`,
                             { method: "POST", body: {} },
                           );
-                          loaded.current = "";
-                          definitionQuery.reload();
+                          setMode("form");
+                          reread();
+                          revisions.reload();
                           notes.say(
                             place,
                             schedule.paused
@@ -1164,7 +1195,7 @@ function FlowEditor({
             <section className="panel">
               <h2>Revisions</h2>
               <DataState
-                loading={revisions.loading}
+                loading={revisions.loading && !revisions.data}
                 error={revisions.error}
                 onRetry={revisions.reload}
               >
@@ -1213,11 +1244,11 @@ function FlowEditor({
                           Compare with current
                         </button>
                         <button
-                          disabled={!writable || busy}
+                          disabled={!writable || locked}
                           onClick={async () => {
                             if (
                               !confirm(
-                                `Restore revision ${revision.revision} as a new revision? History is retained.`,
+                                `Restore revision ${revision.revision} as a new revision? History is retained.${dirty ? ` ${DISCARD}` : ""}`,
                               )
                             )
                               return;
@@ -1229,8 +1260,8 @@ function FlowEditor({
                                 { method: "POST", body: {} },
                               );
                               dropComparison();
-                              loaded.current = "";
-                              definitionQuery.reload();
+                              setMode("form");
+                              reread();
                               revisions.reload();
                               notes.say(
                                 `revision:${revision.revision}`,
@@ -1274,15 +1305,24 @@ function FlowEditor({
               )}
               <button
                 onClick={async () => {
+                  if (dirty && !confirm(DISCARD)) return;
                   notes.clear();
+                  const chosen = ++switching.current,
+                    source = latest.current;
                   try {
                     const saved = await request<Entity>(
                       `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
                     );
+                    if (switching.current !== chosen) return;
+                    if (latest.current !== source) {
+                      notes.fail("yaml", "You changed the flow while its saved YAML was loading. Your changes are still here.");
+                      return;
+                    }
                     setYaml(saved.yaml);
                     setMode("yaml");
+                    setDirty(false);
                   } catch (failure) {
-                    if (onScreen.current) notes.fail("yaml", failure);
+                    if (onScreen.current && switching.current === chosen) notes.fail("yaml", failure);
                   }
                 }}
               >
