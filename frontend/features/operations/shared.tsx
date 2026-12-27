@@ -141,12 +141,15 @@ export function NotConfiguredPanel({
   value,
   identity,
   onCheck,
+  guide,
 }: {
   title: string;
   value: NotConfigured;
   identity: Identity;
   /** Reads the state again, for somebody who has just set it up. */
   onCheck?: () => void;
+  /** Where the steps are documented. */
+  guide?: { href: string; label: string };
 }) {
   const titleId = useId();
   return (
@@ -164,6 +167,15 @@ export function NotConfiguredPanel({
                 <li key={step}>{step}</li>
               ))}
             </ol>
+            {guide && (
+              <p>
+                The setup is documented in the{" "}
+                <a href={guide.href} target="_blank" rel="noopener noreferrer">
+                  {guide.label}
+                </a>
+                .
+              </p>
+            )}
           </>
         )
       )}

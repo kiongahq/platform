@@ -212,7 +212,7 @@ func (s *Server) launchLangflowWorkspace(w http.ResponseWriter, r *http.Request)
 	if id == "local" && os.Getenv("KIONGA_WORKSPACE_NAMESPACE") == "" {
 		target, err := workspaceTarget("langflow", r)
 		if err != nil {
-			writeError(w, 503, "workspace_unavailable", err.Error())
+			writeWorkspaceUnavailable(w, err)
 			return
 		}
 		s.writeWorkspaceLaunch(w, r, target, "langflow", "/workspaces/langflow/")

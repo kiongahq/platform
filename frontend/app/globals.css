@@ -127,7 +127,7 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 .login-card { padding: var(--space-12); } .login-card h2 { margin-top: 0; } .sso-options { display: grid; gap: var(--space-3); margin-bottom: var(--space-5); } .login-divider { font-size: 13px; color: var(--color-muted); }
 .workspace-page { height: 100dvh; display: flex; flex-direction: column; }
 .workspace-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--color-rule); background: var(--color-paper-2); }
-.workspace-leading, .workspace-actions, .workspace-switcher { display: flex; align-items: center; gap: var(--space-4); } .workspace-actions { margin-left: auto; } .workspace-title { display: grid; } .workspace-title small { color: var(--color-muted); } .workspace-switcher label { white-space: nowrap; font-size: 13px; }
+.workspace-leading, .workspace-actions, .workspace-switcher { display: flex; align-items: center; gap: var(--space-4); } .workspace-actions { margin-left: auto; } .workspace-title { display: grid; } .workspace-title h1 { margin: 0; font-family: inherit; font-size: inherit; line-height: inherit; letter-spacing: inherit; } .workspace-title small { color: var(--color-muted); } .workspace-switcher label { white-space: nowrap; font-size: 13px; }
 .workspace-frame { width: 100%; flex: 1; min-height: 0; border: 0; background: var(--color-paper); } .workspace-loading { padding: var(--space-8); } .workspace-message { margin-bottom: var(--space-4); }
 .api-intro { max-width: 740px; margin-bottom: var(--space-8); } .api-meta { display: flex; gap: var(--space-5); flex-wrap: wrap; font-size: 13px; color: var(--color-muted); }
 .operation { border-top: 1px solid var(--color-rule); padding: var(--space-5) 0; } .operation summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; font-weight: 500; } .operation .method { width: 62px; color: var(--color-accent); font-size: 13px; } .operation .description { margin-top: var(--space-4); } .operation .request-url { display: block; margin-block: var(--space-4); }
@@ -311,6 +311,7 @@ button, .button, .button-link { white-space: nowrap; }
 .app-sidebar nav a .material-icon { color: var(--color-muted); width: 18px; height: 18px; flex-basis: 18px; }
 .app-sidebar nav [aria-current="page"] .material-icon { color: var(--color-accent); }
 .workspace-links a { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3); color: var(--color-ink-2); text-decoration: none; }
+.workspace-links small { color: var(--color-muted); }
 .workspace-links .material-icon { width: 18px; height: 18px; flex-basis: 18px; color: var(--color-muted); }
 .resource-search-trigger { width: min(380px,50%); justify-content: flex-start; font-weight: 400; color: var(--color-muted); box-shadow: none; background: var(--color-key-face); }
 .resource-search-trigger kbd { margin-left: auto; font-size: 12px; }

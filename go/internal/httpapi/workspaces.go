@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
@@ -106,7 +107,7 @@ func ideSession(ctx context.Context, target *workspaceDestination) (string, erro
 
 func workspaceTarget(kind string, r *http.Request) (*workspaceDestination, error) {
 	if os.Getenv("KIONGA_ENVIRONMENT") == "production" && os.Getenv("KIONGA_TRUSTED_WORKSPACE_PROXY") != "true" && os.Getenv("KIONGA_WORKSPACE_BASE_DOMAIN") == "" {
-		return nil, fmt.Errorf("Public same-origin workspaces are disabled. Configure isolated workspace access with your administrator")
+		return nil, workspaceWithoutIsolation(r)
 	}
 	key := map[string]string{"workbench": "KIONGA_JUPYTER_UPSTREAM", "ide": "KIONGA_IDE_UPSTREAM", "langflow": "KIONGA_LANGFLOW_UPSTREAM"}[kind]
 	if key == "" {
@@ -127,10 +128,7 @@ func workspaceTarget(kind string, r *http.Request) (*workspaceDestination, error
 	}
 	raw := os.Getenv(key)
 	if raw == "" {
-		if managesConnections(principal(r)) {
-			return nil, fmt.Errorf("This workspace is not set up. Set %s on the gateway to its address, then restart the gateway. The Kionga Compose stack sets it for you", key)
-		}
-		return nil, fmt.Errorf("This workspace is not set up. Ask an administrator to set it up")
+		return nil, workspaceWithoutUpstream(r, kind, key)
 	}
 	p := principal(r)
 	if strings.Contains(raw, "{subject}") {
@@ -252,13 +250,16 @@ func (s *Server) projectOptions(w http.ResponseWriter, r *http.Request) {
 // Workspace readiness states. The console shows the message verbatim; the
 // state lets it pick the right next step without parsing prose.
 const (
-	workspaceReady        = "ready"
-	workspaceOffline      = "offline"
-	workspaceForbidden    = "forbidden"
-	workspaceUnconfigured = "unconfigured"
-	workspaceUnauthorized = "unauthorized"
-	workspaceMisrouted    = "misrouted"
-	workspaceStarting     = "starting"
+	workspaceReady     = "ready"
+	workspaceOffline   = "offline"
+	workspaceForbidden = "forbidden"
+	// workspaceNotConfigured: nobody has set the workspace up on this install.
+	// workspaceUnavailable: it is set up, but not usable by this person now.
+	workspaceNotConfigured = "not_configured"
+	workspaceUnavailable   = "unavailable"
+	workspaceUnauthorized  = "unauthorized"
+	workspaceMisrouted     = "misrouted"
+	workspaceStarting      = "starting"
 )
 
 // classifyWorkspaceProbe explains a non-2xx readiness probe. A 404 on the
@@ -298,6 +299,8 @@ func (s *Server) workspaces(w http.ResponseWriter, r *http.Request) {
 		State     string `json:"state"`
 		URL       string `json:"url,omitempty"`
 		Message   string `json:"message"`
+		// Setup is present only when State is not_configured.
+		Setup *workspaceSetup `json:"setup,omitempty"`
 		// Lifecycle describes start and stop for JupyterLab and the IDE.
 		Lifecycle *workspaceLifecycleView `json:"lifecycle,omitempty"`
 	}
@@ -332,8 +335,10 @@ func (s *Server) workspaces(w http.ResponseWriter, r *http.Request) {
 			}
 			target, err := workspaceTarget(kind, r)
 			if err != nil {
-				e.State = workspaceUnconfigured
-				e.Message = err.Error()
+				e.State, e.Message = workspaceUnavailable, err.Error()
+				if missing := (*workspaceNotSetUp)(nil); errors.As(err, &missing) {
+					e.State, e.Setup = workspaceNotConfigured, &missing.setup
+				}
 				return
 			}
 			endpoint := strings.TrimRight(target.String(), "/") + "/healthz"
@@ -361,7 +366,7 @@ func (s *Server) workspaces(w http.ResponseWriter, r *http.Request) {
 			response, err := client.Do(request) // #nosec G704 -- upstream is operator config or KiongaWorkspace discovery, validated by workspaceTarget
 			if err != nil {
 				e.State = workspaceOffline
-				if kind == "ide" && os.Getenv("KIONGA_ENVIRONMENT") != "production" {
+				if kind == "ide" && os.Getenv("KIONGA_ENVIRONMENT") != "production" && managesConnections(principal(r)) {
 					e.Message = "IDE is offline. Run make -C deploy ide-up from the Kionga workspace folder, then retry."
 				} else {
 					e.Message = "Workspace is offline. Ask your administrator to start it."
@@ -371,6 +376,9 @@ func (s *Server) workspaces(w http.ResponseWriter, r *http.Request) {
 			response.Body.Close()
 			if response.StatusCode < 200 || response.StatusCode >= 300 {
 				e.State, e.Message = classifyWorkspaceProbe(ctx, client, kind, target, response.StatusCode)
+				if !managesConnections(principal(r)) {
+					e.Message = workspaceFault(kind, e.State)
+				}
 				return
 			}
 			e.State = workspaceReady
@@ -413,7 +421,7 @@ func (s *Server) workspaceProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := workspaceTarget(kind, r)
 	if err != nil {
-		writeError(w, 503, "workspace_unavailable", err.Error())
+		writeWorkspaceUnavailable(w, err)
 		return
 	}
 	if expected, ok := r.Context().Value(edgeWorkspaceNameKey{}).(string); ok && target.name != expected {
@@ -511,7 +519,7 @@ func (s *Server) launchWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := workspaceTarget(kind, r)
 	if err != nil {
-		writeError(w, 503, "workspace_unavailable", err.Error())
+		writeWorkspaceUnavailable(w, err)
 		return
 	}
 	var req struct {

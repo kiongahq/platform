@@ -104,8 +104,19 @@ administrator, and the gateway does not send them the steps or variable names.
 | **Storage** | No storage address is set and nothing answers at the default one. A set address that does not answer is reported as a fault instead. |
 | **Functions** | No OpenFaaS connection is in use and `OPENFAAS_URL` is not set. |
 | **Container agents** | The gateway is not in Kubernetes mode and `AGENT_RUNTIME_URL` is not set, so nothing would run an agent. With `AGENT_RUNTIME_URL`, as in the Compose stack, one shared runtime runs the graph factory of each agent. The form then says that no container is started. |
-| **JupyterLab**, **Browser IDE** | `KIONGA_JUPYTER_UPSTREAM` or `KIONGA_IDE_UPSTREAM` is not set on the gateway. |
+| **JupyterLab**, **Browser IDE** | `KIONGA_JUPYTER_UPSTREAM` or `KIONGA_IDE_UPSTREAM` is not set on the gateway. On Kubernetes, `KIONGA_WORKSPACE_NAMESPACE` is not set. In production, `KIONGA_WORKSPACE_BASE_DOMAIN` is not set. The sidebar marks the entry as not set up. |
 | **Realtime** | Kafka is not `ready`, or no terminal is available. The demo commands appear when both are known to be ready, so not for an account that may not read the state of Kafka. Kionga does not check the real-time processor. |
+
+A workspace that is set up but stopped, refused or failing is reported as a fault
+instead. In `GET /api/v1/workspaces` the two differ by `state`: `not_configured`,
+with the explanation in `setup`, or one of the other states. The launch answers
+`409 not_configured` in the first case and `503 workspace_unavailable` in the
+second.
+
+With the Compose stack, `make -C deploy local-up` starts JupyterLab,
+`make -C deploy ide-up` the Browser IDE and `make -C deploy langflow-up` the
+Langflow canvas. Run them from the folder that holds your copy of the deploy
+repository.
 
 A project, and the **New project** form, list the services that the template needs
 with the state Kionga knows. The project status `ready` only means that its record

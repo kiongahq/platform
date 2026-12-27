@@ -203,18 +203,121 @@ func TestSetupStepsReachOnlyPeopleWhoCanFollowThem(t *testing.T) {
 	}
 }
 
+// A workspace that nobody has set up is not a fault. The list and the launch say
+// so with a state of their own, and send the steps only to people who can follow
+// them.
 func TestWorkspaceThatIsNotSetUpNamesTheNextStep(t *testing.T) {
-	for _, name := range []string{"KIONGA_ENVIRONMENT", "KIONGA_WORKSPACE_NAMESPACE", "KIONGA_JUPYTER_UPSTREAM", "KIONGA_IDE_UPSTREAM"} {
-		t.Setenv(name, "")
+	clean := func() {
+		for _, name := range []string{"KIONGA_ENVIRONMENT", "KIONGA_RUNTIME", "KUBERNETES_SERVICE_HOST", "KIONGA_WORKSPACE_NAMESPACE", "KIONGA_WORKSPACE_BASE_DOMAIN", "KIONGA_TRUSTED_WORKSPACE_PROXY", "KIONGA_JUPYTER_UPSTREAM", "KIONGA_IDE_UPSTREAM", "KIONGA_LANGFLOW_UPSTREAM"} {
+			t.Setenv(name, "")
+		}
 	}
-	for kind, variable := range map[string]string{"workbench": "KIONGA_JUPYTER_UPSTREAM", "ide": "KIONGA_IDE_UPSTREAM"} {
-		for role, want := range map[string]string{auth.RoleAdmin: "Set " + variable + " on the gateway", auth.RoleOperator: "Set " + variable, auth.RoleUser: "Ask an administrator", auth.RoleEngineer: "Ask an administrator"} {
-			r := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil)
-			_, err := workspaceTarget(kind, r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "someone", Roles: []string{role}})))
-			if err == nil || !strings.Contains(err.Error(), want) || (want == "Ask an administrator" && strings.Contains(err.Error(), "KIONGA_")) {
-				t.Errorf("%s for %s: %v", kind, role, err)
+	variable := regexp.MustCompile(`[A-Z]+_[A-Z_]+`)
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		step map[string]string
+	}{
+		"Compose":    {nil, map[string]string{"workbench": "make -C deploy local-up", "ide": "make -C deploy ide-up"}},
+		"Kubernetes": {map[string]string{"KIONGA_RUNTIME": "kubernetes"}, map[string]string{"workbench": "KIONGA_WORKSPACE_NAMESPACE", "ide": "KIONGA_WORKSPACE_NAMESPACE"}},
+		"production without isolation": {map[string]string{"KIONGA_ENVIRONMENT": "production", "KIONGA_RUNTIME": "kubernetes", "KIONGA_WORKSPACE_NAMESPACE": "workspaces"},
+			map[string]string{"workbench": "KIONGA_WORKSPACE_BASE_DOMAIN", "ide": "KIONGA_WORKSPACE_BASE_DOMAIN"}},
+	} {
+		clean()
+		for key, value := range tc.env {
+			t.Setenv(key, value)
+		}
+		for role, manages := range map[string]bool{auth.RoleAdmin: true, auth.RoleOperator: true, auth.RoleEngineer: false} {
+			person := auth.Principal{Subject: "someone", Roles: []string{role}}
+			server := &Server{store: store.New()}
+			for kind, step := range tc.step {
+				item := listedWorkspace(t, server, person, kind)
+				if item.State != "not_configured" || item.Available || item.Setup == nil || item.Setup.Message == "" {
+					t.Fatalf("%s %s for %s: %+v", name, kind, role, item)
+				}
+				r := newTestRequest(http.MethodPost, "/api/v1/workspaces/"+kind+"/launch", strings.NewReader(`{"project_id":""}`))
+				r.SetPathValue("kind", kind)
+				launched := httptest.NewRecorder()
+				server.launchWorkspace(launched, r.WithContext(auth.WithPrincipal(r.Context(), person)))
+				answer := decodeInto[struct {
+					Error, Message string
+					Steps          []string
+				}](t, launched)
+				if launched.Code != http.StatusConflict || answer.Error != "not_configured" || answer.Message != item.Setup.Message || !slices.Equal(answer.Steps, item.Setup.Steps) {
+					t.Fatalf("%s %s for %s: launch: %d %s", name, kind, role, launched.Code, launched.Body.String())
+				}
+				all := strings.Join(answer.Steps, " ")
+				if manages && !strings.Contains(all, step) {
+					t.Fatalf("%s %s for %s: steps %q", name, kind, role, answer.Steps)
+				}
+				if !manages && (len(answer.Steps) > 0 || variable.MatchString(launched.Body.String()+item.Message) || !strings.Contains(item.Message, "Ask an administrator")) {
+					t.Fatalf("%s %s for %s: %s %q", name, kind, role, launched.Body.String(), item.Message)
+				}
 			}
 		}
+	}
+}
+
+type workspaceItem struct {
+	ID, State, Message string
+	Available          bool
+	Setup              *struct {
+		Message string
+		Steps   []string
+	}
+}
+
+// listedWorkspace is one entry of GET /api/v1/workspaces, as person gets it.
+func listedWorkspace(t *testing.T, server *Server, person auth.Principal, kind string) workspaceItem {
+	t.Helper()
+	r := newTestRequest(http.MethodGet, "/api/v1/workspaces", nil)
+	response := httptest.NewRecorder()
+	server.workspaces(response, r.WithContext(auth.WithPrincipal(r.Context(), person)))
+	for _, item := range decodeInto[struct{ Items []workspaceItem }](t, response).Items {
+		if item.ID == kind {
+			return item
+		}
+	}
+	t.Fatalf("no %s entry: %s", kind, response.Body.String())
+	return workspaceItem{}
+}
+
+// A workspace that is set up but refused or failing stays a fault. Only people
+// who can repair the install read how.
+func TestWorkspaceFaultsAreNotSetupGaps(t *testing.T) {
+	rejecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer rejecting.Close()
+	for _, name := range []string{"KIONGA_ENVIRONMENT", "KIONGA_RUNTIME", "KIONGA_WORKSPACE_NAMESPACE", "KIONGA_JUPYTER_TOKEN", "KIONGA_IDE_PASSWORD"} {
+		t.Setenv(name, "")
+	}
+	server := &Server{store: store.New()}
+	engineer := auth.Principal{Subject: "eng", Roles: []string{auth.RoleEngineer}}
+	for name, tc := range map[string]struct {
+		kind, upstream, state, repair string
+	}{
+		"rejected":  {"workbench", rejecting.URL + "/{subject}", workspaceUnauthorized, "KIONGA_JUPYTER_TOKEN"},
+		"offline":   {"ide", "http://127.0.0.1:1/{subject}", workspaceOffline, "make -C deploy ide-up"},
+		"bad entry": {"ide", "ftp://ide/{subject}", workspaceUnavailable, ""},
+	} {
+		t.Setenv(map[string]string{"workbench": "KIONGA_JUPYTER_UPSTREAM", "ide": "KIONGA_IDE_UPSTREAM"}[tc.kind], tc.upstream)
+		for _, person := range []auth.Principal{localAdmin, engineer} {
+			item := listedWorkspace(t, server, person, tc.kind)
+			if item.State != tc.state || item.Setup != nil || item.Message == "" {
+				t.Fatalf("%s for %s: %+v", name, person.Subject, item)
+			}
+			manages := person.Subject == localAdmin.Subject
+			if manages && !strings.Contains(item.Message, tc.repair) {
+				t.Fatalf("%s: an administrator is not told how to repair it: %q", name, item.Message)
+			}
+			if !manages && regexp.MustCompile(`[A-Z]+_[A-Z_]+|make -C|docker`).MatchString(item.Message) {
+				t.Fatalf("%s: a person who cannot repair it is told to: %q", name, item.Message)
+			}
+		}
+	}
+	// The shared Compose workspace belongs to the local administrator. For
+	// others this is a refusal, not a missing setup.
+	t.Setenv("KIONGA_IDE_UPSTREAM", "http://ide:8080")
+	if item := listedWorkspace(t, server, engineer, "ide"); item.State != workspaceUnavailable || item.Setup != nil {
+		t.Fatalf("a refused workspace: %+v", item)
 	}
 }
 

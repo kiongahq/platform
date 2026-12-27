@@ -114,6 +114,33 @@ export default function ConsolePage({ view }: { view?: string }) {
     </Suspense>
   );
 }
+/** Opens JupyterLab and the IDE. One that nobody has set up on this install says
+ * so before the click: its page has setup steps, not a tool. */
+export function WorkspaceToolLinks({ identity, workspaces, project }: { identity: Identity; workspaces: Entity[]; project: string }) {
+  return (
+    <>
+      {[["workbench", "JupyterLab"], ["ide", "Browser IDE"]]
+        .filter(([tool]) => hasService(identity, tool))
+        .map(([tool, name]) => {
+          const missing = workspaces.some((item) => item.id === tool && item.state === "not_configured");
+          return (
+            <a
+              id={`${tool}-link`}
+              key={tool}
+              aria-label={missing ? `${name}, not set up` : name}
+              href={`/workspace?tool=${tool}${project ? `&project=${encodeURIComponent(project)}` : ""}`}
+            >
+              <Icon name={tool} />
+              <span>
+                {name}
+                {missing && <small> (not set up)</small>}
+              </span>
+            </a>
+          );
+        })}
+    </>
+  );
+}
 function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const route = useRouter(),
     pathname = usePathname(),
@@ -408,21 +435,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
             ))}
           </nav>
           <div className="workspace-links">
-            {["workbench", "ide"]
-              .filter((tool) => hasService(identity, tool))
-              .map((tool) => (
-                <a
-                  id={`${tool === "workbench" ? "workbench" : "ide"}-link`}
-                  key={tool}
-                  aria-label={tool === "workbench" ? "JupyterLab" : "Browser IDE"}
-                  href={`/workspace?tool=${tool}${project ? `&project=${encodeURIComponent(project)}` : ""}`}
-                >
-                  <Icon name={tool} />
-                  <span>
-                    {tool === "workbench" ? "JupyterLab" : "Browser IDE"}
-                  </span>
-                </a>
-              ))}
+            <WorkspaceToolLinks identity={identity} workspaces={items(workspaceQuery.data)} project={project} />
             {website && (
               <a id="website-link" aria-label="Kionga website" href={website} target="_blank" rel="noopener noreferrer">
                 <Icon name="website" />
