@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,42 @@ func TestAsksAbout(t *testing.T) {
 	for _, info := range Catalog() {
 		if !strings.ContainsAny(info.Resource, "<*") {
 			t.Errorf("%s documents no resource shape: %q", info.Action, info.Resource)
+		}
+	}
+	// The kinds here are written down apart from the catalog's text.
+	kinds := map[string]string{
+		"project": ProjectResource("p"), "pipeline": PipelineResource("p", "x"), "model": ModelResource("p", "x"), "agent": AgentResource("p", "x"),
+		"function": FunctionResource("p", "x"), "rag": RAGResource("p", "x"), "knowledge": KnowledgeResource("p", "x"),
+		"workspace": WorkspaceResource("", "x"), "project workspace": WorkspaceResource("p", "x"), "bucket": BucketResource("x"), "catalog": CatalogResource("x", "x"),
+		"feature": FeatureResource("x"), "connection": ConnectionResource("x"), "blog": BlogResource("x"), "policy": PolicyResource("x"), "group": GroupResource("x"), "user": UserResource("x"),
+	}
+	used := map[string][]string{
+		ModelRead: {"model"}, ModelRegister: {"model"}, ModelPromote: {"model"}, ModelDeploy: {"model"}, ModelPredict: {"model"},
+		RAGRead: {"rag"}, RAGWrite: {"rag"}, RAGQuery: {"rag"}, RAGGenerate: {"rag"}, RAGUseKnowledge: {"knowledge"},
+		AgentRead: {"agent"}, AgentDeploy: {"agent"}, AgentTraffic: {"agent"}, AgentInvoke: {"agent"},
+		FunctionRead: {"function"}, FunctionDeploy: {"function"}, FunctionDelete: {"function"}, FunctionInvoke: {"function"},
+		StorageList: {"bucket"}, StorageRead: {"bucket"}, CatalogRead: {"catalog"}, ProjectRead: {"project"}, ProjectCreate: {"project"},
+		PipelineRead: {"pipeline"}, PipelineWrite: {"pipeline"}, PipelineRun: {"pipeline"}, LogsRead: {"pipeline"},
+		PipelineOverrideParameters: {"pipeline"}, PipelineOverrideResources: {"pipeline"}, PipelineOverrideImage: {"pipeline"},
+		WorkspaceOpen: {"workspace", "project workspace"}, FeatureRead: {"feature"}, FeatureWrite: {"feature"},
+		SecretRead: {"connection"}, InfraProvision: {"connection"}, BlogWrite: {"blog"}, BlogPublish: {"blog"},
+		PolicyRead: {"policy", "group", "user"}, PolicyWrite: {"policy", "group"}, PolicyAttach: {"policy"}, UserManage: {"user"},
+	}
+	for _, info := range Catalog() {
+		if len(used[info.Action]) == 0 {
+			t.Errorf("%s is not in this test", info.Action)
+		}
+		for kind, resource := range kinds {
+			every := resource[:strings.LastIndex(resource, "/")+1] + "*"
+			if want := slices.Contains(used[info.Action], kind); AsksAbout(info.Action, resource) != want || want && !AsksAbout(info.Action, every) {
+				t.Errorf("AsksAbout(%s) of a %s is %v, of every one %v; want %v", info.Action, kind, AsksAbout(info.Action, resource), AsksAbout(info.Action, every), want)
+			}
+			if AsksAbout(info.Action, resource+"/x/x/x") {
+				t.Errorf("%s accepts more than a %s: %s", info.Action, kind, resource+"/x/x/x")
+			}
+		}
+		if !AsksAbout(info.Action, "*") {
+			t.Errorf("%s does not accept every resource", info.Action)
 		}
 	}
 	for _, test := range []struct {
