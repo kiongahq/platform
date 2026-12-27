@@ -481,7 +481,8 @@ func (f *designerKnowledge) hold(path, marker string) (resume func() string) {
 	request := newTestRequest("GET", path+"/events", nil)
 	request.Header.Set("Accept", "text/event-stream")
 	request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}}))
-	closed := make(chan struct{})
+	closed, let := make(chan struct{}), sync.OnceFunc(func() { close(w.release) })
+	f.t.Cleanup(let) // a failed test must not leave the stream waiting
 	go func() { f.handler.ServeHTTP(w, request); close(closed) }()
 	select {
 	case <-w.held:
@@ -489,7 +490,7 @@ func (f *designerKnowledge) hold(path, marker string) (resume func() string) {
 		f.t.Fatalf("the stream never sent %q", marker)
 	}
 	return func() string {
-		close(w.release)
+		let()
 		select {
 		case <-closed:
 		case <-time.After(10 * time.Second):
@@ -516,43 +517,62 @@ func TestStoredEventsStopWithKnowledgeAccess(t *testing.T) {
 	}
 }
 
-// Tokens still queued when the run ends are sent before the end. Eight clients,
-// because the old code lost them only when its timer came first.
+// Tokens that are still queued when the run ends are sent, each in its place
+// among the stored events. They arrive here while the stream reads the ended
+// run, which is the last time it looks.
 func TestQueuedTokensArriveBeforeTheEnd(t *testing.T) {
 	f := newDesignerKnowledge(t)
 	design := f.save(f.design(f.p1, f.ref))
 	run := f.quoting(design)
-	clients := []func() string{}
-	for range 8 {
-		clients = append(clients, f.hold(design+"/runs/"+run.ID, "run.started"))
+	for _, text := range []string{"Orders ", "arrive ", "Monday.", ""} {
+		f.say(text)
 	}
-	want := ""
-	for i := range 20 {
-		word := fmt.Sprintf("w%d.", i)
-		want += word
-		f.say(word)
-	}
-	f.say("")
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if stored, err := store.GetDoc[designRun](f.repo, designRunKind, run.ID); err == nil && stored.terminal() {
-			break
-		}
+	for deadline := time.Now().Add(5 * time.Second); !run.terminal(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the run did not finish")
 		}
+		if stored, err := store.GetDoc[designRun](f.repo, designRunKind, run.ID); err == nil {
+			run = stored
+		}
 	}
-	time.Sleep(300 * time.Millisecond) // the streams' own timers are due too
-	for i, resume := range clients {
-		body, got := resume(), ""
-		for _, line := range strings.Split(body, "\n") {
-			var event struct{ Type, Delta string }
-			if data, ok := strings.CutPrefix(line, "data: "); ok && json.Unmarshal([]byte(data), &event) == nil && event.Type == "node.delta" {
-				got += event.Delta
+	stored, last := map[int]bool{}, 0
+	for _, raw := range run.Events {
+		var head runEventHead
+		_ = json.Unmarshal(raw, &head)
+		stored[head.Seq], last = true, head.Seq
+	}
+	want := []int{}
+	for seq := range last + 1 {
+		want = append(want, seq)
+	}
+	if len(stored)+3 != len(want) || !stored[last] {
+		t.Fatalf("the run stored %d of %d events, want all but its 3 tokens", len(stored), len(want))
+	}
+	path, reads := design+"/runs/"+run.ID, 0
+	f.faults.fail(func(kind, id string) bool {
+		if kind == designRunKind && id == run.ID {
+			if reads++; reads == 2 { // the first read opens the stream
+				for seq := range last {
+					if !stored[seq] {
+						deltas.publish(run.ID, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","node_id":"model","delta":"."}`, seq))
+					}
+				}
 			}
 		}
-		if got != want || !strings.HasSuffix(strings.TrimSpace(body), `{"status":"succeeded"}`) {
-			t.Errorf("client %d got %q: %s", i, got, body)
+		return false
+	})
+	got := []int{}
+	body := f.until(f.follow(path), "")
+	for _, line := range strings.Split(body, "\n") {
+		var event struct {
+			Seq *int
 		}
+		if data, ok := strings.CutPrefix(line, "data: "); ok && json.Unmarshal([]byte(data), &event) == nil && event.Seq != nil {
+			got = append(got, *event.Seq)
+		}
+	}
+	if !slices.Equal(got, want) || !strings.HasSuffix(strings.TrimSpace(body), `{"status":"succeeded"}`) {
+		t.Fatalf("sequence %v, want %v: %s", got, want, body)
 	}
 }
 

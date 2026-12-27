@@ -785,10 +785,12 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
 		flusher.Flush()
 	}
-	queued := func(text *strings.Builder) {
-		for n := len(live); n > 0; n-- {
-			fmt.Fprintf(text, "event: delta\ndata: %s\n\n", <-live)
+	queued := func() [][]byte {
+		tokens := make([][]byte, len(live))
+		for i := range tokens {
+			tokens[i] = <-live
 		}
+		return tokens
 	}
 	var checked time.Time
 	// Access counts from before the check, so a change during it is seen next time.
@@ -799,25 +801,21 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		current, err := store.GetDoc[designRun](s.store, designRunKind, run.ID)
 		run.LocalKnowledge = current.LocalKnowledge
-		var text strings.Builder
-		if err == nil && current.view().terminal() {
-			queued(&text) // all of the run's tokens came before its end was stored
-		}
+		// Taken after the run was read: once its end is stored, every token of
+		// it is here.
+		tokens := queued()
 		if err != nil || !readable() {
 			missing()
 			return
 		}
-		fmt.Fprint(w, text.String()) // #nosec G705 -- JSON events from the runner
 		events, last := page(current)
-		for _, raw := range events {
+		for _, item := range runFrames(events, tokens) {
 			// A slow reader can hold up a write for long enough to lose access.
 			if time.Since(checked) > knowledgeCheckAge && !readable() {
 				missing()
 				return
 			}
-			var head runEventHead
-			_ = json.Unmarshal(raw, &head)
-			fmt.Fprintf(w, "id: %d\nevent: run\ndata: %s\n\n", head.Seq, raw) // #nosec G705 -- stored JSON event
+			fmt.Fprint(w, item) // #nosec G705 -- JSON events from the runner
 			heartbeat = time.Now()
 		}
 		after = last
@@ -851,20 +849,40 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 				case <-time.After(pause):
 				}
 			}
-			var text strings.Builder
-			fmt.Fprintf(&text, "event: delta\ndata: %s\n\n", raw)
-			queued(&text)
+			text := strings.Join(runFrames(nil, append([][]byte{raw}, queued()...)), "")
 			if !readable() {
 				missing()
 				return
 			}
-			fmt.Fprint(w, text.String()) // #nosec G705 -- JSON events from the runner
+			fmt.Fprint(w, text) // #nosec G705 -- JSON events from the runner
 			flusher.Flush()
 			heartbeat = time.Now()
 			goto wait
 		case <-ticker.C:
 		}
 	}
+}
+
+// runFrames writes stored events and live tokens as Server-Sent Events in the
+// order of the run. Both lists are in that order. Only a stored event has an
+// ID, because a client can resume only from those.
+func runFrames(events []json.RawMessage, tokens [][]byte) []string {
+	seq := func(raw []byte) int {
+		var head runEventHead
+		_ = json.Unmarshal(raw, &head)
+		return head.Seq
+	}
+	frames := make([]string, 0, len(events)+len(tokens))
+	for len(events)+len(tokens) > 0 {
+		if len(events) == 0 || len(tokens) > 0 && seq(tokens[0]) < seq(events[0]) {
+			frames = append(frames, fmt.Sprintf("event: delta\ndata: %s\n\n", tokens[0]))
+			tokens = tokens[1:]
+			continue
+		}
+		frames = append(frames, fmt.Sprintf("id: %d\nevent: run\ndata: %s\n\n", seq(events[0]), events[0]))
+		events = events[1:]
+	}
+	return frames
 }
 
 // deltaHub relays token deltas from a run executing on this replica to its
