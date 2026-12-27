@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -90,7 +91,14 @@ func (f *limitsFixture) call(subject, role, method, path, body string) *httptest
 
 func (f *limitsFixture) explain(caller, role, about, action, resource string) (accessAnswer, policy.Decision) {
 	f.t.Helper()
+	return f.explainUnder(nil, caller, role, about, action, resource)
+}
+
+// explainUnder asks with simulated conditions: ip, at or resource_profile.
+func (f *limitsFixture) explainUnder(conditions url.Values, caller, role, about, action, resource string) (accessAnswer, policy.Decision) {
+	f.t.Helper()
 	query := url.Values{"action": {action}, "resource": {resource}}
+	maps.Copy(query, conditions)
 	if about != caller {
 		query.Set("principal", about)
 	}
@@ -611,4 +619,126 @@ func TestSimulatorDoesNotTellWhatTheCatalogHides(t *testing.T) {
 			t.Errorf("an administrator is not told: %+v", answer)
 		}
 	})
+}
+
+// What the caller is told goes by their real request. A question about another
+// address or time, about oneself too, must not open the view that the policies
+// close for the caller here and now.
+func TestSimulatorShowsOnlyWhatTheCallerSeesNow(t *testing.T) {
+	const missing, person = "zzzz", limitsPerson
+	hour := time.Now().UTC().Hour()
+	later := time.Now().UTC().Add(6 * time.Hour).Format(time.RFC3339)
+	access := api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"}, Compute: api.ComputeGrant{Profile: "custom"}}
+	churn := func(name string) string { return policy.CatalogResource("model", name) }
+	score := func(name string) string { return policy.FunctionResource("prj-demo", name) }
+	for name, test := range map[string]struct {
+		conditions *policy.Conditions // under which the reads are denied
+		simulated  url.Values
+	}{
+		"another address": {&policy.Conditions{IPCIDR: []string{"192.0.2.0/24"}}, url.Values{"ip": {"10.0.0.1"}}},
+		"another time":    {&policy.Conditions{UTCHours: &policy.HourWindow{Start: hour, End: (hour + 2) % 24}}, url.Values{"at": {later}}},
+		"no condition":    {nil, nil},
+	} {
+		for _, asker := range []struct{ subject, role, about string }{{person, auth.RoleUser, person}, {"helpdesk", auth.RoleUser, person}, {"root", auth.RoleAdmin, person}, {"root", auth.RoleAdmin, "root"}} {
+			t.Run(name+", "+asker.subject+" about "+asker.about, func(t *testing.T) {
+				f := newLimitsFixture(t)
+				for _, subject := range []string{person, "helpdesk"} {
+					if _, err := f.repo.UpsertUserAccess(subject, access, "root"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				statements := []policy.Statement{{Sid: "Hide", Effect: policy.Deny, Actions: []string{policy.CatalogRead, policy.FunctionRead}, Resources: []string{"*"}, Conditions: test.conditions}}
+				if asker.subject == "helpdesk" {
+					statements = append(statements, policy.Statement{Sid: "Ask", Effect: policy.Allow, Actions: []string{policy.PolicyRead}, Resources: []string{"*"}})
+				}
+				f.attachAll(asker.subject, statements)
+				for action, resource := range map[string]func(string) string{policy.CatalogRead: churn, policy.FunctionDeploy: score} {
+					existing := map[string]string{policy.CatalogRead: "churn", policy.FunctionDeploy: "score"}[action]
+					said := func(name string) string {
+						answer, decision := f.explainUnder(test.simulated, asker.subject, asker.role, asker.about, action, resource(name))
+						if test.conditions != nil && !decision.Allowed {
+							t.Errorf("the simulated conditions do not allow %s, so this shows nothing: %+v", action, decision)
+						}
+						return strings.ReplaceAll(mustJSON(t, []any{answer, decision}), name, "NAME")
+					}
+					if known, unknown := said(existing), said(missing); known != unknown {
+						t.Errorf("%s tells what exists:\n%s\n%s", action, known, unknown)
+					}
+				}
+			})
+		}
+	}
+	// A person who can see these things is told about them, also when they ask
+	// about another address.
+	t.Run("a real view", func(t *testing.T) {
+		f := newLimitsFixture(t)
+		if _, err := f.repo.UpsertUserAccess(person, access, "root"); err != nil {
+			t.Fatal(err)
+		}
+		f.attachAll(person, []policy.Statement{{Sid: "Elsewhere", Effect: policy.Deny, Actions: []string{policy.CatalogRead}, Resources: []string{"*"}, Conditions: &policy.Conditions{IPCIDR: []string{"203.0.113.0/24"}}}})
+		for address, allowed := range map[string]bool{"": true, "10.0.0.1": true, "203.0.113.7": false} {
+			answer, _ := f.explainUnder(url.Values{"ip": {address}}, person, auth.RoleUser, person, policy.CatalogRead, churn("churn"))
+			if (answer.Outcome == outcomeAllowed) != allowed {
+				t.Errorf("their own item from %q: %+v", address, answer)
+			}
+		}
+		// Without function capacity only a replacement passes the quota.
+		if answer, _ := f.explain(person, auth.RoleUser, person, policy.FunctionDeploy, score("score")); answer.Outcome != outcomeAllowed || !strings.Contains(mustJSON(t, answer), "Replacing a function") {
+			t.Errorf("replace a function they can see: %+v", answer)
+		}
+		if answer, _ := f.explain(person, auth.RoleUser, person, policy.FunctionDeploy, score(missing)); answer.Outcome != outcomeLimited {
+			t.Errorf("a new function without capacity: %+v", answer)
+		}
+	})
+	// The route decides too: someone without the service cannot open the list.
+	t.Run("the service is not assigned", func(t *testing.T) {
+		f := newLimitsFixture(t)
+		narrow := access
+		narrow.Services = []string{"overview"}
+		for subject, grant := range map[string]api.UpsertUserAccessRequest{person: access, "helpdesk": narrow} {
+			if _, err := f.repo.UpsertUserAccess(subject, grant, "root"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The policies allow the reads, so only the route refuses them.
+		f.attach("helpdesk", policy.Allow, policy.PolicyRead, policy.CatalogRead, policy.FunctionRead)
+		for existing, resource := range map[string]func(string) string{"churn": churn, "score": score} {
+			action := map[string]string{"churn": policy.CatalogRead, "score": policy.FunctionDeploy}[existing]
+			known, _ := f.explain("helpdesk", auth.RoleUser, person, action, resource(existing))
+			unknown, _ := f.explain("helpdesk", auth.RoleUser, person, action, resource(missing))
+			if a, b := strings.ReplaceAll(mustJSON(t, known), existing, "NAME"), strings.ReplaceAll(mustJSON(t, unknown), missing, "NAME"); a != b {
+				t.Errorf("%s tells what exists:\n%s\n%s", action, a, b)
+			}
+		}
+	})
+}
+
+// The simulator asks the policies about the name that the route asks about,
+// however the question spells it.
+func TestSimulatorSpellsResourcesLikeTheRoutes(t *testing.T) {
+	f := newLimitsFixture(t)
+	f.attachAll("root", []policy.Statement{{Sid: "Protected", Effect: policy.Deny, Actions: []string{policy.UserManage, policy.FunctionDelete}, Resources: []string{policy.UserResource("ada"), policy.FunctionResource("prj-demo", "score")}}})
+	for resource, allowed := range map[string]bool{
+		"kionga:user/ada": false, "kionga:user/%20ada%20": false, "kionga:user/%61da": false, "kionga:user/%09ada": false,
+		"kionga:user/bea": true, "kionga:user/a%20da": true, "kionga:user/*": true,
+	} {
+		answer, decision := f.explain("root", auth.RoleAdmin, "root", policy.UserManage, resource)
+		if decision.Allowed != allowed || (answer.Outcome == outcomeAllowed) != allowed {
+			t.Errorf("%s: decision %+v, answer %+v; want allowed %v", resource, decision, answer, allowed)
+		}
+		if name := strings.TrimPrefix(resource, "kionga:user/"); name != "*" {
+			response := f.call("root", auth.RoleAdmin, http.MethodPut, "/api/v1/admin/users/"+name, `{"role":"viewer"}`)
+			if (response.Code == http.StatusOK) != allowed {
+				t.Errorf("the route for %s = %d: %s", resource, response.Code, response.Body.String())
+			}
+		}
+	}
+	if _, decision := f.explain("root", auth.RoleAdmin, "root", policy.FunctionDelete, "kionga:project/prj%2Ddemo/function/%73core"); decision.Allowed {
+		t.Errorf("another spelling of a protected function is allowed: %+v", decision)
+	}
+	for _, resource := range []string{"kionga:user/%20", "kionga:user/"} {
+		if response := f.call("root", auth.RoleAdmin, http.MethodGet, "/api/v1/iam/explain?action=user:Manage&resource="+url.QueryEscape(resource), ""); response.Code == http.StatusOK {
+			t.Errorf("%q names nobody, but the answer is %s", resource, response.Body.String())
+		}
+	}
 }

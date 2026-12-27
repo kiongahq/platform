@@ -320,3 +320,22 @@ func TestNewResourceBaselines(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalResource(t *testing.T) {
+	for resource, want := range map[string]string{
+		"*":                        "*",
+		"kionga:*":                 "kionga:*",
+		"kionga:user/*":            "kionga:user/*",
+		"kionga:user/%61da":        UserResource("ada"),
+		"kionga:user/%20ada":       UserResource(" ada"),
+		"kionga:user/ada%2fbea":    UserResource("ada/bea"),
+		"kionga:user/100%":         UserResource("100%"),
+		"kionga:project/%70/rag/*": RAGResource("p", "*"),
+	} {
+		if got := CanonicalResource(resource); got != want {
+			t.Errorf("%s = %s, want %s", resource, got, want)
+		} else if again := CanonicalResource(got); again != got {
+			t.Errorf("%s changes again to %s", got, again)
+		}
+	}
+}

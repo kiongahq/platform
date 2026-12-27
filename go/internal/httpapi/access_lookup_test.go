@@ -727,6 +727,32 @@ func TestLastAdministratorLoginIsKept(t *testing.T) {
 	})
 }
 
+// An attachment is stored under the canonical subject, so the list finds it
+// with the spelling that made it.
+func TestAttachmentsAreFoundWithTheSpellingThatMadeThem(t *testing.T) {
+	f, _ := newLookupFixture(t)
+	f.profile("ada", auth.RoleViewer, false)
+	f.profile("bea", auth.RoleViewer, false)
+	if _, err := store.CreatePolicy(f.repository, policy.Policy{ID: "read-demo", Name: "Read demo", Statements: []policy.Statement{{Effect: policy.Allow, Actions: []string{policy.PipelineRead}, Resources: []string{"*"}}}}, "root"); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/admin/iam/attachments"
+	for _, subject := range []string{" ada ", "bea"} {
+		if response := f.signedIn("root", auth.RoleAdmin, http.MethodPost, path, `{"policy_id":" read-demo ","principal_type":"user","principal_id":"`+subject+`"}`); response.Code != http.StatusCreated {
+			t.Fatalf("attach = %d: %s", response.Code, response.Body.String())
+		}
+	}
+	for query, want := range map[string]int{
+		"principal_type=user&principal_id=%20ada%20": 1, "principal_id=ada": 1, "principal_id=%20bea": 1, "policy_id=%20read-demo%20": 2, "": 2,
+		"principal_type=group&principal_id=%20ada%20": 0, "principal_id=a%20da": 0, "policy_id=other": 0,
+	} {
+		response := f.signedIn("root", auth.RoleAdmin, http.MethodGet, path+"?"+query, "")
+		if page := decodeBody[api.Page[store.PolicyAttachment]](t, response); response.Code != http.StatusOK || page.Total != want || len(page.Items) != want {
+			t.Errorf("%q finds %+v, want %d", query, page, want)
+		}
+	}
+}
+
 // Every route about one person means the person that the store changes.
 func TestAdministrationUsesTheStoredSpelling(t *testing.T) {
 	t.Setenv("OIDC_ISSUER", "")

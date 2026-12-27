@@ -163,7 +163,9 @@ func principalSummary(a *authorizer, source string) map[string]any {
 // iamExplain answers "may principal do action on resource, and why?". The
 // optional ip, at (RFC 3339) and resource_profile parameters simulate the
 // request context; they default to the caller's real context. "decision" is
-// the answer of the policies, "access" adds the limits outside them.
+// the answer of the policies, "access" adds the limits outside them. What
+// the caller may be told goes by their real request, never by these
+// parameters.
 func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	var issues policy.Issues
@@ -176,6 +178,8 @@ func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 		issues = append(issues, policy.Issue{Field: "resource", Message: "resource is required, for example " + policy.ProjectResource("prj-demo")})
 	} else if err := policy.ValidResource(resource); err != nil {
 		issues = append(issues, policy.Issue{Field: "resource", Message: err.Error()})
+	} else if resource = routeResource(resource); resource == policy.UserResource("") {
+		issues = append(issues, policy.Issue{Field: "resource", Message: "the user name is empty"})
 	}
 	ctx := requestContext(r)
 	if ip := strings.TrimSpace(query.Get("ip")); ip != "" {
@@ -524,11 +528,14 @@ func (s *Server) iamAttachments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	// Spelled as iamAttach stores them.
+	policyID, principalType := strings.TrimSpace(query.Get("policy_id")), query.Get("principal_type")
+	principalID := store.CanonicalSubject(query.Get("principal_id"))
 	items := []store.PolicyAttachment{}
 	for _, item := range store.Attachments(s.store) {
-		if (query.Get("policy_id") == "" || item.PolicyID == query.Get("policy_id")) &&
-			(query.Get("principal_type") == "" || item.PrincipalType == query.Get("principal_type")) &&
-			(query.Get("principal_id") == "" || item.PrincipalID == query.Get("principal_id")) {
+		if (policyID == "" || item.PolicyID == policyID) &&
+			(principalType == "" || item.PrincipalType == principalType) &&
+			(principalID == "" || item.PrincipalID == principalID) {
 			items = append(items, item)
 		}
 	}
@@ -541,7 +548,7 @@ func (s *Server) iamAttach(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	req.PolicyID, req.PrincipalID = strings.TrimSpace(req.PolicyID), strings.TrimSpace(req.PrincipalID)
+	req.PolicyID, req.PrincipalID = strings.TrimSpace(req.PolicyID), store.CanonicalSubject(req.PrincipalID)
 	var issues policy.Issues
 	var target policy.Policy
 	if _, managed := builtIn(req.PolicyID); managed {

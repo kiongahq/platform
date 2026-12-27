@@ -80,10 +80,15 @@ one model does not open the registration. The answer then follows the route:
 `resource` names what the route asks about, `limits` has the policy answer for
 it, and `note` says so.
 
-For a catalog item that the policies hide from the person, the answer does not
-say whether the item exists. Someone who may explain another person's access
-without being an administrator or operator is told only about items in their own
-catalog, and about functions they can read themselves.
+The answer says whether a catalog item or a function exists only to someone who
+can see it on its own page at that moment. This goes by the real request of the
+person asking: their own access, address and time. The simulated `ip`, `at` and
+`resource_profile` change the answer about the access, never what the person
+asking is shown. The same holds for a question about oneself, and for
+administrators. Otherwise the answer is the same whether or not the item exists.
+
+A resource is read as the routes read it. `kionga:user/%20ada%20` and
+`kionga:user/%61da` are both `kionga:user/ada`, and `decision` names that one.
 
 ## Changes and propagation
 

@@ -312,6 +312,24 @@ func segment(value string) string {
 	return url.PathEscape(value)
 }
 
+// CanonicalResource spells a resource the way the functions below do. Routes
+// build their resources with them, and MatchResource compares spellings, so
+// "%61da" and "ada" are two names until one of them is rewritten.
+func CanonicalResource(resource string) string {
+	rest, ok := strings.CutPrefix(resource, ResourcePrefix)
+	if !ok {
+		return resource
+	}
+	segments := strings.Split(rest, "/")
+	for i, escaped := range segments {
+		if name, err := url.PathUnescape(escaped); err == nil {
+			escaped = name
+		}
+		segments[i] = segment(escaped)
+	}
+	return ResourcePrefix + strings.Join(segments, "/")
+}
+
 // ProjectResource names a project: kionga:project/<id>.
 func ProjectResource(projectID string) string {
 	return ResourcePrefix + "project/" + segment(projectID)

@@ -63,7 +63,7 @@ type accessAnswer struct {
 // accessQuestion collects the routes for one person, action and resource.
 type accessQuestion struct {
 	s        *Server
-	caller   *authorizer // who asks
+	caller   *authorizer // who asks, with the address and time of their request
 	a        *authorizer // the person asked about
 	action   string
 	resource string
@@ -71,8 +71,10 @@ type accessQuestion struct {
 }
 
 // answerAccess combines the policy decision with the limits of every route
-// that uses the action. caller is who asks: a registered store that they
-// cannot see themselves is not mentioned to them.
+// that uses the action. caller is who asks, as they really are now: the
+// answer does not tell them that something exists which they cannot see
+// themselves. a is the person asked about under the simulated conditions. It
+// must not decide that, also when both are the same person.
 func (s *Server) answerAccess(caller, a *authorizer, action, resource string, decision policy.Decision) accessAnswer {
 	q := accessQuestion{s: s, caller: caller, a: a, action: action, resource: resource, decision: decision}
 	answer := accessAnswer{Routes: q.routes()}
@@ -191,6 +193,16 @@ func (q accessQuestion) name() string {
 	return unescaped(q.resource[strings.LastIndex(q.resource, "/")+1:])
 }
 
+// routeResource spells a resource the way the routes do. They decode the name
+// in the path, read a subject as the store does, and escape it again. With
+// another spelling the policies would be asked about somebody else.
+func routeResource(resource string) string {
+	if subject, ok := strings.CutPrefix(resource, policy.ResourcePrefix+"user/"); ok && !strings.Contains(subject, "/") {
+		return policy.UserResource(store.CanonicalSubject(unescaped(subject)))
+	}
+	return policy.CanonicalResource(resource)
+}
+
 // unescaped undoes the escaping of a resource segment.
 func unescaped(segment string) string {
 	if value, err := url.PathUnescape(segment); err == nil {
@@ -267,8 +279,7 @@ func (q accessQuestion) storageRoutes(page, registered string) []accessRoute {
 			continue
 		}
 		path := "/api/v1/registered-storage/" + item.ID + registered
-		visible := auth.Allowed(caller.principal, http.MethodGet, path) && q.s.storageConnectionAllowed(caller.principal, item) &&
-			caller.allowed(policy.StorageList, policy.BucketResource(item.Bucket))
+		visible := q.callerReads(path, policy.StorageList, policy.BucketResource(item.Bucket)) && q.s.storageConnectionAllowed(caller.principal, item)
 		if !privileged(caller.principal) && !visible {
 			continue
 		}
@@ -316,9 +327,9 @@ func (q accessQuestion) workspaceRoutes() []accessRoute {
 
 // functionQuota mirrors deployFunction: replacing a function of the same
 // project takes no new capacity. Whether a function exists is said only where
-// the person may deploy it, and to someone who could look it up.
+// the person may deploy it, and to someone who can look it up now.
 func (q accessQuestion) functionQuota() accessLimit {
-	visible := q.callerSees(q.caller.allowed(policy.FunctionRead, q.resource) && projectAllowed(q.s.store, q.caller.principal, q.project()))
+	visible := q.callerReads("/api/v1/functions", policy.FunctionRead, q.resource) && projectAllowed(q.s.store, q.caller.principal, q.project())
 	if existing, err := q.s.store.Function(q.name()); err == nil && q.decision.Allowed && visible && existing.ProjectID == q.project() && projectAllowed(q.s.store, q.a.principal, q.project()) {
 		return accessLimit{Name: "Function quota", Passed: true, Reason: "Replacing a function takes no new capacity."}
 	}
@@ -332,11 +343,10 @@ func (q accessQuestion) agentCapacity() accessLimit {
 	return quotaLimit("Agent capacity", enforceAgentResources(q.s.store, q.a.principal, smallest))
 }
 
-// callerSees reports whether the caller may be told that the resource exists:
-// about themselves the policy decision settles it, about others they must be
-// an administrator or operator, or see the resource themselves.
-func (q accessQuestion) callerSees(own bool) bool {
-	return q.caller.principal.Subject == q.a.principal.Subject || privileged(q.caller.principal) || own
+// callerReads reports whether the caller can read the resource on the route at
+// path right now. It is the only ground for telling them that it exists.
+func (q accessQuestion) callerReads(path, action, resource string) bool {
+	return auth.Allowed(q.caller.principal, http.MethodGet, path) && q.caller.allowed(action, resource)
 }
 
 // catalogLimits looks the item up in the catalog as this person gets it. The
@@ -357,11 +367,11 @@ func (q accessQuestion) catalogLimits() []accessLimit {
 			return policy.CatalogResource(item.Kind, item.Name) == q.resource
 		})
 	}
-	if !q.callerSees(q.caller.allowed(policy.CatalogRead, q.resource) && contains(q.caller)) {
-		return []accessLimit{{Name: limit.Name, Reason: "The item is not in your own catalog, so the simulator does not say whether it is in this person's."}}
+	if !q.callerReads("/api/v1/catalog", policy.CatalogRead, q.resource) || !contains(q.caller) {
+		return []accessLimit{{Name: limit.Name, Reason: "The item is not in the catalog you can see now, so the simulator does not say whether it exists."}}
 	}
 	if limit.Passed = contains(q.a); !limit.Passed {
-		limit.Reason = "The item does not exist, or belongs to a project that is not assigned."
+		limit.Reason = "This person's catalog leaves the item out: its project is not assigned, or they may not read what it stands for."
 	}
 	return []accessLimit{limit}
 }
