@@ -6,10 +6,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kiongahq/platform/internal/policy"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 var errCut = errors.New("connection reset")
@@ -105,5 +107,57 @@ func TestPostgresRunsThatCannotBeRead(t *testing.T) {
 		if runs, err := db.RunsByID(t.Context(), []string{"run-1", "run-2"}); len(runs) != 0 || !errors.Is(err, ErrUnavailable) {
 			t.Errorf("%s: %+v, %v; want ErrUnavailable", name, runs, err)
 		}
+	}
+}
+
+// Whatever a search looks for is tried only on entries the caller may read.
+// PostgreSQL may reorder conditions joined by AND, but not the parts of a CASE,
+// so every such condition must stand behind THEN and none outside.
+func TestPostgresSearchesOnlyAllowedLogEntries(t *testing.T) {
+	db, server := newScriptedPostgres(t, nil)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	filter := api.LogFilter{ProjectIDs: []string{"prj"}, After: 1, Before: 9, Node: "n", Sources: []string{"runner"}, Severities: []string{"info"}, Since: &at, Until: &at, Query: "needle",
+		Allowed: &api.LogAllowance{Owners: map[api.LogOwner]struct{}{{ProjectID: "prj", PipelineID: "open"}: {}}}}
+	searches := []string{"node =", "source =", "severity =", "ts >=", "ts <=", "message ILIKE"}
+	where := func() string {
+		t.Helper()
+		server.taken()
+		if _, err := db.QueryLogsContext(t.Context(), filter); err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range server.taken() {
+			if _, rest, ok := strings.Cut(statement, " WHERE "); ok {
+				return rest
+			}
+		}
+		t.Fatal("no query")
+		return ""
+	}
+	guarded := where()
+	window, rest, _ := strings.Cut(guarded, "CASE WHEN (project_id, pipeline_id, "+logOwnerRun+") IN (SELECT * FROM unnest(")
+	owners, rest, _ := strings.Cut(rest, ")) THEN ")
+	then, after, found := strings.Cut(rest, " ELSE false END ORDER BY sequence ASC")
+	if !found {
+		t.Fatalf("no owner check around the search: %s", guarded)
+	}
+	for _, search := range searches {
+		if !strings.Contains(then, search) || strings.Contains(window+owners+after, search) {
+			t.Errorf("%q is not only behind the owner check: %s", search, guarded)
+		}
+	}
+	for _, bound := range []string{"tenant_id =", "sequence >", "sequence <", "project_id = ANY"} {
+		if !strings.Contains(window, bound) {
+			t.Errorf("%q cannot use an index: %s", bound, guarded)
+		}
+	}
+	// Without a search the owners still count, and without owners to check a
+	// search stays open to every index.
+	filter = api.LogFilter{Allowed: filter.Allowed}
+	if plain := where(); !strings.Contains(plain, ")) THEN true ELSE false END") {
+		t.Errorf("owners without a search: %s", plain)
+	}
+	filter = api.LogFilter{Query: "needle"}
+	if plain := where(); strings.Contains(plain, "CASE") || !strings.Contains(plain, "message ILIKE") {
+		t.Errorf("a search without owners: %s", plain)
 	}
 }

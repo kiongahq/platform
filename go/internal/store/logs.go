@@ -283,9 +283,20 @@ func (p *Postgres) logWindow(filter api.LogFilter) *logConditions {
 	return c
 }
 
-// allow is allowedEntry for PostgreSQL. The owners travel as columns, so that no
-// separator inside an ID can make two of them look alike.
-func (c *logConditions) allow(allowed *api.LogAllowance) {
+// onlyFor is allowedEntry for PostgreSQL. It replaces the conditions from index
+// from on, what a search looks for, by one that tries them on an allowed entry
+// only. Otherwise the time a query takes could tell whether a search matches
+// entries the caller may not read.
+//
+// PostgreSQL chooses the order of conditions joined by AND, and may compare the
+// text of every entry before it looks at the owner. It cannot do that here. CASE
+// evaluates THEN only for a row on which WHEN is true, and the planner computes
+// ahead only what is constant, which nothing about a row is. The whole CASE is
+// one condition: no part of it can become a join or use an index on its own.
+//
+// The owners travel as columns, so that no separator inside an ID can make two of
+// them look alike.
+func (c *logConditions) onlyFor(allowed *api.LogAllowance, from int) {
 	if allowed == nil {
 		return
 	}
@@ -293,9 +304,13 @@ func (c *logConditions) allow(allowed *api.LogAllowance) {
 	for owner := range allowed.Owners {
 		projects, pipelines, runs = append(projects, owner.ProjectID), append(pipelines, owner.PipelineID), append(runs, owner.RunID)
 	}
+	search := "true"
+	if from < len(c.where) {
+		search = strings.Join(c.where[from:], " AND ")
+	}
 	n := len(c.args)
 	c.args = append(c.args, projects, pipelines, runs)
-	c.where = append(c.where, fmt.Sprintf("(project_id, pipeline_id, "+logOwnerRun+") IN (SELECT * FROM unnest($%d::text[], $%d::text[], $%d::text[]))", n+1, n+2, n+3))
+	c.where = append(c.where[:from], fmt.Sprintf("CASE WHEN (project_id, pipeline_id, "+logOwnerRun+") IN (SELECT * FROM unnest($%d::text[], $%d::text[], $%d::text[])) THEN ", n+1, n+2, n+3)+search+" ELSE false END")
 }
 
 // logOwnerRun is api.LogOwner.RunID in SQL.
@@ -333,8 +348,7 @@ func (p *Postgres) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
 func (p *Postgres) QueryLogsContext(ctx context.Context, filter api.LogFilter) ([]api.LogEntry, error) {
 	filter = normalizeFilter(filter)
 	query := p.logWindow(filter)
-	query.allow(filter.Allowed)
-	add := query.add
+	window, add := len(query.where), query.add
 	if filter.Node != "" {
 		add("node = $%d", filter.Node)
 	}
@@ -353,6 +367,7 @@ func (p *Postgres) QueryLogsContext(ctx context.Context, filter api.LogFilter) (
 	if filter.Query != "" {
 		add("message ILIKE $%d", "%"+strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(filter.Query)+"%")
 	}
+	query.onlyFor(filter.Allowed, window)
 	order := "ASC"
 	if filter.Descending {
 		order = "DESC"

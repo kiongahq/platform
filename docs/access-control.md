@@ -149,7 +149,8 @@ Logs follow the run page. A log query and the live log stream return a run's
 entries only to someone who has both `pipeline:Read` and `logs:Read` on its
 pipeline. Hidden entries are left out before a page is cut, so its size and
 cursor do not tell whether a search matched one, and neither does the number of
-queries behind it. An entry that names neither a pipeline nor a run that still
+queries behind it. PostgreSQL compares what a search looks for only with entries
+that the policies allow. An entry that names neither a pipeline nor a run that still
 exists is shown to people whose access comes from their role alone, within their
 projects.
 Anyone with a policy attached, directly or through a group, does not see it,
