@@ -18,3 +18,8 @@ b498c8c13e5549e102b3a0808af2f402dceb0616:go/internal/runtimeconfig/config_test.g
 ed6034d663d5db1638a932fb3ad3f4f0d1e773eb:go/internal/keyring/keyring_test.go:generic-api-key:19
 # Same fixture after the squash merge (base64 of 0123456789abcdef0123456789abcdef).
 33a3c89b009039d817466d7a97548b9af3d91259:go/internal/keyring/keyring_test.go:generic-api-key:21
+
+# Test fixtures: an alphabetical fake AWS key and the header of user "user" with password "pass".
+c2f45054018e46b6a652f4f5f8d2b3421c3ee8f4:go/internal/redact/redact_test.go:aws-access-token:12
+9adad5f3817115391eb0669896f9a06e7d81a7a8:go/internal/redact/redact_test.go:curl-auth-header:26
+9adad5f3817115391eb0669896f9a06e7d81a7a8:go/internal/redact/redact_test.go:curl-auth-header:75
