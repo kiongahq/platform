@@ -167,12 +167,8 @@ func (a *authorizer) allowed(action, resource string, options ...contextOption) 
 // resourceTags derives tags for project resources from project metadata so
 // resource_tags conditions work without a separate tagging API.
 func (a *authorizer) resourceTags(resource string) map[string]string {
-	rest, ok := strings.CutPrefix(resource, policy.ResourcePrefix+"project/")
-	if !ok {
-		return nil
-	}
-	id, _, _ := strings.Cut(rest, "/")
-	if id == "" || id == "*" {
+	id := taggedProjectID(resource)
+	if id == "" {
 		return nil
 	}
 	if tags, ok := a.tags[id]; ok {
@@ -186,6 +182,16 @@ func (a *authorizer) resourceTags(resource string) map[string]string {
 	a.markUnavailable("a project's tags", err)
 	a.tags[id] = tags
 	return tags
+}
+
+// taggedProjectID returns the project whose tags count for resource: its own,
+// or that of the project it is in. It is "" when resource names none.
+func taggedProjectID(resource string) string {
+	rest, ok := strings.CutPrefix(resource, policy.ResourcePrefix+"project/")
+	if id, _, _ := strings.Cut(rest, "/"); ok && id != "*" {
+		return id
+	}
+	return ""
 }
 
 func projectTags(project api.Project) map[string]string {

@@ -152,6 +152,55 @@ func TestMatchResource(t *testing.T) {
 	}
 }
 
+// Every action accepts the resources that the catalog documents for it, and no
+// resource of another kind, however similar the name.
+func TestAsksAbout(t *testing.T) {
+	for _, info := range Catalog() {
+		if !strings.ContainsAny(info.Resource, "<*") {
+			t.Errorf("%s documents no resource shape: %q", info.Action, info.Resource)
+		}
+	}
+	for _, test := range []struct {
+		action, resource string
+		want             bool
+	}{
+		{FunctionDeploy, FunctionResource("p1", "score"), true},
+		{FunctionDeploy, FunctionResource("p1", "*"), true},
+		{FunctionDeploy, FunctionResource("*", "score"), true},
+		{FunctionDeploy, ProjectResource("p1") + "/*", true},
+		{FunctionDeploy, "kionga:*", true},
+		{FunctionDeploy, "*", true},
+		{FunctionDeploy, ModelResource("p1", "score"), false},
+		{FunctionDeploy, ProjectResource("p1") + "/*/score", false},
+		{FunctionDeploy, FunctionResource("p1", "score") + "/score", false},
+		{FunctionDeploy, FunctionResource("p1", "score") + "/*", false},
+		{FunctionDeploy, ProjectResource("p1"), false},
+		{FunctionDeploy, "kionga:feature/score", false},
+		{ModelRegister, ModelResource("p1", "m1"), true},
+		{ModelRegister, AgentResource("p1", "m1"), false},
+		{ProjectCreate, ProjectResource("p1"), true},
+		{ProjectCreate, FunctionResource("p1", "score"), false},
+		{WorkspaceOpen, WorkspaceResource("", "ide"), true},
+		{WorkspaceOpen, WorkspaceResource("p1", "ide"), true},
+		{WorkspaceOpen, ModelResource("p1", "ide"), false},
+		{StorageRead, BucketResource("b"), true},
+		{StorageRead, CatalogResource("bucket", "b"), false},
+		{CatalogRead, CatalogResource("model", "b"), true},
+		{CatalogRead, "kionga:storage/bucket/b", false},
+		{PolicyRead, UserResource("ada"), true},
+		{PolicyRead, GroupResource("g"), true},
+		{PolicyRead, PolicyResource("p"), true},
+		{PolicyWrite, UserResource("ada"), false},
+		{UserManage, GroupResource("ada"), false},
+		{"function:Fly", FunctionResource("p1", "score"), false},
+		{FunctionDeploy, "project/p1/function/score", false},
+	} {
+		if got := AsksAbout(test.action, test.resource); got != test.want {
+			t.Errorf("AsksAbout(%s, %s) = %v, want %v", test.action, test.resource, got, test.want)
+		}
+	}
+}
+
 func TestNormalizeReportsFieldIssues(t *testing.T) {
 	p := Policy{Name: "x", Statements: []Statement{
 		{Sid: "a", Effect: "maybe", Actions: []string{"pipeline:Launch", "nope:*", "pipeline:read"}, Resources: []string{"project/p1", "kionga:cluster/x", "kionga:project/"}},

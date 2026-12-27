@@ -77,6 +77,11 @@ type accessQuestion struct {
 // must not decide that, also when both are the same person.
 func (s *Server) answerAccess(caller, a *authorizer, action, resource string, decision policy.Decision) accessAnswer {
 	q := accessQuestion{s: s, caller: caller, a: a, action: action, resource: resource, decision: decision}
+	// The routes look things up by the names in the resource. Those are names
+	// of the right kind only when the resource has the shape of the action.
+	if !policy.AsksAbout(action, resource) {
+		return accessAnswer{Outcome: outcomeNotEnforced, Routes: []accessRoute{}, Summary: "No route asks the policies about " + action + " on a resource of this kind. Its resource is " + documentedResource(action) + "."}
+	}
 	answer := accessAnswer{Routes: q.routes()}
 	switch action {
 	case policy.BlogWrite, policy.BlogPublish:
@@ -86,7 +91,7 @@ func (s *Server) answerAccess(caller, a *authorizer, action, resource string, de
 		answer.Outcome, answer.Summary = outcomeNotEnforced, "No route uses this action. The gateway never returns connection secrets."
 		return answer
 	case policy.StorageList, policy.StorageRead:
-		if !privileged(caller.principal) {
+		if !listsEveryStore(caller) {
 			answer.Note = "Registered stores that you cannot open yourself are not listed here."
 		}
 	}
@@ -121,6 +126,15 @@ func (s *Server) answerAccess(caller, a *authorizer, action, resource string, de
 	}
 	answer.Summary = strings.TrimSpace(answer.Summary)
 	return answer
+}
+
+func documentedResource(action string) string {
+	for _, info := range policy.Catalog() {
+		if info.Action == action {
+			return info.Resource
+		}
+	}
+	return ""
 }
 
 // route starts with the gate that every request passes first.
@@ -189,6 +203,8 @@ func (q accessQuestion) project() string {
 }
 
 // name returns the last part of the resource: a bucket, function or kind.
+// Of which kind it is depends on the shape, so whatever is looked up by it
+// must still be compared with the whole resource.
 func (q accessQuestion) name() string {
 	return unescaped(q.resource[strings.LastIndex(q.resource, "/")+1:])
 }
@@ -269,18 +285,25 @@ func (q accessQuestion) bucketLimit() accessLimit {
 	return limit
 }
 
+// listsEveryStore reports whether caller can open the administrators' list of
+// registered stores now. No policy limits that list.
+func listsEveryStore(caller *authorizer) bool {
+	return auth.Allowed(caller.principal, http.MethodGet, "/api/v1/admin/storage-connections")
+}
+
 // storageRoutes: the Storage page goes by the granted buckets, a registered
 // store by the projects it is open to.
 func (q accessQuestion) storageRoutes(page, registered string) []accessRoute {
 	caller := q.caller
 	routes := []accessRoute{q.route("Storage page", http.MethodGet, page, q.bucketLimit())}
 	for _, item := range store.ListDocs[api.StorageConnection](q.s.store, store.StorageConnectionKind) {
-		if item.Bucket != q.name() {
+		resource := policy.BucketResource(item.Bucket)
+		if resource != q.resource {
 			continue
 		}
 		path := "/api/v1/registered-storage/" + item.ID + registered
-		visible := q.callerReads(path, policy.StorageList, policy.BucketResource(item.Bucket)) && q.s.storageConnectionAllowed(caller.principal, item)
-		if !privileged(caller.principal) && !visible {
+		visible := q.callerReads(path, policy.StorageList, resource) && q.s.storageConnectionAllowed(caller.principal, item)
+		if !listsEveryStore(caller) && !visible {
 			continue
 		}
 		limit := accessLimit{Name: "Projects of the store", Passed: q.s.storageConnectionAllowed(q.a.principal, item), Reason: "The store is open to one of this person's projects."}
@@ -327,20 +350,55 @@ func (q accessQuestion) workspaceRoutes() []accessRoute {
 
 // functionQuota mirrors deployFunction: replacing a function of the same
 // project takes no new capacity. Whether a function exists is said only where
-// the person may deploy it, and to someone who can look it up now.
+// the person may deploy it, and to someone who can look up the stored function
+// now.
 func (q accessQuestion) functionQuota() accessLimit {
-	visible := q.callerReads("/api/v1/functions", policy.FunctionRead, q.resource) && projectAllowed(q.s.store, q.caller.principal, q.project())
-	if existing, err := q.s.store.Function(q.name()); err == nil && q.decision.Allowed && visible && existing.ProjectID == q.project() && projectAllowed(q.s.store, q.a.principal, q.project()) {
+	existing, err := q.s.store.Function(q.name())
+	stored := policy.FunctionResource(existing.ProjectID, existing.Name)
+	if err == nil && stored == q.resource && q.decision.Allowed && projectAllowed(q.s.store, q.a.principal, existing.ProjectID) &&
+		q.callerReads("/api/v1/functions", policy.FunctionRead, stored) && projectAllowed(q.s.store, q.caller.principal, existing.ProjectID) {
 		return accessLimit{Name: "Function quota", Passed: true, Reason: "Replacing a function takes no new capacity."}
 	}
 	return quotaLimit("Function quota", enforceFunctionQuota(q.s.store, q.a.principal))
 }
 
 // agentCapacity asks for the smallest agent there is: when that is refused,
-// every agent is.
+// every agent is. The route names a stored agent that it cannot count. That is
+// left out here, because the person asking may not be able to see that agent.
 func (q accessQuestion) agentCapacity() accessLimit {
 	smallest := api.DeployAgentRequest{ProjectID: q.project(), Replicas: 1, Resources: api.AgentResources{CPU: "1m", Memory: "1Mi"}}
-	return quotaLimit("Agent capacity", enforceAgentResources(q.s.store, q.a.principal, smallest))
+	err := enforceAgentResources(q.s.store, q.a.principal, smallest)
+	if errors.As(err, &storedAgentError{}) {
+		err = errors.New("the resources of an agent that counts for this person cannot be read")
+	}
+	return quotaLimit("Agent capacity", err)
+}
+
+// hideUnseenTags makes the policies of a answer without the tags of the
+// project in resource, unless caller can open that project now. A condition
+// on tags would tell that the project exists, and what its tags are. The note
+// it returns is the same for a project that does not exist.
+func hideUnseenTags(caller, a *authorizer, resource string) string {
+	id := taggedProjectID(resource)
+	if id == "" {
+		return ""
+	}
+	project, err := a.store.Project(id)
+	a.markUnavailable("a project's tags", err)
+	stored := policy.ProjectResource(project.ID)
+	if err == nil && auth.Allowed(caller.principal, http.MethodGet, "/api/v1/projects/"+id) && caller.allowed(policy.ProjectRead, stored) {
+		return ""
+	}
+	a.tags[id] = map[string]string{}
+	conditional := func(statement policy.Statement) bool {
+		return statement.Conditions != nil && len(statement.Conditions.ResourceTags) > 0
+	}
+	if !slices.ContainsFunc(a.bindings, func(binding policy.Binding) bool {
+		return slices.ContainsFunc(binding.Policy.Statements, conditional)
+	}) {
+		return ""
+	}
+	return "You cannot see a project with this ID now, so conditions on its tags count as not met. The real answer can differ."
 }
 
 // callerReads reports whether the caller can read the resource on the route at
@@ -358,7 +416,7 @@ func (q accessQuestion) catalogLimits() []accessLimit {
 	}
 	parts := strings.Split(strings.TrimPrefix(q.resource, policy.ResourcePrefix), "/")
 	limit := accessLimit{Name: "Catalog scope", Passed: true, Reason: "The item is in the catalog this person gets."}
-	if len(parts) != 3 || slices.Contains(parts, "*") {
+	if slices.Contains(parts, "*") {
 		limit.Reason = "The catalog leaves out models and agents of projects that are not assigned."
 		return []accessLimit{limit}
 	}

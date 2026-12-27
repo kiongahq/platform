@@ -397,6 +397,17 @@ func enforceFunctionResources(repository store.Repository, value auth.Principal,
 	return nil
 }
 
+// storedAgentError is about an agent that is already there, not the new one.
+type storedAgentError struct {
+	id  string
+	err error
+}
+
+func (e storedAgentError) Error() string {
+	return "existing agent " + e.id + " has invalid resources: " + e.err.Error()
+}
+func (e storedAgentError) Unwrap() error { return e.err }
+
 func enforceAgentResources(repository store.Repository, value auth.Principal, req api.DeployAgentRequest) error {
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
@@ -427,7 +438,7 @@ func enforceAgentResources(repository store.Repository, value auth.Principal, re
 		}
 		used, capacityErr := agentCapacity(agent.Autoscaling, agent.Resources, agent.Replicas)
 		if capacityErr != nil {
-			return fmt.Errorf("existing agent %s has invalid resources: %w", agent.ID, capacityErr)
+			return storedAgentError{agent.ID, capacityErr}
 		}
 		if agent.FlowJSON != "" {
 			used.cpuMilli += agentSidecarCPUMilli * int64(used.replicas)

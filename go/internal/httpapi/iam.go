@@ -206,8 +206,12 @@ func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	caller := s.authorizerFor(r)
+	note := hideUnseenTags(caller, a, resource)
 	decision := a.check(action, resource)
-	writeJSON(w, http.StatusOK, map[string]any{"principal": principalSummary(a, source), "decision": decision, "access": s.answerAccess(s.authorizerFor(r), a, action, resource, decision)})
+	answer := s.answerAccess(caller, a, action, resource, decision)
+	answer.Note = strings.TrimSpace(answer.Note + " " + note)
+	writeJSON(w, http.StatusOK, map[string]any{"principal": principalSummary(a, source), "decision": decision, "access": answer})
 }
 
 // iamEffective lists every policy that applies to a principal and, per

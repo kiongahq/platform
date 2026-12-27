@@ -631,41 +631,53 @@ func TestSimulatorShowsOnlyWhatTheCallerSeesNow(t *testing.T) {
 	access := api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"}, Compute: api.ComputeGrant{Profile: "custom"}}
 	churn := func(name string) string { return policy.CatalogResource("model", name) }
 	score := func(name string) string { return policy.FunctionResource("prj-demo", name) }
+	everyone := []string{person, "helpdesk", "root"}
 	for name, test := range map[string]struct {
 		conditions *policy.Conditions // under which the reads are denied
 		simulated  url.Values
+		askers     []string // for whom these conditions hold
 	}{
-		"another address": {&policy.Conditions{IPCIDR: []string{"192.0.2.0/24"}}, url.Values{"ip": {"10.0.0.1"}}},
-		"another time":    {&policy.Conditions{UTCHours: &policy.HourWindow{Start: hour, End: (hour + 2) % 24}}, url.Values{"at": {later}}},
-		"no condition":    {nil, nil},
+		"another address": {&policy.Conditions{IPCIDR: []string{"192.0.2.0/24"}}, url.Values{"ip": {"10.0.0.1"}}, everyone},
+		"another time":    {&policy.Conditions{UTCHours: &policy.HourWindow{Start: hour, End: (hour + 2) % 24}}, url.Values{"at": {later}}, everyone},
+		// An administrator has no resource profile of their own.
+		"another profile": {&policy.Conditions{ResourceProfile: []string{"custom"}}, url.Values{"resource_profile": {"team"}}, []string{person, "helpdesk"}},
+		"no condition":    {nil, nil, everyone},
 	} {
 		for _, asker := range []struct{ subject, role, about string }{{person, auth.RoleUser, person}, {"helpdesk", auth.RoleUser, person}, {"root", auth.RoleAdmin, person}, {"root", auth.RoleAdmin, "root"}} {
-			t.Run(name+", "+asker.subject+" about "+asker.about, func(t *testing.T) {
-				f := newLimitsFixture(t)
-				for _, subject := range []string{person, "helpdesk"} {
-					if _, err := f.repo.UpsertUserAccess(subject, access, "root"); err != nil {
-						t.Fatal(err)
-					}
-				}
-				statements := []policy.Statement{{Sid: "Hide", Effect: policy.Deny, Actions: []string{policy.CatalogRead, policy.FunctionRead}, Resources: []string{"*"}, Conditions: test.conditions}}
-				if asker.subject == "helpdesk" {
-					statements = append(statements, policy.Statement{Sid: "Ask", Effect: policy.Allow, Actions: []string{policy.PolicyRead}, Resources: []string{"*"}})
-				}
-				f.attachAll(asker.subject, statements)
-				for action, resource := range map[string]func(string) string{policy.CatalogRead: churn, policy.FunctionDeploy: score} {
-					existing := map[string]string{policy.CatalogRead: "churn", policy.FunctionDeploy: "score"}[action]
-					said := func(name string) string {
-						answer, decision := f.explainUnder(test.simulated, asker.subject, asker.role, asker.about, action, resource(name))
-						if test.conditions != nil && !decision.Allowed {
-							t.Errorf("the simulated conditions do not allow %s, so this shows nothing: %+v", action, decision)
+			if !slices.Contains(test.askers, asker.subject) {
+				continue
+			}
+			for denied, resources := range map[string][]string{
+				"everything": {"*"},
+				"the names":  {churn("churn"), churn(missing), score("score"), score(missing)},
+			} {
+				t.Run(name+", "+asker.subject+" about "+asker.about+", denied "+denied, func(t *testing.T) {
+					f := newLimitsFixture(t)
+					for _, subject := range []string{person, "helpdesk"} {
+						if _, err := f.repo.UpsertUserAccess(subject, access, "root"); err != nil {
+							t.Fatal(err)
 						}
-						return strings.ReplaceAll(mustJSON(t, []any{answer, decision}), name, "NAME")
 					}
-					if known, unknown := said(existing), said(missing); known != unknown {
-						t.Errorf("%s tells what exists:\n%s\n%s", action, known, unknown)
+					statements := []policy.Statement{{Sid: "Hide", Effect: policy.Deny, Actions: []string{policy.CatalogRead, policy.FunctionRead}, Resources: resources, Conditions: test.conditions}}
+					if asker.subject == "helpdesk" {
+						statements = append(statements, policy.Statement{Sid: "Ask", Effect: policy.Allow, Actions: []string{policy.PolicyRead}, Resources: []string{"*"}})
 					}
-				}
-			})
+					f.attachAll(asker.subject, statements)
+					for action, resource := range map[string]func(string) string{policy.CatalogRead: churn, policy.FunctionDeploy: score} {
+						existing := map[string]string{policy.CatalogRead: "churn", policy.FunctionDeploy: "score"}[action]
+						said := func(name string) string {
+							answer, decision := f.explainUnder(test.simulated, asker.subject, asker.role, asker.about, action, resource(name))
+							if test.conditions != nil && !decision.Allowed {
+								t.Errorf("the simulated conditions do not allow %s, so this shows nothing: %+v", action, decision)
+							}
+							return strings.ReplaceAll(mustJSON(t, []any{answer, decision}), name, "NAME")
+						}
+						if known, unknown := said(existing), said(missing); known != unknown {
+							t.Errorf("%s tells what exists:\n%s\n%s", action, known, unknown)
+						}
+					}
+				})
+			}
 		}
 	}
 	// A person who can see these things is told about them, also when they ask
@@ -713,9 +725,192 @@ func TestSimulatorShowsOnlyWhatTheCallerSeesNow(t *testing.T) {
 	})
 }
 
+// One function, one store and one model are hidden from the person asking, by
+// a denial that names them. Nothing about the same names is said when they are
+// asked about as something else, which the policies do allow.
+func TestSimulatorLooksUpOnlyWhatIsAskedAbout(t *testing.T) {
+	const missing, person = "zzzz", limitsPerson
+	f := newLimitsFixture(t)
+	access := api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"}, Compute: api.ComputeGrant{Profile: "custom"}}
+	for _, subject := range []string{person, "helpdesk"} {
+		if _, err := f.repo.UpsertUserAccess(subject, access, "root"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.attachAll("helpdesk", []policy.Statement{
+		{Sid: "Ask", Effect: policy.Allow, Actions: []string{policy.PolicyRead}, Resources: []string{"*"}},
+		{Sid: "Hide", Effect: policy.Deny, Actions: []string{policy.FunctionRead, policy.StorageList, policy.ModelRead}, Resources: []string{
+			policy.FunctionResource("prj-demo", "score"), policy.BucketResource("finance-private"), policy.ModelResource("prj-demo", f.model)}},
+	})
+	if _, err := store.Attach(f.repo, "extra", store.PrincipalUser, "root", "root"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/v1/functions", "/api/v1/catalog"} {
+		if body := f.call("helpdesk", auth.RoleUser, http.MethodGet, path, "").Body.String(); strings.Contains(body, `"score"`) || strings.Contains(body, `"churn"`) {
+			t.Fatalf("GET %s shows what this test hides: %s", path, body)
+		}
+	}
+	builders := map[string]func(string) string{
+		"function":         func(name string) string { return policy.FunctionResource("prj-demo", name) },
+		"model":            func(name string) string { return policy.ModelResource("prj-demo", name) },
+		"agent":            func(name string) string { return policy.AgentResource("prj-demo", name) },
+		"pipeline":         func(name string) string { return policy.PipelineResource("prj-demo", name) },
+		"deeper":           func(name string) string { return policy.FunctionResource("prj-demo", name) + "/" + name },
+		"feature":          policy.FeatureResource,
+		"bucket":           policy.BucketResource,
+		"catalog":          func(name string) string { return policy.CatalogResource("model", name) },
+		"connection/model": func(name string) string { return policy.ConnectionResource("model") + "/" + name },
+	}
+	for action, test := range map[string]struct{ kind, existing string }{
+		policy.FunctionDeploy: {"function", "score"},
+		policy.StorageRead:    {"bucket", "finance-private"},
+		policy.StorageList:    {"bucket", "finance-private"},
+		policy.CatalogRead:    {"catalog", "churn"},
+	} {
+		for _, caller := range []struct{ subject, role string }{{"helpdesk", auth.RoleUser}, {"root", auth.RoleAdmin}} {
+			for kind, build := range builders {
+				said := func(name string) (string, string) {
+					answer, decision := f.explain(caller.subject, caller.role, person, action, build(name))
+					return answer.Outcome, strings.ReplaceAll(mustJSON(t, []any{answer, decision}), name, "NAME")
+				}
+				outcome, known := said(test.existing)
+				_, unknown := said(missing)
+				if (outcome == outcomeNotEnforced) != (kind != test.kind) {
+					t.Errorf("%s asks %s on a %s: outcome %q", caller.subject, action, kind, outcome)
+				}
+				// Administrators can list every store, whatever the policies say.
+				if caller.role == auth.RoleAdmin && kind == "bucket" && test.kind == kind {
+					if !strings.Contains(known, "Lake") {
+						t.Errorf("an administrator is not told of a store they can list: %s", known)
+					}
+					continue
+				}
+				if known != unknown {
+					t.Errorf("%s asks %s on a %s and learns what exists:\n%s\n%s", caller.subject, action, kind, known, unknown)
+				}
+			}
+		}
+	}
+	// Somebody from whom the function is not hidden is still told.
+	if answer, _ := f.explain(person, auth.RoleUser, person, policy.FunctionDeploy, builders["function"]("score")); !strings.Contains(mustJSON(t, answer), "Replacing a function") {
+		t.Errorf("a function that the person can see: %+v", answer)
+	}
+}
+
+// The policies can go by the tags of a project. The decision then tells that a
+// project exists and what its tags are, so the tags count only for someone who
+// can open the project on its own page now.
+func TestSimulatorDoesNotTellTheTagsOfAHiddenProject(t *testing.T) {
+	const person, missing = limitsPerson, "prj-zzzz"
+	tagged := &policy.Conditions{ResourceTags: map[string]string{"owner": "root"}}
+	here := &policy.Conditions{IPCIDR: []string{"192.0.2.0/24"}}
+	on := func(effect policy.Effect, conditions *policy.Conditions, actions ...string) policy.Statement {
+		return policy.Statement{Sid: "S" + strconv.Itoa(len(actions)) + string(effect), Effect: effect, Actions: actions, Resources: []string{"*"}, Conditions: conditions}
+	}
+	for name, test := range map[string]struct {
+		statements []policy.Statement
+		services   []string
+		simulated  url.Values
+		told       bool
+	}{
+		"denied by a tag":            {[]policy.Statement{on(policy.Deny, tagged, policy.PipelineRun)}, limitsServices, nil, false},
+		"allowed by a tag":           {[]policy.Statement{on(policy.Allow, tagged, policy.PipelineRun)}, limitsServices, nil, false},
+		"the project hidden by it":   {[]policy.Statement{on(policy.Allow, nil, "*"), on(policy.Deny, tagged, policy.ProjectRead, policy.PipelineRun)}, limitsServices, nil, false},
+		"hidden from this address":   {[]policy.Statement{on(policy.Allow, nil, "*"), on(policy.Deny, here, policy.ProjectRead), on(policy.Deny, tagged, policy.PipelineRun, policy.LogsRead)}, limitsServices, url.Values{"ip": {"10.0.0.1"}}, false},
+		"no projects service":        {[]policy.Statement{on(policy.Allow, nil, policy.ProjectRead), on(policy.Deny, tagged, policy.PipelineRun)}, []string{"overview"}, nil, false},
+		"a project they can open":    {[]policy.Statement{on(policy.Allow, nil, policy.ProjectRead), on(policy.Deny, tagged, policy.PipelineRun)}, limitsServices, nil, true},
+		"visible because of its tag": {[]policy.Statement{on(policy.Allow, tagged, policy.ProjectRead, policy.PipelineRun)}, limitsServices, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLimitsFixture(t)
+			project, err := f.repo.CreateProject(api.CreateProjectRequest{Name: "Hidden", Template: "none", OwnerSubject: "root"}, "root")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.repo.UpsertUserAccess(person, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: test.services, ProjectIDs: []string{"prj-demo"}, Compute: api.ComputeGrant{Profile: "custom", MaxRuns: 1}}, "root"); err != nil {
+				t.Fatal(err)
+			}
+			f.attachAll(person, test.statements)
+			if code := f.call(person, auth.RoleUser, http.MethodGet, "/api/v1/projects/"+project.ID, "").Code; (code == http.StatusOK) != test.told {
+				t.Fatalf("the project's own page = %d", code)
+			}
+			said := func(id string) (accessAnswer, string) {
+				answer, decision := f.explainUnder(test.simulated, person, auth.RoleUser, person, policy.PipelineRun, policy.PipelineResource(id, "flow"))
+				return answer, strings.ReplaceAll(mustJSON(t, []any{answer, decision}), id, "NAME")
+			}
+			answer, known := said(project.ID)
+			if _, unknown := said(missing); (known != unknown) != test.told {
+				t.Errorf("told apart is %v, want %v:\n%s\n%s", known != unknown, test.told, known, unknown)
+			}
+			if strings.Contains(answer.Note, "conditions on its tags") == test.told {
+				t.Errorf("the note: %q", answer.Note)
+			}
+		})
+	}
+	// Without a condition on tags there is nothing to say about them.
+	f := newLimitsFixture(t)
+	if answer, _ := f.explain("root", auth.RoleAdmin, "root", policy.PipelineRun, policy.PipelineResource(missing, "flow")); answer.Note != "" {
+		t.Errorf("a note about tags that no policy asks about: %q", answer.Note)
+	}
+}
+
+// An administrator is told of every registered store because they can list
+// them. The token of somebody who is no administrator any more cannot.
+func TestSimulatorNamesStoresOnlyToWhoCanListThem(t *testing.T) {
+	f := newLimitsFixture(t)
+	s := &Server{store: f.repo}
+	about := policy.BucketResource("finance-private")
+	for name, test := range map[string]struct {
+		ownerRoles []string
+		told       bool
+	}{
+		"an administrator's token":        {[]string{auth.RoleAdmin}, true},
+		"a former administrator's token":  {[]string{auth.RoleUser}, false},
+		"a token of somebody without any": {[]string{}, false},
+	} {
+		caller := newAuthorizer(f.repo, auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}, OwnerRoles: test.ownerRoles, Credential: "api_token"}, policy.Context{})
+		if auth.Allowed(caller.principal, http.MethodGet, "/api/v1/admin/storage-connections") != test.told {
+			t.Fatalf("%s: the list of stores is not what this test assumes", name)
+		}
+		answer := s.answerAccess(caller, caller, policy.StorageRead, about, caller.check(policy.StorageRead, about))
+		if told := strings.Contains(mustJSON(t, answer), "Lake"); told != test.told || (answer.Note == "") != test.told {
+			t.Errorf("%s: told of the store is %v, want %v: %+v", name, told, test.told, answer)
+		}
+	}
+}
+
+type brokenAgentStore struct{ *store.Store }
+
+func (s brokenAgentStore) Agents() []api.Agent {
+	return []api.Agent{{ID: "agt-hidden", ProjectID: "prj-demo", OwnerSubject: limitsPerson, Replicas: 1, Resources: api.AgentResources{CPU: "many"}}}
+}
+
+// The route names a stored agent that it cannot count. The simulator does not:
+// the person asking may not be able to see that agent.
+func TestSimulatorDoesNotNameAStoredAgent(t *testing.T) {
+	f := newLimitsFixture(t)
+	if _, err := f.repo.UpsertUserAccess(limitsPerson, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"}, Compute: api.ComputeGrant{Profile: "custom", VCPUs: 1, MemoryGB: 1, MaxVMs: 1}}, "root"); err != nil {
+		t.Fatal(err)
+	}
+	repository := brokenAgentStore{f.repo}
+	s := &Server{store: repository}
+	person := newAuthorizer(repository, auth.Principal{Subject: limitsPerson, Roles: []string{auth.RoleUser}, Services: limitsServices, ProjectIDs: []string{"prj-demo"}, Provisioned: true}, policy.Context{})
+	about := policy.AgentResource("prj-demo", "*")
+	answer := s.answerAccess(person, person, policy.AgentDeploy, about, person.check(policy.AgentDeploy, about))
+	if body := mustJSON(t, answer); answer.Outcome != outcomeLimited || strings.Contains(body, "agt-hidden") || !strings.Contains(body, "cannot be read") {
+		t.Errorf("the answer: %s", body)
+	}
+	if err := enforceAgentResources(repository, person.principal, api.DeployAgentRequest{ProjectID: "prj-demo", Replicas: 1}); err == nil || !strings.Contains(err.Error(), "existing agent agt-hidden has invalid resources") {
+		t.Errorf("the route no longer names the agent: %v", err)
+	}
+}
+
 // The simulator asks the policies about the name that the route asks about,
 // however the question spells it.
 func TestSimulatorSpellsResourcesLikeTheRoutes(t *testing.T) {
+	functions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer functions.Close()
+	t.Setenv("OPENFAAS_URL", functions.URL)
 	f := newLimitsFixture(t)
 	f.attachAll("root", []policy.Statement{{Sid: "Protected", Effect: policy.Deny, Actions: []string{policy.UserManage, policy.FunctionDelete}, Resources: []string{policy.UserResource("ada"), policy.FunctionResource("prj-demo", "score")}}})
 	for resource, allowed := range map[string]bool{
@@ -733,8 +928,21 @@ func TestSimulatorSpellsResourcesLikeTheRoutes(t *testing.T) {
 			}
 		}
 	}
-	if _, decision := f.explain("root", auth.RoleAdmin, "root", policy.FunctionDelete, "kionga:project/prj%2Ddemo/function/%73core"); decision.Allowed {
-		t.Errorf("another spelling of a protected function is allowed: %+v", decision)
+	for i, test := range []struct {
+		name    string
+		allowed bool
+	}{{"%73core", false}, {"score", false}, {"%73pare", true}, {"spare", true}} {
+		if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: "prj-demo", Name: "spare", Image: "ghcr.io/acme/spare:1"}, "root", "root"); err != nil {
+			t.Fatal(err)
+		}
+		project := []string{"prj%2Ddemo", "prj-demo"}[i%2]
+		answer, decision := f.explain("root", auth.RoleAdmin, "root", policy.FunctionDelete, "kionga:project/"+project+"/function/"+test.name)
+		if decision.Allowed != test.allowed || (answer.Outcome == outcomeAllowed) != test.allowed {
+			t.Errorf("function %s: decision %+v, answer %+v; want allowed %v", test.name, decision, answer, test.allowed)
+		}
+		if response := f.call("root", auth.RoleAdmin, http.MethodDelete, "/api/v1/functions/"+test.name, ""); (response.Code == http.StatusNoContent) != test.allowed || !test.allowed && response.Code != http.StatusForbidden && response.Code != http.StatusNotFound {
+			t.Errorf("the route for function %s = %d: %s", test.name, response.Code, response.Body.String())
+		}
 	}
 	for _, resource := range []string{"kionga:user/%20", "kionga:user/"} {
 		if response := f.call("root", auth.RoleAdmin, http.MethodGet, "/api/v1/iam/explain?action=user:Manage&resource="+url.QueryEscape(resource), ""); response.Code == http.StatusOK {

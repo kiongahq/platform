@@ -67,7 +67,7 @@ passes and why. It calls the same functions as the routes.
 | `denied` | The policies refuse it |
 | `limited` | The policies allow it on this resource, but every route is refused by a limit or needs more |
 | `partly` | It depends on the route, for example when the Storage page refuses a bucket that a registered store serves |
-| `not_enforced` | No route asks the policies about this action |
+| `not_enforced` | No route asks the policies about this action, or about this action on such a resource |
 
 The Storage page needs the storage service and the bucket in the person's granted
 buckets. A registered store goes by the projects it is open to instead. Registered
@@ -88,6 +88,15 @@ person asking: their own access, address and time. The simulated `ip`, `at` and
 `resource_profile` change the answer about the access, never what the person
 asking is shown. The same holds for a question about oneself, and for
 administrators. Otherwise the answer is the same whether or not the item exists.
+
+A resource of another kind than the action uses, such as `function:Deploy` on
+`kionga:project/prj-demo/model/score`, is not looked up at all. The answer is
+`not_enforced` and names the resource of the action.
+
+A policy can have a condition on the tags of a project (`resource_tags`). The
+simulator uses the tags only for someone who can open that project now. For
+anyone else the condition counts as not met, both in `decision` and in `access`,
+and `note` says that the real answer can differ.
 
 A resource is read as the routes read it. `kionga:user/%20ada%20` and
 `kionga:user/%61da` are both `kionga:user/ada`, and `decision` names that one.
