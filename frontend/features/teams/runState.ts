@@ -1,4 +1,5 @@
 // Pure derivations for the run view. No I/O, so each state transition is directly testable.
+import { valueLabel } from "@/lib/labels";
 import type {
   Approval,
   RunEvent,
@@ -71,7 +72,7 @@ export function formatDuration(milliseconds: number) {
 export const activeTime = (worker: TeamWorker) =>
   typeof worker.active_millis === "number" ? formatDuration(worker.active_millis) : null;
 export const issueText = (code?: string, message?: string) =>
-  [code, message].filter(Boolean).join(": ");
+  [code && valueLabel(code), message].filter(Boolean).join(": ");
 export const workerIssue = (worker?: TeamWorker | null) =>
   issueText(worker?.last_error, worker?.last_error_message);
 const SANDBOX_UNAVAILABLE = "sandbox_unavailable";
@@ -129,7 +130,7 @@ export const eventPreview = (event: RunEvent) =>
   event.message_preview ||
   event.output_preview ||
   event.input_preview ||
-  (event.error ? `${event.error.code}: ${event.error.message}` : "");
+  issueText(event.error?.code, event.error?.message);
 /** Where a pending approval came from. The event log names the worker and tool. */
 export function approvalOrigin(approval: Approval, events: RunEvent[]) {
   const event = events.find((item) => item.approval_id === approval.id);

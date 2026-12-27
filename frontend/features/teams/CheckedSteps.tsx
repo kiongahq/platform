@@ -1,6 +1,7 @@
 import { Select } from "@/components/ui/Select";
 import type { Team, AgentDefinition, RunEvent, TeamRun } from "./types";
-import { isTerminalRun } from "./runState";
+import { eventLabel } from "@/lib/labels";
+import { isTerminalRun, issueText } from "./runState";
 import { eligible, newStep, type DraftStep } from "./checkedPlan";
 
 export function CheckedSteps({team, members, steps, change, sample, busy}: {
@@ -69,7 +70,7 @@ function describe(event: RunEvent) {
     case "step.repairing": return "Repair requested";
     case "step.verified": return "Verified";
     case "step.failed": return "Failed";
-    default: return event.type;
+    default: return eventLabel(event.type);
   }
 }
 
@@ -92,7 +93,7 @@ export function CheckProgress({events, status, judgments}: {judgments?: TeamRun[
       {Array.from(rows, ([key, history]) => {
         const j = scores.get(key);
         const judged = !!j || history.some(e => e.type === "step.check_passed" && e.check_index === 1);
-        const errors = new Set(history.flatMap(e => e.error ? [e.error.message + " (" + e.error.code + ")"] : []));
+        const errors = new Set(history.flatMap(e => e.error ? [issueText(e.error.code, e.error.message)] : []));
         return <div key={key}>
         <strong>{key}</strong>
         <p>{history.map(e => e.type === "step.verified" && !judged ? "Format checked" : describe(e)).join(" → ")}</p>

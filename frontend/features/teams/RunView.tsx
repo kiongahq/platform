@@ -8,6 +8,7 @@ import { SwarmProgress, workerPersona } from "./Orchestration";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { Select } from "@/components/ui/Select";
 import { APIError, errorMessage } from "@/lib/api";
+import { eventLabel, statusText } from "@/lib/labels";
 import type { Identity } from "@/lib/types";
 import { DataState, Feedback, ResourceTable, Status } from "@/features/shared/View";
 import { approvalsApi, runsApi } from "./api";
@@ -127,7 +128,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
                 rows={events.map((event) => ({ ...event, id: `event-${event.seq}` }))}
                 columns={[
                   { key: "seq", label: "Sequence" },
-                  { key: "type", label: "Event" },
+                  { key: "type", label: "Event", render: (row) => eventLabel(row.type) },
                   { key: "agent", label: "Worker", render: (row) => workerName(workers, row.worker_id) || row.agent || "—" },
                   { key: "tool", label: "Tool", render: (row) => row.tool || "—" },
                   { key: "preview", label: "Preview", render: (row) => <span className="team-text">{eventPreview(row as RunEvent) || "—"}</span> },
@@ -363,7 +364,7 @@ function Transcript({ runId, worker, events, persona, running }: { running: bool
           <Speak text={current.report} voice={persona?.voice} avatar={persona?.avatar} label="Listen to report" />
         </>
       )}
-      {current?.last_error && <p className="team-muted">Stopped with <span className="team-mono">{current.last_error}</span>.</p>}
+      {current?.last_error && <p className="team-muted">Stopped: {statusText(current.last_error)}.</p>}
     </section>
   );
 }

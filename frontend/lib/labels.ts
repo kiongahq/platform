@@ -4,10 +4,13 @@
  * words: "some_new_state" becomes "Some new state".
  */
 const VALUES: Record<string, string> = {
+  context_exhausted: "Out of context space",
   needs_evaluation: "Needs evaluation",
   not_configured: "Not configured",
   not_deployed: "Not deployed",
+  team_outbox_full: "Audit storage is full",
   tool_no_function: "Tool has no function to run",
+  turn_commit_failed: "Result could not be saved",
   verification_failed: "Verification failed",
 };
 const FIELDS: Record<string, string> = {
@@ -55,6 +58,10 @@ export const statusText = (value: unknown): string => {
     ? VALUES[text].charAt(0).toLowerCase() + VALUES[text].slice(1)
     : text.replaceAll("_", " ");
 };
+
+/** An event type in words: "worker.tool_call" becomes "Worker tool call". */
+export const eventLabel = (type: unknown): string =>
+  sentence(String(type || "unknown").replaceAll(".", "_"));
 
 /** A record's field name in words. The stylesheet gives it a capital letter. */
 export const fieldLabel = (name: string): string =>

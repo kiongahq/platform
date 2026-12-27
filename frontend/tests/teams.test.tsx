@@ -12,7 +12,7 @@ import { RunView } from "../features/teams/RunView";
 import { checkedPlan, initialSteps, newStep, validateRunSize } from "../features/teams/checkedPlan";
 import { CheckProgress } from "../features/teams/CheckedSteps";
 import type { TeamRun, TeamWorker } from "../features/teams/types";
-import { activeTime, canResume, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
+import { activeTime, canResume, eventPreview, issueText, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
 import { StartRunDialog, TeamsView } from "../features/teams/TeamsView";
 import { TeamRunsView } from "../features/teams/TeamRunsView";
 import { blankDefinition, blankTeam, definitionPayload, validateDefinition, validateTeam } from "../features/teams/validation";
@@ -861,8 +861,8 @@ test("resume appears only with failed workers, and reconnects the live stream wh
     return original(input, init);
   }) as any;
   const view = openRun();
-  await view.findAllByText(/provider_unavailable: 30 minutes of failure/);
-  view.getByText(/owner_access_lost: Access was restored/);
+  await view.findAllByText(/Provider unavailable: 30 minutes of failure/);
+  view.getByText(/Owner access lost: Access was restored/);
   assert.equal(FakeEventSource.opened.length, 0, "a finished run opens no stream");
   assert.equal(view.queryByRole("button", { name: "Cancel run" }), null);
   fireEvent.click(await view.findByRole("button", { name: "Resume failed workers" }));
@@ -875,6 +875,24 @@ test("resume appears only with failed workers, and reconnects the live stream wh
   assert.match(FakeEventSource.opened[0], /after=1$/);
   assert.equal(view.queryByRole("button", { name: "Resume failed workers" }), null);
   view.getByRole("button", { name: "Cancel run" });
+});
+test("run pages show codes and event types in words, and keep what the gateway said", async () => {
+  assert.equal(issueText("budget_exceeded", "Used 5,000 of 5,000 tokens"), "Budget exceeded: Used 5,000 of 5,000 tokens");
+  assert.equal(issueText("turn_commit_failed"), "Result could not be saved");
+  assert.equal(issueText(undefined, "Only a message"), "Only a message");
+  assert.equal(issueText(), "");
+  assert.equal(eventPreview({ seq: 1, type: "worker.tool_result", error: { code: "not_permitted", message: "No grant" } } as any), "Not permitted: No grant");
+  liveRun({
+    run: { status: "failed", error: "context_exhausted", error_message: "The model refused" },
+    workers: [coordinator, { ...fixer, status: "failed", last_error: "provider_unavailable" }],
+    events: [{ seq: 0, type: "worker.tool_call", tool: "lookup" }],
+  });
+  const view = openRun();
+  await view.findByText("Out of context space: The model refused");
+  await view.findByText("Worker tool call");
+  fireEvent.click(view.getByRole("button", { name: `Show transcript of ${fixer.agent}` }));
+  await view.findByText("Stopped: provider unavailable.");
+  assert.doesNotMatch(view.container.textContent || "", /provider_unavailable|context_exhausted|worker\.tool_call/);
 });
 test("resume follows the gateway's rule: budgets stay spent and only resumable workers come back", () => {
   const run: any = { id: "a", team_id: "t", status: "running" };
