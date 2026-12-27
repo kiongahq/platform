@@ -1092,7 +1092,7 @@ func TestEvaluationRecordsKnowledgeFoundByItsRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	caller := runCaller{principal: auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Provisioned: true, Services: []string{"agents", "langflow"}, ProjectIDs: []string{f.p1}}, actor: f.userName}
-	f.server.executeEvaluation(caller, design, graph, revision, evaluation)
+	f.server.executeEvaluation(context.Background(), caller, design, graph, revision, evaluation)
 	item := f.finishEvaluation(evaluation.ID)
 	if !strings.Contains(item.Cases[0].Output, passage) || !slices.Equal(item.LocalKnowledge, []string{f.ref}) {
 		t.Fatalf("evaluation: %+v", item)

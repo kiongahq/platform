@@ -108,6 +108,9 @@ type Store struct {
 	mu          sync.RWMutex
 	path        string
 	data        state
+	// mayReplace, when set, can still refuse to put new contents in place.
+	// Only the private copy that a stoppable transaction saves has it.
+	mayReplace func() error
 	// logBuffer holds operational logs in memory (bounded); see logs.go.
 	logBuffer memoryLogs
 	// signIn holds redeemed single-use tokens and local sessions in memory
@@ -895,7 +898,11 @@ func (s *Store) confirmVerification() error {
 func (s *Store) replaceState(raw []byte, backup bool) error {
 	dir := filepath.Dir(s.path)
 	tmp := s.path + ".tmp"
-	if err := writeSynced(tmp, raw); err != nil {
+	err := writeSynced(tmp, raw)
+	if err == nil {
+		err = s.refused() // also here, so that the last backup survives
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -904,6 +911,10 @@ func (s *Store) replaceState(raw []byte, backup bool) error {
 			_ = os.Remove(tmp)
 			return err
 		}
+	}
+	if err := s.refused(); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
@@ -915,6 +926,13 @@ func (s *Store) replaceState(raw []byte, backup bool) error {
 	}
 	s.unconfirmed = nil
 	return nil
+}
+
+func (s *Store) refused() error {
+	if s.mayReplace == nil {
+		return nil
+	}
+	return s.mayReplace()
 }
 
 func writeSynced(path string, raw []byte) error {

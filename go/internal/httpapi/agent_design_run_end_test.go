@@ -222,7 +222,7 @@ func TestEvaluationFailsACaseWhoseRunHasNoStoredEnd(t *testing.T) {
 		if _, err := store.UpdateDoc(f.repo, agentEvaluationKind, evaluation.ID, func(agentEvaluation, bool) (agentEvaluation, error) { return evaluation, nil }, "", "test"); err != nil {
 			t.Fatal(err)
 		}
-		f.server.executeEvaluation(f.caller, f.design, f.graph, f.design.Revision, evaluation)
+		f.server.executeEvaluation(context.Background(), f.caller, f.design, f.graph, f.design.Revision, evaluation)
 		got, err := store.GetDoc[agentEvaluation](f.repo, agentEvaluationKind, evaluation.ID)
 		if err != nil || got.Status != "completed" || got.Passed || got.CostUSD != 1 {
 			t.Fatalf("evaluation: %+v %v", got, err)

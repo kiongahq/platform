@@ -111,6 +111,7 @@ export function ActionForm({
   fields,
   initial = {},
   submit = "Save",
+  done = "Saved.",
   onSubmit,
   onCancel,
   id,
@@ -120,6 +121,8 @@ export function ActionForm({
   fields: Field[];
   initial?: Entity;
   submit?: string;
+  /** Shown after a successful submit. Empty when the caller reports the outcome. */
+  done?: string;
   onSubmit: (value: Entity) => Promise<unknown>;
   onCancel?: () => void;
   id?: string;
@@ -157,7 +160,7 @@ export function ActionForm({
       setSuccess("");
       setErrors({});
       await onSubmit(value);
-      setSuccess("Saved.");
+      setSuccess(done);
     } catch (failure) {
       setError(errorMessage(failure));
       if (failure instanceof APIError)

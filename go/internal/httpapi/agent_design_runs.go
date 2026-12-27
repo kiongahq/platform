@@ -107,6 +107,9 @@ type designRun struct {
 	CreatedAt        time.Time         `json:"created_at"`
 	FinishedAt       *time.Time        `json:"finished_at,omitempty"`
 	ExpiresAt        time.Time         `json:"expires_at"`
+
+	// OutputRequirement is the rule the final reply is checked against.
+	OutputRequirement *outputRequirement `json:"output_requirement,omitempty"`
 }
 
 // view hides credentials and marks runs whose executor vanished (gateway
@@ -133,6 +136,9 @@ type runRequest struct {
 	History          []designTurn `json:"history"`
 	AllowSideEffects bool         `json:"allow_side_effects"`
 	StopAfter        string       `json:"stop_after"`
+
+	// output comes from the saved revision or version, never from the caller.
+	output *outputRequirement
 }
 
 // designRunner holds runner configuration and the cancel functions of runs
@@ -231,6 +237,7 @@ func (s *Server) createDesignRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	req.output = design.outputAt(revision)
 	run, status, err := s.startDesignRun(r, design, graph, revision, req, "playground", "", "")
 	if err != nil {
 		writeRunError(w, status, err)
@@ -257,8 +264,12 @@ func writeRunError(w http.ResponseWriter, status int, err error) {
 		writeJSON(w, status, body)
 		return
 	}
-	writeError(w, status, "run_failed", err.Error())
+	log.Printf("agent designer: run_failed: %v", err)
+	writeError(w, status, "run_failed", runNotStarted)
 }
+
+// runNotStarted is what a person reads when the cause belongs in the log.
+const runNotStarted = "The run could not be started. Try again."
 
 // runCaller is who starts a run: the principal whose access every resource
 // call is checked against, and the audit actor.
@@ -340,8 +351,13 @@ func (s *Server) prepareDesignRun(caller runCaller, design agentDesign, graph ag
 	}
 	subject := caller.principal.Subject
 	if caller.idempotencyKey != "" {
-		for _, existing := range store.ListDocs[designRun](s.store, designRunKind) {
-			if existing.DesignID == design.ID && existing.Subject == subject && existing.IdempotencyKey == caller.idempotencyKey {
+		runs, err := docsOfDesign[designRun](s.store, designRunKind, design.ID)
+		if err != nil {
+			log.Printf("agent designer: runs_unavailable: %v", err)
+			return designRun{}, "", nil, 503, &runStartError{code: "runs_unavailable", message: "Earlier runs could not be read, so this run was not started. Try again with the same Idempotency-Key."}
+		}
+		for _, existing := range runs {
+			if existing.Subject == subject && existing.IdempotencyKey == caller.idempotencyKey {
 				return existing, "", nil, 200, nil
 			}
 		}
@@ -363,7 +379,7 @@ func (s *Server) prepareDesignRun(caller runCaller, design agentDesign, graph ag
 	timeout := time.Duration(graph.Settings.TimeoutSeconds) * time.Second
 	run := designRun{ID: id, DesignID: design.ID, VersionID: versionID, EvaluationID: evaluationID, ProjectID: design.ProjectID, Subject: subject, Roles: caller.principal.Roles,
 		Mode: mode, Revision: revision, ContentSHA256: hash, Status: "running", TokenHash: hashToken(token), IdempotencyKey: caller.idempotencyKey,
-		Input: req.Input, SessionID: req.SessionID, StopAfter: req.StopAfter, AllowSideEffects: req.AllowSideEffects, LocalKnowledge: localRefs(graph, flows),
+		Input: req.Input, SessionID: req.SessionID, StopAfter: req.StopAfter, AllowSideEffects: req.AllowSideEffects, LocalKnowledge: localRefs(graph, flows), OutputRequirement: req.output,
 		Events: []json.RawMessage{}, CreatedAt: now, ExpiresAt: now.Add(timeout + 10*time.Second)}
 	saved, err := store.UpdateDoc(s.store, designRunKind, id, func(_ designRun, exists bool) (designRun, error) {
 		if exists {
@@ -577,6 +593,12 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 	stopWatch() // also ends a write under way, whose events the last one stores
 	mu.Lock()
 	finished := final.Status != "running"
+	// A run stopped at a chosen node has no final reply to check.
+	if final.Status == "succeeded" && run.StopAfter == "" {
+		if issue := run.OutputRequirement.check(final.Output); issue != "" {
+			final.Status, final.Error = "failed", issue
+		}
+	}
 	mu.Unlock()
 	if !finished {
 		switch {
@@ -790,7 +812,7 @@ func (s *Server) cancelDesignRun(w http.ResponseWriter, r *http.Request) {
 		return current, nil
 	}, "agent_design_run.cancelled", actor(r))
 	if err != nil && !errors.Is(err, store.ErrSkipWrite) {
-		writeError(w, 500, "cancel_failed", err.Error())
+		writeStoreFailure(w, "cancel_failed", "The run could not be cancelled. Try again.", err)
 		return
 	}
 	runner.cancel(run.ID)

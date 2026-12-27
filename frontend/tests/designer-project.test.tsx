@@ -1,0 +1,100 @@
+import "./setup-dom";
+import { afterEach, test } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { AgentDesigner } from "../features/designer/AgentDesigner";
+
+const originalFetch = globalThis.fetch, originalConfirm = window.confirm;
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+  window.confirm = originalConfirm;
+});
+const nodes = [
+  { id: "input", kind: "input", name: "Question", x: 40, y: 100, config: {} },
+  { id: "output", kind: "output", name: "Reply", x: 460, y: 100, config: {} },
+];
+const graph = { nodes, edges: [{ from: "input", to: "output" }] };
+let posts: number, saved: Record<string, unknown>[];
+async function designer(projects: string[], { filter = "", resource = "" } = {}) {
+  posts = 0;
+  saved = [];
+  window.confirm = () => true;
+  globalThis.fetch = async (input, init) => {
+    const path = String(input).split("?")[0];
+    if (init?.method === "POST") posts++;
+    if (init?.method === "POST" && path === "/api/v1/agent-designs") {
+      saved.push({ ...JSON.parse(String(init.body)), id: `new-${saved.length + 1}`, revision: 1 });
+      return Response.json(saved.at(-1), { status: 201 });
+    }
+    if (path.endsWith("/project-options")) return Response.json({ items: projects.map((id) => ({ id, name: `Project ${id}` })) });
+    if (path.endsWith("/templates")) return Response.json({ items: [{ id: "human-approval", name: "Human approval", graph }] });
+    if (path === "/api/v1/agent-designs") return Response.json({ items: [{ ...graph, id: "d1", project_id: "p2", name: "Saved", description: "", revision: 1 }, ...saved] });
+    return Response.json({ items: [] });
+  };
+  const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
+  const view = render(<AgentDesigner identity={identity} view="agent-designer" project={filter} resource={resource} onNavigate={() => {}} />);
+  await view.findByRole("option", { name: "Human approval" });
+  await view.findByRole("option", { name: `Project ${projects[0]}` });
+  const project = () => view.container.querySelector<HTMLSelectElement>("#design-project")!;
+  const starter = async () => {
+    fireEvent.change(view.container.querySelector("#design-template")!, { target: { value: "human-approval" } });
+    await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 2));
+  };
+  const save = async () => {
+    fireEvent.click(view.getByRole("button", { name: "Save revision" }));
+    await view.findByText("Saved revision 1.");
+    return saved.at(-1)!.project_id;
+  };
+  return { view, project, starter, save };
+}
+
+test("a starter does not pick one of several projects", async () => {
+  const { view, project, starter, save } = await designer(["p1", "p2"]);
+  assert.equal(project().value, "");
+  await starter();
+  assert.equal(project().value, "");
+  fireEvent.click(view.getByRole("button", { name: "Save revision" }));
+  assert.equal((await view.findAllByText(/Choose a project\./)).length, 2);
+  assert.equal(posts, 0);
+  fireEvent.change(project(), { target: { value: "p2" } });
+  await starter();
+  assert.equal(project().value, "p2", "the choice for this draft was lost");
+  assert.equal(await save(), "p2");
+});
+
+test("a starter uses the only project and the project of the page filter", async () => {
+  const only = await designer(["p1"]);
+  await only.starter();
+  assert.equal(only.project().value, "p1");
+  assert.equal(await only.save(), "p1");
+  cleanup();
+  const filtered = await designer(["p1", "p2"], { filter: "p2" });
+  await filtered.starter();
+  assert.equal(filtered.project().value, "p2");
+  assert.equal(await filtered.save(), "p2");
+});
+
+test("a starter does not take over the project of a saved design that was open", async () => {
+  const { project, starter } = await designer(["p1", "p2"], { resource: "d1" });
+  await waitFor(() => assert.equal(project().value, "p2"));
+  await starter();
+  assert.equal(project().value, "");
+});
+
+test("the project a person chose wins over the page filter, and the saved design stays open", async () => {
+  const { view, project, starter, save } = await designer(["p1", "p2"], { filter: "p1" });
+  await waitFor(() => assert.equal(project().value, "p1"));
+  fireEvent.change(project(), { target: { value: "p2" } });
+  await starter();
+  assert.equal(project().value, "p2", "the page filter replaced the choice");
+  assert.equal(await save(), "p2");
+  const list = view.container.querySelector<HTMLSelectElement>("#design-list")!;
+  await waitFor(() => assert.equal(list.value, "new-1", "the list does not show the open design"));
+  assert.equal(view.container.querySelectorAll(".design-node").length, 2, "the design closed when it was saved");
+  assert.equal(project().value, "p2");
+  // A new design starts from the filter again.
+  fireEvent.click(view.getByRole("button", { name: "Start from scratch" }));
+  assert.equal(project().value, "p1");
+});

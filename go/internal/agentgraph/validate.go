@@ -38,11 +38,52 @@ func Runnable(issues []Issue) bool {
 	return true
 }
 
+// NodeLabels returns how messages name a node: by the label the author sees
+// on the canvas. The ID is added when two nodes share a label, and stands
+// alone when there is no label.
+func NodeLabels(nodes []Node) func(id string) string {
+	names, uses := map[string]string{}, map[string]int{}
+	for _, node := range nodes {
+		name := strings.TrimSpace(node.Name)
+		names[node.ID] = name
+		uses[name]++
+	}
+	return func(id string) string {
+		name := names[id]
+		switch {
+		case name == "":
+			return id
+		case uses[name] > 1:
+			return name + " (" + id + ")"
+		}
+		return name
+	}
+}
+
+// settingName puts a setting's label inside a sentence, keeping acronyms.
+func settingName(field Field) string {
+	words := strings.Fields(field.Label)
+	for index, word := range words {
+		if strings.ToUpper(word) != word {
+			words[index] = strings.ToLower(word)
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+func withArticle(name string) string {
+	if name != "" && strings.ContainsRune("aeiouAEIOU", rune(name[0])) {
+		return "an " + name
+	}
+	return "a " + name
+}
+
 // Validate checks a normalized graph against the registry: kinds, settings,
 // typed edges, required inputs and configuration, condition grammar, cycles
 // and, when allowed is not nil, resource authorization.
 func (r *Registry) Validate(graph Graph, allowed ResourceChecker) []Issue {
 	issues := []Issue{}
+	label := NodeLabels(graph.Nodes)
 	add := func(severity, code, nodeID, field, format string, args ...any) {
 		issues = append(issues, Issue{Severity: severity, Code: code, NodeID: nodeID, Field: field, Message: fmt.Sprintf(format, args...)})
 	}
@@ -73,14 +114,14 @@ func (r *Registry) Validate(graph Graph, allowed ResourceChecker) []Issue {
 		nodes[node.ID] = node
 		component := r.Component(node.Kind)
 		if component == nil {
-			add(SeverityError, "unknown_component", node.ID, "", "Node %q uses an unsupported component %q.", node.ID, node.Kind)
+			add(SeverityError, "unknown_component", node.ID, "", "%s uses an unsupported component %q.", label(node.ID), node.Kind)
 			continue
 		}
 		components[node.ID] = component
 		if component.Singleton {
 			singletons[node.Kind]++
 		}
-		r.validateConfig(node, component, allowed, add)
+		r.validateConfig(node, label(node.ID), component, allowed, add)
 	}
 	for _, kind := range []string{"input", "output"} {
 		if singletons[kind] != 1 {
@@ -98,7 +139,7 @@ func (r *Registry) Validate(graph Graph, allowed ResourceChecker) []Issue {
 		_, fromExists := nodes[edge.From]
 		_, toExists := nodes[edge.To]
 		if !fromExists || !toExists || edge.From == edge.To {
-			add(SeverityError, "invalid_edge", "", "", "Connection %s → %s must join two different existing nodes.", edge.From, edge.To)
+			add(SeverityError, "invalid_edge", "", "", "Connection %s → %s must join two different existing nodes.", label(edge.From), label(edge.To))
 			continue
 		}
 		source, target := components[edge.From], components[edge.To]
@@ -107,21 +148,21 @@ func (r *Registry) Validate(graph Graph, allowed ResourceChecker) []Issue {
 		}
 		key := edge.From + "." + edge.FromPort + ">" + edge.To + "." + edge.ToPort
 		if seen[key] {
-			add(SeverityError, "duplicate_edge", edge.From, "", "Connection %s → %s is duplicated.", edge.From, edge.To)
+			add(SeverityError, "duplicate_edge", edge.From, "", "Connection %s → %s is duplicated.", label(edge.From), label(edge.To))
 			continue
 		}
 		seen[key] = true
 		output, input := source.output(edge.FromPort), target.input(edge.ToPort)
 		if output == nil {
-			add(SeverityError, "unknown_port", edge.From, "", "%s has no output named %q.", edge.From, edge.FromPort)
+			add(SeverityError, "unknown_port", edge.From, "", "%s has no output named %q.", label(edge.From), edge.FromPort)
 			continue
 		}
 		if input == nil {
-			add(SeverityError, "unknown_port", edge.To, "", "%s has no input named %q.", edge.To, edge.ToPort)
+			add(SeverityError, "unknown_port", edge.To, "", "%s has no input named %q.", label(edge.To), edge.ToPort)
 			continue
 		}
 		if !r.Compatible(output.Type, input.Accepts) {
-			add(SeverityError, "incompatible_ports", edge.To, "", "%s produces %s, but %s accepts %s.", edge.From, output.Type, edge.To, strings.Join(input.Accepts, ", "))
+			add(SeverityError, "incompatible_ports", edge.To, "", "%s produces %s, but %s accepts %s.", label(edge.From), output.Type, label(edge.To), strings.Join(input.Accepts, ", "))
 		}
 		if inbound[edge.To] == nil {
 			inbound[edge.To] = map[string]int{}
@@ -133,7 +174,7 @@ func (r *Registry) Validate(graph Graph, allowed ResourceChecker) []Issue {
 	for id, component := range components {
 		for _, port := range component.Inputs {
 			if port.Required && inbound[id][port.Name] == 0 {
-				add(SeverityError, "missing_input", id, "", "Connect something to %s's %s input.", id, port.Name)
+				add(SeverityError, "missing_input", id, "", "Connect something to %s's %s input.", label(id), port.Name)
 			}
 		}
 	}
@@ -160,23 +201,23 @@ func (r *Registry) Validate(graph Graph, allowed ResourceChecker) []Issue {
 	}
 	for id, component := range components {
 		if component.Kind != "output" && len(children[id]) == 0 {
-			add(SeverityWarning, "dead_end", id, "", "%s's result is not used by any node.", id)
+			add(SeverityWarning, "dead_end", id, "", "%s's result is not used by any node.", label(id))
 		}
 	}
 	return issues
 }
 
-func (r *Registry) validateConfig(node Node, component *Component, allowed ResourceChecker, add func(severity, code, nodeID, field, format string, args ...any)) {
+func (r *Registry) validateConfig(node Node, name string, component *Component, allowed ResourceChecker, add func(severity, code, nodeID, field, format string, args ...any)) {
 	for key := range node.Config {
 		if component.field(key) == nil {
-			add(SeverityWarning, "unknown_setting", node.ID, key, "%s ignores the setting %q.", node.ID, key)
+			add(SeverityWarning, "unknown_setting", node.ID, key, "%s ignores the setting %q.", name, key)
 		}
 	}
 	for _, field := range component.Config {
 		value := strings.TrimSpace(node.Config[field.Key])
 		if value == "" {
 			if field.Required {
-				add(SeverityError, "missing_setting", node.ID, field.Key, "%s needs %s.", node.ID, strings.ToLower(field.Label))
+				add(SeverityError, "missing_setting", node.ID, field.Key, "%s needs %s.", name, withArticle(settingName(field)))
 			}
 			continue
 		}
@@ -187,16 +228,16 @@ func (r *Registry) validateConfig(node Node, component *Component, allowed Resou
 			continue
 		}
 		if field.MaxLength > 0 && len(node.Config[field.Key]) > field.MaxLength {
-			add(SeverityError, "invalid_setting", node.ID, field.Key, "%s's %s can have at most %d characters.", node.ID, strings.ToLower(field.Label), field.MaxLength)
+			add(SeverityError, "invalid_setting", node.ID, field.Key, "%s's %s can have at most %d characters.", name, settingName(field), field.MaxLength)
 		}
 		if field.pattern != nil && !field.pattern.MatchString(value) {
-			add(SeverityError, "invalid_setting", node.ID, field.Key, "%s's %s %q has an invalid format.", node.ID, strings.ToLower(field.Label), value)
+			add(SeverityError, "invalid_setting", node.ID, field.Key, "%s's %s %q has an invalid format.", name, settingName(field), value)
 		}
 		switch field.Type {
 		case "integer":
 			number, err := strconv.Atoi(value)
 			if err != nil || (field.Minimum != nil && number < *field.Minimum) || (field.Maximum != nil && number > *field.Maximum) {
-				add(SeverityError, "invalid_setting", node.ID, field.Key, "%s's %s must be a whole number from %d to %d.", node.ID, strings.ToLower(field.Label), deref(field.Minimum), deref(field.Maximum))
+				add(SeverityError, "invalid_setting", node.ID, field.Key, "%s's %s must be a whole number from %d to %d.", name, settingName(field), deref(field.Minimum), deref(field.Maximum))
 			}
 		case "enum":
 			found := false
@@ -204,18 +245,18 @@ func (r *Registry) validateConfig(node Node, component *Component, allowed Resou
 				found = found || option == value
 			}
 			if !found {
-				add(SeverityWarning, "legacy_setting", node.ID, field.Key, "%s's %s %q is not one of %s; it runs as %s.", node.ID, strings.ToLower(field.Label), value, strings.Join(field.Options, ", "), defaultOption(field))
+				add(SeverityWarning, "legacy_setting", node.ID, field.Key, "%s's %s %q is not one of %s; it runs as %s.", name, settingName(field), value, strings.Join(field.Options, ", "), defaultOption(field))
 			}
 		case "expression":
 			if _, err := r.ParseCondition(value); err != nil {
-				add(SeverityError, "invalid_condition", node.ID, field.Key, "%s: %v.", node.ID, err)
+				add(SeverityError, "invalid_condition", node.ID, field.Key, "%s: %v.", name, err)
 			}
 		case "resource":
 			if field.Resource == "model" && value == "llm" {
 				continue
 			}
 			if allowed != nil && !allowed(field.Resource, value) {
-				add(SeverityError, "resource_not_authorized", node.ID, field.Key, "%s refers to %s %q, which is not available to this project.", node.ID, strings.ReplaceAll(field.Resource, "_", " "), value)
+				add(SeverityError, "resource_not_authorized", node.ID, field.Key, "%s refers to %s %q, which is not available to this project.", name, strings.ReplaceAll(field.Resource, "_", " "), value)
 			}
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -71,6 +72,9 @@ type agentEvaluation struct {
 	Error            string             `json:"error,omitempty"`
 	CreatedAt        time.Time          `json:"created_at"`
 	FinishedAt       *time.Time         `json:"finished_at,omitempty"`
+
+	// OutputRequirement is the rule the evaluated replies were checked against.
+	OutputRequirement *outputRequirement `json:"output_requirement,omitempty"`
 }
 
 type evaluationRequest struct {
@@ -124,6 +128,20 @@ func scoreCase(item fixtureCase, run designRun) []string {
 	return failures
 }
 
+// covers reports whether the evaluation tested exactly this graph and
+// checked its replies against this output rule.
+func (e agentEvaluation) covers(hash string, output *outputRequirement) bool {
+	return e.ContentSHA256 == hash && e.OutputRequirement.equal(output)
+}
+
+const missedFormatMessage = "No reply had the required reply format, so this evaluation cannot pass at any quality gate."
+
+// missedFormat reports that replies had to follow a format and none did. A
+// run succeeds only when its reply follows the format.
+func (e *agentEvaluation) missedFormat() bool {
+	return e.OutputRequirement != nil && !slices.ContainsFunc(e.Cases, func(item evaluationCase) bool { return item.Status == "succeeded" })
+}
+
 // summarize recomputes aggregate metrics from the case results.
 func (e *agentEvaluation) summarize() {
 	e.CaseCount, e.Completed, e.CostUSD, e.InputTokens, e.OutputTokens = len(e.Cases), 0, 0, 0, 0
@@ -152,7 +170,10 @@ func (e *agentEvaluation) summarize() {
 	if len(e.Cases) > 0 {
 		e.PassRate = float64(passed) / float64(len(e.Cases))
 	}
-	e.Passed = e.Status == "completed" && e.PassRate >= e.Gate
+	e.Passed, e.Error = e.Status == "completed" && e.PassRate >= e.Gate, ""
+	if e.Status == "completed" && e.missedFormat() {
+		e.Passed, e.Error = false, missedFormatMessage
+	}
 	e.P95LatencyMS = percentile(durations, 0.95)
 	e.summarizeJudging()
 }
@@ -192,13 +213,14 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	graph, revision := agentgraph.Graph{}, 0
+	var output *outputRequirement
 	if req.VersionID != "" {
 		version, err := store.GetDoc[agentVersion](s.store, agentVersionKind, req.VersionID)
 		if err != nil || version.DesignID != design.ID {
 			writeError(w, 404, "not_found", "version not found")
 			return
 		}
-		graph, revision = version.Graph, version.SourceRevision
+		graph, revision, output = version.Graph, version.SourceRevision, version.Output
 	} else {
 		var found bool
 		graph, revision, found = designRevisionGraph(design, req.Revision)
@@ -206,6 +228,7 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 404, "not_found", "revision not found")
 			return
 		}
+		output = design.outputAt(revision)
 	}
 	if runnerURL() == "" {
 		writeError(w, 503, "runner_unavailable", "The agent designer runner is not configured (KIONGA_AGENT_DESIGNER_RUNNER_URL).")
@@ -232,7 +255,7 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		results[index] = evaluationCase{fixtureCase: item, Status: "pending"}
 	}
 	evaluation := agentEvaluation{ID: id, DesignID: design.ID, VersionID: req.VersionID, ProjectID: design.ProjectID, Subject: principal(r).Subject,
-		Revision: revision, ContentSHA256: hash, Status: "running", Gate: gate, AllowSideEffects: req.AllowSideEffects, LocalKnowledge: localRefs(graph, flowGraphs(flows)), Cases: results, CaseCount: len(results),
+		Revision: revision, ContentSHA256: hash, Status: "running", Gate: gate, AllowSideEffects: req.AllowSideEffects, LocalKnowledge: localRefs(graph, flowGraphs(flows)), OutputRequirement: output, Cases: results, CaseCount: len(results),
 		FailureReasons: map[string]int{}, CreatedAt: time.Now().UTC()}
 	saved, err := store.UpdateDoc(s.store, agentEvaluationKind, id, func(_ agentEvaluation, exists bool) (agentEvaluation, error) {
 		if exists {
@@ -241,32 +264,35 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		return evaluation, nil
 	}, "agent_evaluation.started", actor(r))
 	if err != nil {
-		writeError(w, 500, "evaluation_failed", err.Error())
+		writeStoreFailure(w, "evaluation_failed", "The evaluation could not be started. Try again.", err)
 		return
 	}
-	s.pruneEvaluations(design.ID, actor(r))
+	s.pruneEvaluations(r.Context(), design.ID, actor(r))
 	caller := callerOf(r)
 	caller.idempotencyKey = ""
-	go s.executeEvaluation(caller, design, graph, revision, saved)
+	// The cases run on after this request has been answered.
+	go s.executeEvaluation(context.WithoutCancel(r.Context()), caller, design, graph, revision, saved)
 	writeJSON(w, 202, saved)
 }
 
 // executeEvaluation runs cases one at a time so a suite cannot monopolize
 // the runner, persisting each scored case as it finishes.
-func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph agentgraph.Graph, revision int, evaluation agentEvaluation) {
+func (s *Server) executeEvaluation(ctx context.Context, caller runCaller, design agentDesign, graph agentgraph.Graph, revision int, evaluation agentEvaluation) {
 	mode := "evaluation"
 	for index, item := range evaluation.Cases {
 		current, err := store.GetDoc[agentEvaluation](s.store, agentEvaluationKind, evaluation.ID)
 		if err == nil && current.Status == "cancelling" {
 			break
 		}
-		run, err := s.runSync(context.Background(), caller, design, graph, revision, runRequest{Input: item.Input, AllowSideEffects: evaluation.AllowSideEffects}, mode, evaluation.VersionID, evaluation.ID)
+		run, err := s.runSync(ctx, caller, design, graph, revision, runRequest{Input: item.Input, AllowSideEffects: evaluation.AllowSideEffects, output: evaluation.OutputRequirement}, mode, evaluation.VersionID, evaluation.ID)
 		result := item
 		if err != nil {
 			var startErr *runStartError
-			message := err.Error()
+			message := runNotStarted
 			if errors.As(err, &startErr) {
 				message = startErr.message
+			} else {
+				log.Printf("agent evaluation %s: %v", evaluation.ID, err)
 			}
 			// A run that started keeps its link and its cost.
 			result.RunID, result.Usage = run.ID, run.Usage
@@ -274,7 +300,7 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 		} else {
 			result.RunID, result.Status, result.Output, result.DurationMS, result.Usage = run.ID, run.Status, truncateRunes(run.Output, 4000), run.DurationMS, run.Usage
 			result.Failures = scoreCase(item.fixtureCase, run)
-			judgeCase(context.Background(), item.fixtureCase, run, &result)
+			judgeCase(ctx, item.fixtureCase, run, &result)
 			result.Passed = len(result.Failures) == 0
 		}
 		_, err = store.UpdateDoc(s.store, agentEvaluationKind, evaluation.ID, func(current agentEvaluation, exists bool) (agentEvaluation, error) {
@@ -314,38 +340,56 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 
 // pruneEvaluations keeps the newest finished evaluations of a design, and
 // deletes the runs of the ones it removes (bounded retention). Evaluations a
-// published version cites are kept.
-func (s *Server) pruneEvaluations(designID, actorName string) {
-	const keep = 20
-	cited := map[string]bool{}
-	for _, version := range versionsOf(s.store, designID) {
-		if version.Evaluation != nil {
-			cited[version.Evaluation.ID] = true
+// published version cites are kept: publishing uses the same transaction, so
+// no version can start to cite an evaluation between the check and the
+// delete. When something cannot be read or deleted, or the caller leaves or
+// designStoreTimeout passes first, nothing is deleted; the next evaluation
+// prunes again.
+func (s *Server) pruneEvaluations(ctx context.Context, designID, actorName string) {
+	ctx, cancel := context.WithTimeout(ctx, designStoreTimeout)
+	defer cancel()
+	err := s.store.WithDesign(ctx, designID, func(tx store.DesignTx) error {
+		const keep = 20
+		items, err := docsOfDesign[agentEvaluation](tx, agentEvaluationKind, designID)
+		if err != nil || len(items) <= keep {
+			return err
 		}
-	}
-	items := []agentEvaluation{}
-	for _, item := range store.ListDocs[agentEvaluation](s.store, agentEvaluationKind) {
-		if item.DesignID == designID {
-			items = append(items, item)
+		versions, err := versionsOf(tx, designID)
+		if err != nil {
+			return err
 		}
-	}
-	if len(items) <= keep {
-		return
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
-	removed := map[string]bool{}
-	for _, item := range items[keep:] {
-		if item.Status == "running" || item.Status == "cancelling" || cited[item.ID] {
-			continue
+		runs, err := docsOfDesign[designRun](tx, designRunKind, designID)
+		if err != nil {
+			return err
 		}
-		if s.store.DeleteDocument(agentEvaluationKind, item.ID, "agent_evaluation.pruned", actorName) == nil {
+		cited := map[string]bool{}
+		for _, version := range versions {
+			if version.Evaluation != nil {
+				cited[version.Evaluation.ID] = true
+			}
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
+		removed := map[string]bool{}
+		for _, item := range items[keep:] {
+			if item.Status == "running" || item.Status == "cancelling" || cited[item.ID] {
+				continue
+			}
+			if err := tx.DeleteDocument(agentEvaluationKind, item.ID, "agent_evaluation.pruned", actorName); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
 			removed[item.ID] = true
 		}
-	}
-	for _, run := range store.ListDocs[designRun](s.store, designRunKind) {
-		if removed[run.EvaluationID] {
-			_ = s.store.DeleteDocument(designRunKind, run.ID, "agent_design_run.pruned", actorName)
+		for _, run := range runs {
+			if removed[run.EvaluationID] {
+				if err := tx.DeleteDocument(designRunKind, run.ID, "agent_design_run.pruned", actorName); err != nil && !errors.Is(err, store.ErrNotFound) {
+					return err
+				}
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		log.Printf("agent evaluations of %s not pruned: %v", designID, err)
 	}
 }
 
@@ -363,13 +407,27 @@ func (s *Server) designEvaluations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "design not found")
 		return
 	}
-	items := []agentEvaluation{}
+	graph, _, _ := designRevisionGraph(design, 0)
+	hash, _ := agentgraph.Hash(graph)
+	type evaluationView struct {
+		agentEvaluation
+		// CoversCurrent reports that this evaluation tested exactly what the
+		// saved revision would publish.
+		CoversCurrent bool `json:"covers_current"`
+	}
+	evaluations, err := docsOfDesign[agentEvaluation](s.store, agentEvaluationKind, design.ID)
+	if err != nil {
+		writeUnreadable(w, "evaluations_unavailable", "The evaluations of this design could not be read. Try again.", err)
+		return
+	}
+	items := []evaluationView{}
 	readable := s.knowledgeReader(r)
-	for _, item := range store.ListDocs[agentEvaluation](s.store, agentEvaluationKind) {
-		if item.DesignID == design.ID && readable(item.ProjectID, item.LocalKnowledge) {
-			item.Cases = nil
-			items = append(items, item)
+	for _, item := range evaluations {
+		if !readable(item.ProjectID, item.LocalKnowledge) {
+			continue
 		}
+		item.Cases = nil
+		items = append(items, evaluationView{agentEvaluation: item, CoversCurrent: item.covers(hash, design.Output)})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
 	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
@@ -423,7 +481,7 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 		return current, nil
 	}, "agent_evaluation.cancelled", actor(r))
 	if err != nil && !errors.Is(err, store.ErrSkipWrite) {
-		writeError(w, 500, "cancel_failed", err.Error())
+		writeStoreFailure(w, "cancel_failed", "The evaluation could not be cancelled. Try again.", err)
 		return
 	}
 	if updated.ID == "" {

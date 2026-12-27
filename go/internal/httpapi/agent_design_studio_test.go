@@ -142,7 +142,11 @@ func (s *studio) fakeRunner(w http.ResponseWriter, r *http.Request) {
 	s.callbacks = append(s.callbacks, status)
 	s.mu.Unlock()
 	emit(map[string]any{"type": "node.completed", "node_id": "model", "kind": "model", "duration_ms": 5, "output_preview": "echo"})
-	emit(map[string]any{"type": "run.completed", "output": "echo: " + payload.Input, "duration_ms": 7,
+	output := "echo: " + payload.Input
+	if reply, ok := strings.CutPrefix(payload.Input, "reply:"); ok {
+		output = reply
+	}
+	emit(map[string]any{"type": "run.completed", "output": output, "duration_ms": 7,
 		"usage": map[string]any{"input_tokens": 3, "output_tokens": 2, "cost_usd": 0.0001}})
 }
 
@@ -630,7 +634,7 @@ func TestEvaluationRetentionKeepsCitedAndNewest(t *testing.T) {
 	_, _ = store.UpdateDoc(s.repo, agentVersionKind, cited.ID, func(agentVersion, bool) (agentVersion, error) { return cited, nil }, "", "test")
 	run := designRun{ID: "agr-" + strings.Repeat("e", 24), DesignID: design.ID, EvaluationID: fmt.Sprintf("age-%024d", 1), Mode: "evaluation", Status: "succeeded"}
 	_, _ = store.UpdateDoc(s.repo, designRunKind, run.ID, func(designRun, bool) (designRun, error) { return run, nil }, "", "test")
-	(&Server{store: s.repo}).pruneEvaluations(design.ID, "test")
+	(&Server{store: s.repo}).pruneEvaluations(t.Context(), design.ID, "test")
 	remaining := map[string]bool{}
 	for _, item := range store.ListDocs[agentEvaluation](s.repo, agentEvaluationKind) {
 		remaining[item.ID] = true

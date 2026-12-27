@@ -18,6 +18,15 @@ func TestStoreDocuments(t *testing.T) {
 	}
 }
 
+func TestFileStoreDesignTransactions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	storetest.Designs(t, store.New(path), "agd-1")
+	if _, err := store.New(path).GetDocument("agent_version", "agd-1-d"); err != nil {
+		t.Fatalf("the saved version is not in the file: %v", err)
+	}
+	storetest.Designs(t, store.New(), "agd-1")
+}
+
 func TestStorePipelineRevisions(t *testing.T) {
 	repo := store.New()
 	project, err := repo.CreateProject(api.CreateProjectRequest{Name: "Revisions project"}, "tester")

@@ -21,8 +21,13 @@ type Documents interface {
 	DocumentUpdater
 	// GetDocument returns the stored JSON or ErrNotFound.
 	GetDocument(kind, id string) (json.RawMessage, error)
-	// ListDocuments returns every document of a kind, newest first.
+	// ListDocuments returns the documents of a kind, newest first. A failed
+	// read looks like a short or empty list, so use it only for display.
 	ListDocuments(kind string) []json.RawMessage
+	// AllDocuments returns every document of a kind, newest first, or an
+	// error. Use it wherever a missing document changes what is written or
+	// deleted.
+	AllDocuments(kind string) ([]json.RawMessage, error)
 	// DeleteDocument removes a document or returns ErrNotFound.
 	DeleteDocument(kind, id, action, actor string) error
 }
@@ -140,6 +145,11 @@ func (s *Store) ListDocuments(kind string) []json.RawMessage {
 		out[i] = append(json.RawMessage(nil), doc.Payload...)
 	}
 	return out
+}
+
+// AllDocuments cannot fail: the file backend holds every document in memory.
+func (s *Store) AllDocuments(kind string) ([]json.RawMessage, error) {
+	return s.ListDocuments(kind), nil
 }
 
 func (s *Store) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
@@ -275,19 +285,34 @@ func (p *Postgres) GetDocumentContext(ctx context.Context, kind, resourceID stri
 }
 
 func (p *Postgres) ListDocuments(kind string) []json.RawMessage {
+	out, _ := p.readDocuments(kind)
+	return out
+}
+
+func (p *Postgres) AllDocuments(kind string) ([]json.RawMessage, error) {
+	out, err := p.readDocuments(kind)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// readDocuments returns the rows it read, also when it returns an error.
+func (p *Postgres) readDocuments(kind string) ([]json.RawMessage, error) {
 	rows, err := p.pool.Query(context.Background(), `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	out := []json.RawMessage{}
 	for rows.Next() {
 		var raw []byte
-		if rows.Scan(&raw) == nil {
-			out = append(out, raw)
+		if err := rows.Scan(&raw); err != nil {
+			return out, err
 		}
+		out = append(out, raw)
 	}
-	return out
+	return out, rows.Err()
 }
 
 func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
