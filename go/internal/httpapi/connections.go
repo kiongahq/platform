@@ -1,12 +1,16 @@
 package httpapi
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kiongahq/platform/internal/integrations"
@@ -232,6 +236,34 @@ func (s *Server) removeConnection(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// unreachableService says why a service did not answer in words a person can
+// act on. The raw network error goes to the gateway log.
+func unreachableService(address, host string, err error) string {
+	var wrapped *url.Error
+	if errors.As(err, &wrapped) {
+		err = wrapped.Err // leaves out the request address
+	}
+	log.Printf("connection check: %s did not answer: %v", address, err)
+	reason := "Check the address and that the service is running."
+	var name *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	var timeout net.Error
+	switch {
+	case errors.As(err, &name):
+		reason = "The gateway cannot find a server with the name " + host + "."
+	case errors.Is(err, syscall.ECONNREFUSED):
+		reason = "Nothing accepts connections at " + address + ". Check that the service is running and that the port is right."
+	case errors.As(err, &certificate):
+		reason = "The gateway does not trust the TLS certificate of " + address + "."
+	case errors.As(err, &timeout) && timeout.Timeout():
+		reason = address + " did not answer in time."
+	}
+	if ip := net.ParseIP(host); host == "localhost" || ip.IsLoopback() {
+		reason += " This address means the gateway's own machine or container."
+	}
+	return "Service could not be reached. " + reason
+}
+
 func checkConnection(r *http.Request, c api.Connection) error {
 	target, err := url.Parse(c.Endpoint)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" || target.User != nil || target.Fragment != "" {
@@ -261,7 +293,7 @@ func checkConnection(r *http.Request, c api.Connection) error {
 	}
 	response, err := connectionHTTPClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("Service could not be reached: %v", err)
+		return errors.New(unreachableService(target.Host, target.Hostname(), err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {

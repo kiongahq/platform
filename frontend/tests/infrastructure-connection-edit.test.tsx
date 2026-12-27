@@ -267,3 +267,19 @@ test("only the connection activated last is the active runtime, and it offers no
   assert.ok(older.getByText("No"));
   assert.ok(older.getByRole("button", { name: "Remove" }));
 });
+
+test("a failed check is an error with its reason, and the tables are read again", async () => {
+  const message = "Service could not be reached. Nothing accepts connections at prefect:4200.";
+  const calls = api({
+    ...list,
+    "POST /api/v1/connections/conn-1/test": { ...tracking, status: "unhealthy", message },
+  });
+  const view = render(<Platform {...shell(operator)} />);
+  await waitFor(() => assert.ok(view.getByText("tracking")));
+  const reads = calls.filter((c) => c.url === "/api/v1/connections").length;
+  fireEvent.click(row(view, "tracking").getByRole("button", { name: "Test" }));
+  const alert = await view.findByRole("alert");
+  assert.equal(alert.textContent, `tracking failed its check. ${message}`);
+  assert.equal(view.queryByText("Connection checked."), null);
+  await waitFor(() => assert.ok(calls.filter((c) => c.url === "/api/v1/connections").length > reads));
+});

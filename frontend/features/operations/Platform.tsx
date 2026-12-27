@@ -31,6 +31,16 @@ export const isActiveRuntime = (row: RecordData, connections: RecordData[]) =>
       other.type === row.type &&
       Date.parse(other.activated_at || "") > Date.parse(row.activated_at),
   );
+/** Passes a finished check on. A failed one is thrown, so that it is shown as
+ * an error and not as a completed action. */
+function passed(checked: RecordData): RecordData {
+  const state = checked.health?.state ?? checked.status;
+  if (["unhealthy", "unavailable"].includes(state))
+    throw new Error(
+      `${checked.name} failed its check. ${checked.health?.detail || checked.message || ""}`.trim(),
+    );
+  return checked;
+}
 /** How an operator starts the services that the checks above look for. */
 export function SetupGuide({ runtime }: { runtime?: string }) {
   if (runtime === "kubernetes")
@@ -104,13 +114,21 @@ export function Platform({ identity }: OperationsProps) {
       connection: RecordData | null;
     } | null>(null);
   const manage = can(identity, "connections_write");
-  const action = useAction(() => {
+  const reload = () => {
     components.reload();
     connections.reload();
     readiness.reload();
     stores.reload();
     storage.reload();
-  });
+  };
+  const action = useAction(reload);
+  // The result of a check is stored whether it passed or not, so the tables
+  // are read again in both cases.
+  const report = (check: () => Promise<RecordData>, message: string) =>
+    action.run(async () => passed(await check()), message).catch((failure) => {
+      reload();
+      throw failure;
+    });
   return (
     <>
       {action.feedback}
@@ -182,15 +200,14 @@ export function Platform({ identity }: OperationsProps) {
                 <button
                   disabled={action.busy}
                   onClick={() =>
-                    void action
-                      .run(
-                        () =>
-                          request(
-                            `/api/v1/connections/${encode(row.id)}/test`,
-                            { method: "POST", body: {} },
-                          ),
-                        "Connection checked.",
-                      )
+                    void report(
+                      () =>
+                        request(
+                          `/api/v1/connections/${encode(row.id)}/test`,
+                          { method: "POST", body: {} },
+                        ),
+                      "Connection checked.",
+                    )
                       .then(setDetail)
                       .catch(() => {})
                   }
@@ -310,15 +327,14 @@ export function Platform({ identity }: OperationsProps) {
                     <button
                       disabled={action.busy}
                       onClick={() =>
-                        void action
-                          .run(
-                            () =>
-                              request(
-                                `/api/v1/admin/feature-stores/${encode(row.id)}/test`,
-                                { method: "POST", body: {} },
-                              ),
-                            "Store checked.",
-                          )
+                        void report(
+                          () =>
+                            request(
+                              `/api/v1/admin/feature-stores/${encode(row.id)}/test`,
+                              { method: "POST", body: {} },
+                            ),
+                          "Store checked.",
+                        )
                           .then(setDetail)
                           .catch(() => {})
                       }
@@ -392,15 +408,14 @@ export function Platform({ identity }: OperationsProps) {
                     <button
                       disabled={action.busy}
                       onClick={() =>
-                        void action
-                          .run(
-                            () =>
-                              request(
-                                `/api/v1/admin/storage-connections/${encode(row.id)}/test`,
-                                { method: "POST", body: {} },
-                              ),
-                            "Storage checked.",
-                          )
+                        void report(
+                          () =>
+                            request(
+                              `/api/v1/admin/storage-connections/${encode(row.id)}/test`,
+                              { method: "POST", body: {} },
+                            ),
+                          "Storage checked.",
+                        )
                           .then(setDetail)
                           .catch(() => {})
                       }
@@ -469,9 +484,10 @@ export function Platform({ identity }: OperationsProps) {
           onClose={() => setConnectionDialog(null)}
           onSaved={(checked) => {
             setConnectionDialog(null);
-            action
-              .run(async () => checked, checked.message || "Connection checked.")
-              .catch(() => {});
+            report(
+              async () => checked,
+              checked.message || "Connection checked.",
+            ).catch(() => {});
           }}
         />
       )}
@@ -482,12 +498,10 @@ export function Platform({ identity }: OperationsProps) {
           onClose={() => setFeatureDialog(null)}
           onSaved={(checked) => {
             setFeatureDialog(null);
-            action
-              .run(
-                async () => checked,
-                checked.health?.detail || "Store checked.",
-              )
-              .catch(() => {});
+            report(
+              async () => checked,
+              checked.health?.detail || "Store checked.",
+            ).catch(() => {});
           }}
         />
       )}
@@ -497,12 +511,10 @@ export function Platform({ identity }: OperationsProps) {
           onClose={() => setStorageDialog(null)}
           onSaved={(checked) => {
             setStorageDialog(null);
-            action
-              .run(
-                async () => checked,
-                checked.health?.detail || checked.message || "Connection checked.",
-              )
-              .catch(() => {});
+            report(
+              async () => checked,
+              checked.health?.detail || checked.message || "Connection checked.",
+            ).catch(() => {});
           }}
         />
       )}

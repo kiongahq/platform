@@ -1,8 +1,14 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
+	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -424,6 +430,43 @@ func TestRuntimeDoesNotChangeUnderARunSubmittedBeforeTheWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+		}
+	}
+}
+
+func TestFailedCheckSaysWhatIsWrongWithoutTheRawError(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	address := strings.TrimPrefix(closed.URL, "http://")
+	closed.Close()
+	untrusted := httptest.NewTLSServer(http.NotFoundHandler())
+	defer untrusted.Close()
+	untrusted.Config.ErrorLog = log.New(io.Discard, "", 0)
+	repository := store.New()
+	admin := connectionServer(repository, localAdmin)
+	for name, tc := range map[string]struct{ endpoint, want string }{
+		"nothing listens": {"http://" + address + "/api?key=private-query", "Nothing accepts connections at " + address},
+		"loopback":        {"http://" + address, "the gateway's own machine or container"},
+		"untrusted TLS":   {untrusted.URL, "does not trust the TLS certificate"},
+	} {
+		connection := connectionFixture(t, repository, name, "mlflow", tc.endpoint)
+		response := call(t, admin, http.MethodPost, "/api/v1/connections/"+connection.ID+"/test", `{}`)
+		got := decodeInto[api.Connection](t, response)
+		if response.Code != http.StatusOK || got.Status != "unhealthy" || !strings.Contains(got.Message, tc.want) {
+			t.Errorf("%s: %d %s", name, response.Code, response.Body.String())
+		}
+		for _, raw := range []string{"dial tcp", "connect:", "x509", "Get \"", "private-query"} {
+			if strings.Contains(got.Message, raw) {
+				t.Errorf("%s shows the raw error: %s", name, got.Message)
+			}
+		}
+	}
+	for want, err := range map[string]error{
+		"cannot find a server with the name prefect-server": &url.Error{Op: "Get", Err: &net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", Name: "prefect-server"}}},
+		"prefect-server:4200 did not answer in time":        &url.Error{Op: "Get", Err: context.DeadlineExceeded},
+		"Check the address and that the service is running": &url.Error{Op: "Get", Err: errors.New("EOF")},
+	} {
+		if got := unreachableService("prefect-server:4200", "prefect-server", err); !strings.Contains(got, want) || strings.Contains(got, "own machine") {
+			t.Errorf("%v: %s", err, got)
 		}
 	}
 }
