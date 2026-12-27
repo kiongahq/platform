@@ -334,6 +334,35 @@ func TestLogFilterWithoutProjectsMatchesNothing(t *testing.T) {
 	})
 }
 
+// A policy alone does not give access to a service, so losing the service must
+// clear its counts. Runs stay, because the overview's dashboard shows them.
+func TestDigestFollowsServices(t *testing.T) {
+	f := newIAMFixture(t)
+	allowEverywhere(t, f, policy.PipelineRead, policy.AgentRead, policy.ModelRead)
+	if _, err := f.repo.RegisterModel(api.RegisterModelRequest{ProjectID: f.p1, Name: "churn", Version: "1", ArtifactURI: "models:/m-abc"}, "root"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.DeployAgent(api.DeployAgentRequest{ProjectID: f.p1, Name: "support", Version: "1", Image: "support:1", GraphModule: "support:graph", Autoscaling: api.AgentAutoscaling{MinReplicas: 1, MaxReplicas: 2}, Resources: api.AgentResources{CPU: "500m", Memory: "1Gi"}}, "root"); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		services       []string
+		agents, models int
+	}{
+		{[]string{"overview", "agents", "models"}, 1, 1},
+		{[]string{"overview", "agents"}, 1, 0},
+		{[]string{"overview", "models"}, 0, 1},
+		{[]string{"overview"}, 0, 0},
+	} {
+		reader := auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Services: test.services, ProjectIDs: []string{f.p1}, Provisioned: true}
+		request := newTestRequest("GET", "/api/v1/events", nil)
+		digest := f.server.digestFor(f.server.authorizerFor(request.WithContext(auth.WithPrincipal(request.Context(), reader))))
+		if digest["agents"] != test.agents || digest["models"] != test.models || digest["runs"] != 1 {
+			t.Errorf("%v: %v", test.services, digest)
+		}
+	}
+}
+
 func TestOpenDigestFollowsProjectChanges(t *testing.T) {
 	previous := digestInterval
 	digestInterval = 50 * time.Millisecond

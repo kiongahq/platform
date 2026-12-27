@@ -1057,7 +1057,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 // digestFor summarizes the mutable state the caller may read; identical
 // digests mean no refresh. Counts and timestamps cover only projects,
 // agents and features the caller can see, so the stream never reveals
-// activity elsewhere.
+// activity elsewhere. Runs need only the overview service, as on the dashboard.
+// Agents and models also need their own.
 func (s *Server) digestFor(a *authorizer) map[string]any {
 	value := a.principal
 	allowed := allowedProjectIDs(s.store, value)
@@ -1072,7 +1073,14 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 			active++
 		}
 	}
-	agents := a.visibleAgents(filterAgents(s.store.Agents(), allowed))
+	var agents []api.Agent
+	if auth.Allowed(value, http.MethodGet, "/api/v1/agents") {
+		agents = a.visibleAgents(filterAgents(s.store.Agents(), allowed))
+	}
+	models := 0
+	if auth.Allowed(value, http.MethodGet, "/api/v1/models") {
+		models = len(a.visibleModels(filterModels(s.store.Models(), allowed)))
+	}
 	visibleAgents := map[string]bool{}
 	for _, agent := range agents {
 		visibleAgents[agent.ID] = true
@@ -1111,7 +1119,7 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 		"latest_run":      latestRun,
 		"sessions":        len(sessions),
 		"latest_session":  latestSession,
-		"models":          len(a.visibleModels(filterModels(s.store.Models(), allowed))),
+		"models":          models,
 		"agents":          len(agents),
 		"connections":     connections,
 		"features":        features,
