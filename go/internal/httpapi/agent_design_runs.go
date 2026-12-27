@@ -446,7 +446,8 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 	finish := func(status, output, message string, usage designRunUsage) {
 		final.Status, final.Output, final.Error, final.Usage = status, output, message, usage
 	}
-	flush := func(done bool) {
+	// flush reports whether a write failed that may work later.
+	flush := func(done bool) (again bool) {
 		flushMu.Lock()
 		defer flushMu.Unlock()
 		mu.Lock()
@@ -488,8 +489,10 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		case err == nil && done:
 			final = updated
 		case err != nil && !errors.Is(err, store.ErrSkipWrite) && !errors.Is(err, store.ErrNotFound):
-			pending = append(taken, pending...) // the next flush tries again
+			pending = appendRunEvents(taken, pending...) // the next flush tries again
+			return true
 		}
+		return false
 	}
 	// Watch for cancellation requested on any replica.
 	stopWatch := make(chan struct{})
@@ -525,9 +528,7 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		lastStored = head.Seq
 		mu.Lock()
 		defer mu.Unlock()
-		if len(pending) < maxRunEvents {
-			pending = append(pending, append(json.RawMessage(nil), raw...))
-		}
+		pending = appendRunEvents(pending, append(json.RawMessage(nil), raw...))
 		switch head.Type {
 		case "run.completed":
 			usage := designRunUsage{}
@@ -574,10 +575,18 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 			synthesize("run.failed", "node_error", "The runner ended without a result.")
 		}
 	}
-	flush(true)
+	// Nothing else stores the end of a run, so give the database some seconds.
+	for wait := 100 * time.Millisecond; flush(true) && wait < 10*time.Second; wait *= 2 {
+		time.Sleep(wait)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	return final
+}
+
+// appendRunEvents keeps the first events, because no more are stored.
+func appendRunEvents(events []json.RawMessage, more ...json.RawMessage) []json.RawMessage {
+	return append(events, more[:min(len(more), max(maxRunEvents-len(events), 0))]...)
 }
 
 func (s *Server) streamFromRunner(ctx context.Context, run designRun, graph agentgraph.Graph, flows map[string]agentgraph.Graph, history []designTurn, token string, emit func([]byte)) error {
@@ -805,13 +814,20 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	// not fit.
 	var held []liveToken
 	arrived := func(sent int, all bool) (ready [][]byte) {
-		for len(live) > 0 && (all || len(held) < tokenQueue) {
-			held = append(held, <-live)
+		// A token that belongs before a stored event is in the queue by now.
+		queued := len(live)
+		for {
+			for ; queued > 0 && (all || len(held) < tokenQueue); queued-- {
+				held = append(held, <-live)
+			}
+			sending := len(ready)
+			for len(held) > 0 && (all || held[0].previous <= sent) {
+				ready, held = append(ready, held[0].raw), held[1:]
+			}
+			if queued == 0 || len(ready) == sending {
+				return ready
+			}
 		}
-		for len(held) > 0 && (all || held[0].previous <= sent) {
-			ready, held = append(ready, held[0].raw), held[1:]
-		}
-		return ready
 	}
 	var checked time.Time
 	// Access counts from before the check, so a change during it is seen next time.

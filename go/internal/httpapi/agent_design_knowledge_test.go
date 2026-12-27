@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -660,49 +661,116 @@ func TestTokensWaitForTheEventBeforeThem(t *testing.T) {
 }
 
 // drained waits until the streams of a run took every token from their queue.
-func (f *designerKnowledge) drained(runID string) {
+func (f *designerKnowledge) drained(runID string) { f.t.Helper(); f.queued(runID, 0) }
+
+// queued waits until so many tokens are left in the queues of a run's streams.
+func (f *designerKnowledge) queued(runID string, want int) {
 	f.t.Helper()
+	left := 0
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		left := 0
+		left = 0
 		deltas.mu.Lock()
 		for queue := range deltas.subs[runID] {
 			left += len(queue)
 		}
 		deltas.mu.Unlock()
-		if left == 0 {
+		if left == want {
 			return
 		}
 	}
-	f.t.Fatal("the stream did not take its tokens")
+	f.t.Fatalf("%d tokens are queued, want %d", left, want)
 }
 
-// Tokens whose event is never stored must not pile up in the gateway.
-func TestWaitingTokensAreLimited(t *testing.T) {
-	f := newDesignerKnowledge(t)
+// storedRun is a run that only the test writes to.
+func (f *designerKnowledge) storedRun(letter string) (run designRun, path string) {
+	f.t.Helper()
 	design := f.save(f.design(f.p1, f.ref))
-	run := designRun{ID: "agr-" + strings.Repeat("b", 24), DesignID: strings.TrimPrefix(design, "/api/v1/agent-designs/"), ProjectID: f.p1, Mode: "playground", Status: "running", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+	run = designRun{ID: "agr-" + strings.Repeat(letter, 24), DesignID: strings.TrimPrefix(design, "/api/v1/agent-designs/"), ProjectID: f.p1, Mode: "playground", Status: "running", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
 		LocalKnowledge: []string{f.ref}, Events: []json.RawMessage{json.RawMessage(`{"seq":0,"type":"run.started"}`)}}
-	write := func() {
-		t.Helper()
-		if _, err := store.UpdateDoc(f.repo, designRunKind, run.ID, func(designRun, bool) (designRun, error) { return run, nil }, "test", "test"); err != nil {
-			t.Fatal(err)
-		}
+	return run, design + "/runs/" + run.ID
+}
+
+// More tokens than fit wait for one event. None of those that were taken may
+// come after a later event, and the rest is dropped instead of piling up.
+func TestWaitingTokensAreLimitedAndInOrder(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tokens int
+		status string
+		want   int
+	}{
+		"run goes on":      {tokenQueue + 100, "running", tokenQueue + 100},
+		"run ends":         {tokenQueue + 100, "failed", tokenQueue + 100},
+		"too many to keep": {10 * tokenQueue, "running", 2 * tokenQueue},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesignerKnowledge(t)
+			run, path := f.storedRun("b")
+			write := func() {
+				t.Helper()
+				if _, err := store.UpdateDoc(f.repo, designRunKind, run.ID, func(designRun, bool) (designRun, error) { return run, nil }, "test", "test"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write()
+			lines := f.follow(path)
+			f.until(lines, "run.started")
+			for i := range tc.tokens {
+				if i == tokenQueue {
+					f.drained(run.ID) // the stream holds as many as it may
+				}
+				if i >= 2*tokenQueue && i%tokenQueue == 0 {
+					time.Sleep(knowledgeCheckAge) // time to take more, if it would
+				}
+				deltas.publish(run.ID, 1, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","delta":"."}`, 2+i))
+			}
+			f.queued(run.ID, tc.want-tokenQueue)
+			run.Status = tc.status
+			run.Events = append(run.Events, json.RawMessage(`{"seq":1,"type":"node.started"}`), json.RawMessage(`{"seq":9999,"type":"node.completed"}`))
+			write()
+			tokens, last := 0, 0
+			for _, line := range strings.Split(f.until(lines, "node.completed"), "\n") {
+				var head runEventHead
+				if data, ok := strings.CutPrefix(line, "data: "); ok && json.Unmarshal([]byte(data), &head) == nil {
+					if head.Seq <= last {
+						t.Fatalf("%d came after %d", head.Seq, last)
+					}
+					if last = head.Seq; head.Type == "node.delta" {
+						tokens++
+					}
+				}
+			}
+			if tokens != tc.want {
+				t.Fatalf("%d tokens before the last event, want %d", tokens, tc.want)
+			}
+			run.Status = "failed"
+			write()
+			if rest := f.until(lines, ""); strings.Contains(rest, "event: delta") {
+				t.Fatalf("tokens came late: %s", rest)
+			}
+		})
 	}
-	write()
-	lines := f.follow(design + "/runs/" + run.ID)
-	f.until(lines, "run.started")
-	const sent = 10 * tokenQueue
-	for i := range sent {
-		deltas.publish(run.ID, 1, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","delta":"t%d."}`, 2+i, i))
-		if i%(tokenQueue/2) == 0 {
-			time.Sleep(knowledgeCheckAge)
-		}
+}
+
+// The end of a run is stored although the database is away for a moment.
+func TestEndOfRunIsWrittenAgain(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	var failed atomic.Int64
+	f.faults.fail(func(kind, _ string) bool {
+		return kind == "update agent_design_run.finished" && failed.Add(1) <= 2
+	})
+	run := f.finish(f.user("POST", f.save(f.design(f.p1, f.ref))+"/runs", `{"input":"When?"}`))
+	if run.Status != "succeeded" || failed.Load() != 3 || !strings.Contains(fmt.Sprintf("%s", run.Events), "run.completed") {
+		t.Fatalf("%d writes, run: %+v", failed.Load(), run)
 	}
-	run.Status = "failed"
-	write()
-	rest := f.until(lines, "")
-	if got := strings.Count(rest, "event: delta"); got < tokenQueue || got > 2*tokenQueue {
-		t.Fatalf("%d of %d waiting tokens were kept, want %d to %d", got, sent, tokenQueue, 2*tokenQueue)
+}
+
+func TestWaitingRunEventsAreLimited(t *testing.T) {
+	events := []json.RawMessage{}
+	for i := range 3 * maxRunEvents {
+		events = appendRunEvents(events, json.RawMessage(strconv.Itoa(i)))
+	}
+	if events = appendRunEvents(events, events...); len(events) != maxRunEvents || string(events[maxRunEvents-1]) != strconv.Itoa(maxRunEvents-1) {
+		t.Fatalf("%d events, the last is %s", len(events), events[len(events)-1])
 	}
 }
 
