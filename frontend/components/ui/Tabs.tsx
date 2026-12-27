@@ -44,6 +44,7 @@ export function Tabs({ label, panel, tabs, value, onChange }: {
     </div>
   );
 }
+/** The panel is in the Tab order, so a panel that holds only text can be reached. */
 export function TabPanel({ id, value, children }: { id: string; value: string; children: ReactNode }) {
-  return <div className="tab-panel" role="tabpanel" id={id} aria-labelledby={tabId(id, value)}>{children}</div>;
+  return <div className="tab-panel" role="tabpanel" tabIndex={0} id={id} aria-labelledby={tabId(id, value)}>{children}</div>;
 }

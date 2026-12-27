@@ -71,6 +71,11 @@ test("the tabs on Logs, Access and the designer show the selected one and follow
   }
 });
 
+test("the keyboard reaches a tab panel that holds only text", async () => {
+  const panel = await page("logs").findByRole("tabpanel");
+  assert.equal(panel.tabIndex, 0);
+});
+
 test("the Refresh button in the header reloads the lines on Logs, which has none of its own", async () => {
   let message = "first line";
   answer = (path) => path.startsWith("/api/v1/logs")
