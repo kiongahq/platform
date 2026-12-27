@@ -199,6 +199,9 @@ func (s *Store) UpdateDocumentContext(ctx context.Context, kind, id string, fn f
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil { // it may have ended while fn ran
+		return nil, err
+	}
 	stage := s.stageDocument(kind)
 	if stage.data.Documents == nil {
 		stage.data.Documents = map[string]map[string]storedDocument{}
@@ -296,7 +299,7 @@ func (p *Postgres) UpdateDocumentContext(ctx context.Context, kind, resourceID s
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollback(ctx, tx)
 	payload, err := p.updateDocumentTx(ctx, tx, kind, resourceID, fn, action, actor)
 	if err != nil {
 		return nil, err
