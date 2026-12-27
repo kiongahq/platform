@@ -617,7 +617,7 @@ test("the transcript shows tool calls with their paired results as code views, a
   });
   assert.equal(call.querySelector('[data-language="json"]') !== null, true);
   assert.match(call.textContent || "", /npm test/);
-  assert.match(call.textContent || "", /Result \(redacted\)/);
+  assert.match(call.textContent || "", /Result \(secrets hidden\)/);
   assert.match(call.textContent || "", /\[REDACTED\] ok/);
   assert.match(view.container.querySelector('[data-tool-call="c2"]')?.textContent || "", /No result yet/);
   const source = await stream();
@@ -652,8 +652,8 @@ test("the transcript labels gateway tool failures as errors", async () => {
       ok(node);
       return node as HTMLElement;
     });
-    assert.match(call.textContent || "", /Error \(redacted\)/);
-    assert.doesNotMatch(call.textContent || "", /Result \(redacted\)/);
+    within(call).getByText("Error");
+    assert.doesNotMatch(call.textContent || "", /Result|redacted|secrets hidden/);
   }
   assert.match(view.container.querySelector('[data-tool-call="denied"]')?.textContent || "", /access_denied/);
   assert.match(view.container.querySelector('[data-tool-call="search"]')?.textContent || "", /search_failed/);
@@ -802,8 +802,54 @@ test("a person cannot message failed or cancelled workers, or any worker of a fi
   running.unmount();
   liveRun({ run: { status: "succeeded" } });
   const finished = openRun();
-  await finished.findByText("This run is not accepting messages.");
-  assert.equal((finished.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled, true);
+  await finished.findByText("This run has ended and takes no messages. Start a new run to continue.");
+  assert.equal(finished.queryByRole("button", { name: "Send message" }), null);
+  assert.equal(finished.queryByLabelText("To"), null, "a finished run offers no worker to write to");
+});
+test("a closed run says why it takes no messages", async () => {
+  const { messagesClosed } = await import("../features/teams/runState");
+  const run = (status: string, more = {}) => ({ id: "atr-1", team_id: "atm-1", status, ...more }) as any;
+  const failed = [{ ...fixer, status: "failed", last_error_resumable: true }] as any;
+  assert.equal(messagesClosed(run("running"), [coordinator, ...failed] as any), "");
+  const done = { ...coordinator, status: "completed" } as any;
+  assert.match(messagesClosed(run("running"), [done, ...failed]), /^No agent can take a message now\. Resume the failed workers first\.$/);
+  assert.match(messagesClosed(run("running"), [done, { ...fixer, status: "cancelled" }] as any), /^No agent can take a message now\.$/);
+  assert.match(messagesClosed(run("cancelling"), []), /being cancelled/);
+  assert.match(messagesClosed(run("cancelled"), []), /has ended/);
+  assert.match(messagesClosed(run("failed"), failed), /Resume its failed workers first/);
+  assert.match(messagesClosed(run("failed", { error: "budget_exceeded" }), failed), /has ended/, "a spent budget cannot be resumed");
+  const swarm = { created_at: "2026-12-27T10:00:00Z", snapshot: { team: { orchestration: "swarm", limits: { max_seconds: 600 } } } };
+  const early = Date.parse("2026-12-27T10:09:59Z"), late = Date.parse("2026-12-27T10:10:00Z"), settled = { ...swarm, settled_at: "2026-12-27T10:05:00Z" };
+  assert.match(messagesClosed(run("failed", swarm), failed, early), /You can resume it once they have stopped/);
+  assert.match(messagesClosed(run("failed", settled), failed, early), /Resume its failed workers first/);
+  for (const more of [swarm, settled]) assert.match(messagesClosed(run("failed", more), failed, late), /has ended/, "the gateway resumes no run after its time");
+  assert.equal(canResume(run("failed", settled), failed, early), true);
+  assert.equal(canResume(run("failed", settled), failed, late), false);
+});
+test("a message that was not sent stays readable when the run ends", async () => {
+  const state = liveRun();
+  const view = openRun();
+  await view.findByRole("option", { name: /bug-fixer/ });
+  fireEvent.change(view.getByLabelText("Message"), { target: { value: "Check logout" } });
+  view.getByLabelText("Message").focus();
+  state.run = { ...state.run, status: "succeeded" };
+  window.dispatchEvent(new window.Event("kionga:refresh"));
+  await view.findByText(/has ended and takes no messages/);
+  const box = view.getByLabelText("Message") as HTMLTextAreaElement;
+  assert.equal(box.value, "Check logout");
+  assert.ok(document.activeElement === box, "the person keeps their place");
+  assert.equal(box.readOnly, true);
+  assert.equal(box.disabled, false, "the text can still be selected and copied");
+  assert.equal((view.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled, true);
+});
+test("a tool result says that secrets are hidden only when some are", async () => {
+  const { resultLabel } = await import("../features/teams/runState");
+  assert.equal(resultLabel({ price: "42 euros" }, false), "Result");
+  assert.equal(resultLabel("plain", true), "Error");
+  assert.equal(resultLabel({ header: "Bearer [REDACTED]" }, false), "Result (secrets hidden)");
+  assert.equal(resultLabel("token=[REDACTED]", true), "Error (secrets hidden)");
+  assert.equal(resultLabel(undefined, false), "Result");
+  assert.equal(resultLabel("[REDACTED_BY_USER] [REDACTED", false), "Result", "only the gateway's own mark counts");
 });
 test("cancel asks first, posts a JSON body, then shows cancelling with no second cancel", async () => {
   const state = liveRun();
@@ -821,7 +867,7 @@ test("cancel asks first, posts a JSON body, then shows cancelling with no second
   fireEvent.click(await view.findByRole("button", { name: "Cancel run" }));
   assert.equal(posted.length, 0);
   const dialog = view.getByRole("dialog", { hidden: true });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Keep", hidden: true }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Keep running", hidden: true }));
   assert.equal(posted.length, 0);
   fireEvent.click(view.getByRole("button", { name: "Cancel run" }));
   fireEvent.click(within(view.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Cancel run", hidden: true }));
@@ -831,6 +877,44 @@ test("cancel asks first, posts a JSON body, then shows cancelling with no second
   assert.equal(posted[0].headers["Content-Type"], "application/json");
   assert.equal(view.queryByRole("button", { name: "Cancel run" }), null);
   assert.equal(document.activeElement, view.container.querySelector("#team-run-status"));
+});
+test("an open page takes Resume away when the time of the run is up", async (t) => {
+  const start = Date.parse("2026-12-27T10:00:00Z");
+  let now = start + 540_000;
+  t.mock.method(Date, "now", () => now);
+  const timers = t.mock.method(globalThis, "setTimeout");
+  const due = (delay: number) => timers.mock.calls.filter((call) => call.arguments[1] === delay).map((call) => call.arguments[0] as () => void);
+  liveRun({
+    run: { status: "failed", error: "provider_unavailable", created_at: new Date(start).toISOString(), snapshot: { team: { limits: { max_seconds: 600 } } } },
+    workers: [coordinator, { ...fixer, status: "failed", last_error_resumable: true }],
+  });
+  const original = globalThis.fetch;
+  let resumes = 0;
+  globalThis.fetch = (async (input: any, init: any) => {
+    if (String(input) === `${RUN}/resume`) resumes++;
+    return original(input, init);
+  }) as any;
+  const view = openRun();
+  const resume = () => view.queryByRole("button", { name: "Resume failed workers" });
+  fireEvent.click(await view.findByRole("button", { name: "Resume failed workers" }));
+  view.getByText(/Resume its failed workers first/);
+  const dialog = () => view.queryByRole("dialog", { hidden: true });
+  // The clock moved on without the timer, as after sleep: the dialog asks nothing of the gateway.
+  now = start + 600_000;
+  fireEvent.click(within(dialog()!).getByRole("button", { name: "Resume", hidden: true }));
+  await within(dialog()!).findByText(/can no longer be resumed/);
+  assert.equal(resumes, 0);
+  // A timer can fire a little early. The page then waits for the rest.
+  now = start + 599_990;
+  const [timer] = due(60_001);
+  assert.ok(timer, "the page waits for the end of the run");
+  act(timer);
+  assert.ok(resume() && dialog(), "ten milliseconds are left");
+  now = start + 600_000;
+  act(due(11)[0]);
+  assert.equal(resume(), null);
+  assert.equal(dialog(), null, "the question is gone too");
+  view.getByText(/This run has ended and takes no messages/);
 });
 test("a refused cancel stays in the dialog with the gateway's reason", async () => {
   liveRun();
@@ -866,6 +950,8 @@ test("resume appears only with failed workers, and reconnects the live stream wh
   assert.equal(FakeEventSource.opened.length, 0, "a finished run opens no stream");
   assert.equal(view.queryByRole("button", { name: "Cancel run" }), null);
   fireEvent.click(await view.findByRole("button", { name: "Resume failed workers" }));
+  within(view.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Not now", hidden: true });
+  view.getByText(/Resume its failed workers first/);
   fireEvent.click(within(view.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Resume", hidden: true }));
   await waitFor(() => assert.match(statusOf(view) || "", /running/));
   assert.equal(resumes, 1);

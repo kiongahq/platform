@@ -18,10 +18,10 @@ const item: Rag = {
   project_id:"p", id:"a", knowledge_base_ids:["kb"], revision:1, name:"Help", chunks:0,
   settings: defaults, sources: [], status:"empty",
 };
-function setup({viewer = false, saved = false, resource = ""} = {}) {
+function setup({viewer = false, saved = false, resource = "", model = false} = {}) {
   const data: Library = {
-    defaults, embedding_available:false, model_available:false,
-    items: saved ? [{...item}] : [], bases: [
+    defaults, embedding_available:false, model_available:model,
+    items: saved ? [{...item, ...(model && {chunks:1, status:"ready" as const, sources:[{id:"doc",knowledge_base_id:"kb",name:"Hours",revision:1,status:"ready" as const,chunks:1}], settings:{...defaults, mode:"model" as const}})}] : [], bases: [
       {...base, id:"hidden", name:"Other project", project_id:"other"},
       {...base, id:"remote", name:"Manual", backend:"qdrant"},
       ...(saved ? [base] : []),
@@ -114,6 +114,7 @@ test("RAG editor scopes knowledge, previews draft roles and queries only the sav
   assert.deepEqual(calls.find(c => c.method === "PUT")?.body.settings.blocked_terms,["secret","forbidden"]);
   assert.deepEqual(calls.find(c => c.url.endsWith("/query"))?.body,{question:"When?"});
   await find("Monday [1]");
+  await find(/quotes the closest sentence or line of each passage/);
   view.getByRole("heading",{name:"Evidence"});
   fireEvent.click(view.getByText(/^\[1\] Hours/));
   const passage = view.container.querySelector("blockquote");
@@ -139,6 +140,34 @@ test("RAG editor scopes knowledge, previews draft roles and queries only the sav
   await click("Reindex"); await click("Remove"); await click("Delete RAG");
   await find("New RAG");
   assert.equal(calls.filter(c => c.method === "DELETE").length,2);
+});
+
+test("an answer of the model says that it is one quote", async () => {
+  const {view, fill, click, find} = setup({saved:true, resource:"a", model:true});
+  await waitFor(() => assert.ok(view.getByLabelText("Question")));
+  fill("Question","When?"); await click("Ask RAG");
+  await find(/one quote from one passage\. Ask each part of a longer question on its own/);
+  assert.equal(view.queryByText(/closest sentence or line/),null);
+});
+
+test("progress and errors of a question show beside it, those of a save at the top", async () => {
+  const {view, fill, click, find} = setup({saved:true, resource:"a", model:true});
+  const inTest = (node: Element) => !!node.closest(".panel")?.querySelector("h3")?.textContent?.includes("Test retrieval");
+  await waitFor(() => assert.ok(view.getByLabelText("Question")));
+  const reply = globalThis.fetch;
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  globalThis.fetch = async (input, options) => { if (String(input).endsWith("/query")) await held; return reply(input, options); };
+  fill("Question","forbidden"); await click("Ask RAG");
+  const bar = await view.findByRole("progressbar",{name:"Retrieving evidence…"});
+  assert.equal(inTest(bar),true);
+  assert.equal(view.getAllByRole("progressbar").length,1);
+  release();
+  assert.equal(inTest(await find("Guardrail denied request")),true);
+  assert.equal(view.getAllByText("Guardrail denied request").length,1);
+  fill("RAG name",""); await click("Save & reindex");
+  assert.equal(inTest(await find(/enter a name and choose/)),false);
+  assert.equal(view.queryByText("Guardrail denied request"),null);
 });
 
 test("read-only users cannot create, modify, test or remove a RAG", async () => {
