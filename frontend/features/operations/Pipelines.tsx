@@ -72,7 +72,11 @@ export function slowStart(run: RecordData, now = Date.now()): string {
   const waited = now - new Date(run.created_at).getTime();
   if (run.status !== "queued" || !(waited >= SLOW_START_MS)) return "";
   const minutes = Math.floor(waited / 60_000);
-  const since = `No step has started in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+  const time =
+    minutes >= 120
+      ? `${Math.floor(minutes / 60)} hours`
+      : `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  const since = `No step has started in ${time}.`;
   return run.engine_run_id
     ? `${since} The pipeline engine has this run, but the pipeline runner has not reported a step. Check that the runner is running and can sign in to the gateway (KIONGA_TOKEN), or cancel the run.`
     : `${since} The run may be waiting for free capacity. Check the pipeline engine, or cancel the run.`;
@@ -324,7 +328,9 @@ export function Pipelines({
                     engine_run_id: shown.engine_run_id,
                     execution_mode: shown.execution_mode,
                     progress: shown.progress,
-                    ended: date(shown.ended_at),
+                    ended: unfinished(shown)
+                      ? "Not ended yet"
+                      : date(shown.ended_at),
                     provenance: shown.provenance,
                   }}
                 />

@@ -1018,6 +1018,24 @@ test("an open run keeps refreshing after a failed refresh and shows why it ended
   }
 });
 
+test("a run says when it ended, or that it has not", async () => {
+  for (const [run, shown] of [
+    [{ status: "queued" }, /^Not ended yet$/],
+    [{ status: "running" }, /^Not ended yet$/],
+    [{ status: "succeeded", ended_at: "2026-12-01T00:01:00Z" }, /2026/],
+    // Runs from before the end was stored.
+    [{ status: "failed" }, /^Not recorded$/],
+  ] as const) {
+    const page = openChangingRun([{ ...engineRun, ...run }]);
+    try {
+      const dialog = await page.view.findByRole("dialog", { name: "Nightly" }, patient);
+      await waitFor(() => assert.match(fact(dialog, "ended") ?? "", shown, run.status), patient);
+    } finally {
+      page.restore();
+    }
+  }
+});
+
 test("the reason a run ended does not depend on its log lines", async () => {
   const ended = { ...engineRun, status: "cancelled", end_reason: "The run was cancelled in Kionga." };
   for (const logs of [undefined, [], [{ step: "", level: "warning", message: "a later warning" }]]) {
@@ -1068,6 +1086,11 @@ test("a run that has not started for a while says what to check", async () => {
   assert.doesNotMatch(slowStart({ ...waiting, engine_run_id: "" }, at), /KIONGA_TOKEN/);
   assert.match(slowStart({ ...waiting, engine_run_id: "" }, at), /capacity/);
   assert.equal(slowStart({ ...waiting, created_at: "2026-12-01T00:09:30Z" }, at), "");
+  // Minutes up to two hours, then whole hours.
+  for (const [minutes, time] of [[1, "1 minute"], [119, "119 minutes"], [120, "2 hours"], [179, "2 hours"], [600, "10 hours"]] as const) {
+    const created_at = new Date(at - minutes * 60_000).toISOString();
+    assert.ok(slowStart({ ...waiting, created_at }, at).startsWith(`No step has started in ${time}. `), `${minutes} minutes`);
+  }
   assert.equal(slowStart({ ...waiting, status: "running" }, at), "");
   assert.equal(slowStart({ ...waiting, created_at: undefined }, at), "");
   const page = openChangingRun([waiting]);
