@@ -5,7 +5,8 @@ import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
-import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
+import { usePlacedFeedback } from "@/features/shared/View";
+import { useOnScreen } from "@/lib/lateFailure";
 import { Logs } from "./Logs";
 import { ExecutionGraph } from "./ExecutionGraph";
 import {
@@ -632,9 +633,9 @@ export function Pipelines({
           definitions={items(definitions.data)}
           projects={items(projects.data)}
           onClose={() => setRunConfig(null)}
+          onSubmitted={runs.reload}
           onSaved={(id) => {
             setRunConfig(null);
-            runs.reload();
             onNavigate("pipelines", id);
           }}
         />
@@ -648,12 +649,15 @@ function RunConfiguration({
   definitions,
   projects,
   onClose,
+  onSubmitted,
   onSaved,
 }: {
   initial: RecordData;
   definitions: RecordData[];
   projects: RecordData[];
   onClose: () => void;
+  onSubmitted: () => void;
+  /** Opens the new run. It is not called once the person has left the dialog. */
   onSaved: (id: string) => void;
 }) {
   const [values, setValues] = useState({
@@ -665,7 +669,6 @@ function RunConfiguration({
     }),
     [checked, setChecked] = useState<RecordData | null>(null),
     [checkedKey, setCheckedKey] = useState(""),
-    [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const definition = definitions.find(
     (item) => item.id === values.definition_id,
@@ -750,10 +753,11 @@ function RunConfiguration({
     setCheckedKey(result.allowed ? JSON.stringify(payload) : "");
     return result;
   }
-  const onScreen = useOnScreen();
+  const notes = usePlacedFeedback(),
+    onScreen = useOnScreen();
   async function submit(event: FormEvent) {
     event.preventDefault();
-    setError("");
+    notes.clear();
     setBusy(true);
     try {
       const payload = body();
@@ -765,10 +769,10 @@ function RunConfiguration({
         method: "POST",
         body: payload,
       });
-      onSaved(run.id);
-    } catch (error) {
-      if (!onScreen.current) reportLateFailure(error);
-      setError((error as Error).message);
+      onSubmitted();
+      if (onScreen.current) onSaved(run.id);
+    } catch (failure) {
+      notes.fail("", failure);
     } finally {
       setBusy(false);
     }
@@ -962,11 +966,7 @@ function RunConfiguration({
             submission.
           </p>
         </details>
-        {error && (
-          <p className="feedback error" role="alert">
-            {error}
-          </p>
-        )}
+        {notes.at("")}
         {checked && (
           <>
             <ul>
@@ -1019,10 +1019,13 @@ function RunConfiguration({
             type="button"
             disabled={busy}
             onClick={() => {
-              setError("");
+              notes.clear();
               setBusy(true);
               void check()
-                .catch((error) => setError(error.message))
+                .catch((failure) => {
+                  // A check changes nothing, so it is silent once the dialog is closed.
+                  if (onScreen.current) notes.fail("", failure);
+                })
                 .finally(() => setBusy(false));
             }}
           >

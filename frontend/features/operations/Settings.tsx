@@ -367,10 +367,11 @@ export function Settings({ identity }: OperationsProps) {
                   body: { ...value, project_ids: csv(value.project_ids) },
                 },
               );
+              // Shown once, so it opens even when the form is closed by then.
               setSecret(created.secret);
-              setCreate(false);
               tokens.reload();
             }}
+            onDone={() => setCreate(false)}
           />
         </Modal>
       )}
@@ -511,9 +512,9 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
                 method: "POST",
                 body: value,
               });
-              setOpen(false);
               requests.reload();
             }}
+            onDone={() => setOpen(false)}
           />
         </Modal>
       )}

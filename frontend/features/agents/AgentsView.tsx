@@ -336,9 +336,9 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
                   method: "PUT",
                   body,
                 });
-                setDialog(null);
                 agents.reload();
               }}
+              onDone={() => setDialog(null)}
             />
           ) : dialog.kind === "chat" ? (
             <AgentChat agent={dialog.item!} onInvoked={agents.reload} />

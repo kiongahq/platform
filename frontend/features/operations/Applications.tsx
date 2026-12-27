@@ -212,7 +212,7 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
           Your services, each at its own address under{" "}
           <code>{query.data?.base_domain || "the applications domain"}</code>, scaled and restarted by Kubernetes.
         </p>
-        <button className="primary" id="create-application" disabled={!writable} onClick={() => setCreating(true)}>
+        <button className="primary" id="create-application" disabled={!writable} onClick={() => { setSourceType("image"); setCreating(true); }}>
           Deploy application
         </button>
       </header>
@@ -298,8 +298,11 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
             submit="Deploy application"
             onSubmit={async (value) => {
               const created = await request<RecordData>("/api/v1/applications", { method: "POST", body: applicationRequest(value) });
-              setCreating(false);
               query.reload();
+              return created;
+            }}
+            onDone={(created) => {
+              setCreating(false);
               onNavigate("applications", created.name);
             }}
           />
@@ -393,11 +396,11 @@ function ApplicationDetail({
             submit="Save and roll out"
             onSubmit={async (value) => {
               await request(`/api/v1/applications/${encode(name)}`, { method: "PUT", body: applicationRequest(value) });
-              setEditing(false);
               detail.reload();
               events.reload();
               onChanged();
             }}
+            onDone={() => setEditing(false)}
           >
             <button type="button" onClick={() => setEditing(false)}>
               Cancel

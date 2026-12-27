@@ -110,6 +110,7 @@ export function InfrastructureConnectionDialog({
           );
           onSaved(checked);
         }}
+        onDone={onClose}
       />
     </Modal>
   );

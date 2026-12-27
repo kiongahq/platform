@@ -164,7 +164,7 @@ export function Platform({ identity }: OperationsProps) {
                         "Connection checked.",
                         row.id,
                       )
-                      .then(setDetail)
+                      .then((value) => setDetail((open) => open ?? value))
                       .catch(() => {})
                   }
                 >
@@ -282,7 +282,7 @@ export function Platform({ identity }: OperationsProps) {
                             "Store checked.",
                             "store:" + row.id,
                           )
-                          .then(setDetail)
+                          .then((value) => setDetail((open) => open ?? value))
                           .catch(() => {})
                       }
                     >
@@ -367,7 +367,7 @@ export function Platform({ identity }: OperationsProps) {
                             "Storage checked.",
                             "storage:" + row.id,
                           )
-                          .then(setDetail)
+                          .then((value) => setDetail((open) => open ?? value))
                           .catch(() => {})
                       }
                     >
@@ -410,7 +410,6 @@ export function Platform({ identity }: OperationsProps) {
           initial={connectionDialog.initial}
           onClose={() => setConnectionDialog(null)}
           onSaved={(checked) => {
-            setConnectionDialog(null);
             action
               .run(async () => checked, checked.message || "Connection checked.")
               .catch(() => {});
@@ -423,7 +422,6 @@ export function Platform({ identity }: OperationsProps) {
           providers={items(providers.data)}
           onClose={() => setFeatureDialog(null)}
           onSaved={(checked) => {
-            setFeatureDialog(null);
             action
               .run(
                 async () => checked,
@@ -438,7 +436,6 @@ export function Platform({ identity }: OperationsProps) {
           connection={storageDialog.connection}
           onClose={() => setStorageDialog(null)}
           onSaved={(checked) => {
-            setStorageDialog(null);
             action
               .run(
                 async () => checked,

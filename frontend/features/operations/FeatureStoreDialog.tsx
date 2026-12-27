@@ -125,6 +125,7 @@ export function FeatureStoreDialog({
           );
           onSaved(checked);
         }}
+        onDone={onClose}
       />
     </Modal>
   );

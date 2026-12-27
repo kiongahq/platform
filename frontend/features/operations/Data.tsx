@@ -4,7 +4,6 @@ import { storageHref } from "@/components/ui/StoragePath";
 import type { MouseEvent } from "react";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { useEffect, useState } from "react";
-import { request } from "@/lib/api";
 import {
   date,
   Detail,
@@ -25,8 +24,7 @@ export function Features() {
   const views = useResource("/api/v1/features/views"),
     stores = useResource("/api/v1/features/stores");
   const [search, setSearch] = useState(""),
-    [selected, setSelected] = useState<RecordData | null>(null),
-    [history, setHistory] = useState<RecordData>({});
+    [selected, setSelected] = useState<RecordData | null>(null);
   useEffect(() => {
     const read = () =>
       setSearch(new URLSearchParams(location.search).get("q") || "");
@@ -34,24 +32,6 @@ export function Features() {
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, []);
-  async function open(view: RecordData) {
-    setSelected(view);
-    setHistory({});
-    const [versions, lineage] = await Promise.allSettled([
-      request(`/api/v1/features/${encode(view.name)}/versions`),
-      request(`/api/v1/features/${encode(view.name)}/lineage`),
-    ]);
-    setHistory({
-      versions:
-        versions.status === "fulfilled"
-          ? versions.value
-          : { error: versions.reason.message },
-      lineage:
-        lineage.status === "fulfilled"
-          ? lineage.value
-          : { error: lineage.reason.message },
-    });
-  }
   return (
     <>
       <label className="field">
@@ -121,7 +101,7 @@ export function Features() {
               },
             ]}
             actions={(row) => (
-              <button onClick={() => void open(row)}>Schema and lineage</button>
+              <button onClick={() => setSelected(row)}>Schema and lineage</button>
             )}
           />
         </State>
@@ -176,12 +156,23 @@ export function Features() {
               { key: "type", label: "Type" },
             ]}
           />
-          <h3>Versions</h3>
-          <Detail value={history.versions || "Loading…"} />
-          <h3>Lineage</h3>
-          <Detail value={history.lineage || "Loading…"} />
+          <FeatureHistory key={selected.name} name={selected.name} />
         </Modal>
       )}
+    </>
+  );
+}
+function FeatureHistory({ name }: { name: string }) {
+  const versions = useResource(`/api/v1/features/${encode(name)}/versions`),
+    lineage = useResource(`/api/v1/features/${encode(name)}/lineage`);
+  const shown = ({ data, error }: { data?: unknown; error: string }) =>
+    error ? { error } : (data ?? "Loading…");
+  return (
+    <>
+      <h3>Versions</h3>
+      <Detail value={shown(versions)} />
+      <h3>Lineage</h3>
+      <Detail value={shown(lineage)} />
     </>
   );
 }

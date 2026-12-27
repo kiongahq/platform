@@ -60,7 +60,8 @@ export function Projects(props: OperationsProps) {
       // A scaffold that starts after its dialog was closed still shows here.
       jobs.reload();
     },
-    `${resource}|${plan ? "plan" : ""}`,
+    // The project or its open dialog. What was asked elsewhere opens nothing here.
+    `${resource}|${plan ? "plan" : repo ? "repository" : creating ? "new" : ""}`,
   );
   const entry =
     selected.data || items(query.data).find((item) => item.id === resource);
@@ -436,9 +437,12 @@ export function Projects(props: OperationsProps) {
                         },
                       },
                     );
-                    setCreating(false);
                     // The page header and the account hold project lists as well.
                     window.dispatchEvent(new window.Event("kionga:refresh"));
+                    return created;
+                  }}
+                  onDone={(created) => {
+                    setCreating(false);
                     onNavigate("projects", created.id);
                   }}
                 />
@@ -480,10 +484,10 @@ export function Projects(props: OperationsProps) {
                 method: "PUT",
                 body: value,
               });
-              setRepo(null);
               selected.reload();
               query.reload();
             }}
+            onDone={() => setRepo(null)}
           />
         </Modal>
       )}

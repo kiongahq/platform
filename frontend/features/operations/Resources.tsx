@@ -155,8 +155,7 @@ export function Functions({ identity, project }: OperationsProps) {
   const query = useResource("/api/v1/functions"),
     projects = useResource("/api/v1/project-options");
   const [deploy, setDeploy] = useState(false),
-    [invoke, setInvoke] = useState<RecordData | null>(null),
-    [output, setOutput] = useState<unknown>();
+    [invoke, setInvoke] = useState<RecordData | null>(null);
   const action = useAction(query.reload);
   const rows = scoped(items(query.data), project);
   return (
@@ -221,10 +220,7 @@ export function Functions({ identity, project }: OperationsProps) {
             <>
               <button
                 disabled={!can(identity, "functions_write")}
-                onClick={() => {
-                  setInvoke(row);
-                  setOutput(undefined);
-                }}
+                onClick={() => setInvoke(row)}
               >
                 Invoke
               </button>
@@ -319,38 +315,40 @@ export function Functions({ identity, project }: OperationsProps) {
                 method: "POST",
                 body: { ...body, annotations },
               });
-              setDeploy(false);
               query.reload();
             }}
+            onDone={() => setDeploy(false)}
           />
         </Modal>
       )}
       {invoke && (
         <Modal title={`Invoke ${invoke.name}`} onClose={() => setInvoke(null)}>
-          <Form
-            initial={{ payload: "" }}
-            fields={[{ name: "payload", label: "JSON payload", type: "json" }]}
-            submit={
-              invoke.annotations?.["io.kionga.invocation"] === "async"
-                ? "Queue invocation"
-                : "Invoke"
-            }
-            onSubmit={async (value) => {
-              const route =
-                invoke.annotations?.["io.kionga.invocation"] === "async"
-                  ? "invoke-async"
-                  : "invoke";
-              setOutput(
-                await request(
-                  `/api/v1/functions/${encode(invoke.name)}/${route}`,
-                  { method: "POST", body: value.payload },
-                ),
-              );
-            }}
-          />
-          {output !== undefined && <Detail value={output} />}
+          <FunctionInvokeForm key={invoke.name} fn={invoke} />
         </Modal>
       )}
+    </>
+  );
+}
+/** Holds the result as well, so that one function's answer never shows for another. */
+function FunctionInvokeForm({ fn }: { fn: RecordData }) {
+  const [output, setOutput] = useState<unknown>();
+  const queued = fn.annotations?.["io.kionga.invocation"] === "async";
+  return (
+    <>
+      <Form
+        initial={{ payload: "" }}
+        fields={[{ name: "payload", label: "JSON payload", type: "json" }]}
+        submit={queued ? "Queue invocation" : "Invoke"}
+        onSubmit={async (value) =>
+          setOutput(
+            await request(
+              `/api/v1/functions/${encode(fn.name)}/${queued ? "invoke-async" : "invoke"}`,
+              { method: "POST", body: value.payload },
+            ),
+          )
+        }
+      />
+      {output !== undefined && <Detail value={output} />}
     </>
   );
 }
@@ -426,6 +424,17 @@ export function ModelPredictForm({ model, onResult }: { model: RecordData; onRes
   );
 }
 
+/** Holds the result as well, so that one model's answer never shows for another. */
+function ModelTest({ model }: { model: RecordData }) {
+  const [output, setOutput] = useState<unknown>();
+  return (
+    <>
+      <ModelPredictForm model={model} onResult={setOutput} />
+      {output !== undefined && <Detail value={output} />}
+    </>
+  );
+}
+
 const isHubModel = (model: RecordData) => !!model.artifact_uri?.startsWith("hf://");
 /** Registering, downloading and serving are separate steps. Say how far this version got. */
 export function modelReadiness(model: RecordData): RecordData {
@@ -450,7 +459,6 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
     projects = useResource("/api/v1/project-options");
   const [selected, setSelected] = useState<RecordData | null>(null),
     [predict, setPredict] = useState<RecordData | null>(null),
-    [output, setOutput] = useState<unknown>(),
     [search, setSearch] = useState<RecordData[]>([]),
     [notebook, setNotebook] = useState(""),
     [notebookProject, setNotebookProject] = useState(project),
@@ -589,10 +597,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                   {row.endpoint_url?.startsWith("http") && (
                     <button
                       disabled={!can(identity, "models_write")}
-                      onClick={() => {
-                        setPredict(row);
-                        setOutput(undefined);
-                      }}
+                      onClick={() => setPredict(row)}
                     >
                       Test
                     </button>
@@ -699,6 +704,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
               A Hugging Face model cannot be deployed from this page.
             </p>
             <Form
+              key={selected.id}
               initial={{ project_id: project, revision: "main" }}
               fields={[
                 projectField(items(projects.data)),
@@ -710,10 +716,13 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                   "/api/v1/models/huggingface/import",
                   { method: "POST", body: { ...value, repo_id: selected.id } },
                 );
-                setNotebookProject(model.project_id || value.project_id);
+                query.reload();
+                return { ...model, project_id: model.project_id || value.project_id };
+              }}
+              onDone={(model) => {
+                setNotebookProject(model.project_id);
                 setNotebook(code(model));
                 setSelected(null);
-                query.reload();
               }}
             />
             </>
@@ -744,29 +753,30 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
             </p>
           )}
           <Form
+            key={deploying.id}
             initial={{ canary_weight: 0 }}
             fields={canSplit ? [
               { name: "canary_weight", label: "Canary weight (%)", type: "number", min: 0, max: 100, help: "0 or 100 replaces the serving version." },
             ] : []}
             submit="Deploy"
-            onSubmit={async (value) => {
-              await action.run(
+            onSubmit={(value) =>
+              action.run(
                 () =>
                   request(`/api/v1/models/${encode(deploying.id)}/deploy`, {
                     method: "POST",
                     body: { canary_weight: canSplit ? Number(value.canary_weight || 0) : 0 },
                   }),
                 "Deployment requested; it shows serving once the model server is ready.",
-              );
-              setDeploying(null);
-            }}
+                deploying.id,
+              )
+            }
+            onDone={() => setDeploying(null)}
           />
         </Modal>
       )}
       {predict && (
         <Modal title={`Test ${predict.name}`} onClose={() => setPredict(null)}>
-          <ModelPredictForm model={predict} onResult={setOutput} />
-          {output !== undefined && <Detail value={output} />}
+          <ModelTest key={predict.id} model={predict} />
         </Modal>
       )}
       {notebook && (

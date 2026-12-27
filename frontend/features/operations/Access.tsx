@@ -5,7 +5,8 @@ import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { useEffect, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
-import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
+import { usePlacedFeedback } from "@/features/shared/View";
+import { useOnScreen } from "@/lib/lateFailure";
 import { serviceLabel } from "@/lib/navigation";
 import {
   csv,
@@ -13,6 +14,7 @@ import {
   Detail,
   encode,
   Facts,
+  failureDetails,
   Form,
   items,
   Modal,
@@ -399,10 +401,10 @@ export function Access({ identity }: OperationsProps) {
                         },
                       },
                     );
-                  setEdit(null);
                   users.reload();
                   requests.reload();
                 }}
+                onDone={() => setEdit(null)}
               />
             );
           })()}
@@ -428,9 +430,9 @@ export function Access({ identity }: OperationsProps) {
                   body: { status: "rejected", note: value.note },
                 },
               );
-              setReject(null);
               requests.reload();
             }}
+            onDone={() => setReject(null)}
           />
         </Modal>
       )}
@@ -443,10 +445,12 @@ function IAM({ tab }: { tab: string }) {
     policies = useResource("/api/v1/admin/iam/policies"),
     attachments = useResource("/api/v1/admin/iam/attachments"),
     catalog = useResource("/api/v1/iam/catalog");
-  const [group, setGroup] = useState<RecordData | null>(null),
-    [policy, setPolicy] = useState<RecordData | null>(null),
-    [history, setHistory] = useState<RecordData[] | null>(null),
-    [selectedPolicy, setSelectedPolicy] = useState<RecordData | null>(null),
+  // One dialog at a time. A history that arrives late never replaces an open one.
+  const [dialog, setDialog] = useState<{
+      kind: "group" | "policy" | "view";
+      item: RecordData;
+      history?: RecordData[];
+    } | null>(null),
     [explanation, setExplanation] = useState<RecordData | null>(null),
     [effective, setEffective] = useState<RecordData | null>(null);
   const action = useAction(() => {
@@ -454,6 +458,11 @@ function IAM({ tab }: { tab: string }) {
     policies.reload();
     attachments.reload();
   }, tab);
+  const close = () => setDialog(null),
+    group = dialog?.kind === "group" ? dialog.item : null,
+    policy = dialog?.kind === "policy" ? dialog.item : null,
+    selectedPolicy = dialog?.kind === "view" ? dialog.item : null,
+    history = dialog?.history;
   return (
     <>
       {action.feedback}
@@ -461,7 +470,7 @@ function IAM({ tab }: { tab: string }) {
         <section className="panel">
           <header className="page-header">
             <h2>Groups</h2>
-            <button className="primary" onClick={() => setGroup({})}>
+            <button className="primary" onClick={() => setDialog({ kind: "group", item: {} })}>
               New group
             </button>
           </header>
@@ -498,7 +507,7 @@ function IAM({ tab }: { tab: string }) {
               ]}
               actions={(row) => (
                 <>
-                  <button onClick={() => setGroup(row)}>Edit</button>
+                  <button onClick={() => setDialog({ kind: "group", item: row })}>Edit</button>
                   <button
                     className="danger"
                     disabled={action.busy}
@@ -533,7 +542,7 @@ function IAM({ tab }: { tab: string }) {
         <section className="panel">
           <header className="page-header">
             <h2>Policies</h2>
-            <button className="primary" onClick={() => setPolicy({})}>
+            <button className="primary" onClick={() => setDialog({ kind: "policy", item: {} })}>
               New policy
             </button>
           </header>
@@ -562,7 +571,7 @@ function IAM({ tab }: { tab: string }) {
                 <>
                   <button
                     onClick={() =>
-                      row.managed ? setSelectedPolicy(row) : setPolicy(row)
+                      setDialog({ kind: row.managed ? "view" : "policy", item: row })
                     }
                   >
                     {row.managed ? "View" : "Edit"}
@@ -578,10 +587,10 @@ function IAM({ tab }: { tab: string }) {
                                 `/api/v1/admin/iam/policies/${encode(row.id)}/revisions`,
                               ),
                             row.id,
-                            (value) => {
-                              setSelectedPolicy(row);
-                              setHistory(items(value));
-                            },
+                            (value) =>
+                              setDialog(
+                                (open) => open ?? { kind: "view", item: row, history: items(value) },
+                              ),
                           )
                         }
                       >
@@ -780,7 +789,7 @@ function IAM({ tab }: { tab: string }) {
       {group && (
         <Modal
           title={group.id ? `Edit ${group.name}` : "New group"}
-          onClose={() => setGroup(null)}
+          onClose={close}
         >
           <Form
             initial={{
@@ -813,29 +822,23 @@ function IAM({ tab }: { tab: string }) {
                   : "/api/v1/admin/iam/groups",
                 { method: group.id ? "PUT" : "POST", body },
               );
-              setGroup(null);
               groups.reload();
             }}
+            onDone={close}
           />
         </Modal>
       )}
       {policy && (
         <PolicyEditor
           policy={policy}
-          onClose={() => setPolicy(null)}
-          onSaved={() => {
-            setPolicy(null);
-            policies.reload();
-          }}
+          onClose={close}
+          onSaved={policies.reload}
         />
       )}
       {selectedPolicy && (
         <Modal
           title={history ? "Policy revision history" : selectedPolicy.name}
-          onClose={() => {
-            setSelectedPolicy(null);
-            setHistory(null);
-          }}
+          onClose={close}
         >
           {history ? (
             history.map((revision) => (
@@ -846,16 +849,17 @@ function IAM({ tab }: { tab: string }) {
                 </summary>
                 <Detail value={revision.policy} />
                 <button
-                  onClick={() => {
-                    setPolicy({
-                      ...selectedPolicy,
-                      ...revision.policy,
-                      version: selectedPolicy.version,
-                      id: selectedPolicy.id,
-                    });
-                    setHistory(null);
-                    setSelectedPolicy(null);
-                  }}
+                  onClick={() =>
+                    setDialog({
+                      kind: "policy",
+                      item: {
+                        ...selectedPolicy,
+                        ...revision.policy,
+                        version: selectedPolicy.version,
+                        id: selectedPolicy.id,
+                      },
+                    })
+                  }
                 >
                   Load into editor
                 </button>
@@ -893,12 +897,11 @@ function PolicyEditor({
       policy.statements || [],
     ),
     [json, setJson] = useState(""),
-    [error, setError] = useState(""),
-    [details, setDetails] = useState<RecordData[]>([]),
     [busy, setBusy] = useState(false);
-  const onScreen = useOnScreen();
+  const notes = usePlacedFeedback(),
+    onScreen = useOnScreen();
   function changeMode(next: string) {
-    setError("");
+    notes.clear();
     try {
       if (next === "json")
         setJson(JSON.stringify({ name, description, statements }, null, 2));
@@ -910,15 +913,15 @@ function PolicyEditor({
       }
       setMode(next);
     } catch (error) {
-      setError(
+      notes.fail(
+        "",
         `Fix the JSON before switching to the form: ${(error as Error).message}`,
       );
     }
   }
   async function save(event: FormEvent) {
     event.preventDefault();
-    setError("");
-    setDetails([]);
+    notes.clear();
     setBusy(true);
     try {
       const draft =
@@ -937,11 +940,9 @@ function PolicyEditor({
         { method: policy.id ? "PUT" : "POST", body },
       );
       onSaved();
-    } catch (error) {
-      const failure = error as any;
-      if (!onScreen.current) reportLateFailure(failure);
-      setError(failure.message);
-      setDetails(failure.body?.details || failure.details || []);
+      if (onScreen.current) onClose();
+    } catch (failure) {
+      notes.fail("", failure, failureDetails(failure));
     } finally {
       setBusy(false);
     }
@@ -974,7 +975,7 @@ function PolicyEditor({
           JSON
         </button>
       </div>
-      <form onSubmit={save} onChange={() => { setError(""); setDetails([]); }} className="stack">
+      <form onSubmit={save} onChange={() => notes.clear()} className="stack">
         <label>
           Policy ID
           <input
@@ -1090,20 +1091,7 @@ function PolicyEditor({
             </button>
           </>
         )}
-        {error && (
-          <p role="alert" className="feedback error">
-            {error}
-          </p>
-        )}
-        {details.length > 0 && (
-          <ul>
-            {details.map((detail, index) => (
-              <li key={index}>
-                <code>{detail.field}</code> {detail.message}
-              </li>
-            ))}
-          </ul>
-        )}
+        {notes.at("")}
         <button disabled={busy} type="submit" className="primary">
           {busy ? "Saving…" : "Save policy"}
         </button>

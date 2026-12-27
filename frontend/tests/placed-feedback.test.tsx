@@ -687,6 +687,80 @@ const PROJECT = { "GET /api/v1/project-options": { items: [{ id: "p1", name: "Pr
 /** Answers a check of a flow the way the gateway does, in the text it was given. */
 const checked = (body: any) => ({ valid: true, issues: [], layers: [], request: body.request || flow("x", "x"), yaml: body.yaml ?? `name: ${body.request.name}` });
 
+for (const [name, view, list, open, path] of [
+  ["prediction", "models", "GET /api/v1/models", "Test", "POST /api/v1/models/a/predict"],
+  ["function result", "functions", "GET /api/v1/functions", "Invoke", "POST /api/v1/functions/a/invoke"],
+])
+  test(`a late ${name} never shows in the dialog of another item`, async () => {
+    const answer = held();
+    gateway({
+      [list]: { configured: true, items: ["a", "b"].map((id) => ({ id, name: id, project_id: "p1", version: "1", endpoint_url: "http://model" })) },
+      [path]: answer.answer,
+    });
+    const shown = page(view);
+    fireEvent.click((await shown.findAllByRole("button", { name: open }))[0]);
+    fireEvent.submit(shown.container.querySelector("dialog form")!);
+    await waitFor(() => assert.equal(answer.asked.length, 1));
+    fireEvent.click(shown.getByRole("button", { name: /^Close / , hidden: true }));
+    fireEvent.click(shown.getAllByRole("button", { name: open })[1]);
+    answer.asked[0]({ answered: "for-a" });
+    await settle();
+    assert.doesNotMatch(shown.container.querySelector("dialog")!.textContent!, /for-a/);
+  });
+
+test("the history of one feature view never shows for another", async () => {
+  const versions = held();
+  gateway({
+    "GET /api/v1/features/views": { items: [{ name: "a" }, { name: "b" }] },
+    "GET /api/v1/features/a/versions": versions.answer,
+    "GET /api/v1/features/b/versions": { items: ["of-b"] },
+  });
+  const view = page("features");
+  const rows = await view.findAllByRole("button", { name: "Schema and lineage" });
+  fireEvent.click(rows[0]);
+  await waitFor(() => assert.equal(versions.asked.length, 1));
+  fireEvent.click(view.getByRole("button", { name: "Close a", hidden: true }));
+  fireEvent.click(rows[1]);
+  await waitFor(() => assert.match(view.container.querySelector("dialog")!.textContent!, /of-b/));
+  versions.asked[0]({ items: ["of-a"] });
+  await settle();
+  assert.doesNotMatch(view.container.querySelector("dialog")!.textContent!, /of-a/);
+});
+
+test("a late save of one group does not close the dialog of another", async () => {
+  const save = held();
+  gateway({
+    "GET /api/v1/admin/iam/groups": { items: [{ id: "a", name: "A" }, { id: "b", name: "B" }] },
+    "PUT /api/v1/admin/iam/groups/a": save.answer,
+  });
+  const view = page("access");
+  fireEvent.click(view.getByRole("tab", { name: "Groups" }));
+  fireEvent.click((await view.findAllByRole("button", { name: "Edit" }))[0]);
+  fireEvent.submit(view.container.querySelector("dialog form")!);
+  await waitFor(() => assert.equal(save.asked.length, 1));
+  fireEvent.click(view.getByRole("button", { name: "Close Edit A", hidden: true }));
+  fireEvent.click(view.getAllByRole("button", { name: "Edit" })[1]);
+  save.asked[0]({});
+  await settle();
+  assert.equal(view.queryAllByRole("dialog", { name: "Edit B", hidden: true }).length, 1);
+});
+
+test("a policy history that arrives late does not replace the dialog that is open", async () => {
+  const history = held();
+  gateway({
+    "GET /api/v1/admin/iam/policies": { items: [{ id: "a", name: "A" }, { id: "b", name: "Built in", managed: true }] },
+    "GET /api/v1/admin/iam/policies/a/revisions": history.answer,
+  });
+  const view = page("access");
+  fireEvent.click(view.getByRole("tab", { name: "Policies" }));
+  fireEvent.click(await view.findByRole("button", { name: "History" }));
+  await waitFor(() => assert.equal(history.asked.length, 1));
+  fireEvent.click(view.getByRole("button", { name: "View" }));
+  history.asked[0]({ items: [{ version: 1, author: "ada", policy: {} }] });
+  await settle();
+  assert.equal(view.queryAllByRole("dialog", { name: "Built in", hidden: true }).length, 1);
+});
+
 test("data of the previous address is never handed out for the next one", async () => {
   gateway({ "GET /a": { of: "/a" }, "GET /b": { of: "/b" } });
   const seen: string[] = [];
@@ -747,6 +821,20 @@ for (const open of [true, false])
     assert.deepEqual(alerts(view), ["Refused by the gateway"]);
     if (open) assert.ok(view.getByRole("alert").closest("form"), "it stands in the form, which covers the page");
   });
+
+test("a refused model deployment is reported once, in its dialog", async () => {
+  gateway({
+    "GET /api/v1/models": { items: [{ id: "a", name: "a", version: "1", project_id: "p1" }] },
+    "POST /api/v1/models/a/deploy": refused("No capacity is left"),
+  });
+  const view = page("models");
+  fireEvent.click(await view.findByRole("button", { name: "Deploy" }));
+  fireEvent.submit(view.container.querySelector("dialog form")!);
+  const message = await view.findByText("No capacity is left");
+  await settle();
+  assert.equal(view.getAllByText("No capacity is left").length, 1);
+  assert.ok(message.closest("dialog"));
+});
 
 /** The part that asked stays on screen, but the place of its message can go. */
 function Panels({ task, onRefused }: { task: () => Promise<unknown>; onRefused?: "leave" | "again" | "hide" }) {
