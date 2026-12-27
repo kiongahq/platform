@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -128,6 +129,8 @@ func (b *Browser) get(rawPath string, query url.Values) (*http.Response, error) 
 
 const maxStoreError = 8 << 10
 
+var xmlDeclaration = regexp.MustCompile(`^version=["']1\.[0-9]["'](\s+encoding=["'][A-Za-z0-9._-]+["'])?(\s+standalone=["'](yes|no)["'])?\s*$`)
+
 // errorCode reads the code from a store's error document. Anything that is not
 // one whole document proves nothing, so it gives no code.
 func errorCode(raw []byte) string {
@@ -155,7 +158,7 @@ func errorCode(raw []byte) string {
 			return ""
 		case xml.ProcInst:
 			// Only the XML declaration, and only at the start.
-			if !first || item.Target != "xml" {
+			if !first || item.Target != "xml" || !xmlDeclaration.Match(item.Inst) {
 				return ""
 			}
 		case xml.CharData:
