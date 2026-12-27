@@ -25,6 +25,7 @@ func TestStorePipelineRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.PipelineRevisions(t, repo, project.ID)
+	storetest.ProjectRepository(t, repo, "file")
 }
 
 func TestStoreConcurrentStepReports(t *testing.T) {

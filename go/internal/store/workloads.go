@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/kiongahq/platform/internal/pipelinespec"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -19,6 +20,7 @@ var (
 	resourceQuantity = regexp.MustCompile(`^[1-9][0-9]*(m|Mi|Gi)?$`)
 	functionName     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	agentGraphModule = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$`)
+	gitHostName      = regexp.MustCompile(`^[\p{L}\p{N}_]+([.-]+[\p{L}\p{N}_]+)*$`)
 	agentVersion     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 )
 
@@ -264,8 +266,19 @@ var gitHosts = map[string]struct {
 
 const gitAddressExample = "such as https://github.com/owner/name"
 
+// gitHost returns the host as gitHosts spells it, without the dot that may end
+// a full DNS name, or "" when it is neither a host name nor an IP address.
+func gitHost(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if _, err := netip.ParseAddr(host); err != nil && !gitHostName.MatchString(host) {
+		return ""
+	}
+	return host
+}
+
 // validateGitRepository checks the form of the address only. It contacts no
-// host, so a repository that does not exist, or is private, is accepted.
+// host, so a repository that does not exist, or is private, is accepted. The
+// result says that it was saved now.
 func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitRepository, error) {
 	raw := strings.TrimRight(strings.TrimSpace(req.URL), "/")
 	if raw == "" {
@@ -276,13 +289,17 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 	}
 	var host, path string
 	if address, ssh := strings.CutPrefix(raw, "git@"); ssh {
-		host, path, _ = strings.Cut(address, ":")
-		if host == "" || path == "" || strings.ContainsAny(host, "/@") || strings.ContainsAny(path, "?#@") {
+		if inBrackets, ip6 := strings.CutPrefix(address, "["); ip6 {
+			host, path, _ = strings.Cut(inBrackets, "]:")
+		} else {
+			host, path, _ = strings.Cut(address, ":")
+		}
+		if host = gitHost(host); host == "" || path == "" || strings.ContainsAny(path, "?#") {
 			return api.GitRepository{}, errors.New("invalid SSH repository URL, use a form such as git@github.com:owner/name.git")
 		}
 	} else {
 		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
+		if err != nil || parsed.Scheme != "https" || gitHost(parsed.Hostname()) == "" {
 			return api.GitRepository{}, errors.New("repository URL must be a full HTTPS address, " + gitAddressExample + ", or the git@host:path SSH form")
 		}
 		if parsed.User != nil {
@@ -291,7 +308,7 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 		if parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(raw, "#") {
 			return api.GitRepository{}, errors.New("repository URL must not contain ? or #, use the address of the repository itself, " + gitAddressExample)
 		}
-		host, path = parsed.Hostname(), parsed.Path
+		host, path = gitHost(parsed.Hostname()), parsed.Path
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	for _, part := range parts {
@@ -300,7 +317,7 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 		}
 	}
 	provider := "git"
-	if known, ok := gitHosts[strings.ToLower(host)]; ok {
+	if known, ok := gitHosts[host]; ok {
 		provider = known.provider
 		if len(parts) < 2 {
 			return api.GitRepository{}, errors.New("repository URL must name the owner and the repository, " + gitAddressExample)
@@ -317,7 +334,8 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 	if strings.ContainsAny(branch, " ~^:?*[\\") || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
 		return api.GitRepository{}, errors.New("invalid default branch")
 	}
-	return api.GitRepository{URL: raw, Provider: provider, DefaultBranch: branch, LastCommit: strings.TrimSpace(req.LastCommit)}, nil
+	now := time.Now().UTC()
+	return api.GitRepository{URL: raw, Provider: provider, DefaultBranch: branch, LastCommit: strings.TrimSpace(req.LastCommit), SyncedAt: &now}, nil
 }
 
 func (s *Store) Project(projectID string) (api.Project, error) {
@@ -340,8 +358,6 @@ func (s *Store) SetProjectRepository(projectID string, req api.SetProjectReposit
 	defer s.mu.Unlock()
 	for i := range s.data.Projects {
 		if s.data.Projects[i].ID == projectID {
-			now := time.Now().UTC()
-			repository.SyncedAt = &now
 			s.data.Projects[i].Repository = &repository
 			s.record("project.repository_updated", "project", projectID, actor, map[string]any{"provider": repository.Provider})
 			return s.data.Projects[i], s.persist()
@@ -507,8 +523,6 @@ func (p *Postgres) SetProjectRepository(projectID string, req api.SetProjectRepo
 	if err != nil {
 		return project, err
 	}
-	now := time.Now().UTC()
-	repository.SyncedAt = &now
 	project.Repository = &repository
 	return project, p.write("project", project.ID, project, "project.repository_updated", actor, map[string]any{"provider": repository.Provider})
 }

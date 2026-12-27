@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,6 +54,13 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 		"https://dev.azure.com/acme/shop/_git/model":    "git",
 		"https://git.example.com/mirrors/github.com/ab": "git",
 		"https://github.com.example.net/acme/model":     "git",
+		"https://github.com./acme/model":                "github",
+		"git@GitHub.com.:acme/model.git":                "github",
+		"git@git.example.com:team/service@v2.git":       "git",
+		"git@build_host:model.git":                      "git",
+		"https://192.0.2.7/acme/model":                  "git",
+		"https://[2001:db8::7]:8443/acme/model":         "git",
+		"git@[2001:db8::7]:acme/model.git":              "git",
 	} {
 		project, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user")
 		if err != nil {
@@ -63,10 +71,20 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 			t.Errorf("%s has provider %q, want %q", address, project.Repository.Provider, provider)
 		}
 	}
-	before, err := repository.Project("prj-demo")
-	if err != nil {
-		t.Fatal(err)
+	// As text: a project shares its repository with the store, so a later change
+	// in place would show up in a copy of the project too.
+	stored := func() string {
+		project, err := repository.Project("prj-demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
 	}
+	before := stored()
 	for _, address := range []string{
 		"", "acme/model", "github.com/acme/model", "http://github.com/acme/model", "https://",
 		"https://github.com", "https://github.com/", "https://github.com/acme", "https://git.example.com",
@@ -74,6 +92,9 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 		"https://github.com/acme/model/tree/main", "https://gitlab.com/acme/model/-/tree/main",
 		"https://github.com/acme/model?tab=readme", "https://github.com/acme/model#readme", "https://github.com/acme/my model",
 		"https://token@github.com/acme/model", "git@github.com", "git@github.com:", "git@github.com:acme", "git@:acme/model",
+		"https://github.com./acme/model/tree/main", "git@github.com.:acme", "https://github.com../acme/model", "https://-/acme/model",
+		"git@github.com?x:acme/model.git", "git@github.com#x:acme/model.git", "git@user@github.com:acme/model.git",
+		"git@github.com/x:acme/model.git", "git@github.com:acme/model.git?x", "git@github.com:acme/model.git#x", "git@[2001:db8::7:acme/model",
 	} {
 		if _, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user"); err == nil {
 			t.Errorf("%q was accepted", address)
@@ -85,12 +106,8 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 			t.Errorf("a project was created with %q", address)
 		}
 	}
-	after, err := repository.Project("prj-demo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if *after.Repository != *before.Repository {
-		t.Errorf("a refused address changed the project: %#v", after.Repository)
+	if after := stored(); after != before {
+		t.Errorf("a refused address changed the project:\n%s\n%s", before, after)
 	}
 }
 

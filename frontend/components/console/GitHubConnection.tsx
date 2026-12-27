@@ -52,6 +52,7 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
       );
       const normalize = (value: string) =>
         value
+          .replace(/^git@([^:/]+):\/?/, "https://$1/")
           .replace(/\/$/, "")
           .replace(/\.git$/, "")
           .toLowerCase();
@@ -69,7 +70,10 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
               {
                 method: "PUT",
                 body: {
-                  url: repository.html_url,
+                  // Whoever saved the SSH address clones with it.
+                  url: project.repository.url.startsWith("git@")
+                    ? project.repository.url
+                    : repository.html_url,
                   default_branch: repository.default_branch,
                 },
               },

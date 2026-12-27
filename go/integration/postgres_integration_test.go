@@ -81,6 +81,7 @@ func TestPostgresPipelineRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.PipelineRevisions(t, repository, project.ID)
+	storetest.ProjectRepository(t, repository, fmt.Sprint(time.Now().UnixNano()))
 	storetest.ConcurrentStepReports(t, repository, project.ID)
 	storetest.Logs(t, repository, fmt.Sprintf("run-logs-%d", time.Now().UnixNano()))
 }
