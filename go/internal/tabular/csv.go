@@ -66,34 +66,84 @@ func ParseCSV(content []byte, cut bool, maxRows int) (Table, error) {
 		return Table{}, errors.New("the header row is longer than the preview limit")
 	}
 	for i, record := range records {
-		for _, value := range record {
-			// The storage proxy sends text, so bytes that were not UTF-8
-			// arrive as the replacement character.
-			if !utf8.ValidString(value) || strings.ContainsRune(value, utf8.RuneError) {
-				return Table{}, fmt.Errorf("row %d is not UTF-8 text", i+1)
-			}
+		if !isText(record) {
+			return Table{}, fmt.Errorf("row %d is not UTF-8 text", i+1)
 		}
 	}
 	header, rows := records[0], records[1:]
-	if len(header) > MaxColumns {
-		return Table{}, fmt.Errorf("the file has %d columns; the limit is %d", len(header), MaxColumns)
+	if err := checkHeader(header); err != nil {
+		return Table{}, err
 	}
 	table := Table{Columns: make([]Column, len(header)), Rows: [][]string{}, RowsRead: len(rows), Partial: cut || len(rows) > maxRows}
-	seen := map[string]int{}
 	for i, name := range header {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			return Table{}, fmt.Errorf("column %d has no name", i+1)
-		}
-		if first, ok := seen[name]; ok {
-			return Table{}, fmt.Errorf("columns %d and %d have the same name", first, i+1)
-		}
-		seen[name] = i + 1
-		table.Columns[i] = Column{Name: name}
+		table.Columns[i] = Column{Name: strings.TrimSpace(name)}
 		table.Columns[i].Type, table.Columns[i].Empty = inferType(rows, i)
 	}
 	table.Rows = append(table.Rows, rows[:min(len(rows), maxRows)]...)
 	return table, nil
+}
+
+// CheckCSV reads a whole file by the rules ParseCSV applies to its start, and
+// returns the number of rows below the header. It keeps one record at a time.
+func CheckCSV(content []byte) (int, error) {
+	content = bytes.TrimPrefix(content, []byte("\xef\xbb\xbf"))
+	if len(bytes.TrimSpace(content)) == 0 {
+		return 0, errors.New("the file is empty")
+	}
+	if bytes.IndexByte(content, 0) >= 0 {
+		return 0, errors.New("the file is not UTF-8 text")
+	}
+	reader := csv.NewReader(bytes.NewReader(content))
+	reader.ReuseRecord = true
+	for records := 0; ; records++ {
+		record, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			if records < 2 {
+				return 0, errors.New("the file has a header but no rows")
+			}
+			return records - 1, nil
+		}
+		if err != nil {
+			return 0, readable(err)
+		}
+		if !isText(record) {
+			return 0, fmt.Errorf("row %d is not UTF-8 text", records+1)
+		}
+		if records == 0 {
+			if err := checkHeader(record); err != nil {
+				return 0, err
+			}
+		}
+	}
+}
+
+// isText refuses the replacement character too: the storage proxy sends text,
+// so bytes that were not UTF-8 arrive as that character.
+func isText(record []string) bool {
+	for _, value := range record {
+		if !utf8.ValidString(value) || strings.ContainsRune(value, utf8.RuneError) {
+			return false
+		}
+	}
+	return true
+}
+
+func checkHeader(header []string) error {
+	if len(header) > MaxColumns {
+		return fmt.Errorf("the file has %d columns; the limit is %d", len(header), MaxColumns)
+	}
+	seen := map[string]int{}
+	for i, name := range header {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return fmt.Errorf("column %d has no name", i+1)
+		}
+		if first, ok := seen[name]; ok {
+			return fmt.Errorf("columns %d and %d have the same name", first, i+1)
+		}
+		seen[name] = i + 1
+	}
+	return nil
 }
 
 // incomplete reports whether the last record of cut content stops early, so

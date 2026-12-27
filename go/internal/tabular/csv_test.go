@@ -51,6 +51,9 @@ func TestParseCSVRefusesBadFilesWithoutQuotingThem(t *testing.T) {
 		"too wide":         {strings.Repeat("x,", MaxColumns) + "y\n", "limit is 500"},
 	} {
 		_, err := ParseCSV([]byte(test.content), false, 5)
+		if _, whole := CheckCSV([]byte(test.content)); whole == nil || err == nil || whole.Error() != err.Error() {
+			t.Errorf("%s: the import check says %v and the preview says %v", name, whole, err)
+		}
 		if err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: %v, want %q", name, err, test.want)
 		} else if strings.Contains(err.Error(), secret) {

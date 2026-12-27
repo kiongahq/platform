@@ -369,6 +369,12 @@ func FunctionResource(project, name string) string {
 func BucketResource(bucket string) string {
 	return ResourcePrefix + "storage/bucket/" + segment(bucket)
 }
+
+// DatasetBucketResource names one bucket as used by one project's datasets, so
+// a grant covers exactly that pair.
+func DatasetBucketResource(project, bucket string) string {
+	return ProjectResource(project) + "/dataset-bucket/" + segment(bucket)
+}
 func CatalogResource(kind, name string) string {
 	return ResourcePrefix + "catalog/" + segment(kind) + "/" + segment(name)
 }
@@ -400,6 +406,7 @@ const (
 	FunctionInvoke             = "function:Invoke"
 	StorageList                = "storage:List"
 	StorageRead                = "storage:Read"
+	DatasetImport              = "dataset:Import"
 	CatalogRead                = "catalog:Read"
 	ProjectRead                = "project:Read"
 	ProjectCreate              = "project:Create"
@@ -452,6 +459,7 @@ var catalog = []ActionInfo{
 	{FunctionInvoke, "Invoke a function synchronously or asynchronously.", "kionga:project/<project>/function/<name>", "POST /api/v1/functions/{name}/invoke and /invoke-async"},
 	{StorageList, "Discover buckets and list keys.", "kionga:storage/bucket/<bucket>", "GET /api/v1/storage/buckets and /objects, registered-storage lists"},
 	{StorageRead, "Fetch object content.", "kionga:storage/bucket/<bucket>", "GET /api/v1/storage/object and /registered-storage/{id}/object"},
+	{DatasetImport, "Add new files to a project's datasets in one bucket. No role includes it except administrator and operator.", "kionga:project/<project>/dataset-bucket/<bucket>", "POST /api/v1/datasets/{id}/files"},
 	{CatalogRead, "Discover an item by kind and name.", "kionga:catalog/<kind>/<name>", "GET /api/v1/catalog"},
 	{ProjectRead, "See a project and its metadata.", "kionga:project/<project>", "GET /api/v1/projects, GET /api/v1/projects/{id}"},
 	{ProjectCreate, "Create a new project (quotas still apply).", "kionga:project/*", "POST /api/v1/projects"},

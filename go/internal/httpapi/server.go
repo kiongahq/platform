@@ -891,6 +891,10 @@ const storageUnreachable = "Storage Explorer cannot reach the storage proxy. Che
 // storageGet asks the storage proxy, which holds the object-store credentials.
 // The caller has already checked that the bucket is allowed.
 func storageGet(ctx context.Context, path, query string) (*http.Response, error) {
+	return storageSend(ctx, http.MethodGet, path, query, nil)
+}
+
+func storageSend(ctx context.Context, method, path, query string, content []byte) (*http.Response, error) {
 	base := os.Getenv("STORAGE_PROXY_URL")
 	if base == "" {
 		base = "http://localhost:8084"
@@ -899,15 +903,20 @@ func storageGet(ctx context.Context, path, query string) (*http.Response, error)
 	if query != "" {
 		target += "?" + query
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL); paths are fixed
+	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(content)) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL); paths are fixed
 	if err != nil {
 		return nil, err
 	}
 	if token := os.Getenv("KIONGA_INTERNAL_TOKEN"); token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
+	timeout := 20 * time.Second
+	if method == http.MethodPut {
+		timeout = 50 * time.Second // The storage proxy answers a write within 45.
+		request.Header.Set("Content-Type", "text/csv")
+	}
 	client := &http.Client{
-		Timeout:       20 * time.Second,
+		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return client.Do(request) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL); paths are fixed

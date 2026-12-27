@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/kiongahq/platform/internal/runtimeconfig"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -66,6 +67,25 @@ func routes(config storage.Config) http.Handler {
 		}
 		write(w, http.StatusOK, preview)
 	})
+	mux.HandleFunc("PUT /object", func(w http.ResponseWriter, r *http.Request) {
+		if !authorized(r) {
+			write(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		// Longer than the server's own limit, so a slow store still gets its
+		// answer back to the gateway.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(45 * time.Second))
+		content, err := io.ReadAll(http.MaxBytesReader(w, r.Body, storage.MaxImport))
+		if err != nil {
+			write(w, http.StatusBadRequest, map[string]string{"error": "The file is too large or was not received in full.", "code": "not_received"})
+			return
+		}
+		if err := browser.CreateObject(r.Context(), r.URL.Query().Get("bucket"), r.URL.Query().Get("key"), r.Header.Get("Content-Type"), content); err != nil {
+			refuse(w, err)
+			return
+		}
+		write(w, http.StatusCreated, map[string]int{"size": len(content)})
+	})
 	mux.HandleFunc("POST /presign", func(w http.ResponseWriter, r *http.Request) {
 		if !authorized(r) {
 			write(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
@@ -96,17 +116,17 @@ func authorized(r *http.Request) bool {
 	return token != "" && ok && subtle.ConstantTimeCompare([]byte(bearer), []byte(token)) == 1
 }
 
-// refuse answers a failed read. The store's own text and the signed request URL
+// refuse answers a failed store request. The store's own text and the signed request URL
 // can hold private details, so neither is sent or logged.
 func refuse(w http.ResponseWriter, err error) {
 	code := storage.Problem(err)
 	var store *storage.StoreError
 	if errors.As(err, &store) {
-		log.Printf("object store read failed: %s, status %d, store code %.64q", code, store.Status, store.Code)
+		log.Printf("object store request failed: %s, status %d, store code %.64q", code, store.Status, store.Code)
 	} else {
-		log.Printf("object store read failed: %s", code)
+		log.Printf("object store request failed: %s", code)
 	}
-	write(w, http.StatusBadGateway, map[string]string{"error": "The object store could not be read.", "code": code})
+	write(w, http.StatusBadGateway, map[string]string{"error": "The object store request failed.", "code": code})
 }
 
 func write(w http.ResponseWriter, status int, value any) {

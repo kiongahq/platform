@@ -158,3 +158,47 @@ test("datasets without storage access are counted for the chosen project, with t
   await waitFor(() => assert.ok(view.getByRole("heading", { name: "Project datasets" })));
   assert.equal(view.queryByRole("note"), null);
 });
+
+test("a CSV file can be imported by people with the permission, and its preview opens", async () => {
+  const base = "/api/v1/datasets/ds-1";
+  let stored: string[] = [], answer: Answer = { status: 409, body: { error: "already_exists", message: "Choose another name. Nothing was replaced." } };
+  const { view } = open({
+    "/api/v1/datasets": { items: [{ ...orders, can_import: true }] },
+    [`${base}/objects?prefix=`]: () => ({ body: { objects: stored.map(key => file(key)), prefixes: [] } }),
+    [`${base}/preview?key=orders%2Fjan.csv`]: table([{ name: "id", type: "integer", empty: 0 }], [["7"]]),
+  });
+  const read = globalThis.fetch, sent: any[] = [];
+  globalThis.fetch = (async (input: any, init: any) => {
+    if (init?.method !== "POST") return read(input, init);
+    sent.push([String(input), await init.body.text(), init.headers["Content-Type"]]);
+    return new Response(JSON.stringify(answer.body), { status: answer.status });
+  }) as any;
+  fireEvent.click(await view.findByRole("button", { name: "Browse files in orders" }));
+  const button = view.getByRole("button", { name: "Import file" }) as HTMLButtonElement;
+  assert.equal(button.disabled, true);
+  const choose = (chosen: any) => fireEvent.change(view.getByLabelText(/^CSV file/), { target: { files: [chosen] } });
+  const big = new File(["id"], "big.csv", { type: "text/csv" });
+  Object.defineProperty(big, "size", { value: 10 * 1024 * 1024 + 1 });
+  choose(big);
+  await view.findByText(/larger than 10 MiB/);
+  assert.equal(button.disabled, true);
+  choose(new File(["id\n7\n"], "a.csv", { type: "text/csv" }));
+  fireEvent.click(button);
+  await view.findByText(/Nothing was replaced/);
+  fireEvent.change(view.getByLabelText("Save as"), { target: { value: "jan.csv" } });
+  answer = { status: 201, body: { rows: 1 } };
+  stored = ["jan.csv"];
+  await waitFor(() => assert.equal(button.disabled, false));
+  fireEvent.click(button);
+  await view.findByText("Saved jan.csv with 1 row.");
+  await within(await view.findByRole("region", { name: "File preview" })).findByText("7");
+  await view.findByRole("button", { name: "Preview jan.csv" });
+  assert.deepEqual(sent, [[`${base}/files?name=a.csv`, "id\n7\n", "text/csv"], [`${base}/files?name=jan.csv`, "id\n7\n", "text/csv"]]);
+});
+
+test("without the import permission the files say what to ask for", async () => {
+  const { view } = open({ ...list, "/api/v1/datasets/ds-1/objects?prefix=": { objects: [], prefixes: [] } });
+  fireEvent.click(await view.findByRole("button", { name: "Browse files in orders" }));
+  await view.findByText(/ask an administrator for the dataset:Import permission/);
+  assert.equal(view.queryByRole("button", { name: "Import file" }), null);
+});

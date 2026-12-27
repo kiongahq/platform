@@ -69,6 +69,9 @@ function DatasetFiles({ dataset }: { dataset: Entity }) {
     }
   }
   return <div className="stack">
+    {dataset.can_import
+      ? <ImportFile base={base} folder={folder} onSaved={name => { listing.reload(); preview(root + name); }} onUnsure={listing.reload} />
+      : <p role="note">You can read this dataset but not add files. To import, ask an administrator for the dataset:Import permission on this project and bucket.</p>}
     {folder && <p><button onClick={() => openFolder(folder.replace(/[^/]*\/$/, ""))}>Up one folder</button> {folder}</p>}
     <DataState loading={listing.loading} error={listing.error} onRetry={listing.reload}>
       {folders.map(prefix => <button key={prefix} onClick={() => openFolder(inside(prefix))}>{inside(prefix)}</button>)}
@@ -93,6 +96,47 @@ function DatasetFiles({ dataset }: { dataset: Entity }) {
       </>}
     </section>}
   </div>;
+}
+
+const importLimit = 10 * 1024 * 1024;
+
+/** Adds one CSV file to the folder that is open. The gateway checks the file and never replaces one. */
+function ImportFile({ base, folder, onSaved, onUnsure }: { base: string; folder: string; onSaved: (name: string) => void; onUnsure: () => void }) {
+  const [file, setFile] = useState<File | null>(null), [name, setName] = useState(""), [status, setStatus] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  function choose(next: File | null) {
+    setStatus("");
+    setError(next && next.size > importLimit ? "The file is larger than 10 MiB. Split it, or put it in the bucket with your storage tools." : "");
+    setFile(next && next.size <= importLimit ? next : null);
+    setName(next?.name || "");
+  }
+  async function send() {
+    if (!file || busy) return;
+    setBusy(true);
+    setError("");
+    setStatus(`Importing ${name}…`);
+    try {
+      const saved = await request<Entity>(`${base}/files?name=${encodeURIComponent(folder + name)}`, { method: "POST", file });
+      setStatus(`Saved ${name} with ${saved.rows} ${saved.rows === 1 ? "row" : "rows"}.`);
+      setFile(null);
+      setName("");
+      if (input.current) input.current.value = "";
+      onSaved(folder + name);
+    } catch (failure) {
+      setStatus("");
+      setError(errorMessage(failure));
+      onUnsure();
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form aria-label="Import a CSV file" onSubmit={event => { event.preventDefault(); send(); }}>
+    <label className="field">CSV file, up to 10 MiB<input ref={input} type="file" accept=".csv" disabled={busy} onChange={event => choose(event.target.files?.[0] || null)} /></label>
+    <label className="field">Save as<input value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+    <button disabled={!file || !name || busy}>Import file</button>
+    <p role="status">{status}</p>
+    {error && <p role="alert">{error}</p>}
+  </form>;
 }
 
 const withheldReasons: Record<string, string> = {

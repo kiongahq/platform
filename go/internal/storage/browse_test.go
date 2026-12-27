@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -174,5 +175,59 @@ func TestProblemNamesTheCause(t *testing.T) {
 	}
 	if _, err := testBrowser("http://127.0.0.1:1").ListObjects("team-data", ""); Problem(err) != "unreachable" {
 		t.Error("refused connection:", err)
+	}
+}
+
+func TestCreateObjectNeverReplacesAndSaysWhatIsCertain(t *testing.T) {
+	for name, test := range map[string]struct {
+		head, put int
+		body      string
+		want      string
+		puts      int
+	}{
+		"new":                    {404, 200, "", "", 1},
+		"already there":          {200, 200, "", "exists", 0},
+		"appeared meanwhile":     {404, 412, "", "exists", 1},
+		"cannot look":            {403, 200, "", "access_denied", 0},
+		"look fails":             {500, 200, "", "unreachable", 0},
+		"no bucket":              {404, 404, "<Error><Code>NoSuchBucket</Code></Error>", "missing_bucket", 1},
+		"write refused":          {404, 403, "", "access_denied", 1},
+		"write fails":            {404, 500, "", "unconfirmed", 1},
+		"redirect is no success": {404, 303, "", "unconfirmed", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			puts := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodHead:
+					w.WriteHeader(test.head)
+				case http.MethodPut:
+					puts++
+					content, _ := io.ReadAll(r.Body)
+					if string(content) != "id\n1\n" || r.URL.Path != "/team-data/orders/Jan sales.csv" || r.Header.Get("If-None-Match") != "*" || r.Header.Get("Content-Type") != "text/csv" || r.URL.Query().Get("X-Amz-Signature") == "" {
+						t.Errorf("%s %v %q", r.URL, r.Header, content)
+					}
+					w.Header().Set("Location", "/elsewhere")
+					w.WriteHeader(test.put)
+					_, _ = w.Write([]byte(test.body))
+				}
+			}))
+			defer server.Close()
+			err := testBrowser(server.URL).CreateObject(t.Context(), "team-data", "orders/Jan sales.csv", "text/csv", []byte("id\n1\n"))
+			if got := ""; err != nil {
+				got = Problem(err)
+				if got != test.want {
+					t.Errorf("%s: %v, want %q", got, err, test.want)
+				}
+			} else if test.want != "" {
+				t.Errorf("succeeded, want %q", test.want)
+			}
+			if puts != test.puts {
+				t.Errorf("%d writes, want %d", puts, test.puts)
+			}
+		})
+	}
+	if err := testBrowser("http://127.0.0.1:1").CreateObject(t.Context(), "team-data", "../a.csv", "text/csv", nil); err == nil {
+		t.Error("a key outside the bucket was accepted")
 	}
 }
