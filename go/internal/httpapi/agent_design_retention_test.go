@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -93,8 +94,8 @@ func (n noticedWait) Done() <-chan struct{} {
 }
 
 // waitsForLock returns a function that reports whether a transaction waits
-// for a design.
-func waitsForLock(t *testing.T, repository store.Repository, noticed *atomic.Bool) func() bool {
+// for this design.
+func waitsForLock(t *testing.T, repository store.Repository, designID string, noticed *atomic.Bool) func() bool {
 	t.Helper()
 	if _, ok := repository.(*store.Postgres); !ok {
 		return noticed.Load
@@ -105,8 +106,14 @@ func waitsForLock(t *testing.T, repository store.Repository, noticed *atomic.Boo
 	}
 	t.Cleanup(func() { _ = db.Close(context.Background()) })
 	return func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		// The key of the lock is a hash of the tenant and the design. PostgreSQL
+		// shows the two halves of a 64-bit key as classid and objid.
 		var waiting int
-		if err := db.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE locktype='advisory' AND NOT granted AND query LIKE '%/agent_design_records/%'`).Scan(&waiting); err != nil {
+		if err := db.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND objsubid=1
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+			AND ((classid::bigint << 32) | objid::bigint) = hashtext((SELECT tenant_id FROM platform_resources WHERE kind='agent_design' AND id=$1) || '/agent_design_records/' || $1)::bigint`, designID).Scan(&waiting); err != nil {
 			t.Error(err)
 		}
 		return waiting > 0
@@ -145,7 +152,7 @@ func TestPublishingAndRetentionNeverInterleave(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for index := 0; index < 21; index++ {
+				for index := range 22 {
 					item := agentEvaluation{ID: fmt.Sprintf("age-%024d", index), DesignID: design.ID, ProjectID: design.ProjectID, Status: "completed", Passed: true, ContentSHA256: hash,
 						Cases: []evaluationCase{{Status: "completed", Passed: true}}, CreatedAt: time.Now().Add(time.Duration(index) * time.Minute)}
 					if _, err := repository.UpdateDocument(agentEvaluationKind, item.ID, func(json.RawMessage) (any, error) { return item, nil }, "", "test"); err != nil {
@@ -172,7 +179,7 @@ func TestPublishingAndRetentionNeverInterleave(t *testing.T) {
 
 				ready, open, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 				var waits, entered atomic.Bool
-				waiting := waitsForLock(t, repository, &waits)
+				waiting := waitsForLock(t, repository, design.ID, &waits)
 				behind.before = func(ctx context.Context) context.Context {
 					close(ready)
 					select {
@@ -219,6 +226,10 @@ func TestPublishingAndRetentionNeverInterleave(t *testing.T) {
 
 				evaluations, versions := storedIDs(t, repository, agentEvaluationKind), storedIDs(t, repository, agentVersionKind)
 				kept := evaluations[0] == oldest
+				// The second oldest is cited by nothing, so retention deletes it either way.
+				if slices.Contains(evaluations, fmt.Sprintf("age-%024d", 1)) {
+					t.Error("retention kept an old evaluation that no version cites")
+				}
 				if len(versions) == 1 && !kept {
 					t.Errorf("a version cites %s, which was deleted", oldest)
 				}

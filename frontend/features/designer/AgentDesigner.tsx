@@ -143,6 +143,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   // Grows whenever another design, or another revision of it, comes on screen. An
   // answer to a question asked before that is not about what the page shows now.
   const generation = useRef(0);
+  // Counts validations, so an earlier one that answers late replaces no later one.
+  const validations = useRef(0);
   useEffect(
     () => () => {
       generation.current++;
@@ -411,9 +413,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     }
   }
   async function validate() {
-    const started = generation.current;
+    const started = generation.current,
+      asked = ++validations.current,
+      revision = draft.revision;
     setError("");
     const graph = checkedGraph(draft);
+    // Also late: an answer about a graph that a later saved revision has replaced.
+    const late = () =>
+      generation.current !== started ||
+      validations.current !== asked ||
+      (current.current.revision !== revision &&
+        checkedGraph(current.current) !== graph);
     try {
       const result = await request<Entity>(
         draft.id
@@ -429,12 +439,12 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           },
         },
       );
-      if (generation.current !== started) return;
+      if (late()) return;
       setValidation(result);
       setValidated(graph);
       return result;
     } catch (e) {
-      if (generation.current !== started) return;
+      if (late()) return;
       setError(errorMessage(e));
       if (e instanceof APIError && e.body.issues) {
         setValidation({ runnable: false, issues: e.body.issues });

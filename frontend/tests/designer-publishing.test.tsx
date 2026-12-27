@@ -435,11 +435,43 @@ test("a validation answers only for the design it was asked about", async () => 
   await refusal.answer(Response.json({ error: "validation_error", message: "The first design is invalid.", issues: finding.issues }, { status: 422 }));
   assert.equal(view.queryAllByText(/Chat has no model|The first design is invalid/).length, 0, "the refusal of the first design appeared in the second");
 
+  // The answer that was asked for last stays, whichever comes last.
+  await choose("d1");
+  const earlier = await ask();
+  const later = late(`POST ${base}/validate`);
+  fireEvent.click(view.getByRole("button", { name: "Validate graph" }));
+  await later.asked();
+  await later.answer({ runnable: true, issues: [] });
+  await view.findAllByText("Runnable");
+  await earlier.answer(finding);
+  assert.equal(view.queryAllByText(/Chat has no model/).length, 0, "an earlier validation replaced a later one");
+
   // Reading the same revision again does not lose the answer.
+  await choose("d2");
   await choose("d1");
   const refreshed = await ask();
   await act(async () => { window.dispatchEvent(new window.Event("kionga:refresh")); });
   await waitFor(() => assert.equal(calls.includes("GET /api/v1/agent-designs"), true));
   await refreshed.answer(finding);
   await view.findAllByText(/Chat has no model/);
+
+  // Saving what is being checked does not lose the answer either. One about a
+  // graph that a corrected revision has replaced is not shown.
+  const save = async (revision: number, nodes = design.nodes) => {
+    const saved = { ...design, revision, nodes };
+    routes[`PUT ${base}`] = () => saved;
+    routes["GET /api/v1/agent-designs"] = () => ({ items: [saved] });
+    fireEvent.click(view.getByRole("button", { name: "Save revision" }));
+    await view.findByText(`Saved revision ${revision}.`);
+  };
+  const about = (message: string) => ({ runnable: false, issues: [{ severity: "error", code: "x", message }] });
+  const same = await ask();
+  await save(2);
+  await same.answer(about("The reply is not connected."));
+  await view.findAllByText(/The reply is not connected/);
+
+  const replaced = await ask();
+  await save(3, design.nodes.map((node) => (node.id === "chat" ? { ...node, config: { model: "m1" } } : node)));
+  await replaced.answer(about("The model is missing."));
+  assert.equal(view.queryAllByText(/The model is missing/).length, 0, "findings about a replaced graph appeared");
 });

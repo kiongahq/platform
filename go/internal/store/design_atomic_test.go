@@ -40,7 +40,7 @@ func TestFileStoreDesignTransactionStopsBeforeTheFileIsReplaced(t *testing.T) {
 	}{
 		"while the changes are prepared":     {inCallback: true, keepsLast: true},
 		"while the new contents are written": {ended: func(path, flushed string) bool { return flushed == path+".tmp" }, keepsLast: true},
-		"after the backup":                   {ended: func(path, _ string) bool { return isLinked(path, path+".bak") }},
+		"after the backup":                   {ended: func(path, flushed string) bool { return isLinked(path, path+".bak") || flushed == path+".bak" }},
 		"after the file was replaced":        {ended: func(path, flushed string) bool { return flushed == filepath.Dir(path) }, saved: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -105,8 +105,8 @@ func TestFileStoreDesignTransactionStopsBeforeTheFileIsReplaced(t *testing.T) {
 			if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the unused file is still there: %v", err)
 			}
-			// Other writes are saved as before.
-			left, test.ended = false, nil
+			// Other writes are saved as before, also while that caller stays away.
+			left = true
 			if err := put(db, "fifth"); err != nil {
 				t.Fatal(err)
 			}
