@@ -171,3 +171,21 @@ test("the project box gives the full name of a long project", async () => {
   const box = (await view.findByLabelText("Project")) as HTMLSelectElement;
   await waitFor(() => assert.equal(box.title, name));
 });
+
+test("the logo opens the first page that the person can use", async () => {
+  const person = (services: string[]) => ({ ...ADMIN, roles: ["user"], services, permissions: {} });
+  const cases: [any, string, string][] = [
+    [ADMIN, "Kionga overview", "/console"],
+    [person(["overview", "storage"]), "Kionga overview", "/console"],
+    [person(["storage", "agents"]), "Kionga Reusable agents", "/console/agent-definitions"],
+    [person(["workbench"]), "Kionga My access", "/console/profile"],
+  ];
+  for (const [me, name, target] of cases) {
+    const view = shell("settings", { me, site: { blog_authoring: true } });
+    const logo = await view.findByRole("link", { name });
+    assert.equal(logo.getAttribute("href"), target);
+    fireEvent.click(logo);
+    assert.deepEqual(pushed, [target]);
+    cleanup();
+  }
+});

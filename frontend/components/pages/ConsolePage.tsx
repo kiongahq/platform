@@ -51,6 +51,14 @@ export function consoleViewAllowed(target: string, identity: Identity, blogAutho
     (target === "access" ? isAdministrator(identity) : hasService(identity, serviceOf(target)))
   );
 }
+/**
+ * The page the logo opens: the first one in the menu that the person can use, or
+ * My access when there is none. Publishing is not a home page.
+ */
+export const homeView = (identity: Identity) =>
+  groups
+    .flatMap((group) => group.views.map(([id]) => id))
+    .find((id) => consoleViewAllowed(id, identity, false)) || "profile";
 export default function ConsolePage({ view }: { view?: string }) {
   return (
     <Suspense fallback={<p role="status">Opening console…</p>}>
@@ -262,6 +270,8 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const allowed = (target: string) =>
     consoleViewAllowed(target, identity, site.blogAuthoring);
   const props = { view, identity, project, resource, onNavigate: navigate, projectOptions: items(projects.data) };
+  // Until the account is known the logo keeps its usual target.
+  const home = me.data ? homeView(identity) : "overview";
   const account = identity.email || identity.subject;
   const title =
     view === "pipeline-editor" ? "Pipeline editor" : titles[view] || "Console";
@@ -325,11 +335,11 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           <div className="drawer-scroll">
           <Link
             className="wordmark"
-            aria-label="Kionga overview"
-            href="/console"
+            aria-label={home === "overview" ? "Kionga overview" : `Kionga ${titles[home]}`}
+            href={url(home)}
             onClick={(event) => {
               event.preventDefault();
-              navigate("overview");
+              navigate(home);
             }}
           >
             <img src="/logo.svg" width={87} height={24} alt="" />

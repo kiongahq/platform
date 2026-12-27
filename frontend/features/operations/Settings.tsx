@@ -154,6 +154,7 @@ export function Settings({ identity }: OperationsProps) {
         <State {...tokens} retry={tokens.reload}>
           <Table
             rows={items(tokens.data)}
+            note={(row) => action.feedbackAt(row.id)}
             columns={[
               { key: "name", label: "Name" },
               { key: "prefix", label: "Prefix" },
@@ -200,6 +201,7 @@ export function Settings({ identity }: OperationsProps) {
                               { method: "DELETE" },
                             ),
                           "API key revoked.",
+                          row.id,
                         )
                         .catch(() => {});
                   }}
@@ -265,6 +267,7 @@ export function Settings({ identity }: OperationsProps) {
                       body: { token: value },
                     }),
                   "Account connected.",
+                  "huggingface",
                 )
                 .catch(() => {});
             }}
@@ -298,6 +301,7 @@ export function Settings({ identity }: OperationsProps) {
                             method: "DELETE",
                           }),
                         "Account disconnected.",
+                        "huggingface",
                       )
                       .catch(() => {})
                   }
@@ -306,6 +310,7 @@ export function Settings({ identity }: OperationsProps) {
                 </button>
               )}
             </div>
+            {action.feedbackAt("huggingface")}
           </form>
         </State>
       </section>
@@ -383,6 +388,11 @@ export function Settings({ identity }: OperationsProps) {
 
 export function Profile({ identity, onNavigate }: OperationsProps) {
   const requests = useResource("/api/v1/access-requests");
+  // Every role but "user" opens the console without a stored profile. That is
+  // how someone who signs in through an identity provider can arrive.
+  const roleOpens =
+    admin(identity) ||
+    (identity.roles.length > 0 && !identity.roles.includes("user"));
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -390,7 +400,7 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
         <h2>{identity.email || identity.subject}</h2>
         <p>{signInSentence(identity)}</p>
         <p>
-          {identity.provisioned || admin(identity)
+          {identity.provisioned || roleOpens
             ? "Your access is active."
             : "Your access has not been set up yet. Request access below."}
         </p>
@@ -425,7 +435,9 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
           <p>
             {admin(identity)
               ? "Administrators are not constrained by user workspace quotas."
-              : "No workspace capacity has been assigned. Request access below."}
+              : roleOpens
+                ? "No workspace capacity has been assigned. Your role works without it, except for starting a Langflow workspace."
+                : "No workspace capacity has been assigned. Request access below."}
           </p>
         )}
       </section>

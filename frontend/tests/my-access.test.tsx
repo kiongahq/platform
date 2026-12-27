@@ -47,7 +47,7 @@ test("My access shows the allocation as facts, with projects by name and 0 as no
   await within(allocation).findByText(/Churn prediction/);
   assert.deepEqual(factsOf(allocation), {
     Storage: "25 GB", "Storage buckets": "reports", CPU: "2 cores", Memory: "4 GB", GPU: "None",
-    "Langflow workspaces": "1", "Agent copies running": "1", "Projects you can own": "None",
+    "Langflow workspaces": "1", "Agent copies you can reserve": "1, counting each agent at its maximum copies", "Projects you can own": "None",
     "Pipeline runs at the same time": "3", Functions: "None",
     "Assigned projects": "Churn prediction prj-1Name not available prj-gone",
   });
@@ -111,4 +111,20 @@ test("the Platform page shows the log export state in words", async () => {
   const view = screen("platform", { ...dana, roles: ["admin"], entitlements: null });
   await view.findByText("not deployed");
   assert.doesNotMatch(view.container.textContent!, /not_deployed/);
+});
+
+test("a role that works without a stored profile is not told that access is missing", () => {
+  const arrived = { ...dana, services: [], provisioned: false, entitlements: null };
+  for (const role of ["engineer", "viewer"]) {
+    const view = screen("profile", { ...arrived, roles: [role] });
+    view.getByText("Your access is active.");
+    view.getByText("No workspace capacity has been assigned. Your role works without it, except for starting a Langflow workspace.");
+    cleanup();
+  }
+  for (const roles of [["user"], []]) {
+    const view = screen("profile", { ...arrived, roles });
+    view.getByText("Your access has not been set up yet. Request access below.");
+    view.getByText("No workspace capacity has been assigned. Request access below.");
+    cleanup();
+  }
 });

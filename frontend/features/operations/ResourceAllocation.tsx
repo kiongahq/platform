@@ -30,7 +30,13 @@ export function ResourceAllocation({ identity }: Pick<OperationsProps, "identity
     ["Memory", amount(compute.memory_gb, " GB")],
     ["GPU", Number(compute.gpus) > 0 && compute.gpu_type ? `${compute.gpus} (${compute.gpu_type})` : amount(compute.gpus)],
     ["Langflow workspaces", amount(compute.max_vms)],
-    ["Agent copies running", counted(compute.max_vms)],
+    [
+      // Each agent counts at the most copies it can scale to, running or not.
+      "Agent copies you can reserve",
+      limited && Number(compute.max_vms) > 0
+        ? `${compute.max_vms}, counting each agent at its maximum copies`
+        : counted(compute.max_vms),
+    ],
     ["Projects you can own", counted(compute.max_projects)],
     ["Pipeline runs at the same time", counted(compute.max_concurrent_runs)],
     ["Functions", counted(compute.max_functions)],

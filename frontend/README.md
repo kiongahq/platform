@@ -73,6 +73,9 @@ choices. On narrow screens the menu is a drawer. **My access** and **Settings**
 stay visible below the scrolling groups, and an edge shadow shows that there is
 more to scroll.
 
+The logo opens Overview. For an account without that service it opens the first
+page in the menu that the account can use, or **My access** when there is none.
+
 ## System health in the console
 
 Open **System health** in the top bar for the latest recorded check of
