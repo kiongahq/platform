@@ -133,12 +133,19 @@ func TestPublishingAndRetentionNeverInterleave(t *testing.T) {
 		t.Run(first+" first", func(t *testing.T) {
 			forEachTeamStore(t, func(t *testing.T, repository store.Repository) {
 				ahead, behind := &gatedDocs{Repository: repository}, &gatedDocs{Repository: repository}
+				// Only the file store starts with a demo project.
+				project, err := repository.CreateProject(api.CreateProjectRequest{Name: "Retention"}, "admin")
+				if err != nil {
+					t.Fatal(err)
+				}
 				post := func(docs store.Repository, path, body string) *httptest.ResponseRecorder {
 					response := httptest.NewRecorder()
-					New(docs, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}}).ServeHTTP(response, designRequest(http.MethodPost, path, body, auth.RoleUser))
+					request := newTestRequest(http.MethodPost, path, strings.NewReader(strings.ReplaceAll(body, "prj-demo", project.ID)))
+					request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "user-1", Roles: []string{auth.RoleUser}, Provisioned: true, Services: []string{"agents"}, ProjectIDs: []string{project.ID}}))
+					New(docs, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}}).ServeHTTP(response, request)
 					return response
 				}
-				if _, err := repository.UpsertUserAccess("user-1", api.UpsertUserAccessRequest{Email: "user@example.com", Role: "user", Services: []string{"agents"}, ProjectIDs: []string{"prj-demo"}}, "admin"); err != nil {
+				if _, err := repository.UpsertUserAccess("user-1", api.UpsertUserAccessRequest{Email: "user@example.com", Role: "user", Services: []string{"agents"}, ProjectIDs: []string{project.ID}}, "admin"); err != nil {
 					t.Fatal(err)
 				}
 				created := post(repository, "/api/v1/agent-designs", runnableDesign)
