@@ -11,8 +11,8 @@ import { SwarmProgress } from "../features/teams/Orchestration";
 import { RunView } from "../features/teams/RunView";
 import { checkedPlan, initialSteps, newStep, validateRunSize } from "../features/teams/checkedPlan";
 import { CheckProgress } from "../features/teams/CheckedSteps";
-import type { TeamRun, TeamWorker } from "../features/teams/types";
-import { activeTime, canResume, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
+import type { RunEvent, TeamRun, TeamWorker } from "../features/teams/types";
+import { activeTime, canResume, mergeEvents, noSourceRead, sandboxNotice, tokens, unframe } from "../features/teams/runState";
 import { StartRunDialog, TeamsView } from "../features/teams/TeamsView";
 import { TeamRunsView } from "../features/teams/TeamRunsView";
 import { blankDefinition, blankTeam, definitionPayload, validateDefinition, validateTeam } from "../features/teams/validation";
@@ -449,6 +449,28 @@ const stream = async () => {
   await waitFor(() => ok(FakeEventSource.last));
   return FakeEventSource.last!;
 };
+
+test("the final report says when no agent read a source, and only when the log proves it", async () => {
+  const log = (...tools: { tool: string; error?: any }[]) => [{ seq: 0, type: "run.started" }, ...tools.map((item, index) => ({ seq: index + 1, type: "worker.tool_result", ...item }))];
+  const failed = { code: "tool_error", message: "Unavailable" };
+  for (const [name, events, status, says] of [
+    ["organised the team only", log({ tool: "spawn_worker" }, { tool: "finish" }), "succeeded", true],
+    ["the search failed", log({ tool: "knowledge_kb-1", error: failed }), "succeeded", true],
+    ["searched a knowledge base", log({ tool: "spawn_worker" }, { tool: "knowledge_kb-1" }), "succeeded", false],
+    ["the start of the log is gone", log({ tool: "finish" }).slice(1), "succeeded", false],
+    ["no log", [], "succeeded", false],
+    ["failed run", log(), "failed", false],
+  ] as const) {
+    liveRun({ run: { status, report: "Goods can be returned within 30 days." }, workers: [{ ...coordinator, status: "completed" }], events: [...events] });
+    const view = openRun();
+    await view.findByRole("heading", { name: "Final report" });
+    await view.findByText("Run finished");
+    assert.equal(!!view.queryByText(/^No agent read a source in this run\./), says, name);
+    view.unmount();
+  }
+  const run = { id: "atr-1", team_id: "atm-1", status: "running" } as TeamRun;
+  assert.equal(noSourceRead(run, log() as RunEvent[]), false, "a run that is still going can read one later");
+});
 
 test("the worker table follows stream events through retry, approval and completion", async () => {
   const state = liveRun();

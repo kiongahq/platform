@@ -13,6 +13,13 @@ const TERMINAL_RUN = new Set(["succeeded", "failed", "cancelled"]);
 const MAX_EVENTS = 2000;
 export const isTerminalRun = (run?: Pick<TeamRun, "status"> | null) =>
   !!run && TERMINAL_RUN.has(run.status);
+// Tools that only organise the team or change files. Any other tool can bring something in.
+const NO_SOURCE = new Set(["spawn_worker", "send_message", "list_workers", "read_worker_file", "worker_diff", "finish", "write_file", "edit_file", "git_diff", "git_push"]);
+/** True when the whole log of a finished run shows no answer of a tool that reads. A log without its start proves nothing. */
+export function noSourceRead(run: TeamRun, events: RunEvent[]) {
+  return run.status === "succeeded" && events[0]?.type === "run.started" &&
+    !events.some((event) => event.type === "worker.tool_result" && !event.error && !NO_SOURCE.has(event.tool || ""));
+}
 export const canCancel = (run?: TeamRun | null) => run?.status === "running";
 /** A failed swarm first stops its workers. A partial resume can leave cancelled members to requeue. */
 export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[]) {
