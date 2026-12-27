@@ -6,7 +6,7 @@ import {
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { Fragment, useEffect, useReducer, useRef, useState } from "react";
 import { request, APIError, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
@@ -29,6 +29,11 @@ import { Portrait } from "@/features/persona/Persona";
 import { ModelPersonality } from "./ModelPersonality";
 function blankGraph(project = ""): GraphDraft {
   return { ...starterGraph(project), nodes: [], edges: [] };
+}
+// The registry's help describes embeddings, which a local index does not use.
+function knowledgeHelp(base: Entity | undefined, vectorHelp: string) {
+  if (!base) return "";
+  return base.backend === "local" ? "Searched by text. Only the included sources of this RAG are used." : vectorHelp;
 }
 type History = { draft: GraphDraft; past: GraphDraft[]; future: GraphDraft[] };
 function history(
@@ -68,12 +73,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   const paths: Record<string, string> = {
     model: "/api/v1/models",
     tool: "/api/v1/tools",
-    knowledge_base: "/api/v1/knowledge-bases",
+    knowledge_base: "/api/v1/knowledge-bases?for=agents",
     connection: "/api/v1/agent-api-connections",
     dataset: "/api/v1/datasets",
     agent_version: "/api/v1/agent-versions",
   };
-  const [resources, setResources] = useState<Record<string, Entity[]>>({});
+  // A kind that failed to load stays undefined, so it is never reported as empty.
+  const [resources, setResources] = useState<Record<string, Entity[] | undefined>>({});
   const [state, dispatch] = useReducer(history, {
       draft: blankGraph(project),
       past: [],
@@ -220,7 +226,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         try {
           return [kind, items(await request(path, { signal: abort.signal }))];
         } catch {
-          return [kind, []];
+          return [kind, undefined];
         }
       }),
     ).then((values) => {
@@ -1182,9 +1188,18 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                               }
                             />
                           )}
-                          <small>{field.help}</small>
+                          <small>{field.resource === "knowledge_base" ? knowledgeHelp(options.find((r) => r.id === value), field.help) : field.help}</small>
                         </label>
                       );
+                      if (field.resource === "knowledge_base" && resources.knowledge_base && !own.length)
+                        return (
+                          <Fragment key={field.key}>
+                            {control}
+                            <p className="graph-help">
+                              No knowledge you can search in this project. Create a RAG and index a source in <a href={`/console/rags?project=${encodeURIComponent(draft.project_id)}`}>RAGs</a>.
+                            </p>
+                          </Fragment>
+                        );
                       if (!writable || selectedNode.kind !== "model" || field.key !== "system") return control;
                       return (
                         <div className="field" key={selectedNode.id + "-personality"}>

@@ -121,6 +121,10 @@ func (s *Server) resourceCheckerFor(value auth.Principal, projectID string) agen
 				}
 			}
 		case "knowledge_base":
+			if localGrant.MatchString(id) {
+				_, _, ok := s.localKnowledge(value, projectID, id)
+				return ok
+			}
 			base, err := store.GetDoc[knowledgeBase](s.store, knowledgeKind, id)
 			return err == nil && base.ProjectID == projectID
 		case "dataset":
@@ -440,6 +444,12 @@ func (s *Server) deployVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	if !agentgraph.Runnable(issues) {
 		writeJSON(w, 422, map[string]any{"error": "graph_not_runnable", "message": "A resource this version uses is no longer available to the project.", "issues": issues})
+		return
+	}
+	if len(localRefs(version.Graph, flowGraphs(version.Subflows))) > 0 {
+		// Everyone who can call a deployed agent reads its replies and traces,
+		// including people who may not search the index it quotes.
+		writeError(w, 422, "local_knowledge_not_deployable", "This version searches a local knowledge index, and a deployed agent would show its passages to people who may not search it. Run the version in the designer, or use a Qdrant or pgvector knowledge base.")
 		return
 	}
 	artifact, err := json.Marshal(version)

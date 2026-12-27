@@ -113,7 +113,9 @@ test, evaluate and publish agent graphs inside the Kionga console.
   object, API call, condition (true/false branches), memory, input and output.
   The inspector is generated from the component registry and lists only the
   models, tools, knowledge bases, datasets and API connections permitted in the
-  design's project; graphs hold resource IDs, never credentials. Undo/redo,
+  design's project; graphs hold resource IDs, never credentials. Knowledge nodes
+  can search a [local RAG index](docs/rags.md#use-a-local-index-in-the-agent-designer)
+  or a Qdrant or pgvector base. Undo/redo,
   zoom-to-fit, groups, keyboard movement and revision restore (20 revisions,
   optimistic concurrency) are built in.
 - **Validate.** Types, ports, required settings, condition grammar, cycles and
@@ -124,7 +126,7 @@ test, evaluate and publish agent graphs inside the Kionga console.
   and cancellation. Tools and API calls run only when you allow side effects.
 - **Evaluate.** Save runs as regression test cases, evaluate a revision or a
   published version against a quality gate, and compare two evaluations case by
-  case.
+  case. A case fails when the end of its run could not be stored, whatever the reply was.
 - **Publish and deploy.** Publishing creates an immutable version identified by a
   behavior hash; publishing unchanged behavior returns the existing version, and
   an evaluation can be attached as the quality gate. Versions run from the

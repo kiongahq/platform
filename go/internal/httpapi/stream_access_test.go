@@ -73,7 +73,7 @@ func streamKinds(t *testing.T, data *store.Store) map[string]func() openStream {
 				raw, _ := json.Marshal(map[string]any{"seq": len(run.Events) + 1, "type": "message", "text": text})
 				run.Events = append(run.Events, raw)
 				put(designRunKind, id, run)
-				deltas.publish(id, raw)
+				deltas.publish(id, len(run.Events)-1, raw)
 			}}
 		},
 		"logs": func() openStream {
@@ -702,7 +702,7 @@ func TestDesignerStreamKeepsTextAcrossAccessChecks(t *testing.T) {
 	next(beforeLoss)
 	chunks := []string{"chunk-1", "chunk-2", "chunk-3", "chunk-4", "chunk-5"}
 	for _, chunk := range chunks {
-		deltas.publish("agr-"+strings.Repeat("b", 24), []byte(`{"text":"`+chunk+`"}`))
+		deltas.publish("agr-"+strings.Repeat("b", 24), 0, []byte(`{"text":"`+chunk+`"}`))
 	}
 	for _, chunk := range chunks {
 		next(chunk)
@@ -710,7 +710,7 @@ func TestDesignerStreamKeepsTextAcrossAccessChecks(t *testing.T) {
 	// The next chunk after access is lost is held back at once.
 	profile.Disabled = true
 	grant()
-	deltas.publish("agr-"+strings.Repeat("b", 24), []byte(`{"text":"chunk-lost"}`))
+	deltas.publish("agr-"+strings.Repeat("b", 24), 0, []byte(`{"text":"chunk-lost"}`))
 	if rest, err := io.ReadAll(lines); err != nil || strings.Contains(string(rest), "chunk-") {
 		t.Fatalf("after losing access: %s %v", rest, err)
 	}
@@ -932,11 +932,11 @@ func TestDesignerStreamEndsWhenACheckFails(t *testing.T) {
 	writer.onWrite = func() {
 		switch writer.writes {
 		case 1: // The stored event. The first piece of text is sent.
-			deltas.publish(run, []byte(`{"text":"chunk-1"}`))
+			deltas.publish(run, 0, []byte(`{"text":"chunk-1"}`))
 		case 2: // The check for the second one fails.
 			repository.armed.Store(true)
-			deltas.publish(run, []byte(`{"text":"chunk-2"}`))
-			deltas.publish(run, []byte(`{"text":"chunk-3"}`))
+			deltas.publish(run, 0, []byte(`{"text":"chunk-2"}`))
+			deltas.publish(run, 0, []byte(`{"text":"chunk-3"}`))
 		}
 	}
 	New(repository, nil).ServeHTTP(writer, request.WithContext(ctx))

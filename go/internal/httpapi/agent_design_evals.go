@@ -52,6 +52,7 @@ type agentEvaluation struct {
 	Status           string             `json:"status"`
 	Gate             float64            `json:"gate"`
 	AllowSideEffects bool               `json:"allow_side_effects"`
+	LocalKnowledge   []string           `json:"local_knowledge,omitempty"` // see knowledgeReader
 	Cases            []evaluationCase   `json:"cases"`
 	CaseCount        int                `json:"case_count"`
 	Completed        int                `json:"completed"`
@@ -210,7 +211,12 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "runner_unavailable", "The agent designer runner is not configured (KIONGA_AGENT_DESIGNER_RUNNER_URL).")
 		return
 	}
-	issues := agentgraph.Default().Validate(graph, s.designResourceChecker(r, design.ProjectID))
+	checker := s.designResourceChecker(r, design.ProjectID)
+	issues := agentgraph.Default().Validate(graph, checker)
+	// The nested flows say which local indexes the replies can quote, so an
+	// evaluation needs all of them before it starts.
+	flows, flowIssues := s.resolveFlows(design.ProjectID, graph, checker)
+	issues = append(issues, flowIssues...)
 	if !agentgraph.Runnable(issues) {
 		writeJSON(w, 422, map[string]any{"error": "graph_not_runnable", "message": "Fix the validation errors before evaluating.", "issues": issues})
 		return
@@ -226,7 +232,7 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		results[index] = evaluationCase{fixtureCase: item, Status: "pending"}
 	}
 	evaluation := agentEvaluation{ID: id, DesignID: design.ID, VersionID: req.VersionID, ProjectID: design.ProjectID, Subject: principal(r).Subject,
-		Revision: revision, ContentSHA256: hash, Status: "running", Gate: gate, AllowSideEffects: req.AllowSideEffects, Cases: results, CaseCount: len(results),
+		Revision: revision, ContentSHA256: hash, Status: "running", Gate: gate, AllowSideEffects: req.AllowSideEffects, LocalKnowledge: localRefs(graph, flowGraphs(flows)), Cases: results, CaseCount: len(results),
 		FailureReasons: map[string]int{}, CreatedAt: time.Now().UTC()}
 	saved, err := store.UpdateDoc(s.store, agentEvaluationKind, id, func(_ agentEvaluation, exists bool) (agentEvaluation, error) {
 		if exists {
@@ -262,6 +268,8 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 			if errors.As(err, &startErr) {
 				message = startErr.message
 			}
+			// A run that started keeps its link and its cost.
+			result.RunID, result.Usage = run.ID, run.Usage
 			result.Status, result.Failures = "failed", []string{"run_failed: " + message}
 		} else {
 			result.RunID, result.Status, result.Output, result.DurationMS, result.Usage = run.ID, run.Status, truncateRunes(run.Output, 4000), run.DurationMS, run.Usage
@@ -273,6 +281,8 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 			if !exists {
 				return agentEvaluation{}, store.ErrNotFound
 			}
+			// In the same write as the reply, so it is never stored without them.
+			current.LocalKnowledge = mergeRefs(current.LocalKnowledge, run.LocalKnowledge)
 			current.Cases[index] = result
 			current.summarize()
 			return current, nil
@@ -354,8 +364,9 @@ func (s *Server) designEvaluations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := []agentEvaluation{}
+	readable := s.knowledgeReader(r)
 	for _, item := range store.ListDocs[agentEvaluation](s.store, agentEvaluationKind) {
-		if item.DesignID == design.ID {
+		if item.DesignID == design.ID && readable(item.ProjectID, item.LocalKnowledge) {
 			item.Cases = nil
 			items = append(items, item)
 		}
@@ -364,7 +375,17 @@ func (s *Server) designEvaluations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 }
 
+// ownedEvaluation loads an evaluation whose replies the caller may read.
 func (s *Server) ownedEvaluation(r *http.Request) (agentEvaluation, bool) {
+	item, ok := s.storedEvaluation(r)
+	if !ok || !s.knowledgeReader(r)(item.ProjectID, item.LocalKnowledge) {
+		return agentEvaluation{}, false
+	}
+	return item, true
+}
+
+// storedEvaluation also returns evaluations whose replies are hidden.
+func (s *Server) storedEvaluation(r *http.Request) (agentEvaluation, bool) {
 	id := r.PathValue("id")
 	if !strings.HasPrefix(id, "age-") {
 		return agentEvaluation{}, false
@@ -386,7 +407,7 @@ func (s *Server) evaluationDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
-	item, ok := s.ownedEvaluation(r)
+	item, ok := s.storedEvaluation(r)
 	if !ok {
 		writeError(w, 404, "not_found", "evaluation not found")
 		return
@@ -407,6 +428,10 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 	}
 	if updated.ID == "" {
 		updated = item
+	}
+	if !s.knowledgeReader(r)(updated.ProjectID, updated.LocalKnowledge) {
+		writeJSON(w, 202, map[string]string{"id": updated.ID, "status": updated.Status})
+		return
 	}
 	writeJSON(w, 202, updated)
 }

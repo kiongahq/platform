@@ -711,6 +711,17 @@ func (p *Postgres) write(kind, resourceID string, value any, action, actor strin
 	return tx.Commit(ctx)
 }
 
+// rollbackTimeout bounds a rollback on a connection that stopped answering.
+const rollbackTimeout = 5 * time.Second
+
+// rollback ends a transaction that was not committed. It also runs after ctx has
+// ended, so it has a deadline of its own. After a commit it does nothing.
+func rollback(ctx context.Context, tx interface{ Rollback(context.Context) error }) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(cleanup)
+}
+
 // mutate is write with a row lock: fn sees the current value and returns
 // the next one, so concurrent reporters (parallel pipeline nodes) cannot
 // overwrite each other's changes.
