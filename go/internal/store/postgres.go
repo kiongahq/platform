@@ -711,9 +711,6 @@ func (p *Postgres) write(kind, resourceID string, value any, action, actor strin
 	return tx.Commit(ctx)
 }
 
-// mutate is write with a row lock: fn sees the current value and returns
-// the next one, so concurrent reporters (parallel pipeline nodes) cannot
-// overwrite each other's changes.
 // rollbackTimeout bounds a rollback on a connection that stopped answering.
 const rollbackTimeout = 5 * time.Second
 
@@ -725,6 +722,9 @@ func rollback(ctx context.Context, tx interface{ Rollback(context.Context) error
 	_ = tx.Rollback(cleanup)
 }
 
+// mutate is write with a row lock: fn sees the current value and returns
+// the next one, so concurrent reporters (parallel pipeline nodes) cannot
+// overwrite each other's changes.
 func mutate[T any](p *Postgres, kind, resourceID string, fn func(*T) error, action, actor string, metadata map[string]any) (T, error) {
 	return mutateContext(context.Background(), p, kind, resourceID, fn, action, actor, metadata)
 }
