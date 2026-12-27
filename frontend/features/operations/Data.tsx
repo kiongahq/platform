@@ -14,6 +14,7 @@ import {
   items,
   Modal,
   State,
+  NotConfiguredPanel,
   Status,
   Table,
   useResource,
@@ -245,7 +246,9 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
   const segments = prefix.split("/").filter(Boolean);
   return (
     <>
-      <section className="panel storage-browser">
+      {query.notConfigured ? (
+        <NotConfiguredPanel title="Object storage is not set up" value={query.notConfigured} identity={identity} />
+      ) : <section className="panel storage-browser">
         <header className="page-header">
           <h2>
             <Icon name="bucket" />
@@ -352,7 +355,7 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
             </>
           )}
         </State>
-      </section>
+      </section>}
       {has(identity, "models") && (
         <section className="panel">
           <h2>Model endpoints</h2>

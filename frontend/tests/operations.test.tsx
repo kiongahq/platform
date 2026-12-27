@@ -761,7 +761,8 @@ test("schedule changes refresh revision history while retaining the open definit
   assert.ok(view.getByRole("button", {name: "Resume"}));
 });
 
-const appWriter = { ...identity, permissions: { applications_write: true, models_write: true } };
+const appWriter = { ...identity, permissions: { applications_write: true, models_write: true, connections_write: true } };
+const ordinary = { ...identity, roles: ["user"], permissions: { applications_write: true } };
 test("applications show the not-configured state with enablement steps on Compose", async () => {
   setup({
     "/api/v1/applications": { __status: 409, body: { error: "not_configured", message: "Applications run only on Kubernetes. This install runs on Compose.", steps: ["Install Kionga on Kubernetes with the Helm chart.", "Set applications.baseDomain."] } },
@@ -772,6 +773,11 @@ test("applications show the not-configured state with enablement steps on Compos
   assert.ok(view.getByText(/runs on Compose/));
   assert.equal(view.getAllByRole("listitem").length, 2);
   assert.equal(view.queryByRole("button", { name: "Deploy application" }), null);
+  cleanup();
+  const user = app("applications", { identity: { ...ordinary, services: ["applications"] } });
+  await user.findByText("Ask an administrator to set this up.");
+  assert.ok(user.getByText(/runs on Compose/));
+  assert.equal(user.queryAllByRole("listitem").length, 0);
 });
 
 test("applications list status, address and replicas, and create maps the form to the API", async () => {
@@ -1105,4 +1111,21 @@ test("a connected engine that is not in use says to activate it", async () => {
   const view = app("overview", { identity: { ...manager, services: ["overview", "platform"] } });
   await view.findByText(/passed its check but is not in use/);
   assert.equal(view.queryByText(/has not been verified/), null);
+});
+
+test("storage that was never set up is not shown as a fault", async () => {
+  const answer = { __status: 409, body: { error: "not_configured", message: "No storage address is set, and nothing answers at the default one.", steps: ["Start the storage proxy."] } };
+  setup({ "/api/v1/storage/buckets": answer, "/api/v1/models": { items: [] }, "/api/v1/functions": { items: [] } }, "http://localhost/console/storage");
+  const view = app("storage", { identity: { ...manager, services: ["storage"] } });
+  await view.findByRole("heading", { name: "Object storage is not set up" });
+  view.getByText("Start the storage proxy.");
+  assert.equal(view.queryByRole("alert"), null);
+  cleanup();
+  const user = app("storage", { identity: { ...ordinary, services: ["storage"] } });
+  await user.findByText("Ask an administrator to set this up.");
+  assert.equal(user.queryByText("Start the storage proxy."), null);
+  cleanup();
+  setup({ "/api/v1/storage/buckets": { __status: 502, body: { error: "storage_unreachable", message: "Storage does not answer." } } }, "http://localhost/console/storage");
+  const fault = app("storage", { identity: { ...ordinary, services: ["storage"] } });
+  assert.match((await fault.findByRole("alert")).textContent!, /Storage does not answer/);
 });

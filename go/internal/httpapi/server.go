@@ -901,7 +901,24 @@ func (s *Server) reportMaterialization(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, item, err, http.StatusOK)
 }
 
-const storageUnreachable = "Storage Explorer cannot reach the storage proxy. Check that storage-proxy is running and STORAGE_PROXY_URL is reachable from the gateway (default http://localhost:8084)."
+// storageSetupSteps tell an administrator how to give the console a store.
+var storageSetupSteps = []string{
+	"Start the storage proxy and the object store it reads. The Kionga Compose stack and the Helm chart both include them.",
+	"If the storage proxy runs at another address, set STORAGE_PROXY_URL on the gateway to that address and restart the gateway.",
+}
+
+// writeStorageUnreachable separates storage that was never set up from
+// storage that was set up and does not answer.
+func writeStorageUnreachable(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case os.Getenv("STORAGE_PROXY_URL") == "":
+		writeNotConfigured(w, "No storage address is set, and nothing answers at the default one.", storageSetupSteps)
+	case managesConnections(principal(r)):
+		writeError(w, http.StatusBadGateway, "storage_unreachable", "Storage Explorer cannot reach the storage proxy. Check that storage-proxy is running and STORAGE_PROXY_URL is reachable from the gateway.")
+	default:
+		writeError(w, http.StatusBadGateway, "storage_unreachable", "Storage does not answer. Try again, or ask an administrator to check it.")
+	}
+}
 
 // storageProxy forwards Storage Explorer reads to the storage proxy, which is
 // the sole holder of object-store credentials.
@@ -937,7 +954,7 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 		}
 		request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL, LANGFUSE_URL, SERVING_MANAGER_URL); paths are fixed or escaped
 		if err != nil {
-			writeError(w, http.StatusBadGateway, "storage_unreachable", storageUnreachable)
+			writeStorageUnreachable(w, r)
 			return
 		}
 		if token := os.Getenv("KIONGA_INTERNAL_TOKEN"); token != "" {
@@ -949,7 +966,7 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 		}
 		response, err := client.Do(request) // #nosec G704 -- host is operator config (STORAGE_PROXY_URL, LANGFUSE_URL, SERVING_MANAGER_URL); paths are fixed or escaped
 		if err != nil {
-			writeError(w, http.StatusBadGateway, "storage_unreachable", storageUnreachable)
+			writeStorageUnreachable(w, r)
 			return
 		}
 		defer func() { _ = response.Body.Close() }()

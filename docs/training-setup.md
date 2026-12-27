@@ -61,6 +61,15 @@ who can add connections see it. The removal is written to the audit log.
 On Kubernetes, the integration worker also deletes the cluster's copy of the
 connection.
 
+## Pages that need more setup
+
+People who can add connections see the steps. Everyone else is told to ask an
+administrator.
+
+| Page | When it is not set up |
+| --- | --- |
+| **Storage** | No storage address is set and nothing answers at the default one. A set address that does not answer is reported as a fault instead. |
+
 ## What the built-in pipeline trains on
 
 It generates its own sample rows. It does not read a project's datasets, and it

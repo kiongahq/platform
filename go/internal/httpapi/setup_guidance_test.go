@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/kiongahq/platform/internal/auth"
@@ -45,5 +47,32 @@ func TestDashboardSeparatesAHealthyConnectionFromAnActiveEngine(t *testing.T) {
 	}
 	if got := dashboardStatus(t, server); got != "healthy" {
 		t.Errorf("active engine: %q", got)
+	}
+}
+
+// Storage that was never set up is not a fault. A set address that does not
+// answer is, and only administrators read which variable to check.
+func TestStorageSeparatesMissingSetupFromAFault(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/storage/buckets", nil)
+	admin := r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}}))
+	user := r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "ada", Roles: []string{auth.RoleUser}}))
+	for name, tc := range map[string]struct {
+		address  string
+		request  *http.Request
+		status   int
+		code     string
+		variable bool
+	}{
+		"never set up":         {"", admin, http.StatusConflict, "not_configured", true},
+		"fault, administrator": {"http://127.0.0.1:1", admin, http.StatusBadGateway, "storage_unreachable", true},
+		"fault, ordinary user": {"http://127.0.0.1:1", user, http.StatusBadGateway, "storage_unreachable", false},
+	} {
+		t.Setenv("STORAGE_PROXY_URL", tc.address)
+		response := httptest.NewRecorder()
+		writeStorageUnreachable(response, tc.request)
+		body := response.Body.String()
+		if response.Code != tc.status || !strings.Contains(body, tc.code) || strings.Contains(body, "STORAGE_PROXY_URL") != tc.variable {
+			t.Errorf("%s: %d %s", name, response.Code, body)
+		}
 	}
 }

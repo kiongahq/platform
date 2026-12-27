@@ -80,10 +80,16 @@ func csvEnv(name string) []string {
 	return out
 }
 
+// managesConnections reports whether this person may set up platform services.
+// Setup steps are shown only to them; others are sent to an administrator.
+func managesConnections(value auth.Principal) bool {
+	return auth.Allowed(value, http.MethodPost, "/api/v1/connections")
+}
+
 // missingEngine says that the runtime a run needs is not configured. Only
 // people who may manage connections are told how to configure it.
 func missingEngine(principal auth.Principal, runtime string) string {
-	manages := auth.Allowed(principal, http.MethodPost, "/api/v1/connections")
+	manages := managesConnections(principal)
 	switch {
 	case runtime == "openfaas" && manages:
 		return "OpenFaaS is not configured (set OPENFAAS_URL or activate an OpenFaaS connection on the Platform page)."

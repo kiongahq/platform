@@ -12,7 +12,7 @@ import {
   type ReactNode,
   type FormEvent,
 } from "react";
-import { request } from "@/lib/api";
+import { APIError, request } from "@/lib/api";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
 export type OperationsProps = {
@@ -65,12 +65,19 @@ export const scoped = (data: RecordData[], project: string) =>
   project
     ? data.filter((item) => item.project_id === project || item.id === project)
     : data;
+/** The gateway's 409 answer for a feature that this install has not set up. */
+export type NotConfigured = { message: string; steps: string[] };
+const notConfigured = (error: unknown): NotConfigured | undefined =>
+  error instanceof APIError && error.status === 409 && error.code === "not_configured"
+    ? { message: error.message, steps: error.body.steps || [] }
+    : undefined;
 export function useResource<T = any>(path: string | null) {
   const [revision, refresh] = useState(0);
   const [state, setState] = useState<{
     data?: T;
     error: string;
     loading: boolean;
+    notConfigured?: NotConfigured;
   }>({ error: "", loading: !!path });
   useEffect(() => {
     if (!path) {
@@ -83,7 +90,12 @@ export function useResource<T = any>(path: string | null) {
       .then((data) => setState({ data, error: "", loading: false }))
       .catch((error) => {
         if (!controller.signal.aborted)
-          setState((old) => ({ ...old, error: error.message, loading: false }));
+          setState((old) => ({
+            ...old,
+            error: error.message,
+            loading: false,
+            notConfigured: notConfigured(error),
+          }));
       });
     return () => controller.abort();
   }, [path, revision]);
@@ -122,6 +134,38 @@ export function State({
     );
   if (empty) return <p className="empty-state">No records found.</p>;
   return <>{children}</>;
+}
+/** A feature that is not set up. Only people who can set it up get the steps. */
+export function NotConfiguredPanel({
+  title,
+  value,
+  identity,
+}: {
+  title: string;
+  value: NotConfigured;
+  identity: Identity;
+}) {
+  const titleId = useId();
+  return (
+    <section className="panel" aria-labelledby={titleId}>
+      <h2 id={titleId}>{title}</h2>
+      <p>{value.message}</p>
+      {!can(identity, "connections_write") ? (
+        <p>Ask an administrator to set this up.</p>
+      ) : (
+        value.steps.length > 0 && (
+          <>
+            <p>To set this up:</p>
+            <ol>
+              {value.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </>
+        )
+      )}
+    </section>
+  );
 }
 export function Status({ value }: { value: unknown }) {
   return (
