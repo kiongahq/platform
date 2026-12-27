@@ -131,6 +131,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       window.removeEventListener("keydown", escape);
     };
   }, [expanded]);
+  // The canvas gets another size with the workspace, so the whole graph is shown again.
+  // It knows that size one frame after the page is laid out.
+  const fittedFor = useRef(expanded);
+  useEffect(() => {
+    if (fittedFor.current === expanded) return;
+    fittedFor.current = expanded;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => flow.current?.fit());
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [expanded]);
   useEffect(() => {
     if (!context) return;
     const close = () => setContext(null);
@@ -169,7 +180,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     scroller = useRef<HTMLDivElement>(null),
     file = useRef<HTMLInputElement>(null);
   const draft = state.draft,
-    dirty = JSON.stringify(graphPayload(draft)) !== baseline,
+    payload = JSON.stringify(graphPayload(draft)),
+    // Choosing a project for a new design that has nothing in it yet is no work to lose.
+    untouched = !draft.id && payload === JSON.stringify(graphPayload(blankGraph(draft.project_id))),
+    dirty = payload !== baseline && !untouched,
     writable = identity.permissions.agents_write === true;
   useUnsaved(dirty);
   // A new design never picks between projects for the person. The one chosen for
@@ -177,6 +191,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   // of a saved design they had open does not count.
   const onlyProject: string = items(projects.data).length === 1 ? items(projects.data)[0].id : "",
     newProject = (draft.id ? "" : draft.project_id) || project || onlyProject;
+  // For work that ends later, such as reading a file: what is true then, not when it began.
+  const latest = useRef({ dirty, newProject });
+  latest.current = { dirty, newProject };
   const components = registry.data?.components || [],
     component = (kind: string) =>
       components.find((c: Entity) => c.kind === kind),
@@ -203,7 +220,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     setConflict(null);
   }
   function open(next: GraphDraft, changed = false) {
-    if (dirty && !window.confirm("Discard unsaved changes?")) return;
+    if (latest.current.dirty && !window.confirm("Discard unsaved changes?")) return;
     leave();
     dispatch({
       type: "open",
@@ -225,9 +242,12 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     flow.current?.fit();
   }
   useEffect(() => {
-    if (selection.current.resource !== resource || selection.current.project !== project)
-      selection.current = {resource, project, id: resource, saved: false};
+    // A page filter that changes before the list arrives still counts then.
     if (!designs.data) return;
+    // Only another page filter replaces the project chosen for an empty design.
+    const filtered = selection.current.project !== project;
+    if (selection.current.resource !== resource || filtered)
+      selection.current = {resource, project, id: resource, saved: false};
     const next = items(designs.data).find(
       (item) =>
         item.id === selection.current.id && (!project || item.project_id === project),
@@ -244,7 +264,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (!dirty) {
       const value =
         (next as GraphDraft) ||
-        blankGraph(project || onlyProject);
+        blankGraph((filtered && project) || newProject);
       // A refresh that brings the same revision leaves the page as it is.
       const shown = current.current;
       if (
@@ -698,10 +718,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               return;
             }
             try {
-              open(
-                fromGraph(JSON.parse(await upload.text()), newProject),
-                true,
-              );
+              const text = await upload.text();
+              if (!file.current) return; // the person left the page
+              open(fromGraph(JSON.parse(text), latest.current.newProject), true);
             } catch (e) {
               setError(errorMessage(e));
             }

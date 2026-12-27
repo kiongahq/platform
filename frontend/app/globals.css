@@ -205,7 +205,11 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 @media (prefers-reduced-motion: reduce) {
   .nav-auto .app-sidebar, .nav-auto .app-sidebar span, .nav-auto .nav-group-label, .studio-toolbar button::after { transition: none; }
 }
-@media (max-width: 1200px) { .graph-workbench { grid-template-columns: 160px minmax(0,1fr); } .graph-inspector { grid-column: 1 / -1; } }
+@media (max-width: 1200px) { .graph-workbench { grid-template-columns: 160px minmax(0,1fr); } }
+/* The settings of a node stand right under the canvas, beside the longer list of components. */
+@media (width > 640px) and (width <= 1200px) { .agent-graph-workspace:not(.designer-expanded) > .graph-workbench { grid-template-rows: auto 1fr; }.agent-graph-workspace:not(.designer-expanded) .graph-palette { grid-row: 1 / span 2; }.agent-graph-workspace:not(.designer-expanded) .graph-inspector { grid-column: 2; } }
+/* A short panel must not make the page shorter, or the tabs move away under the pointer. */
+.designer-studio > [role=tabpanel] { min-height: calc(100dvh - 80px); }
 @media (max-width: 960px) {
   .mobile-menu { display: inline-flex; }
   .app-shell:not(.studio-shell) .app-sidebar { display: none; position: fixed; top: 60px; bottom: 0; left: 0; width: min(var(--sidebar-panel, 320px),calc(100% - 32px)); height: calc(100dvh - 60px); z-index: 80; box-shadow: var(--shadow-key); }
