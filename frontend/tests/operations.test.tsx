@@ -1173,3 +1173,38 @@ test("functions without a runtime give each person their next step", async () =>
   await user.findByText(/Ask an administrator to connect OpenFaaS/);
   assert.equal(user.queryByRole("button", { name: "Connect OpenFaaS" }), null);
 });
+
+test("a project shows the real state of the services its template needs", async () => {
+  const template = { id: "production-ml", version: "1", name: "Production ML", description: "Train.", frameworks: ["xgboost"], accelerators: ["cpu"], recommended_profile: "starter",
+    required_services: ["pipelines", "models", "functions", "git", "workbench"] };
+  const project = { id: "p1", name: "Dropout risk", template: "production-ml", status: "ready" };
+  const fixtures = {
+    "/api/v1/projects": [project], "/api/v1/projects/p1": project, "/api/v1/projects/p1/scaffold-jobs": { items: [] },
+    "/api/v1/project-templates": { items: [template] }, "/api/v1/workspaces": terminals(false),
+    "/api/v1/components": [{ name: "Pipeline Engine", status: "unhealthy" }, { name: "Experiment Tracker", status: "healthy" }],
+    "/api/v1/functions": { configured: false, items: [] },
+  };
+  const state = (view: ReturnType<typeof app>, name: string) =>
+    view.getAllByText(name, { selector: "dt" })[0].parentElement!.querySelector("dd")!.textContent;
+  setup(fixtures);
+  const admin = { ...manager, permissions: { connections_write: true, projects_write: true }, services: ["projects", "platform", "functions"] };
+  const view = app("projects", { identity: admin, resource: "p1" });
+  await waitFor(() => assert.equal(state(view, "pipelines"), "unhealthy"));
+  assert.equal(state(view, "models"), "healthy");
+  await waitFor(() => assert.equal(state(view, "functions"), "not configured"));
+  assert.equal(state(view, "git"), "Kionga does not check this service here.");
+  assert.equal(state(view, "JupyterLab"), "This workspace is not set up.");
+  view.getByText("Status ready means that this record was saved.");
+  cleanup();
+  setup(fixtures);
+  const user = app("projects", { identity: { ...ordinary, services: ["projects"] }, resource: "p1" });
+  await waitFor(() => assert.equal(state(user, "pipelines"), "Not shown to your account. Ask an administrator."));
+  assert.equal(calls.some((c) => c.path === "/api/v1/components"), false);
+  cleanup();
+  setup(fixtures);
+  const list = app("projects", { identity: admin });
+  fireEvent.click(await list.findByRole("button", { name: "New project" }));
+  await list.findByRole("option", { name: /Production ML/ });
+  fireEvent.change(list.getByLabelText("Starting point"), { target: { value: "production-ml" } });
+  await waitFor(() => assert.equal(state(list, "pipelines"), "unhealthy"));
+});

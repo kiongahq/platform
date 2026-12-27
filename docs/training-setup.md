@@ -73,6 +73,10 @@ administrator.
 | **JupyterLab**, **Browser IDE** | `KIONGA_JUPYTER_UPSTREAM` or `KIONGA_IDE_UPSTREAM` is not set on the gateway. |
 | **Realtime** | Kafka is not `ready`, or no terminal is available. The demo commands appear when both are. Kionga does not check the real-time processor. |
 
+A project, and the **New project** form, list the services that the template needs
+with the state Kionga knows. The project status `ready` only means that its record
+was saved.
+
 ## What the built-in pipeline trains on
 
 It generates its own sample rows. It does not read a project's datasets, and it

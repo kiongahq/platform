@@ -31,6 +31,44 @@ const scratchProject: RecordData = {
   frameworks: [], accelerators: ["cpu", "single-gpu", "multi-gpu"], recommended_profile: "starter", required_services: [],
 };
 
+/** The platform component that stands behind a service a template needs. */
+const serviceComponents: Record<string, string> = {
+  pipelines: "Pipeline Engine",
+  models: "Experiment Tracker",
+  features: "Feature Store",
+  storage: "Object Store",
+};
+
+/** The services a template needs, each with the state Kionga knows. A service
+ * that Kionga does not check, or may not show to this person, says so. */
+function RequiredServices({ names, identity, workspaces }: { names: string[]; identity: OperationsProps["identity"]; workspaces: RecordData[] }) {
+  const components = useResource(has(identity, "platform") ? "/api/v1/components" : null),
+    functions = useResource(names.includes("functions") && has(identity, "functions") ? "/api/v1/functions" : null);
+  function state(name: string) {
+    const workspace = workspaces.find((item) => item.id === name);
+    if (workspace)
+      return workspace.available ? <Status value="available" /> : workspace.message || "Not available";
+    if (name === "functions" && functions.data)
+      return <Status value={functions.data.configured ? "connected" : "not_configured"} />;
+    if (serviceComponents[name]) {
+      const component = items(components.data).find((item) => item.name === serviceComponents[name]);
+      if (component) return <Status value={component.status} />;
+      if (!has(identity, "platform")) return "Not shown to your account. Ask an administrator.";
+    }
+    return components.loading || functions.loading ? "Checking…" : "Kionga does not check this service here.";
+  }
+  return (
+    <dl className="facts">
+      {names.map((name) => (
+        <div key={name}>
+          <dt>{name === "workbench" ? "JupyterLab" : name === "ide" ? "Browser IDE" : name}</dt>
+          <dd>{state(name)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function Projects(props: OperationsProps) {
   const { identity, project, resource, onNavigate } = props;
   const query = useResource("/api/v1/projects"),
@@ -50,6 +88,7 @@ export function Projects(props: OperationsProps) {
   const action = useAction(query.reload);
   const entry =
     selected.data || items(query.data).find((item) => item.id === resource);
+  const required: string[] | undefined = items(templates.data).find((item) => item.id === entry?.template)?.required_services;
   useEffect(() => {
     setJob(items(jobs.data)[0] || null);
   }, [jobs.data]);
@@ -134,7 +173,7 @@ export function Projects(props: OperationsProps) {
                 { key: "namespace", label: "Namespace" },
                 {
                   key: "status",
-                  label: "Status",
+                  label: "Record status",
                   render: (row) => <Status value={row.status} />,
                 },
               ]}
@@ -211,8 +250,14 @@ export function Projects(props: OperationsProps) {
                     ))}
                 </div>
               </section>
+              {!!required?.length && <section className="panel">
+                <h3>Required services</h3>
+                <p>The template needs these services. The project status does not cover them.</p>
+                <RequiredServices names={required} identity={identity} workspaces={items(workspaces.data)} />
+              </section>}
               <section className="panel">
                 <h3>Project record</h3>
+                <p>Status ready means that this record was saved.</p>
                 <Facts value={Object.fromEntries(Object.entries(entry).filter(([key])=>key!=="scaffold_command"))} />
               </section>
               {entry.scaffold_command && (
@@ -331,10 +376,11 @@ export function Projects(props: OperationsProps) {
             {template && (
               <>
                 <p>{template.description}</p>
-                {template.id !== "none" && <p>
-                  Required services:{" "}
-                  {(template.required_services || []).join(", ")}
-                </p>}
+                {template.id !== "none" && <>
+                  <h3>Required services</h3>
+                  <RequiredServices names={template.required_services || []} identity={identity} workspaces={items(workspaces.data)} />
+                  <p>You can create the project now and set up a missing service later.</p>
+                </>}
                 <Form
                   key={template.id}
                   initial={{
