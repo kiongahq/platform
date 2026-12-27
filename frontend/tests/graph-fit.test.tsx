@@ -88,6 +88,55 @@ test("every starter opens with its whole graph in view, also when it reuses node
   }
 });
 
+// The designer on an empty canvas, with a canvas the browser reports at its size.
+async function emptyDesigner() {
+  globalThis.fetch = async (input) => {
+    const path = String(input);
+    if (path.endsWith("/project-options")) return Response.json({ items: [{ id: "p1", name: "Project" }] });
+    if (path.endsWith("/components")) return Response.json({ components: [{ kind: "model", label: "Model", config: [] }] });
+    return Response.json({ items: [] });
+  };
+  const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
+  const view = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="" onNavigate={() => {}} />);
+  await view.findByRole("button", { name: "Model" });
+  for (const element of view.container.querySelectorAll<HTMLElement>(".flow-surface, .flow-surface .react-flow"))
+    element.getBoundingClientRect = () => new window.DOMRect(0, 0, pane.width, pane.height);
+  return view;
+}
+function cards(view: { container: HTMLElement }) {
+  return [...view.container.querySelectorAll<HTMLElement>(".react-flow__node")].map((element) => {
+    const [, x, y] = element.style.transform.match(/translate\(([-\d.]+)px, ?([-\d.]+)px\)/)!.map(Number);
+    return { id: element.dataset.id!, x, y, content: null };
+  });
+}
+function overlapping(nodes: ReturnType<typeof cards>) {
+  return nodes.flatMap((a, i) => nodes.slice(i + 1)
+    .filter((b) => Math.abs(a.x - b.x) < card.width && Math.abs(a.y - b.y) < card.height)
+    .map((b) => `${a.id} and ${b.id}`));
+}
+const shown = (view: { container: HTMLElement }, count: number) => waitFor(() => {
+  const nodes = cards(view);
+  assert.equal(nodes.length, count);
+  assert.deepEqual(outside(view.container, nodes as any), []);
+  assert.deepEqual(overlapping(nodes), []);
+});
+
+test("Add input and output shows both nodes whole", async () => {
+  const view = await emptyDesigner();
+  fireEvent.click(view.getByRole("button", { name: "Add input and output" }));
+  await shown(view, 2);
+});
+
+test("a clicked component lands in free space in view, also when the view is full", async () => {
+  const view = await emptyDesigner();
+  fireEvent.click(view.getByRole("button", { name: "Add input and output" }));
+  await shown(view, 2);
+  for (let count = 3; count <= 12; count++) {
+    fireEvent.click(view.getByRole("button", { name: "Model" }));
+    await shown(view, count);
+  }
+});
+
 test("the minimap is drawn at the size of its frame", () => {
   const view = render(<GraphCanvas label="Graph" nodes={row("map", 240)} edges={[]} />);
   const frame = view.container.querySelector<HTMLElement>(".react-flow__minimap")!, drawing = frame.querySelector("svg")!;

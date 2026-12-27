@@ -6,7 +6,8 @@ This guide follows one agent from an empty canvas to a published version in the
 ## 1. Build and save
 
 Choose a starter or select **Add input and output**, then connect components.
-Select **Save revision**. Each save makes a new revision. **Revision history**
+A component you select in the list lands in free space in view; you can also drag
+it to a place of your choice. Select **Save revision**. Each save makes a new revision. **Revision history**
 keeps the last 20 earlier revisions; a save beyond that drops the oldest one.
 Published versions are stored separately and are not dropped.
 

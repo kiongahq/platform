@@ -400,16 +400,14 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     }
     const spec = component(kind);
     if (spec?.singleton && draft.nodes.some((n) => n.kind === kind)) return;
+    const { x, y } = position || flow.current?.place() || { x: 80, y: 80 };
     const id = `${kind}-${crypto.randomUUID().slice(0, 8)}`,
       node = {
         id,
         kind,
         name: spec?.label || kind,
-        x: Math.max(0, position?.x ?? 80 + (draft.nodes.length % 4) * 240),
-        y: Math.max(
-          0,
-          position?.y ?? 80 + Math.floor(draft.nodes.length / 4) * 150,
-        ),
+        x: Math.max(0, x),
+        y: Math.max(0, y),
         config: Object.fromEntries(
           (spec?.config || [])
             .filter((f: Entity) => f.default !== undefined)
