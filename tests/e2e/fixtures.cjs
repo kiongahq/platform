@@ -31,11 +31,12 @@ async function ensureNormalUser(baseURL, {services = ['overview', 'projects', 'p
   await context.dispose();
 }
 
-/* A new design does not pick between several projects, so choose the first one. */
+/* A new design does not pick between several projects, so the choice starts empty. */
 async function chooseProject(page) {
   const project = page.locator('#design-project');
   await expect(project.locator('option').nth(1)).toBeAttached();
-  if (!(await project.inputValue())) await project.selectOption({index: 1});
+  if (await project.locator('option').count() > 2) await expect(project).toHaveValue('');
+  await project.selectOption({index: 1});
 }
 
 function screenshotPath(testInfo, name) {
