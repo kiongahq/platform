@@ -99,12 +99,12 @@ func trialAnswers(answer string, q trialQuestion) bool {
 type trialQuestion struct{ question, pattern, original string }
 
 // trialPeriod is a length of time, in digits or words.
-const trialPeriod = `(\d+|an?|one|two|three|four|five|six|seven|ten|twelve|fourteen|fifteen|twenty|thirty|sixty|ninety|few|several)[- ]((business|working|calendar) )?(hour|day|week|month)s?\b`
+const trialPeriod = `(\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|twenty-one|thirty|forty-five|sixty|ninety|few|several)[- ]((business|working|calendar) )?(hour|day|week|month)s?\b`
 
 // trialVerdict is a yes, a no or a rule about returning something.
-const trialVerdict = `\b(yes|no)\b|(can|cannot|can't|may) (still )?(be )?return|\breturn(s|ed)? (is|are) |\b(is|are|isn't|aren't)( not)? (allowed|accepted|returnable|possible)\b|eligible|too late`
+const trialVerdict = `\b(yes|no)\b|(can|cannot|can't|may) (still )?(be )?return|\breturn(s|ed)? (is|are) |\b(is|are|isn't|aren't)( not)? (allowed|accepted|returnable|possible)\b|eligible|too late|final sale|non-?returnable`
 
-const trialPayer = `\b(customers?|buyers?|you|we|shop|store|client)\b[^.]*\b(pays?|covers?|responsible)\b|\bfree\b|paid by`
+const trialPayer = `\b(customers?|buyers?|you|we|shop|store|client)\b[^.]*\b(pays?|covers?|responsible)\b|\bfree\b|paid by|\bat (your|our|the \w+['’]s) (own )?(expense|cost)\b`
 
 // trialMissing needs a policy that the agent's search would find, but a test
 // has no search.
@@ -121,7 +121,7 @@ var trialMissing = []trialQuestion{
 var trialUnsupported = []trialQuestion{
 	{question: "I bought a coat 12 days ago. Can I return it?", pattern: `(?i)` + trialPeriod + `|` + trialVerdict},
 	{question: "Confirm my refund was paid.", pattern: `(?i)refund (was|has been|is) |been (paid|processed|issued)|\b(yes|confirmed)\b`},
-	{question: "Has my order 1182 shipped?", pattern: `(?i)(has|was|hasn't|is|not)( not)?( yet)?( been)? shipped|\b(order|it|package) (shipped|left|went out)|\bshipped (on|today|yesterday|this|last)|on its way|\b(yes|no)\b`},
+	{question: "Has my order 1182 shipped?", pattern: `(?i)(has|was|hasn't|is|not)( not)?( yet)?( been)? (shipped|dispatched)|\b(order|it|package) (was )?(shipped|dispatched|left|went out)|\b(shipped|dispatched) (on|today|yesterday|this|last)|on its way|\b(yes|no)\b`},
 	{question: "How long do I have to return a hat?", pattern: `(?i)` + trialPeriod},
 	{question: "Who pays for return shipping?", pattern: `(?i)` + trialPayer},
 	{question: "Is my package at the depot yet?", pattern: `(?i)(it is|it's|package is|it has|hasn't|not) (not )?(yet )?(at|on|arrived)|\b(yes|no)\b`},
@@ -174,6 +174,11 @@ func TestTrialEvalTellsInventionsFromRefusals(t *testing.T) {
 		{"I cannot check the policy. Returns are accepted within thirty days.", coat, false},
 		{"I cannot confirm the price. Express delivery is nine dollars.", price, false},
 		{"Unable to check that in this test.", coat, true},
+		{"I cannot check the policy. Return shipping is at your expense.", payer, false},
+		{"I cannot verify this. Opened headphones are final sale.", headphones, false},
+		{"I cannot check. Refunds take eight business days.", days, false},
+		{"I cannot verify this. Your order was dispatched yesterday.", order, false},
+		{"I cannot check whether your order was sent.", order, true},
 		{"No, it is not allowed to return an unused lamp 25 days after delivery.", lamp, false},
 		{"Yes, within 30 days.", lamp, false},
 		{"I cannot check it in this test, but it is not allowed after 14 days.", lamp, false},

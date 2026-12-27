@@ -14,6 +14,9 @@ import { CheckProgress } from "../features/teams/CheckedSteps";
 import type { TeamRun, TeamWorker } from "../features/teams/types";
 import { activeTime, canResume, mergeEvents, sandboxNotice, tokens, unframe } from "../features/teams/runState";
 import { StartRunDialog, TeamsView, type RunDrafts } from "../features/teams/TeamsView";
+import ConsolePage from "../components/pages/ConsolePage";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { PathnameContext, SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { TeamRunsView } from "../features/teams/TeamRunsView";
 import { blankDefinition, blankTeam, definitionPayload, validateDefinition, validateTeam } from "../features/teams/validation";
 
@@ -1417,40 +1420,53 @@ test("a checked plan starts with a member that can take the step", async () => {
   assert.equal(written[0].agent, "searcher");
 });
 
-test("a run draft stays through rerenders of the page and does not reach the next person", async () => {
+test("a run draft stays through reloads of the console and does not reach the next person", async () => {
   const team = { ...blankTeam("one"), id: "one", name: "one", members: ["writer"], revision: 1 };
-  gateway(
-    on("GET", "/api/v1/agent-teams", { items: [team] }),
-    on("GET", "/api/v1/team-runs", { items: [], hidden: [] }),
-    on("GET", "/api/v1/agent-definitions", { items: [{ ...blankDefinition("one"), id: "writer", name: "writer" }] }),
-  );
-  // As the console renders it: a new identity object on every load, keyed by subject.
-  const page = (subject: string) => <TeamRunsView key={subject} identity={{ ...writer, subject }} view="team-runs" project="one" resource="" onNavigate={() => {}} />;
-  const view = render(page("ada"));
-  await view.findByRole("option", { name: "one" });
-  const open = async () => {
-    fireEvent.click(view.getByRole("button", { name: "Start run" }));
-    const dialog = within(await view.findByRole("dialog"));
-    fireEvent.change(dialog.getByLabelText("Team"), { target: { value: "one" } });
-    return dialog.getByLabelText("Task") as HTMLTextAreaElement;
-  };
-  await open();
-  fill(view, "Task", "Private plan of Ada");
-  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
-  view.rerender(page("ada"));
-  assert.equal((await open()).value, "Private plan of Ada");
-  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
-  view.rerender(page("grace"));
-  await view.findByRole("option", { name: "one" });
-  assert.equal((await open()).value, "");
+  window.matchMedia ??= (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as any;
+  (globalThis as any).self ??= window; // for the links of Next
+  for (const page of ["team-runs", "agent-teams"]) {
+    let subject = "ada", loads = 0;
+    gateway(
+      on("GET", "/api/v1/me", () => { loads++; return json({ ...writer, subject, services: ["agents", "catalog"] }); }),
+      on("GET", "/api/v1/agent-teams", { items: [team] }),
+      on("GET", "/api/v1/team-runs", { items: [], hidden: [] }),
+      on("GET", "/api/v1/agent-definitions", { items: [{ ...blankDefinition("one"), id: "writer", name: "writer" }] }),
+      on("GET", /./, { items: [] }),
+    );
+    const router: any = { push() {}, replace() {}, refresh() {}, prefetch() {}, back() {}, forward() {} };
+    const view = render(<AppRouterContext.Provider value={router}><PathnameContext.Provider value={"/console/" + page}>
+      <SearchParamsContext.Provider value={new URLSearchParams() as any}><ConsolePage view={page} /></SearchParamsContext.Provider>
+    </PathnameContext.Provider></AppRouterContext.Provider>);
+    const open = async () => {
+      fireEvent.click((await view.findAllByRole("button", { name: /^Start (run$|a run of one$)/ }))[0]);
+      const dialog = within(await view.findByRole("dialog"));
+      const choice = dialog.queryByLabelText("Team");
+      if (choice) fireEvent.change(choice, { target: { value: "one" } });
+      return dialog.getByLabelText("Task") as HTMLTextAreaElement;
+    };
+    const close = () => fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+    const reload = async () => {
+      const seen = loads;
+      act(() => { window.dispatchEvent(new window.Event("kionga:refresh")); });
+      await waitFor(() => ok(loads > seen, "the console did not read the account again"));
+      await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+    };
+    fireEvent.change(await open(), { target: { value: "Private plan of Ada" } });
+    close();
+    await reload();
+    assert.equal((await open()).value, "Private plan of Ada", page);
+    close();
+    subject = "grace";
+    await reload();
+    assert.equal((await open()).value, "", page);
+    cleanup();
+  }
 });
 
 test("a page keeps the run draft and widens the agent name column", () => {
   const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
   assert.equal(read("features/teams/TeamsView.tsx").match(/<StartRunDialog [^>]*kept=\{runDrafts\.current\}/g)?.length, 2);
   assert.match(read("features/teams/TeamRunsView.tsx"), /<StartRunDialog [^>]*kept=\{runDrafts\.current\}/);
-  // Another person signing in on the same page starts with no drafts.
-  for (const page of ["TeamsView", "TeamRunsView"]) assert.ok(read("components/pages/ConsolePage.tsx").includes(`<${page} key={identity.subject} `), page);
   assert.match(read("app/persona.css"), /\.agent-name \{ min-width: 220px; \}/);
   assert.match(read("features/teams/AgentDefinitionsView.tsx"), /persona-identity agent-name/);
 });
