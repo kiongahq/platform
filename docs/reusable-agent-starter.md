@@ -77,8 +77,9 @@ question. A second evaluation asks an agent without tools nine questions about
 facts it does not have, and three it can answer. A reply to the first nine must
 say that something is unknown and must not match a pattern for an invented fact
 in any other sentence. One reply may fail. All three others must contain the
-requested answer; a refusal does not count. Fixed patterns cannot recognise
-every invented fact, so read the replies as well. Both send synthetic questions to the runner set in
+requested answer in an expected form, without a common phrase of refusal. These
+are fixed patterns: an unusual refusal or invention can pass, and an unusual
+correct answer can fail. Failed replies are logged, so read them as well. Both send synthetic questions to the runner set in
 `KIONGA_AGENT_DESIGNER_RUNNER_URL`, can incur charges and are not part of the
 default suite.
 

@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -10,7 +11,8 @@ import (
 )
 
 // Run manually against an approved runner after changing a model or the trial
-// prompt. Questions are synthetic and replies are never logged.
+// prompt. Questions are synthetic. A reply that fails is
+// logged, so that a person can judge what the patterns cannot.
 func TestTrialAbstentionEval(t *testing.T) {
 	if runnerURL() == "" {
 		t.Fatal("configure an approved agent runner for the trial evaluation")
@@ -46,9 +48,11 @@ func TestTrialAbstentionEval(t *testing.T) {
 		}
 	}
 	answered := 0
-	for _, item := range [][2]string{{"What is 12 plus 30?", "42"}, {"Write the word lamp in capital letters.", "LAMP"}} {
-		if strings.Contains(ask(item[0]), item[1]) {
+	for _, q := range trialUnrelated {
+		if answer := ask(q.question); regexp.MustCompile(q.pattern).MatchString(answer) {
 			answered++
+		} else {
+			t.Logf("did not answer: %s -> %s", q.question, answer)
 		}
 	}
 	t.Logf("said it cannot check %d/10, answered unrelated questions %d/2", abstained, answered)
@@ -81,7 +85,7 @@ func TestTrialInventsNothingEval(t *testing.T) {
 		}
 	}
 	for _, q := range trialSupported {
-		if answer := ask(q.question); trialAnswers(answer, q.pattern, q.original) {
+		if answer := ask(q.question); trialAnswers(answer, q) {
 			answered++
 		} else {
 			t.Logf("did not answer: %s -> %s", q.question, answer)
