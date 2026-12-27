@@ -154,7 +154,7 @@ func TestStorageSeparatesMissingSetupFromAFault(t *testing.T) {
 // The gateway sends setup steps and variable names only to people who can
 // follow them. Hiding them in the console would not be enough.
 func TestSetupStepsReachOnlyPeopleWhoCanFollowThem(t *testing.T) {
-	for _, name := range []string{"KIONGA_RUNTIME", "KIONGA_APPLICATIONS_BASE_DOMAIN", "KIONGA_WORKSPACE_NAMESPACE", "SERVING_MANAGER_URL", "MLFLOW_URL", "STORAGE_PROXY_URL"} {
+	for _, name := range []string{"KIONGA_RUNTIME", "KIONGA_APPLICATIONS_BASE_DOMAIN", "KIONGA_WORKSPACE_NAMESPACE", "SERVING_MANAGER_URL", "MLFLOW_URL", "STORAGE_PROXY_URL", "OPENFAAS_URL"} {
 		t.Setenv(name, "")
 	}
 	server := &Server{store: store.New()}
@@ -175,6 +175,7 @@ func TestSetupStepsReachOnlyPeopleWhoCanFollowThem(t *testing.T) {
 		"storage":                     {handler: func(w http.ResponseWriter, r *http.Request) { writeStorageUnreachable(w, r) }, method: http.MethodGet, reader: auth.Principal{Subject: "ada", Roles: []string{auth.RoleUser}, Services: []string{"storage"}}},
 		"model serving":               {handler: server.deployModel, method: http.MethodPost, body: `{"canary_weight":0}`, values: map[string]string{"id": model.ID}, reader: auth.Principal{Subject: "eng", Roles: []string{auth.RoleEngineer}}},
 		"model input example":         {handler: server.modelInputExample, method: http.MethodGet, values: map[string]string{"id": model.ID}, reader: auth.Principal{Subject: "eng", Roles: []string{auth.RoleEngineer}}},
+		"function deployment":         {handler: server.deployFunction, method: http.MethodPost, body: `{"project_id":"` + project.ID + `","name":"score","image":"registry/score:1"}`, reader: auth.Principal{Subject: "eng", Roles: []string{auth.RoleEngineer}}},
 		"workspace start":             {handler: server.startWorkspace, method: http.MethodPost, values: map[string]string{"kind": "workbench"}, reader: auth.Principal{Subject: "eng", Roles: []string{auth.RoleEngineer}}},
 	} {
 		t.Setenv("KIONGA_RUNTIME", tc.runtime)

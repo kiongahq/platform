@@ -1298,6 +1298,16 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 }
 
+// functionSetupSteps tell an administrator how to make functions run.
+var functionSetupSteps = []string{
+	"On the Platform page, add an OpenFaaS connection and select Test.",
+	"Select Use for new operations on it. Setting OPENFAAS_URL on the gateway works as well.",
+}
+
+func writeFunctionsNotConfigured(w http.ResponseWriter, r *http.Request) {
+	writeNotConfigured(w, r, "Functions need OpenFaaS, and this install has no OpenFaaS connection in use.", "OPENFAAS_URL is not set either.", functionSetupSteps)
+}
+
 func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	var req api.DeployFunctionRequest
 	if err := decode(r, &req); err != nil {
@@ -1330,7 +1340,7 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.openfaas()
 	if client == nil && !kubernetesMode() {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+		writeFunctionsNotConfigured(w, r)
 		return
 	}
 	if err := enforceFunctionResources(s.store, principal(r), req); err != nil {
@@ -1436,7 +1446,7 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 	} else {
 		client := s.openfaas()
 		if client == nil {
-			writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+			writeFunctionsNotConfigured(w, r)
 			return
 		}
 		if err := client.DeleteFunction(r.Context(), name); err != nil {
@@ -1458,7 +1468,7 @@ func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.functionRuntime(project)
 	if client == nil {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+		writeFunctionsNotConfigured(w, r)
 		return
 	}
 
@@ -1484,7 +1494,7 @@ func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
 	}
 	runtime := s.functionRuntime(project)
 	if runtime == nil {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+		writeFunctionsNotConfigured(w, r)
 		return
 	}
 
@@ -1777,6 +1787,11 @@ func (s *Server) deployAgent(w http.ResponseWriter, r *http.Request) {
 	if !s.requireResource(w, r, policy.AgentDeploy, policy.AgentResource(strings.TrimSpace(req.ProjectID), "*")) {
 		return
 	}
+	// Without a runtime the record would stay pending for good.
+	if agentDeploymentMode() == agentsNotDeployable {
+		writeNotConfigured(w, r, agentsNotSetUp, "", agentDeploymentSteps)
+		return
+	}
 	if err := store.NormalizeAgentRequest(&req); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "validation_error", err.Error())
 		return
@@ -1787,11 +1802,6 @@ func (s *Server) deployAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, tool := range req.Tools {
 		if !availableTools[tool] {
-	// Without a runtime the record would stay pending for good.
-	if agentDeploymentMode() == agentsNotDeployable {
-		writeNotConfigured(w, r, agentsNotSetUp, "", agentDeploymentSteps)
-		return
-	}
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "agent references an unregistered tool: "+tool)
 			return
 		}
