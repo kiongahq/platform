@@ -75,8 +75,9 @@ record: `DELETE /api/v1/connections/{id}?version=...`. A missing version is
 refused with `409 version_required`. An older one is refused with
 `409 connection_changed`, and `latest` in the answer is the current record.
 
-On Kubernetes, the integration worker also deletes the cluster's copy of the
-connection.
+On Kubernetes, the integration worker also deletes the cluster's copies of the
+connection that carry the label of the same tenant. It keeps a copy without a
+tenant label and writes its name to its log.
 
 ## Pages that need more setup
 

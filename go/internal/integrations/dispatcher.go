@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 
@@ -138,12 +139,22 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 	if command.Kind == "connection" && command.Action == "connection.removed" {
 		// Objects are named after the connection, so one that was renamed has
 		// left others behind, and another connection may use the name by now.
-		// The label tells which objects are this connection's.
+		// The labels tell which objects are this connection's. IDs are unique in
+		// one tenant only, and tenants can share a namespace. Every copy has both
+		// labels from the start, so one without a tenant label was changed by
+		// hand. Nothing says whose it is: it is left alone and logged.
 		owned, err := resources.List(ctx, metav1.ListOptions{LabelSelector: labels.Set{"kionga.dev/resource-id": command.ID}.String()})
 		if err != nil {
 			return err
 		}
 		for _, item := range owned.Items {
+			tenant, labelled := item.GetLabels()["kionga.dev/tenant"]
+			if !labelled {
+				log.Printf("connection %s was removed, but its copy %q has no tenant label and was kept: delete it by hand if it is not in use", command.ID, item.GetName())
+			}
+			if !labelled || tenant != command.Tenant {
+				continue
+			}
 			uid, version := item.GetUID(), item.GetResourceVersion()
 			err := resources.Delete(ctx, item.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
 			if err != nil && !apierrors.IsNotFound(err) {

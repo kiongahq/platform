@@ -3,6 +3,7 @@ package integrations
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,6 +144,49 @@ func TestDispatcherRemovesTheCopiesOfARemovedConnection(t *testing.T) {
 	}
 	if len(left.Items) != 1 || left.Items[0].GetName() != "shared" || left.Items[0].GetLabels()["kionga.dev/resource-id"] != "conn-2" {
 		t.Fatalf("cluster copies after the removal: %+v", left.Items)
+	}
+}
+
+// Connection IDs are unique in one tenant only. A removal in a namespace that
+// tenants share deletes the copies of its own tenant and leaves the others,
+// also one that does not say whose it is.
+func TestDispatcherRemovalStaysInItsTenant(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: "kiongaconnections"}
+	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "KiongaConnectionList"})
+	dispatcher, resources := NewDispatcher(client, "shared"), client.Resource(gvr).Namespace("shared")
+	ctx := context.Background()
+	send := func(tenant, name, action string) {
+		t.Helper()
+		resource, _ := json.Marshal(map[string]any{"name": name, "type": "prefect", "endpoint": "http://prefect:4200/api", "secret_ref": "none"})
+		command, _ := json.Marshal(LifecycleCommand{ID: "conn-1", Kind: "connection", Action: action, Resource: resource, Tenant: tenant})
+		if err := dispatcher.Dispatch(ctx, KafkaRecord{Topic: "kionga.connection.commands", Value: command}); err != nil {
+			t.Fatalf("%s %s: %v", action, name, err)
+		}
+	}
+	send("team-a", "a-first", "connection.created")
+	send("team-a", "a-renamed", "connection.updated")
+	send("team-b", "b-only", "connection.created")
+	send("team-a", "unlabelled", "connection.updated")
+	copy, err := resources.Get(ctx, "unlabelled", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy.SetLabels(map[string]string{"kionga.dev/resource-id": "conn-1"})
+	if _, err := resources.Update(ctx, copy, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	send("team-a", "a-renamed", "connection.removed")
+	left, err := resources.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, item := range left.Items {
+		names = append(names, item.GetName())
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"b-only", "unlabelled"}) {
+		t.Fatalf("copies after the removal in team-a: %v", names)
 	}
 }
 
