@@ -14,7 +14,7 @@ export const chunkCount = (count: number, kind = "") => `${count} ${kind}${count
 export type Base = {id: string; name: string; project_id: string; backend: "local" | "pgvector" | "qdrant"};
 export type Source = {
   id: string; name: string; knowledge_base_id: string; revision: number;
-  enabled?: boolean; status: string; message?: string; chunks: number;
+  enabled?: boolean; status: string; message?: string; note?: string; chunks: number;
 };
 export type Config = {project_id: string; name: string; settings: Settings; knowledge_base_ids: string[]; revision?: number};
 export type Rag = Config & {
@@ -30,5 +30,7 @@ export type Result = {
   citations?: {
     source_id: string; source_name: string; knowledge_base_id: string;
     text: string; revision: number; chunk: number; score: number;
+    // Set when the answer quotes this passage. Counts Unicode characters.
+    quote?: {start: number; end: number};
   }[];
 };

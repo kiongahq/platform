@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"os"
@@ -148,13 +149,19 @@ func (s *Server) answerRAG(w http.ResponseWriter, r *http.Request, d ragDocument
 			if !s.currentRAG(w, r, d, true) {
 				return
 			}
-			answer, err = ragGenerate(ctx, system, user, cfg.Temperature, cfg.MaxTokens, passages)
+			quote, n, err := ragGenerate(ctx, system, user, cfg.Temperature, cfg.MaxTokens, passages)
 			if err != nil {
 				writeError(w, 503, "model_unavailable", "Model failed or returned an unsupported quote. Check the endpoint, model and output limit.")
 				return
 			}
+			if n > 0 {
+				answer = fmt.Sprintf("%s [%d]", quote, n)
+				start := strings.Index(citations[n-1].Text, quote)
+				citations[n-1].Quote = rag.Mark(citations[n-1].Text, start, start+len(quote))
+			}
 		} else {
-			answer = rag.ExtractForQuestion(in.Question, citations)
+			answer, citations = rag.QuoteForQuestion(in.Question, citations)
+			result["citations"] = citations
 		}
 		if cfg.Check(answer) != nil {
 			writeError(w, 403, "guardrail", "The response matches a blocked term.")

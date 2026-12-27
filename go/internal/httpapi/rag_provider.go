@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -55,14 +54,15 @@ var errRAGProvider = errors.New("model unavailable, check the gateway model conf
 var errRAGResponse = errors.New("model did not return a valid grounded quote, check model compatibility and the token limit")
 
 // ragGenerate deliberately limits the model to selecting evidence. No
-// generated prose or model-supplied references are passed through unchecked.
-func ragGenerate(ctx context.Context, system, user string, temperature float64, maxTokens int, passages []string) (string, error) {
+// generated prose or model-supplied references are passed through unchecked. It
+// returns a verbatim quote and the one-based number of its passage.
+func ragGenerate(ctx context.Context, system, user string, temperature float64, maxTokens int, passages []string) (quote string, passage int, err error) {
 	endpoint, model, ok := ragModelConfig()
 	if !ok {
-		return "", errRAGProvider
+		return "", 0, errRAGProvider
 	}
 	if len(passages) == 0 {
-		return "", nil
+		return "", 0, nil
 	}
 	data, err := json.Marshal(map[string]any{
 		"model": model, "temperature": temperature, "max_tokens": maxTokens,
@@ -72,11 +72,11 @@ func ragGenerate(ctx context.Context, system, user string, temperature float64, 
 		},
 	})
 	if err != nil {
-		return "", errRAGProvider
+		return "", 0, errRAGProvider
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data)) // #nosec G704 -- only an operator-supplied endpoint
 	if err != nil {
-		return "", errRAGProvider
+		return "", 0, errRAGProvider
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if key := os.Getenv("OPENAI_API_KEY"); key != "" {
@@ -84,16 +84,16 @@ func ragGenerate(ctx context.Context, system, user string, temperature float64, 
 	}
 	resp, err := ragModelHTTP.Do(req) // #nosec G704 -- operator endpoint, no redirects or proxy
 	if err != nil {
-		return "", errRAGProvider
+		return "", 0, errRAGProvider
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", errRAGProvider
+		return "", 0, errRAGProvider
 	}
 	const limit = 128 << 10
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || len(body) > limit {
-		return "", errRAGResponse
+		return "", 0, errRAGResponse
 	}
 	var response struct {
 		Choices []struct {
@@ -102,25 +102,25 @@ func ragGenerate(ctx context.Context, system, user string, temperature float64, 
 		}
 	}
 	if json.Unmarshal(body, &response) != nil || len(response.Choices) != 1 {
-		return "", errRAGResponse
+		return "", 0, errRAGResponse
 	}
 	choice := response.Choices[0]
 	if choice.FinishReason != "stop" || choice.Message.Role != "assistant" {
-		return "", errRAGResponse
+		return "", 0, errRAGResponse
 	}
 	var selected struct {
 		Passage *int
 		Quote   *string
 	}
 	if json.Unmarshal([]byte(choice.Message.Content), &selected) != nil || selected.Passage == nil || selected.Quote == nil {
-		return "", errRAGResponse
+		return "", 0, errRAGResponse
 	}
 	n, quote := *selected.Passage, strings.TrimSpace(*selected.Quote)
 	if n == 0 && quote == "" {
-		return "", nil
+		return "", 0, nil
 	}
 	if n < 1 || n > len(passages) || quote == "" || !strings.Contains(passages[n-1], quote) {
-		return "", errRAGResponse
+		return "", 0, errRAGResponse
 	}
-	return fmt.Sprintf("%s [%d]", quote, n), nil
+	return quote, n, nil
 }

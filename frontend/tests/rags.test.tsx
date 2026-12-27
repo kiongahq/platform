@@ -52,7 +52,7 @@ function setup({viewer = false, saved = false, resource = ""} = {}) {
     if (url === "/api/v1/rags/a/sources" || url === "/api/v1/rags/a/sources/doc") {
       if (method === "DELETE") {r.sources = []; r.status = "empty"; return new Response(null,{status:204});}
       if (body.text === "invalid") return json({message:"No readable text"},422);
-      r.sources = [{id:"doc",knowledge_base_id:"kb",name:body.name,revision:(body.revision || 0)+1,status:"ready",chunks:1}];
+      r.sources = [{id:"doc",knowledge_base_id:"kb",name:body.name,revision:(body.revision || 0)+1,status:"ready",chunks:1,...(/\.csv$/.test(body.name) ? {note:"Indexed as plain text, without column names, because it is not valid CSV."} : {})}];
       r.status = "ready"; r.chunks = 1;
       return json(r);
     }
@@ -63,11 +63,12 @@ function setup({viewer = false, saved = false, resource = ""} = {}) {
     if (url === "/api/v1/rags/a/query") {
       if (body.question === "forbidden") return json({message:"Guardrail denied request"},403);
       if (body.question === "uncovered") return json({status:"no_evidence",answer:"",citations:[{source_id:"doc",source_name:"harbor.md",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.185}]});
-      if (body.question === "heading") return json({status:"answered",answer:"Refund policy\n\nCustomers have 21 days. [1]\n\nOpen on Monday [2]",citations:[
-        {source_id:"doc",source_name:"Refunds",knowledge_base_id:"kb",text:"Intro. Refund policy\n\nCustomers have 21 days. Keep the receipt.",revision:1,chunk:1,score:.9},
-        {source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:2,score:.8}]});
+      if (body.question === "heading") return json({status:"answered",answer:"## Refunds [7]\n\nWithin 21 days. [1]\n\nOpen on Monday [2]",citations:[
+        {source_id:"doc",source_name:"Refunds",knowledge_base_id:"kb",text:"Café 😀 Within 21 days.\n\n## Refunds [7]\n\nWithin 21 days. Keep the receipt.",revision:1,chunk:1,score:.9,quote:{start:24,end:55}},
+        {source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:2,score:.8,quote:{start:0,end:14}}]});
+      if (body.question === "older gateway") return json({status:"answered",answer:"Monday [1]",citations:[{source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.9}]});
       if (body.question === "unknown") return json({status:"no_evidence"});
-      return json({status:"answered",answer:"Monday [1]",citations:[{source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.9}]});
+      return json({status:"answered",answer:"Monday [1]",citations:[{source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.9,quote:{start:8,end:14}}]});
     }
     if (url === "/api/v1/rags/a" && method === "DELETE") {data.items = [];return new Response(null,{status:204});}
     if (url.endsWith("/reindex")) return json(r);
@@ -219,7 +220,29 @@ test("evidence highlights a quote that spans a heading and the text below it", a
   fill("Question","heading"); await click("Ask RAG");
   assert.equal((await view.findAllByText(/^\[1\]/)).length,1);
   const marks = [...view.container.querySelectorAll("blockquote mark")].map(mark => mark.textContent);
-  assert.deepEqual(marks,["Refund policy\n\nCustomers have 21 days.","Open on Monday"]);
+  assert.deepEqual(marks,["## Refunds [7]\n\nWithin 21 days.","Open on Monday"]);
+  // An older gateway does not say which part it quoted.
+  fill("Question","older gateway"); await click("Ask RAG");
+  await find("Monday [1]");
+  assert.equal(view.container.querySelector("blockquote")?.textContent,"Open on Monday");
+  assert.equal(view.container.querySelectorAll("mark").length,0);
+});
+
+test("a source says how its CSV was indexed and an empty file shows an error", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  const input = view.getByLabelText("Text, Markdown, CSV or Word file");
+  for (const name of ["Empty.docx","empty.md"]) {
+    fireEvent.change(input,{target:{files:[Object.assign(new window.File([],name), {arrayBuffer: async () => new ArrayBuffer(0)})]}});
+    await find("This file is empty. Choose a file with text in it.");
+    assert.equal(view.getByRole("button",{name:"Add & index"}).matches(":disabled"),true);
+    await waitFor(() => assert.equal(input.matches(":disabled"),false));
+    fill("Source name","x"); await click("Cancel source");
+    assert.ok(!view.queryByText(/This file is empty/));
+  }
+  fill("Source name","plans.csv"); fill("Source text","a,b");
+  await click("Add & index");
+  await find("Indexed as plain text, without column names, because it is not valid CSV.");
 });
 
 test("a Word file is sent to the gateway unread and other binary files are refused", async () => {

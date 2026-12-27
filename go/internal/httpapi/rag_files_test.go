@@ -4,7 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kiongahq/platform/internal/rag"
@@ -71,4 +74,96 @@ func TestRAGWordAndCSVSources(t *testing.T) {
 	if got := ask("How long do refunds take?"); !strings.Contains(got, "30 days") || strings.Contains(got, "21 days") {
 		t.Fatal(got)
 	}
+}
+
+func TestRAGQueryMarksQuotesAndExplainsCSV(t *testing.T) {
+	f := newIAMFixture(t)
+	f.provision(f.userName, "user", []string{f.p1}, "langflow")
+	base := decodeBody[knowledgeSummary](t, f.user("POST", ragPath+"/bases", fmt.Sprintf(`{"name":"files","project_id":%q}`, f.p1))).ID
+	path := ragPath + "/" + decodeBody[ragSummary](t, f.user("POST", ragPath, fmt.Sprintf(`{"name":"files","project_id":%q,"knowledge_base_ids":[%q]}`, f.p1, base))).ID
+	add := func(name, text string) {
+		t.Helper()
+		expectStatus(t, f.user("POST", path+"/sources", ragJSON(t, map[string]any{"name": name, "text": text, "knowledge_base_id": base})), 201, name)
+	}
+	add("rows.csv", "Plan,Seats\nBasic,")
+	add("text.csv", "a,b\n1,2,3")
+	add("rules.md", "Café notes.\n\n## Refunds [7]\n\nWithin 21 days. [1]")
+	// The notes are read back from the store, not only from the reply.
+	notes := map[any]any{}
+	for _, source := range decodeBody[ragSummary](t, f.user("GET", path, "")).Sources {
+		notes[source["name"]] = source["note"]
+	}
+	if notes["rows.csv"] != "Indexed by row with column names. Rows: 1." || notes["rules.md"] != "" ||
+		notes["text.csv"] != "Indexed as plain text, without column names, because the rows do not all have the same number of fields." {
+		t.Fatal(notes)
+	}
+	type reply struct{ Citations []rag.Citation }
+	ask := func() []rag.Citation {
+		t.Helper()
+		res := f.user("POST", path+"/query", `{"question":"refunds"}`)
+		expectStatus(t, res, 200, "query")
+		return decodeBody[reply](t, res).Citations
+	}
+	got := ask()
+	if len(got) != 1 || got[0].Quote == nil || *got[0].Quote != (rag.Span{Start: 13, End: 44}) {
+		t.Fatalf("%+v", got)
+	}
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"passage\":1,\"quote\":\"Within 21 days.\"}"}}]}`)
+	}))
+	defer model.Close()
+	configureRAGTestModel(t, model.URL+"/v1")
+	d := decodeBody[ragSummary](t, f.user("GET", path, ""))
+	d.Settings.Mode = "model"
+	expectStatus(t, f.user("PUT", path, ragJSON(t, d.ragConfig)), 200, "model mode")
+	if got = ask(); len(got) != 1 || got[0].Quote == nil || *got[0].Quote != (rag.Span{Start: 29, End: 44}) {
+		t.Fatalf("model: %+v", got)
+	}
+}
+
+func TestRAGReadsFewWordFilesAtOnce(t *testing.T) {
+	f := newIAMFixture(t)
+	f.provision(f.userName, "user", []string{f.p1}, "langflow")
+	base := decodeBody[knowledgeSummary](t, f.user("POST", ragPath+"/bases", fmt.Sprintf(`{"name":"files","project_id":%q}`, f.p1))).ID
+	path := ragPath + "/" + decodeBody[ragSummary](t, f.user("POST", ragPath, fmt.Sprintf(`{"name":"files","project_id":%q,"knowledge_base_ids":[%q]}`, f.p1, base))).ID
+	send := func(file []byte) *httptest.ResponseRecorder {
+		return f.user("POST", path+"/sources", ragJSON(t, map[string]any{"name": "a.docx", "file": file, "knowledge_base_id": base}))
+	}
+	for range cap(wordSlots) {
+		wordSlots <- struct{}{}
+	}
+	res := send(wordFile(t, "Refunds"))
+	for range cap(wordSlots) {
+		<-wordSlots
+	}
+	if res.Code != 503 || res.Header().Get("Retry-After") != "2" || !strings.Contains(res.Body.String(), "Wait a few seconds and try again.") {
+		t.Fatal(res.Code, res.Header(), res.Body)
+	}
+	// Simultaneous requests read a file, wait their turn or lose the revision
+	// race. A refused file gives its place back.
+	good, bad := wordFile(t, "Refunds"), []byte("%PDF-1.7")
+	codes := make(chan int, 40)
+	var group sync.WaitGroup
+	for i := range cap(codes) {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			if i%2 == 0 {
+				codes <- send(good).Code
+			} else {
+				codes <- send(bad).Code
+			}
+		}()
+	}
+	group.Wait()
+	close(codes)
+	for code := range codes {
+		if code != 201 && code != 409 && code != 422 && code != 503 {
+			t.Error(code)
+		}
+	}
+	if len(wordSlots) != 0 {
+		t.Fatal("a finished read kept its place")
+	}
+	expectStatus(t, f.user("POST", path+"/reindex", "{}"), 200, "still works")
 }

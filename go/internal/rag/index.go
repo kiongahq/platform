@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type Source struct {
@@ -26,6 +27,20 @@ type Citation struct {
 	Revision        int     `json:"revision"`
 	Chunk           int     `json:"chunk"`
 	Score           float64 `json:"score"`
+	// Quote is set only in an answer, on each passage that the answer quotes.
+	Quote *Span `json:"quote,omitempty"`
+}
+
+// Span is a part of a passage, in Unicode characters rather than bytes.
+type Span struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+// Mark returns the span of text[start:end], given in bytes.
+func Mark(text string, start, end int) *Span {
+	first := utf8.RuneCountInString(text[:start])
+	return &Span{Start: first, End: first + utf8.RuneCountInString(text[start:end])}
 }
 
 // Chunk holds a sparse lexical embedding. Full tokens as dimensions avoid
@@ -75,21 +90,27 @@ const (
 // A source named .csv with a header row is the exception: its passages hold
 // whole rows with their column names. Any other CSV is indexed as text.
 func Index(source Source, settings Settings) ([]Chunk, error) {
+	chunks, _, err := IndexWithNote(source, settings)
+	return chunks, err
+}
+
+// IndexWithNote also says how a CSV source was indexed, and why.
+func IndexWithNote(source Source, settings Settings) ([]Chunk, string, error) {
 	if err := settings.Validate(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !validText(source.Name, 120) || strings.ContainsAny(source.Name, "/\\\r\n\t") {
-		return nil, errors.New("use a source label of 1–120 characters without paths or URLs")
+		return nil, "", errors.New("use a source label of 1–120 characters without paths or URLs")
 	}
 	raw := strings.TrimPrefix(source.Text, "\uFEFF")
 	if len(source.Text) > maxSourceBytes || !validText(raw, maxSourceBytes) {
-		return nil, errors.New("supply nonempty UTF-8 text up to 256 KiB without binary data")
+		return nil, "", errors.New("supply nonempty UTF-8 text up to 256 KiB without binary data")
 	}
+	note := ""
 	if isCSV(source.Name) {
-		if rows, ok := csvRows(raw); ok {
-			if passages, ok := rowPassages(rows, settings.ChunkSize); ok {
-				return rowChunks(source, passages)
-			}
+		var rows []Chunk
+		if rows, note = indexCSV(source, raw, settings.ChunkSize); searchable(rows) {
+			return rows, note, nil
 		}
 	}
 	words := strings.Fields(raw)
@@ -101,36 +122,33 @@ func Index(source Source, settings Settings) ([]Chunk, error) {
 		pos += len(word)
 	}
 	chunks := []Chunk{}
-	searchable := false
 	indexedBytes := 0
 	for first := 0; first < len(words); first += settings.ChunkSize - settings.Overlap {
 		if len(chunks) >= maxChunks {
-			return nil, errors.New("more than 512 chunks, reduce overlap, increase chunk size or split the source")
+			return nil, "", errors.New("more than 512 chunks, reduce overlap, increase chunk size or split the source")
 		}
 		last := min(first+settings.ChunkSize, len(words))
 		// Advance by byte offsets, retaining line breaks and original spacing.
 		start := offsets[first]
 		end := offsets[last-1] + len(words[last-1])
 		if end-start > maxPassageBytes {
-			return nil, errors.New("a passage exceeds 16 KiB, split long words or reduce chunk size")
+			return nil, "", errors.New("a passage exceeds 16 KiB, split long words or reduce chunk size")
 		}
 		// Bound storage amplification even when the overlap approaches the chunk size.
 		indexedBytes += end - start
 		if indexedBytes > 1<<20 {
-			return nil, errors.New("overlapping passages exceed 1 MiB, reduce overlap or split the source")
+			return nil, "", errors.New("overlapping passages exceed 1 MiB, reduce overlap or split the source")
 		}
 		text := raw[start:end]
-		v := embedding(text)
-		searchable = searchable || len(v) > 0
-		chunks = append(chunks, source.chunk(len(chunks)+1, text, v))
+		chunks = append(chunks, source.chunk(len(chunks)+1, text, embedding(text)))
 		if last == len(words) {
 			break
 		}
 	}
-	if !searchable {
-		return nil, errNoTerms
+	if !searchable(chunks) {
+		return nil, "", errNoTerms
 	}
-	return chunks, nil
+	return chunks, note, nil
 }
 
 var errNoTerms = errors.New("no searchable terms, provide meaningful text")
@@ -139,18 +157,8 @@ func (source Source) chunk(number int, text string, vector map[string]float64) C
 	return Chunk{Citation: Citation{SourceID: source.ID, SourceName: source.Name, KnowledgeBaseID: source.KnowledgeBaseID, Revision: source.Revision, Chunk: number, Text: text}, Vector: vector}
 }
 
-func rowChunks(source Source, passages []string) ([]Chunk, error) {
-	chunks := make([]Chunk, len(passages))
-	searchable := false
-	for i, text := range passages {
-		v := embedding(text)
-		searchable = searchable || len(v) > 0
-		chunks[i] = source.chunk(i+1, text, v)
-	}
-	if !searchable {
-		return nil, errNoTerms
-	}
-	return chunks, nil
+func searchable(chunks []Chunk) bool {
+	return slices.ContainsFunc(chunks, func(c Chunk) bool { return len(c.Vector) > 0 })
 }
 
 // Retrieve uses cosine similarity, keeping only strictly positive scores even
@@ -254,15 +262,45 @@ func (s segment) value() bool {
 // whole line that stops without punctuation. List items and table rows stand
 // alone.
 func (s segment) open() bool {
-	return s.heading() || (s.line && !s.value() && !strings.ContainsAny(s.text[:1], "-*+|>") && !strings.ContainsAny(s.text[len(s.text)-1:], ".!?"))
+	return s.heading() || (s.line && !s.value() && !strings.ContainsAny(s.text[:1], "-*+|>") && !s.ends())
 }
 
-// ExtractForQuestion quotes the strongest matching line or sentence per
-// source passage. Keep the complete citation for context and provenance.
-// Every quote is one unbroken part of its passage.
+// ends reports closing punctuation.
+func (s segment) ends() bool {
+	return strings.ContainsAny(s.text[len(s.text)-1:], ".!?")
+}
+
+// introduces returns the last segment that belongs to an open one: the next
+// sentence or fact, past any headings below it. A short line with a full stop
+// is a sentence, unless the heading above it has one too. If nothing but
+// headings seems to follow, the first line with words is the best guess.
+func introduces(parts []segment, chosen int) int {
+	last := chosen
+	for j := chosen + 1; j < len(parts); j++ {
+		if !parts[j].heading() || parts[j].ends() && !parts[chosen].ends() {
+			return j
+		}
+		if last == chosen && len(tokens(parts[j].text)) > 0 {
+			last = j
+		}
+	}
+	return last
+}
+
+// ExtractForQuestion returns the quotes for a question as one cited answer.
 func ExtractForQuestion(question string, citations []Citation) string {
+	answer, _ := QuoteForQuestion(question, citations)
+	return answer
+}
+
+// QuoteForQuestion quotes the strongest matching line or sentence per source
+// passage and marks it on a copy of each citation, which keeps its complete
+// text for context and provenance. Every quote is one unbroken part of its
+// passage. A passage without a shared word is quoted whole.
+func QuoteForQuestion(question string, citations []Citation) (string, []Citation) {
 	terms := embedding(question)
 	quotes := slices.Clone(citations)
+	marked := slices.Clone(citations)
 	for i, c := range citations {
 		parts := segments(c.Text, isCSV(c.SourceName))
 		best, chosen := 0, -1
@@ -279,6 +317,7 @@ func ExtractForQuestion(question string, citations []Citation) string {
 			}
 		}
 		if chosen < 0 {
+			marked[i].Quote = Mark(c.Text, 0, len(c.Text))
 			continue
 		}
 		last := chosen
@@ -286,14 +325,11 @@ func ExtractForQuestion(question string, citations []Citation) string {
 		// Quote such a match together with the text it introduces, so neither the
 		// short fact nor the sentence below a heading is lost.
 		if parts[chosen].open() {
-			for j := chosen + 1; j < len(parts); j++ {
-				if !parts[j].heading() {
-					last = j
-					break
-				}
-			}
+			last = introduces(parts, chosen)
 		}
-		quotes[i].Text = strings.TrimSpace(c.Text[parts[chosen].start:parts[last].end])
+		quote := strings.TrimSpace(c.Text[parts[chosen].start:parts[last].end])
+		start := parts[chosen].start + strings.Index(c.Text[parts[chosen].start:], quote)
+		quotes[i].Text, marked[i].Quote = quote, Mark(c.Text, start, start+len(quote))
 	}
-	return Extract(quotes)
+	return Extract(quotes), marked
 }

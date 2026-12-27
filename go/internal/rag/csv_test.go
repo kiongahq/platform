@@ -26,7 +26,7 @@ func TestCSVRowsKeepTheirColumns(t *testing.T) {
 		}
 		got = append(got, chunk.Text)
 	}
-	want := "Plan: Basic; Monthly price: 10; Note: Email support. No phone.|Plan: Premium; Monthly price: 45; Note: Phone, email and chat\nPlan: Formula; Monthly price: =1+1"
+	want := "Plan: Basic; Monthly price: 10; Note: Email support. No phone.|Plan: Premium; Monthly price: 45; Note: Phone, email and chat|Plan: Formula; Monthly price: =1+1; Note: (empty)"
 	if strings.Join(got, "|") != want {
 		t.Fatalf("got %q", got)
 	}
@@ -43,21 +43,51 @@ func TestCSVRowsKeepTheirColumns(t *testing.T) {
 	}
 }
 
+func TestCSVSeparatorComesFromParsedRecords(t *testing.T) {
+	for name, tc := range map[string][2]string{
+		"line break in a name": {"\"Refund\npolicy\",Plan\nnever,Basic", "Refund policy: never; Plan: Basic"},
+		"commas in a name":     {"\"Price, tax, fees\";Plan\n9;Basic", "Price, tax, fees: 9; Plan: Basic"},
+		"semicolons in a name": {"\"a;b;c\",Plan\n9,Basic", "a;b;c: 9; Plan: Basic"},
+		"regular commas too":   {"Price, EUR;Plan;Seats\n9,50;Basic;3", "Price, EUR: 9,50; Plan: Basic; Seats: 3"},
+		"tabs":                 {"Plan\tNote\nBasic\ta, b; c", "Plan: Basic; Note: a, b; c"},
+	} {
+		if got := indexed(t, "a.csv", tc[0], Defaults())[0].Text; got != tc[1] {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+func TestCSVKeepsEmptyColumnsFindable(t *testing.T) {
+	chunks, note, err := IndexWithNote(Source{ID: "s", Name: "a.csv", Text: "Plan,Refund policy\nBasic,\n,\n"}, Defaults())
+	if err != nil || note != "Indexed by row with column names. Rows: 1. Empty rows left out: 1." {
+		t.Fatal(note, err)
+	}
+	question := "What is the refund policy?"
+	if got := ExtractForQuestion(question, Retrieve(question, chunks, Defaults())); got != "Plan: Basic; Refund policy: (empty) [1]" {
+		t.Fatal(got)
+	}
+}
+
 // A source that indexed as text before must never start to fail.
 func TestIrregularCSVStaysPlainText(t *testing.T) {
 	wide := strings.Repeat("x", 600)
-	for name, text := range map[string]string{
-		"uneven rows":     "a,b\n1,2,3",
-		"broken quotes":   "a,b\n\"1,2",
-		"no rows":         "plan,price",
-		"repeated names":  "plan,plan\nx,y",
-		"empty name":      "plan,\nx,y",
-		"no header":       "10,20\n30,40",
-		"repeated growth": wide + ",b" + strings.Repeat("\n1,2", 500),
+	for name, tc := range map[string]struct{ text, reason string }{
+		"uneven rows":     {"a,b\n1,2,3", "the rows do not all have the same number of fields"},
+		"broken quotes":   {"a,b\n\"1,2", "it is not valid CSV"},
+		"no rows":         {"plan,price", "it has no rows below the first one"},
+		"empty rows":      {"plan,price\n,\n", "all rows are empty"},
+		"repeated names":  {"plan,plan\nx,y", "the first row does not hold a different name for each column"},
+		"empty name":      {"plan,\nx,y", "the first row does not hold a different name for each column"},
+		"no header":       {"10,20\n30,40", "the first row does not hold a different name for each column"},
+		"repeated growth": {wide + ",b" + strings.Repeat("\n1,2", 500), "repeating the column names on every row makes it larger than 256 KiB"},
+		"long row":        {"a,b\n1," + strings.Repeat("word ", 4000), "a row is longer than 16 KiB or the rows need more than 512 passages"},
 	} {
-		chunks := indexed(t, "data.csv", text, Defaults())
-		if !strings.HasPrefix(text, chunks[0].Text) {
-			t.Errorf("%s: %q", name, chunks[0].Text)
+		chunks, note, err := IndexWithNote(Source{Name: "data.csv", Text: tc.text}, Defaults())
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if !strings.HasPrefix(tc.text, chunks[0].Text) || note != "Indexed as plain text, without column names, because "+tc.reason+"." {
+			t.Errorf("%s: %q %q", name, chunks[0].Text, note)
 		}
 	}
 	if chunks := indexed(t, "data.txt", "a,b\n1,2", Defaults()); chunks[0].Text != "a,b\n1,2" {

@@ -42,6 +42,7 @@ type ragIndex struct {
 	Source   rag.Source  `json:"source"`
 	Chunks   []rag.Chunk `json:"chunks"`
 	Failure  string      `json:"failure"`
+	Note     string      `json:"note,omitempty"`
 }
 type ragSummary struct {
 	ragConfig
@@ -198,7 +199,7 @@ func (d ragDocument) summary(bases []knowledgeBase) ragSummary {
 			v.Message = "Local index ready."
 		}
 		v.Chunks += max(x.Count, len(x.Chunks))
-		v.Sources = append(v.Sources, map[string]any{"enabled": !x.Excluded, "id": x.Source.ID, "knowledge_base_id": x.Source.KnowledgeBaseID, "name": x.Source.Name, "revision": x.Source.Revision, "status": state, "message": x.Failure, "chunks": max(x.Count, len(x.Chunks))})
+		v.Sources = append(v.Sources, map[string]any{"enabled": !x.Excluded, "id": x.Source.ID, "knowledge_base_id": x.Source.KnowledgeBaseID, "name": x.Source.Name, "revision": x.Source.Revision, "status": state, "message": x.Failure, "note": x.Note, "chunks": max(x.Count, len(x.Chunks))})
 	}
 	if (v.Status == "ready" || v.Status == "configured") && d.Settings.Mode == "model" {
 		if ragModelAvailable() {

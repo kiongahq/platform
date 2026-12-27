@@ -24,6 +24,11 @@ func TestExtractionTable(t *testing.T) {
 		{name: "short sentence without a number", question: "Is the office closed?", passage: "Office closed. Ferry boarding starts early.", want: "Office closed. Ferry boarding starts early."},
 		{name: "Markdown heading", question: "How long is the parental leave period?", passage: "Staff handbook\n\n## Parental leave period\n\nEmployees receive sixteen weeks.\n\n## Sick days\n\nCall your manager.", want: "## Parental leave period\n\nEmployees receive sixteen weeks."},
 		{name: "nested headings", question: "What is the warranty?", passage: "# Warranty\n## Laptops\nTwo years from purchase.", want: "# Warranty\n## Laptops\nTwo years from purchase."},
+		{name: "one-word answer below a heading", question: "What is the refund policy?", passage: "Refund policy\nNever.", want: "Refund policy\nNever."},
+		{name: "one-word answer with text after it", question: "What is the refund policy?", passage: "Refund policy\nNever.\n## Shipping\nOrders ship in two days.", want: "Refund policy\nNever."},
+		{name: "one-word answer without a full stop", question: "What is the refund policy?", passage: "Refund policy\n---\nNever\n", want: "Refund policy\n---\nNever"},
+		{name: "one-word answer, both with full stops", question: "What is the refund policy?", passage: "Refund policy.\nNever.", want: "Refund policy.\nNever."},
+		{name: "nested headings with full stops", question: "What about warranty?", passage: "Warranty.\nLaptop computers.\nTwo years from purchase.", want: "Warranty.\nLaptop computers.\nTwo years from purchase."},
 		{name: "underlined heading", question: "What are the visitor rules?", passage: "Visitor rules\n=============\nSign in at the desk.", want: "Visitor rules\n=============\nSign in at the desk."},
 		{name: "lead-in", question: "Who can approve travel?", passage: "These roles can approve travel:\n- Finance lead\n- Director", want: "These roles can approve travel:\n- Finance lead"},
 		{name: "wrapped sentence", question: "Where do deliveries for the warehouse arrive?", passage: "Deliveries for the warehouse arrive at\nthe north gate.", want: "Deliveries for the warehouse arrive at\nthe north gate."},
@@ -64,5 +69,29 @@ func TestExtractionKeepsAnUnmatchedPassage(t *testing.T) {
 	}
 	if got := ExtractForQuestion("When is the ferry?", nil); got != "" {
 		t.Fatal(got)
+	}
+}
+
+// The marked part must be the one the answer quotes, also when its words occur
+// earlier in the passage or look like a citation.
+func TestQuotesAreMarkedOnTheirPassage(t *testing.T) {
+	marked := func(c Citation) string {
+		return string([]rune(c.Text)[c.Quote.Start:c.Quote.End])
+	}
+	citations := []Citation{
+		{SourceName: "a.md", Text: "Café 😀 hours vary.\n\n## Refunds [7]\n\nWithin 21 days. [1] Ask first."},
+		{SourceName: "b.md", Text: "Keep tickets."},
+	}
+	answer, got := QuoteForQuestion("Which refunds [7]?", citations)
+	if want := "## Refunds [7]\n\nWithin 21 days."; marked(got[0]) != want || !strings.HasPrefix(answer, want+" [1]") {
+		t.Fatalf("%q %q", marked(got[0]), answer)
+	}
+	if marked(got[1]) != "Keep tickets." || citations[0].Quote != nil {
+		t.Fatal("lost the whole passage or changed the evidence")
+	}
+	repeated := Citation{SourceName: "c.md", Text: "# Refund policy: never.\nRefund policy: never."}
+	_, got = QuoteForQuestion("refund policy", []Citation{repeated})
+	if span := *got[0].Quote; marked(got[0]) != "Refund policy: never." || span.Start != 24 {
+		t.Fatalf("%+v %q", span, marked(got[0]))
 	}
 }

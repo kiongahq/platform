@@ -4,6 +4,8 @@ import { request } from "@/lib/api";
 import { Select } from "@/components/ui/Select";
 import { chunkCount, type Rag, type Base, type Source } from "./types";
 
+const empty = "This file is empty. Choose a file with text in it.";
+
 export function SourcePanel({saved, local, locked, writable, run, setUploading, url}: {
   saved: Rag; local: Base[]; locked: boolean; writable: boolean;
   run: (label: string, op: () => Promise<void>) => Promise<void>;
@@ -25,10 +27,12 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
   async function load(file?: File) {
     if (!file) return;
     warn(""); read(true); update(""); attach(""); setUploading(true);
+    const refuse = (reason: string) => { setUploading(!!target || !!name); warn(reason); };
     try {
       if (/\.docx$/i.test(file.name)) {
         if (file.size > 2 * 1024 * 1024) throw Error();
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!bytes.length) return refuse(empty);
         let binary = "";
         for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
         attach(btoa(binary)); rename(file.name);
@@ -37,10 +41,10 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
       if (file.size > 256 * 1024 || !/\.(md|txt|markdown|csv)$/i.test(file.name)) throw Error();
       const content = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
       if (content.includes("\0")) throw Error();
+      if (!content.trim()) return refuse(empty);
       update(content); rename(file.name); setUploading(true);
     } catch {
-      setUploading(!!target || !!name);
-      warn("Choose a UTF-8 text, Markdown or CSV file up to 256 KiB, or a Word .docx file up to 2 MiB.");
+      refuse("Choose a UTF-8 text, Markdown or CSV file up to 256 KiB, or a Word .docx file up to 2 MiB.");
     } finally { read(false); }
   }
   const path = (s: Source) => url + "/sources/" + encodeURIComponent(s.id);
@@ -62,6 +66,7 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
         }}/> Include in retrieval</label>}
       <p className="team-muted">{local.find(b => b.id === s.knowledge_base_id)?.name || s.knowledge_base_id} · revision {s.revision} · {s.status} · {chunkCount(s.chunks)}</p>
       {s.message && <p>{s.message}</p>}
+      {s.note && <p className="team-muted">{s.note}</p>}
       {writable && <div className="button-row">
         <button disabled={locked || !!target || !!text || !!word || !!name || reading} onClick={() => start(s)}>Replace</button>
         <button disabled={locked || !!target || !!text || !!word || reading} onClick={() => {
@@ -72,7 +77,7 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
     {local.length < saved.knowledge_base_ids.length && <p className="team-muted">Update external sources and their embeddings in the original vector store.</p>}
     {writable && !!local.length && <fieldset className="action-form" disabled={locked || reading}>
       <legend>{target ? "Replace " + target.name : "Add local source"}</legend>
-      <p className="team-muted">Paste text or select a UTF-8 file. CSV rows keep their column names if the first row holds unique names and every row has the same number of fields. Any other CSV is indexed as plain text. Formulas are never evaluated. From a Word file only the body text is kept, without images, headers, footers, notes and comments. PDF is not supported. Up to eight sources, 256 KiB each and 512 KiB combined. Source contents are stored with this RAG. Separate words with spaces for local retrieval. A single unbroken passage over 16 KiB cannot be indexed.</p>
+      <p className="team-muted">Paste text or select a UTF-8 file. CSV rows keep their column names if the first row holds unique names and every row has the same number of fields. An empty cell is kept as “(empty)”. Any other CSV is indexed as plain text, and the source then says why. Formulas are never evaluated. From a Word file only the body text is kept, without images, headers, footers, notes and comments. PDF is not supported. Up to eight sources, 256 KiB each and 512 KiB combined. Source contents are stored with this RAG. Separate words with spaces for local retrieval. A single unbroken passage over 16 KiB cannot be indexed.</p>
       <label className="field">Local knowledge base<Select disabled={!!target} value={selected} onChange={e => select(e.target.value)}>
         {local.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
       </Select></label>

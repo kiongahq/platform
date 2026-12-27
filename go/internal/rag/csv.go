@@ -1,7 +1,10 @@
 package rag
 
 import (
+	"cmp"
 	"encoding/csv"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -10,54 +13,104 @@ func isCSV(name string) bool {
 	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), ".csv")
 }
 
-// csvRows writes each record on one line with its column names, such as
-// "Plan: Basic; Price: 10", so that a passage makes sense without the header.
-// It reports false when the text is not a regular table with a header row, or
-// when repeated names make it larger than a source may be. Cells are data:
-// formulas are never evaluated.
-func csvRows(text string) ([]string, bool) {
-	first, _, _ := strings.Cut(strings.TrimLeft(text, "\r\n"), "\n")
-	reader := csv.NewReader(strings.NewReader(text))
-	for _, mark := range []rune{';', '\t'} {
-		if strings.Count(first, string(mark)) > strings.Count(first, string(reader.Comma)) {
-			reader.Comma = mark
+// parseCSV picks the separator that splits the parsed header into the most
+// columns while every record has as many fields as that header.
+func parseCSV(text string) ([][]string, error) {
+	var best [][]string
+	var failure error
+	widest := 0
+	for _, mark := range []rune{',', ';', '\t'} {
+		reader := csv.NewReader(strings.NewReader(text))
+		reader.Comma = mark
+		header, err := reader.Read()
+		if err != nil {
+			failure = cmp.Or(failure, err)
+			continue
+		}
+		rest, err := reader.ReadAll()
+		if err != nil {
+			if len(header) > widest {
+				widest, failure = len(header), err
+			}
+			continue
+		}
+		if best == nil || len(header) > len(best[0]) {
+			best = append([][]string{header}, rest...)
 		}
 	}
-	// Every record must have as many fields as the header.
-	records, err := reader.ReadAll()
-	if err != nil || len(records) < 2 {
-		return nil, false
+	// One column means nothing if another separator splits the header.
+	if best == nil || len(best[0]) == 1 && widest > 1 {
+		return nil, failure
+	}
+	return best, nil
+}
+
+// csvRows writes each record on one line with its column names, such as
+// "Plan: Basic; Price: 10", so that a passage makes sense without the header.
+// An empty cell stays as "(empty)", so its column can still be found. A problem
+// says why the text must be indexed as it is. Cells are data: formulas are
+// never evaluated.
+func csvRows(text string) (rows []string, blank int, problem string) {
+	records, err := parseCSV(text)
+	switch {
+	case errors.Is(err, csv.ErrFieldCount):
+		return nil, 0, "the rows do not all have the same number of fields"
+	case err != nil:
+		return nil, 0, "it is not valid CSV"
+	case len(records) < 2:
+		return nil, 0, "it has no rows below the first one"
 	}
 	seen := map[string]bool{}
 	for i, name := range records[0] {
 		name = strings.Join(strings.Fields(name), " ")
 		if _, err := strconv.ParseFloat(name, 64); err == nil || name == "" || seen[name] {
-			return nil, false
+			return nil, 0, "the first row does not hold a different name for each column"
 		}
 		seen[name], records[0][i] = true, name
 	}
-	rows := make([]string, 0, len(records)-1)
 	size := 0
 	for _, record := range records[1:] {
-		var row strings.Builder
+		cells := make([]string, len(record))
+		filled := false
 		for i, cell := range record {
-			if cell = strings.Join(strings.Fields(cell), " "); cell == "" {
-				continue
-			}
-			if row.Len() > 0 {
-				row.WriteString("; ")
-			}
-			row.WriteString(records[0][i] + ": " + cell)
+			cell = strings.Join(strings.Fields(cell), " ")
+			filled = filled || cell != ""
+			cells[i] = records[0][i] + ": " + cmp.Or(cell, "(empty)")
 		}
-		if row.Len() == 0 {
+		if !filled {
+			blank++
 			continue
 		}
-		if size += row.Len() + 1; size > maxSourceBytes {
-			return nil, false
+		row := strings.Join(cells, "; ")
+		if size += len(row) + 1; size > maxSourceBytes {
+			return nil, 0, "repeating the column names on every row makes it larger than 256 KiB"
 		}
-		rows = append(rows, row.String())
+		rows = append(rows, row)
 	}
-	return rows, len(rows) > 0
+	if len(rows) == 0 {
+		return nil, 0, "all rows are empty"
+	}
+	return rows, blank, ""
+}
+
+// indexCSV indexes a table by row. The note tells the person how the file was
+// indexed. Without chunks, the caller indexes the text as it is.
+func indexCSV(source Source, raw string, limit int) (chunks []Chunk, note string) {
+	rows, blank, problem := csvRows(raw)
+	if problem == "" {
+		if passages, ok := rowPassages(rows, limit); ok {
+			note = fmt.Sprintf("Indexed by row with column names. Rows: %d.", len(rows))
+			if blank > 0 {
+				note += fmt.Sprintf(" Empty rows left out: %d.", blank)
+			}
+			for i, text := range passages {
+				chunks = append(chunks, source.chunk(i+1, text, embedding(text)))
+			}
+			return chunks, note
+		}
+		problem = "a row is longer than 16 KiB or the rows need more than 512 passages"
+	}
+	return nil, "Indexed as plain text, without column names, because " + problem + "."
 }
 
 // rowPassages packs whole rows into passages of up to limit words. A longer

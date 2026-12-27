@@ -34,24 +34,39 @@ HTML renderer, OCR, executable attachment or filesystem path import.
 
 **CSV.** A source whose name ends in `.csv` is indexed by row. Each row becomes
 one line with its column names, such as `Plan: Basic; Price: 10`, and a passage
-holds whole rows only. Citations show this form, not the original line. The
-first row must hold unique, nonempty names that are not numbers, and every row
-needs the same number of fields. Commas, semicolons and tabs work as
-separators. A file that does not fit these rules, or that grows beyond 256 KiB
-with the names repeated, is indexed as literal text instead. The gateway cannot
-tell a first row of data from a header when it contains only words. Formulas
-are never evaluated. An existing CSV source changes to rows the next time its
-RAG is saved or reindexed.
+holds whole rows only. Citations show this form, not the original line. An
+empty cell is written as `Refund policy: (empty)`, so its column can still be
+found. Rows without any value are left out, and line breaks and repeated spaces
+inside a cell become one space. The first row must hold unique, nonempty names
+that are not numbers, and every row needs the same number of fields. The gateway
+parses the file with commas, semicolons and tabs and keeps the separator that
+gives the most columns. If two give the same number, the comma wins. A file that
+does not fit these rules, or that grows beyond 256 KiB with the names repeated,
+is indexed as literal text instead. The source shows which of the two happened
+and why, in `note` in the API. The gateway cannot tell a first row of data from
+a header when it contains only words. Formulas are never evaluated. An existing
+CSV source changes to rows the next time its RAG is saved or reindexed.
 
 **Word.** The gateway extracts the body text of a `.docx` file and stores that
 text, not the file. Paragraphs become lines and table cells are separated by
 `|`. Headers, footers, notes, comments, images and deleted text are left out.
-Text formatted as hidden is kept. Files with macros and the older `.doc` format
-are refused. A file can have up to 2 MiB, 1,000 archive entries and 256 KiB of
-extracted text. The two XML parts that are read can expand to 100 times their
-packed size, with 8 MiB as the maximum, and nest 100 levels deep. A document
-type declaration is refused, and links and external references are never
-followed. A rejected file leaves the previous revision unchanged.
+Text formatted as hidden is kept. The older `.doc` format, macro-enabled
+documents and any file that contains a macro part (`vbaProject.bin`, or a part
+declared as one) are refused. A part that hides macros under another name and
+type is not detected, but it is never opened. The main part must be a Word
+document with a body. A file can have up to 2 MiB, 1,000 archive entries,
+counted before the archive is opened, and 256 KiB of extracted text.
+
+Two XML parts are read: the content list and the main text. Each can expand to
+100 times its packed size. That size is the one the file declares, but never
+more than the bytes that follow in the file. A part may always expand to 64 KiB,
+so a very small part can exceed 100 times, and never to more than 8 MiB. One tag
+together with the text up to the next tag, or one comment, can have 64 KiB, and
+a tag 100 attributes. Elements can nest 100 levels deep. A document type
+declaration is refused, and links and external references are never followed.
+Each gateway process reads two Word files at a time. Another upload gets status 503 with
+`Retry-After` and can be sent again. A rejected file leaves the previous
+revision unchanged.
 
 The gateway builds sparse, L2-normalized term-frequency vectors over
 case-folded Unicode words, omitting common English stop words. It scans
@@ -68,11 +83,16 @@ precedence over a heading. A heading is a Markdown heading, a line that ends
 with a colon, or one or two words without a number. `Refunds: never.` and
 `Refund: 30 days.` carry a value, so they count as facts. If a heading or a line
 that stops without punctuation is still the best match, the quote continues
-to the end of the next sentence or line. A complete two-word sentence such as `Office closed.`
+to the end of the next sentence or line. This includes a one-word answer such as
+`Never.` below `Refund policy`. A complete two-word sentence such as `Office closed.`
 looks like a heading and also brings the next sentence with it.
 The method does not understand meaning. It misses a fact that uses other
 words than the question, sits further below its heading, or has an equal
 number of matching words but comes second. `TestExtractionTable` lists examples of both.
+Each citation that the answer quotes has `quote` with the `start` and `end` of
+the quoted part, counted in Unicode characters of `text`. The console highlights
+that part. Without the field it shows the passage with no highlight. If a model
+quotes words that occur more than once in a passage, the first place is marked.
 Read the full citations for exceptions
 and neighboring context. Open a passage under **Evidence** to see the matching quote highlighted. Extractive mode does not run a language model or interpret prompt edits.
 

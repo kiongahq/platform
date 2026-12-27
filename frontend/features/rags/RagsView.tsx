@@ -253,17 +253,11 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
 }
 
 function Answer({result, bases}: {result: Result; bases: Base[]}) {
-  const quotes = new Map<number,string>();
-  // A quote can contain a blank line, so split only after a citation.
-  for (const part of result.answer?.split(/(?<= \[\d+\])\n\n/) || []) {
-    const match = part.match(/^([\s\S]+) \[(\d+)\]$/);
-    if (match) quotes.set(Number(match[2]), match[1]);
-  }
-  function highlight(text:string, n:number) {
-    const quote = quotes.get(n);
-    if (!quote || !text.includes(quote)) return text;
-    const start = text.indexOf(quote);
-    return <>{text.slice(0,start)}<mark>{quote}</mark>{text.slice(start+quote.length)}</>;
+  function highlight(text: string, quote?: {start: number; end: number}) {
+    if (!quote) return text;
+    const letters = Array.from(text);
+    const part = (start: number, end?: number) => letters.slice(start, end).join("");
+    return <>{part(0, quote.start)}<mark>{part(quote.start, quote.end)}</mark>{part(quote.end)}</>;
   }
   // The gateway returns the passages that passed the minimum score even when
   // the model finds no answer in them.
@@ -279,7 +273,7 @@ function Answer({result, bases}: {result: Result; bases: Base[]}) {
     {passages.map((c, i) => <details key={i}>
       <summary>[{i + 1}] {c.source_name || c.source_id} · {c.score.toFixed(3)}</summary>
       <p className="team-muted">{bases.find(b => b.id === c.knowledge_base_id)?.name || c.knowledge_base_id} · {c.source_id}{c.revision ? " · revision " + c.revision + " · chunk " + c.chunk : " · external point"}</p>
-      <blockquote>{highlight(c.text,i+1)}</blockquote>
+      <blockquote>{highlight(c.text, c.quote)}</blockquote>
     </details>)}
   </div>;
 }

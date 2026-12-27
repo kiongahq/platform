@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -146,7 +147,12 @@ func (s *Server) changeRAGSource(w http.ResponseWriter, r *http.Request, d ragDo
 			writeError(w, 422, "invalid_source", "Send either text or one Word file whose name ends in .docx. The previous revision is unchanged.")
 			return
 		}
-		text, err := rag.DocxText(in.File)
+		text, err := readWordFile(in.File)
+		if errors.Is(err, errWordBusy) {
+			w.Header().Set("Retry-After", "2")
+			writeError(w, 503, "busy", "The gateway is reading other Word files. Wait a few seconds and try again. The previous revision is unchanged.")
+			return
+		}
 		if err != nil {
 			writeError(w, 422, "invalid_source", "Cannot read the file: "+err.Error()+". The previous revision is unchanged.")
 			return
@@ -175,6 +181,21 @@ func (s *Server) changeRAGSource(w http.ResponseWriter, r *http.Request, d ragDo
 	s.saveRAG(w, r, d, bases, "rag.source_saved", code)
 }
 
+// Reading a Word file takes far more memory than its size, so few run at once.
+var wordSlots = make(chan struct{}, 2)
+
+var errWordBusy = errors.New("too many Word files at once")
+
+func readWordFile(raw []byte) (string, error) {
+	select {
+	case wordSlots <- struct{}{}:
+		defer func() { <-wordSlots }()
+		return rag.DocxText(raw)
+	default:
+		return "", errWordBusy
+	}
+}
+
 func validSourceName(name string) bool {
 	return len([]rune(name)) <= 120 && strings.TrimSpace(name) != "" && !strings.ContainsAny(name, "/\\\r\n\x00")
 }
@@ -184,17 +205,17 @@ func validSourceName(name string) bool {
 func (s *Server) saveRAG(w http.ResponseWriter, r *http.Request, d ragDocument, bases []knowledgeBase, action string, status int) {
 	for i := range d.Data {
 		x := &d.Data[i]
-		x.Failure = ""
+		x.Failure, x.Note = "", ""
 		if x.Excluded {
 			x.Chunks = nil
 			continue
 		}
-		chunks, err := rag.Index(x.Source, d.Settings)
+		chunks, note, err := rag.IndexWithNote(x.Source, d.Settings)
 		if err != nil {
 			x.Failure = err.Error()
 			chunks = nil
 		}
-		x.Chunks = chunks
+		x.Chunks, x.Note = chunks, note
 	}
 	saved, err := store.UpdateDoc(s.store, ragKind, d.ID, func(current ragDocument, exists bool) (ragDocument, error) {
 		if exists != (d.Revision > 0) || current.Revision != d.Revision {
