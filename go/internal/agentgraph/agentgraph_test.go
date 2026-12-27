@@ -180,6 +180,8 @@ func TestValidateReportsEachDefect(t *testing.T) {
 		{"unconnected output", func(g *Graph) { g.Edges = g.Edges[:4] }, "missing_input"},
 		{"dangling edge", func(g *Graph) { g.Edges = append(g.Edges, Edge{From: "ghost", To: "model"}) }, "invalid_edge"},
 		{"settings", func(g *Graph) { g.Settings = &Settings{MaxSteps: 500} }, "invalid_setting"},
+		{"padded resource", func(g *Graph) { g.Nodes[2].Config["knowledge_base"] = " kb-1" }, "invalid_setting"},
+		{"padded default model", func(g *Graph) { g.Nodes[3].Config["model"] = "llm " }, "invalid_setting"},
 		{"unauthorized resource", func(g *Graph) { g.Nodes[2].Config["knowledge_base"] = "kb-other" }, "resource_not_authorized"},
 	}
 	allowed := func(kind, id string) bool { return kind == "knowledge_base" && id == "kb-1" }

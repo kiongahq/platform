@@ -271,8 +271,11 @@ fails with `knowledge base not found` and returns no passages. Update the runner
 first, then the gateway.
 
 For the API, `GET /api/v1/knowledge-bases?for=agents` lists local indexes with
-`"backend": "local"`. Put the opaque ID in the node's `knowledge_base` setting. The
-same ID works in `POST /api/v1/knowledge-bases/{id}/search`:
+`"backend": "local"`. Put the opaque ID in the node's `knowledge_base` setting exactly
+as listed. A resource ID with spaces around it is refused when you validate, run,
+evaluate, publish or deploy. If an older design has one, choose the resource again and
+save. If a published version has one, publish the design again. The same ID works in
+`POST /api/v1/knowledge-bases/{id}/search`:
 
 | Base | Body |
 | --- | --- |

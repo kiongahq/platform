@@ -158,6 +158,15 @@ func (s *Server) searchLocalKnowledge(w http.ResponseWriter, r *http.Request, re
 		writeError(w, http.StatusNotFound, "not_found", "Knowledge base not found")
 		return
 	}
+	if p.Credential == designRunCredential {
+		// What a run may quote is hidden by the indexes recorded when it
+		// started, so it can search only those.
+		run, err := store.GetDoc[designRun](s.store, designRunKind, verifiedRunID(r))
+		if err != nil || !slices.Contains(run.LocalKnowledge, ref) {
+			writeError(w, http.StatusForbidden, "access_denied", "This run's design does not use this knowledge base.")
+			return
+		}
+	}
 	var in knowledgeQuery
 	if err := decode(r, &in); err != nil {
 		writeDecodeError(w, err)
@@ -190,7 +199,9 @@ func localRefs(graph agentgraph.Graph, flows map[string]agentgraph.Graph) []stri
 	refs := []string{}
 	add := func(g agentgraph.Graph) {
 		for _, node := range g.Nodes {
-			if ref := node.Config["knowledge_base"]; node.Kind == "knowledge" && localGrant.MatchString(ref) {
+			// Validation refuses padded IDs. Trim as the runner does anyway, so
+			// a graph saved with one is never taken for one without an index.
+			if ref := strings.TrimSpace(node.Config["knowledge_base"]); node.Kind == "knowledge" && localGrant.MatchString(ref) {
 				refs = append(refs, ref)
 			}
 		}

@@ -591,6 +591,72 @@ func TestEvaluationRecordsKnowledgeFoundByItsRuns(t *testing.T) {
 	expectStatus(t, f.user("GET", "/api/v1/agent-evaluations/"+evaluation.ID, ""), 404, "read a hidden evaluation")
 }
 
+// The runner trims an ID before it searches. A design saved with a padded ID
+// must therefore not run, publish or deploy as if it used no local index.
+func TestPaddedKnowledgeIDIsRefused(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	t.Setenv("KIONGA_WORKSPACE_NAMESPACE", "kionga-workspaces")
+	t.Setenv("KIONGA_NATIVE_AGENT_IMAGE", "ghcr.io/kiongahq/agent-runtime:test")
+	t.Setenv("AGENT_RUNTIME_URL", "")
+	version := f.publish(f.save(f.design(f.p1, f.ref)))
+	for name, ref := range map[string]string{"space before": " " + f.ref, "space after": f.ref + " ", "line break": f.ref + "\n", "wide space": f.ref + "\u00a0"} {
+		t.Run(name, func(t *testing.T) {
+			design := f.save(strings.Replace(f.design(f.p1, "REF"), `"REF"`, ragJSON(t, ref), 1))
+			// A version published before the check existed.
+			stored, _ := store.GetDoc[agentVersion](f.repo, agentVersionKind, version)
+			stored.ID = "agv-" + strings.Repeat("b", 24)
+			for i := range stored.Graph.Nodes {
+				if stored.Graph.Nodes[i].Kind == "knowledge" {
+					stored.Graph.Nodes[i].Config["knowledge_base"] = ref
+				}
+			}
+			if _, err := store.UpdateDoc(f.repo, agentVersionKind, stored.ID, func(agentVersion, bool) (agentVersion, error) { return stored, nil }, "", "fixture"); err != nil {
+				t.Fatal(err)
+			}
+			for path, body := range map[string]string{
+				design + "/runs":                                  `{"input":"When?"}`,
+				design + "/evaluations":                           `{"cases":[{"id":"one","input":"When?"}]}`,
+				design + "/publish":                               `{"revision":1}`,
+				"/api/v1/agent-versions/" + stored.ID + "/runs":   `{"input":"When?"}`,
+				"/api/v1/agent-versions/" + stored.ID + "/deploy": `{}`,
+				f.save(f.subflow("Outer", stored.ID)) + "/runs":   `{"input":"When?"}`,
+			} {
+				if got := f.user("POST", path, body); got.Code != 422 || !strings.Contains(got.Body.String(), "spaces around it") {
+					t.Errorf("%s: %d %s", path, got.Code, got.Body.String())
+				}
+			}
+			// The author can still open the design and is told what to change.
+			if got := f.user("POST", design+"/validate", ""); !strings.Contains(got.Body.String(), `"node_id":"kb","field":"knowledge_base"`) {
+				t.Errorf("validate: %d %s", got.Code, got.Body.String())
+			}
+			if refs := localRefs(stored.Graph, nil); !slices.Equal(refs, []string{f.ref}) {
+				t.Errorf("classified as %q", refs)
+			}
+		})
+	}
+}
+
+// Records are hidden by the indexes a run declared, so its credential must not
+// open any other index, even one the person behind it may search.
+func TestRunSearchesOnlyTheIndexesItRecorded(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	search := func(refs []string) *httptest.ResponseRecorder {
+		run := designRun{ID: "agr-" + strings.Repeat("a", 24), ProjectID: f.p1, Status: "running", LocalKnowledge: refs}
+		if _, err := store.UpdateDoc(f.repo, designRunKind, run.ID, func(designRun, bool) (designRun, error) { return run, nil }, "", "fixture"); err != nil {
+			t.Fatal(err)
+		}
+		request := newTestRequest("POST", "/api/v1/knowledge-bases/"+f.ref+"/search", strings.NewReader(`{"query":"orders","limit":5}`))
+		ctx := context.WithValue(request.Context(), runIDKey{}, run.ID)
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, request.WithContext(auth.WithPrincipal(ctx, auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Credential: designRunCredential, WorkspaceProjectID: f.p1})))
+		return response
+	}
+	expectStatus(t, search([]string{f.ref}), 200, "a recorded index")
+	if got := search(nil); got.Code != 403 || strings.Contains(got.Body.String(), "Monday") {
+		t.Fatalf("an index the run did not record: %d %s", got.Code, got.Body.String())
+	}
+}
+
 func TestLocalKnowledgeHidesDesignRuns(t *testing.T) {
 	f := newDesignerKnowledge(t)
 	design := f.save(f.design(f.p1, f.ref))

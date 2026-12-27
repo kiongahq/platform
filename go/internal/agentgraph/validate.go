@@ -180,6 +180,12 @@ func (r *Registry) validateConfig(node Node, component *Component, allowed Resou
 			}
 			continue
 		}
+		// The runner trims an ID, but access rules compare it as it was saved.
+		// Accept only the text that means the same resource to both.
+		if field.Type == "resource" && value != node.Config[field.Key] {
+			add(SeverityError, "invalid_setting", node.ID, field.Key, "%s's %s ID has spaces around it. Choose it again.", node.ID, strings.ToLower(field.Label))
+			continue
+		}
 		if field.MaxLength > 0 && len(node.Config[field.Key]) > field.MaxLength {
 			add(SeverityError, "invalid_setting", node.ID, field.Key, "%s's %s can have at most %d characters.", node.ID, strings.ToLower(field.Label), field.MaxLength)
 		}
