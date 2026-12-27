@@ -109,6 +109,7 @@ test("RAG editor scopes knowledge, previews draft roles and queries only the sav
   assert.deepEqual(calls.find(c => c.method === "PUT")?.body.settings.blocked_terms,["secret","forbidden"]);
   assert.deepEqual(calls.find(c => c.url.endsWith("/query"))?.body,{question:"When?"});
   await find("Monday [1]");
+  await find(/quotes the closest line of each passage/);
   await click("Show evidence [1]");
   const passage = view.container.querySelector("blockquote");
   assert.equal(passage?.textContent,"Open on Monday");

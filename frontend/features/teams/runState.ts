@@ -24,6 +24,16 @@ export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[]
     (swarm && worker.status === "cancelled"),
   );
 }
+/** Why an ordinary run takes no messages, or nothing while it can take them. */
+export function messagesClosed(run: TeamRun, workers: TeamWorker[]) {
+  if (run.status === "cancelling") return "This run is being cancelled. It takes no more messages.";
+  if (run.status === "failed" && canResume(run, workers)) return "This run failed and takes no messages. Resume its failed workers first.";
+  if (isTerminalRun(run)) return "This run has ended and takes no messages. Start a new run to continue.";
+  return canMessage(run) ? "" : "This run takes no messages now.";
+}
+/** The gateway masks secrets before it stores a call. Say so only where something was masked. */
+export const resultLabel = (result: unknown, failed: boolean) =>
+  `${failed ? "Error" : "Result"}${String(typeof result === "string" ? result : JSON.stringify(result) ?? "").includes("[REDACTED") ? " (secrets hidden)" : ""}`;
 export const canMessage = (run?: TeamRun | null) => run?.status === "running";
 /** Mirrors the gateway: a completed worker can be messaged (it resumes); failed, cancelled and a completed coordinator cannot. */
 export const messageTargets = (workers: TeamWorker[]) =>

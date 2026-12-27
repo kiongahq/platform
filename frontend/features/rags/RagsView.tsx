@@ -65,7 +65,7 @@ function LibraryView({project, identity, resource, projectOptions}: ViewProps) {
       <h2>Start with a knowledge base</h2>
       <p>{writable ? "Create a local base, add a text or Markdown source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
     </div>}
-    {items.map(r => <section key={r.id} className="panel toolbar">
+    {items.map(r => <section key={r.id} className="panel toolbar rag-card">
       <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {r.chunks} local {r.chunks === 1 ? "chunk" : "chunks"} · {r.status}</p></div>
       <button aria-label={"Open " + r.name} onClick={() => open(r.id)}>Open</button>
     </section>)}
@@ -188,7 +188,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
                 <button className="primary" disabled={locked || dirty || unavailable || !question.trim() || !["ready","configured"].includes(saved.status)} onClick={() => test("query")}>Ask RAG</button>
               </div>
               <p className="team-muted">{dirty ? "Save changes before querying. Preview uses draft settings and saved evidence." : "Preview renders both roles without calling a generation model."}</p>
-              {result && <Answer result={result} bases={bases}/>}
+              {result && <Answer result={result} bases={bases} mode={settings.mode}/>}
             </>}
           </section>
           {writable && <button className="danger" disabled={locked || dirty} onClick={() => {
@@ -245,7 +245,7 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
   </fieldset>;
 }
 
-function Answer({result, bases}: {result: Result; bases: Base[]}) {
+function Answer({result, bases, mode}: {result: Result; bases: Base[]; mode: Settings["mode"]}) {
   const prefix = useId();
   const quotes = new Map<number,string>();
   for (const part of result.answer?.split(/\n\n(?=[^\n])/g) || []) {
@@ -262,7 +262,8 @@ function Answer({result, bases}: {result: Result; bases: Base[]}) {
     {result.status === "no_evidence" && <p>No matching evidence. Try a different question or check your sources and minimum score.</p>}
     {result.system && <div><h4>System</h4><pre>{result.system}</pre></div>}
     {result.user && <div><h4>User</h4><pre>{result.user}</pre></div>}
-    {result.answer && <div><h4>Answer</h4><p className="rag-answer">{result.answer}</p></div>}
+    {result.answer && <div><h4>Answer</h4><p className="rag-answer">{result.answer}</p>
+      <p className="team-muted">{mode === "model" ? "The answer is one quote from one passage. Ask each part of a longer question on its own." : "The answer quotes the closest line of each passage. Check that it covers every part of your question."}</p></div>}
     {result.citations?.map((c,i) => quotes.has(i+1) && <button key={i} type="button" aria-controls={prefix+i} onClick={() => {
       const target = document.getElementById(prefix+i) as HTMLDetailsElement | null;
       if (target) { target.open = true; target.querySelector("summary")?.focus(); }

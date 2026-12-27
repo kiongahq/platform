@@ -194,6 +194,7 @@ export function ConfirmDialog({
   title,
   children,
   confirm,
+  dismiss = "Keep",
   danger,
   onConfirm,
   onClose,
@@ -201,6 +202,8 @@ export function ConfirmDialog({
   title: string;
   children: ReactNode;
   confirm: string;
+  /** The button that closes the dialog without doing anything. */
+  dismiss?: string;
   danger?: boolean;
   onConfirm: () => Promise<unknown>;
   onClose: () => void;
@@ -213,7 +216,7 @@ export function ConfirmDialog({
       <Feedback error={error} />
       <div className="button-row">
         <button type="button" onClick={onClose} disabled={busy}>
-          Keep
+          {dismiss}
         </button>
         <button
           type="button"
