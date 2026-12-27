@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
@@ -180,5 +181,91 @@ func TestSubmitEnforcesPreflightAndRecordsOverrides(t *testing.T) {
 	if run.Trigger != "manual" || run.Parameters["window"] != "weekly" || run.Provenance == nil ||
 		run.Provenance.Overrides.Parameters["window"] != "weekly" || run.Provenance.DefinitionRevision != 1 || run.Provenance.PolicyDecision == "" {
 		t.Fatalf("run record: %d %+v %+v", response.Code, run, run.Provenance)
+	}
+}
+
+// An engine that is only configured accepts a run and leaves it waiting, so the
+// summary before a run says whether a runner is there.
+func TestPreflightSaysWhetherARunnerIsConnected(t *testing.T) {
+	previous := runnerCheckTimeout
+	t.Cleanup(func() { runnerCheckTimeout = previous })
+	runnerCheckTimeout = 200 * time.Millisecond
+	s, definition := preflightFixture(t, nil)
+	var asked []string
+	answer := func(w http.ResponseWriter, r *http.Request) {}
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		answer(w, r)
+	}))
+	defer engine.Close()
+	t.Setenv("PREFECT_API_URL", engine.URL+"/api")
+	say := func(status int, body string) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	summary := func(definitionID string) PreflightCheck {
+		t.Helper()
+		body, _ := json.Marshal(api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definitionID, Name: "run"})
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/pipelines/preflight", strings.NewReader(string(body)))
+		recorder := httptest.NewRecorder()
+		s.preflightRun(recorder, request.WithContext(auth.WithPrincipal(request.Context(), admin)))
+		var result PreflightResult
+		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil || recorder.Code != http.StatusOK {
+			t.Fatalf("%d %s", recorder.Code, recorder.Body.String())
+		}
+		if !result.Allowed {
+			t.Fatalf("the runner never decides whether a run may start: %s", failures(result))
+		}
+		for _, check := range result.Checks {
+			if check.Name == "engine" {
+				return check
+			}
+		}
+		t.Fatal("no engine check")
+		return PreflightCheck{}
+	}
+	for _, test := range []struct {
+		name, status, message string
+		answer                func(http.ResponseWriter, *http.Request)
+	}{
+		{"polled", "pass", "A pipeline runner is connected.", say(200, `{"id":"d","status":"READY"}`)},
+		{"not polled", "warn", "No pipeline runner is asking for work", say(200, `{"id":"d","status":"NOT_READY"}`)},
+		{"an engine that does not say", "pass", "It does not say whether a runner is connected.", say(200, `{"id":"d"}`)},
+		{"never registered", "warn", "does not know this kind of run", say(404, `{"detail":"secret"}`)},
+		{"broken", "warn", "did not answer", say(500, `{"detail":"secret"}`)},
+		{"silent", "warn", "did not answer", func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second): // nobody waited that long
+				say(200, `{"id":"d","status":"READY"}`)(w, r)
+			}
+		}},
+	} {
+		answer = test.answer
+		for id, path := range map[string]string{definition.ID: "/api/deployments/name/pipeline-definition/kionga", "": "/api/deployments/name/training-pipeline/kionga"} {
+			asked = nil
+			check := summary(id)
+			if check.Status != test.status || !strings.Contains(check.Message, test.message) || strings.Contains(check.Message, "secret") || strings.Contains(check.Message, engine.URL) {
+				t.Fatalf("%s: %+v", test.name, check)
+			}
+			if len(asked) != 1 || asked[0] != "GET "+path {
+				t.Fatalf("%s: asked %v, want one read of %s", test.name, asked, path)
+			}
+		}
+	}
+	// Kubernetes runs saved flows itself, and nobody without access learns about the engine.
+	asked = nil
+	t.Setenv("KIONGA_EXECUTOR", "kubernetes")
+	if check := summary(definition.ID); check.Status != "pass" || len(asked) != 0 {
+		t.Fatalf("a flow on Kubernetes needs no Prefect runner: %+v, asked %v", check, asked)
+	}
+	t.Setenv("KIONGA_EXECUTOR", "")
+	stranger := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"project_id":"`+definition.ProjectID+`","definition_id":"`+definition.ID+`"}`))
+	answered := httptest.NewRecorder()
+	s.preflightRun(answered, stranger.WithContext(auth.WithPrincipal(stranger.Context(), auth.Principal{Subject: "eve", Roles: []string{auth.RoleUser}})))
+	if len(asked) != 0 || !strings.Contains(answered.Body.String(), `"allowed":false`) {
+		t.Fatalf("a refused person made the gateway ask %v: %s", asked, answered.Body.String())
 	}
 }

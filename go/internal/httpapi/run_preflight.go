@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,10 +9,13 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/integrations"
 	"github.com/kiongahq/platform/internal/pipelinespec"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
@@ -369,8 +373,44 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 	if deny := s.authorizerFor(r).deniedFunction(req.ProjectID, result.Nodes); deny != nil {
 		result.add("function access", "fail", deny.Reason)
 	}
+	s.checkRunner(r.Context(), req, &result)
 	result.Definition = nil
 	writeJSON(w, http.StatusOK, result)
+}
+
+// runnerCheckTimeout bounds the question to the engine, so a summary never hangs on it.
+var runnerCheckTimeout = 3 * time.Second
+
+// checkRunner asks the engine whether a runner is there to do the work. An engine
+// that is only configured accepts a run and leaves it waiting. The answer can change
+// at any moment, so it warns and never refuses: submission does not ask.
+func (s *Server) checkRunner(ctx context.Context, req api.SubmitPipelineRequest, result *PreflightResult) {
+	at := slices.IndexFunc(result.Checks, func(check PreflightCheck) bool { return check.Name == "engine" && check.Status == "pass" })
+	functions := result.Definition != nil && result.Definition.ExecutionMode == "functions"
+	if at < 0 || functions || (req.DefinitionID != "" && kubernetesExecutorEnabled()) || !s.prefectConfigured() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, runnerCheckTimeout)
+	defer cancel()
+	connected, known, err := s.prefectClient().RunnerConnected(ctx, prefectFlow(req.DefinitionID), "kionga")
+	check := &result.Checks[at]
+	var refused *integrations.StatusError
+	switch {
+	case errors.As(err, &refused) && refused.Status == http.StatusNotFound:
+		check.Status, check.Message = "warn", "The pipeline engine does not know this kind of run, so the run would fail. Start the pipeline runner, which registers it."
+	case err != nil:
+		// The engine's error can carry its internal URL; keep it in the log.
+		log.Printf("preflight: asking the engine for its runner failed: %v", err)
+		check.Status, check.Message = "warn", "The pipeline engine did not answer, so the run may not start. Check the Platform page."
+	case !known:
+		check.Message = "The pipeline engine is configured. It does not say whether a runner is connected."
+	case !connected:
+		check.Status, check.Message = "warn", "No pipeline runner is asking for work, so the run would wait until one does. Start the pipeline runner."
+	case req.DefinitionID != "":
+		check.Message = "A pipeline runner is connected. Whether it can start containers shows only when the run starts."
+	default:
+		check.Message = "A pipeline runner is connected."
+	}
 }
 
 // unownedFunctions lists the function jobs whose name the registry does not

@@ -137,6 +137,9 @@ step first. A timeout is reported only when the
 step's own deadline passes. Engine submission failures, from Prefect or the
 Kubernetes executor, appear in the run as a generic message; the engine's
 own error stays in the gateway log.
+"Check run" also asks Prefect whether a pipeline runner is polling for work. It
+warns when none is, because the run would only wait. The warning never blocks a
+run, and it cannot tell whether the runner can start containers.
 On Compose, ownership is checked immediately before each OpenFaaS call, not
 held during it. A function deleted and redeployed by another project in that
 instant would receive the call; Kubernetes also checks the workload's
