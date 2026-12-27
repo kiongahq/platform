@@ -149,6 +149,7 @@ func TestPostgresConnections(t *testing.T) {
 	}
 	defer repository.Close()
 	storetest.Connections(t, repository)
+	storetest.ConnectionRemoval(t, repository)
 }
 
 func TestPostgresRuntimeGuard(t *testing.T) {

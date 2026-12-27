@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +27,23 @@ var ErrConnectionUnverified = errors.New("an activated runtime connection must p
 // ErrRunsActive is returned when a write would change the active runtime
 // while a pipeline is queued or running.
 var ErrRunsActive = errors.New("wait for running and queued pipelines to finish before changing runtimes")
+
+// ErrConnectionActive is returned when a removal would take away the runtime
+// that new operations use.
+var ErrConnectionActive = errors.New("this connection is the active runtime for new operations; select Use for new operations on another connection of this service first, then remove this one")
+
+// ActiveRuntime returns the connection new operations of a service use, which
+// is the one activated last, or nil when none was activated.
+func ActiveRuntime(connections []api.Connection, kind string) *api.Connection {
+	var selected *api.Connection
+	for _, c := range connections {
+		if c.Type == kind && c.ActivatedAt != nil && (selected == nil || c.ActivatedAt.After(*selected.ActivatedAt)) {
+			copy := c
+			selected = &copy
+		}
+	}
+	return selected
+}
 
 // runsInFlight reports whether any run is queued or running.
 func runsInFlight(runs []api.PipelineRun) bool {
@@ -259,6 +278,104 @@ func (p *Postgres) ActivateConnection(verified api.Connection, actor string) (ap
 	})
 }
 
+// removableConnection is the removal rule both stores share. The active
+// runtime is the only connection another part of the platform uses: pipelines
+// and functions look it up by service. Every other connection only reports
+// whether a service answers, and no stored record names a connection by ID.
+func removableConnection(existing []api.Connection, seen api.Connection) (api.Connection, error) {
+	current, err := findConnection(existing, seen.ID)
+	if err != nil {
+		return current, err
+	}
+	if active := ActiveRuntime(existing, current.Type); active != nil && active.ID == current.ID {
+		return current, ErrConnectionActive
+	}
+	if !sameConnectionTarget(current, seen) {
+		return current, ErrConnectionChanged
+	}
+	return current, nil
+}
+
+// removedConnection is what the audit log keeps of a removed connection. It
+// leaves out the address and the credential reference.
+func removedConnection(c api.Connection) map[string]any {
+	return map[string]any{"name": c.Name, "type": c.Type}
+}
+
+// RemoveConnection removes the connection the caller read. It refuses the
+// active runtime (ErrConnectionActive) and a connection whose service, address
+// or credential changed since (ErrConnectionChanged). The stored credential
+// reference goes with the record. The gateway variable it names is untouched.
+func (s *Store) RemoveConnection(seen api.Connection, actor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := removableConnection(s.data.Connections, seen)
+	if err != nil {
+		return err
+	}
+	s.data.Connections = slices.DeleteFunc(s.data.Connections, func(c api.Connection) bool { return c.ID == current.ID })
+	s.record("connection.removed", "connection", current.ID, actor, removedConnection(current))
+	return s.persist()
+}
+
+// RemoveConnection holds the same lock as the other connection writes, so an
+// activation or edit on any replica lands either before the rule is checked,
+// or after the record is gone and finds nothing. On Kubernetes the queued
+// command also removes the cluster's copy (integrations.Dispatcher).
+func (p *Postgres) RemoveConnection(seen api.Connection, actor string) error {
+	ctx := context.Background()
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	existing, err := p.lockConnections(ctx, tx)
+	if err != nil {
+		return err
+	}
+	current, err := removableConnection(existing, seen)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind='connection' AND id=$2`, p.tenant, current.ID); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(current)
+	if err != nil {
+		return err
+	}
+	if err = p.recordTx(ctx, tx, "connection", current.ID, payload, "connection.removed", actor, removedConnection(current)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// lockConnections takes the tenant's connection lock for the rest of tx and
+// returns every stored connection.
+func (p *Postgres) lockConnections(ctx context.Context, tx pgx.Tx) ([]api.Connection, error) {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1::text || '/connections'))`, p.tenant); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind='connection' ORDER BY created_at DESC`, p.tenant)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	existing := []api.Connection{}
+	for rows.Next() {
+		var raw []byte
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		value, decodeErr := decodeStoredValue[api.Connection](raw)
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		existing = append(existing, value)
+	}
+	return existing, rows.Err()
+}
+
 // connectionWrite runs one change to the tenant's connections under a
 // transaction-scoped advisory lock. decide sees every stored connection and
 // returns the record to write, so name uniqueness and the activation rules
@@ -277,29 +394,8 @@ func (p *Postgres) connectionWrite(action, actor string, decide func([]api.Conne
 		return api.Connection{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1::text || '/connections'))`, p.tenant); err != nil {
-		return api.Connection{}, err
-	}
-	rows, err := tx.Query(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind='connection' ORDER BY created_at DESC`, p.tenant)
+	existing, err := p.lockConnections(ctx, tx)
 	if err != nil {
-		return api.Connection{}, err
-	}
-	existing := []api.Connection{}
-	for rows.Next() {
-		var raw []byte
-		if err = rows.Scan(&raw); err != nil {
-			rows.Close()
-			return api.Connection{}, err
-		}
-		value, decodeErr := decodeStoredValue[api.Connection](raw)
-		if decodeErr != nil {
-			rows.Close()
-			return api.Connection{}, decodeErr
-		}
-		existing = append(existing, value)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
 		return api.Connection{}, err
 	}
 	next, metadata, err := decide(existing)

@@ -211,14 +211,59 @@ test("Add connection still creates through POST, and a failed test retries throu
   });
 });
 
-test("people who cannot create connections cannot edit them", async () => {
+test("people who cannot manage connections see no controls for them", async () => {
   const calls = api(list);
   const view = render(<Platform {...shell(engineer)} />);
   await waitFor(() => assert.ok(view.getByText("tracking")));
-  const edit = row(view, "tracking").getByRole("button", { name: "Edit" }) as HTMLButtonElement;
-  assert.equal(edit.disabled, true);
-  assert.equal((view.getByRole("button", { name: "Add connection" }) as HTMLButtonElement).disabled, true);
-  fireEvent.click(edit);
-  assert.equal(view.queryByRole("dialog", { name: "Edit connection", hidden: true }), null);
+  for (const name of ["Edit", "Test", "Use for new operations", "Remove", "Add connection"])
+    assert.equal(view.queryAllByRole("button", { name }).length, 0, name);
   assert.equal(writes(calls).length, 0);
+});
+
+test("a failed connection is removed only after the person confirms", async () => {
+  const failed = { ...tracking, id: "conn-3", name: "mistyped", type: "prefect", endpoint: "http://typo:4200/api", status: "unhealthy" };
+  const calls = api({ "/api/v1/connections": { items: [failed, runtime] } });
+  const view = render(<Platform {...shell(operator)} />);
+  await waitFor(() => assert.ok(view.getByText("mistyped")));
+  const open = async () => {
+    fireEvent.click(row(view, "mistyped").getByRole("button", { name: "Remove" }));
+    return within(await view.findByRole("dialog", { name: "Remove mistyped", hidden: true }));
+  };
+  let dialog = await open();
+  assert.ok(dialog.getByText(/http:\/\/typo:4200\/api/));
+  assert.ok(dialog.getByText(/credential stays on the gateway/));
+  assert.equal(dialog.queryByText(/KIONGA_PLATFORM_SECRET/), null);
+  fireEvent.click(dialog.getByRole("button", { name: "Keep" }));
+  assert.equal(writes(calls).length, 0);
+  dialog = await open();
+  const reads = calls.filter((c) => c.url === "/api/v1/connections").length;
+  fireEvent.click(dialog.getByRole("button", { name: "Remove connection" }));
+  await waitFor(() => assert.ok(view.getByText("Removed mistyped.")));
+  assert.deepEqual(writes(calls).map((c) => `${c.method} ${c.url}`), ["DELETE /api/v1/connections/conn-3"]);
+  assert.ok(calls.filter((c) => c.url === "/api/v1/connections").length > reads);
+});
+
+test("a refused removal keeps the dialog open with the reason", async () => {
+  api(list, {
+    "DELETE /api/v1/connections/conn-1": [{ status: 409, error: "connection_changed", message: "The connection changed while it was being removed." }],
+  });
+  const view = render(<Platform {...shell(operator)} />);
+  await waitFor(() => assert.ok(view.getByText("tracking")));
+  fireEvent.click(row(view, "tracking").getByRole("button", { name: "Remove" }));
+  const dialog = within(await view.findByRole("dialog", { name: "Remove tracking", hidden: true }));
+  fireEvent.click(dialog.getByRole("button", { name: "Remove connection" }));
+  await waitFor(() => assert.ok(dialog.getByText("The connection changed while it was being removed.")));
+});
+
+test("only the connection activated last is the active runtime, and it offers no removal", async () => {
+  const replaced = { ...runtime, id: "conn-4", name: "older-runtime", activated_at: "2026-11-02T00:00:00Z" };
+  api({ "/api/v1/connections": { items: [replaced, runtime] } });
+  const view = render(<Platform {...shell(operator)} />);
+  await waitFor(() => assert.ok(view.getByText("older-runtime")));
+  const current = row(view, "pipelines"), older = row(view, "older-runtime");
+  assert.ok(current.getByText("Yes"));
+  assert.equal(current.queryByRole("button", { name: "Remove" }), null);
+  assert.ok(current.getByText(/New operations use this connection/));
+  assert.ok(older.getByText("No"));
+  assert.ok(older.getByRole("button", { name: "Remove" }));
 });

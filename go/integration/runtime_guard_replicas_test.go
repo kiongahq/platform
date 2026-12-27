@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -239,4 +240,58 @@ func TestPostgresRuntimeGuardAcrossReplicas(t *testing.T) {
 			t.Fatalf("active runtime after the change: %s", got)
 		}
 	})
+}
+
+// An activation on one replica is about to commit when another replica removes
+// the same connection: the removal waits for it, then sees the active runtime
+// and refuses.
+func TestPostgresRemovalWaitsForAnActivationOnAnotherReplica(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tenant := fmt.Sprintf("removal-%d", time.Now().UnixNano())
+	replicas := [2]*store.Postgres{}
+	for i := range replicas {
+		repository, err := store.OpenPostgres(ctx, databaseURL, tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer repository.Close()
+		replicas[i] = repository
+	}
+	observer, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close(ctx)
+	connection, err := replicas[0].CreateConnection(api.CreateConnectionRequest{Name: "runtime", Type: "prefect", Endpoint: "http://prefect:4200/api", SecretRef: "none"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := pauseCommits(t, ctx, databaseURL)
+	defer release() // before the replicas close, which waits for paused transactions
+	activated := asyncErr(func() error {
+		_, err := replicas[0].ActivateConnection(connection, "admin")
+		return err
+	})
+	for deadline := time.Now().Add(5 * time.Second); !slices.Contains(lockWaits(t, ctx, observer), "relation"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the activation never reached its commit")
+		}
+	}
+	removed := asyncErr(func() error { return replicas[1].RemoveConnection(connection, "admin") })
+	awaitTwoWaiters(t, ctx, observer, "the removal", removed)
+	release()
+	if err := awaitErr(t, "activation", activated); err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitErr(t, "removal", removed); !errors.Is(err, store.ErrConnectionActive) {
+		t.Fatalf("removal of a connection activated on another replica: %v", err)
+	}
+	if active := store.ActiveRuntime(replicas[1].Connections(), "prefect"); active == nil || active.ID != connection.ID {
+		t.Fatalf("active runtime after the refused removal: %+v", active)
+	}
 }

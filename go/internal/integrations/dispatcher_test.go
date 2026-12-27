@@ -118,6 +118,34 @@ func TestDispatcherUpsertsAndDeletesWorkspaceCRD(t *testing.T) {
 	}
 }
 
+func TestDispatcherRemovesTheCopiesOfARemovedConnection(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: "kiongaconnections"}
+	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "KiongaConnectionList"})
+	dispatcher := NewDispatcher(client, "team-a")
+	send := func(id, name, action string) {
+		t.Helper()
+		resource, _ := json.Marshal(map[string]any{"name": name, "type": "prefect", "endpoint": "http://prefect:4200/api", "secret_ref": "none"})
+		command, _ := json.Marshal(LifecycleCommand{ID: id, Kind: "connection", Action: action, Resource: resource, Tenant: "team-a"})
+		if err := dispatcher.Dispatch(context.Background(), KafkaRecord{Topic: "kionga.connection.commands", Value: command}); err != nil {
+			t.Fatalf("%s %s: %v", action, name, err)
+		}
+	}
+	send("conn-1", "first", "connection.created")
+	send("conn-1", "renamed", "connection.updated")
+	send("conn-1", "shared", "connection.updated")
+	// Another connection took the last name before the removal arrived.
+	send("conn-2", "shared", "connection.created")
+	send("conn-1", "shared", "connection.removed")
+	send("conn-1", "shared", "connection.removed")
+	left, err := client.Resource(gvr).Namespace("team-a").List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left.Items) != 1 || left.Items[0].GetName() != "shared" || left.Items[0].GetLabels()["kionga.dev/resource-id"] != "conn-2" {
+		t.Fatalf("cluster copies after the removal: %+v", left.Items)
+	}
+}
+
 func TestDispatcherPassesAgentScaling(t *testing.T) {
 	gvr := schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: "kiongaagents"}
 	for _, tc := range []struct {

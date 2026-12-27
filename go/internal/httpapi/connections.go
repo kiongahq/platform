@@ -17,14 +17,7 @@ import (
 )
 
 func (s *Server) activeConnection(kind string) *api.Connection {
-	var selected *api.Connection
-	for _, c := range s.store.Connections() {
-		if c.Type == kind && c.ActivatedAt != nil && (selected == nil || c.ActivatedAt.After(*selected.ActivatedAt)) {
-			copy := c
-			selected = &copy
-		}
-	}
-	return selected
+	return store.ActiveRuntime(s.store.Connections(), kind)
 }
 
 func connectionToken(c api.Connection) (string, error) {
@@ -210,6 +203,33 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeMutation(w, item, err, http.StatusOK)
+}
+
+// removeConnection removes a connection a person asked to remove. The store
+// refuses the active runtime, which pipelines and functions depend on, in the
+// same step as the removal. Only the record goes: the service and the gateway
+// variable that holds its credential are left as they are.
+func (s *Server) removeConnection(w http.ResponseWriter, r *http.Request) {
+	current := s.findConnection(r.PathValue("id"))
+	if current == nil {
+		writeError(w, http.StatusNotFound, "not_found", "Connection not found")
+		return
+	}
+	if decision := s.authorize(r, policy.InfraProvision, policy.ConnectionResource(current.ID)); !decision.Allowed {
+		writeDenied(w, decision)
+		return
+	}
+	err := s.store.RemoveConnection(*current, actor(r))
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, store.ErrConnectionActive):
+		writeError(w, http.StatusConflict, "active_runtime", err.Error())
+	case errors.Is(err, store.ErrConnectionChanged):
+		writeError(w, http.StatusConflict, "connection_changed", "The connection changed while it was being removed. Check it, then try again.")
+	default:
+		writeMutation(w, struct{}{}, err, http.StatusNoContent)
+	}
 }
 
 func checkConnection(r *http.Request, c api.Connection) error {

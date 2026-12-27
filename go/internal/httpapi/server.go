@@ -168,6 +168,7 @@ func NewWithTeamDrain(data store.Repository, static fs.FS, drain <-chan struct{}
 	mux.HandleFunc("GET /api/v1/connections", server.connections)
 	mux.HandleFunc("POST /api/v1/connections", server.createConnection)
 	mux.HandleFunc("PUT /api/v1/connections/{id}", server.updateConnection)
+	mux.HandleFunc("DELETE /api/v1/connections/{id}", server.removeConnection)
 	mux.HandleFunc("POST /api/v1/connections/{id}/test", server.testConnection)
 	mux.HandleFunc("POST /api/v1/connections/{id}/activate", server.activateConnection)
 	mux.HandleFunc("GET /api/v1/audit", server.audit)

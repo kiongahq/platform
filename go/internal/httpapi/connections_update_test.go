@@ -19,6 +19,7 @@ func connectionServer(repository store.Repository, as auth.Principal) http.Handl
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/connections", s.createConnection)
 	mux.HandleFunc("PUT /api/v1/connections/{id}", s.updateConnection)
+	mux.HandleFunc("DELETE /api/v1/connections/{id}", s.removeConnection)
 	mux.HandleFunc("POST /api/v1/connections/{id}/test", s.testConnection)
 	mux.HandleFunc("POST /api/v1/connections/{id}/activate", s.activateConnection)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -260,10 +261,19 @@ func TestUpdateActiveRuntimeIsVerifiedBeforeItChanges(t *testing.T) {
 	}
 }
 
-func TestConnectionUpdateIsDocumentedAndRouted(t *testing.T) {
+// documented reports whether the OpenAPI document lists a method of a path.
+func documented(t *testing.T, path, method string) bool {
+	t.Helper()
 	recorder := httptest.NewRecorder()
 	(&Server{}).openapi(recorder, httptest.NewRequest("GET", "/api/openapi.json", nil))
-	if !strings.Contains(recorder.Body.String(), `"/api/v1/connections/{id}":{"put"`) {
+	document := decodeInto[struct {
+		Paths map[string]map[string]any `json:"paths"`
+	}](t, recorder)
+	return document.Paths[path][method] != nil
+}
+
+func TestConnectionUpdateIsDocumentedAndRouted(t *testing.T) {
+	if !documented(t, "/api/v1/connections/{id}", "put") {
 		t.Fatal("openapi lacks PUT /api/v1/connections/{id}")
 	}
 	// The gateway's own mux serves the route.

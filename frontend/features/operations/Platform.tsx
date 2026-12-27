@@ -18,9 +18,19 @@ import {
   type OperationsProps,
   type RecordData,
 } from "./shared";
+import { ConfirmDialog } from "@/features/teams/shared";
 import { StorageConnectionDialog } from "./StorageConnectionDialog";
 import { FeatureStoreDialog } from "./FeatureStoreDialog";
 import { InfrastructureConnectionDialog } from "./InfrastructureConnectionDialog";
+/** Whether new operations use this connection. The gateway takes the one of its
+ * service that was activated last; earlier ones keep their activation time. */
+export const isActiveRuntime = (row: RecordData, connections: RecordData[]) =>
+  Boolean(row.activated_at) &&
+  !connections.some(
+    (other) =>
+      other.type === row.type &&
+      Date.parse(other.activated_at || "") > Date.parse(row.activated_at),
+  );
 /** How an operator starts the services that the checks above look for. */
 export function SetupGuide({ runtime }: { runtime?: string }) {
   if (runtime === "kubernetes")
@@ -86,15 +96,18 @@ export function Platform({ identity }: OperationsProps) {
       initial?: RecordData;
     } | null>(null),
     [detail, setDetail] = useState<RecordData | null>(null),
+    [removing, setRemoving] = useState<RecordData | null>(null),
     [storageDialog, setStorageDialog] = useState<{
       connection: RecordData | null;
     } | null>(null),
     [featureDialog, setFeatureDialog] = useState<{
       connection: RecordData | null;
     } | null>(null);
+  const manage = can(identity, "connections_write");
   const action = useAction(() => {
     components.reload();
     connections.reload();
+    readiness.reload();
     stores.reload();
     storage.reload();
   });
@@ -104,17 +117,18 @@ export function Platform({ identity }: OperationsProps) {
       <section className="panel">
         <header className="page-header">
           <h2>Components</h2>
-          <button
-            disabled={!can(identity, "connections_write")}
-            onClick={() =>
-              setConnectionDialog({
-                connection: null,
-                initial: { type: "prefect", secret_ref: "none" },
-              })
-            }
-          >
-            Add connection
-          </button>
+          {manage && (
+            <button
+              onClick={() =>
+                setConnectionDialog({
+                  connection: null,
+                  initial: { type: "prefect", secret_ref: "none" },
+                })
+              }
+            >
+              Add connection
+            </button>
+          )}
         </header>
         <State {...components} retry={components.reload}>
           <Table
@@ -153,19 +167,20 @@ export function Platform({ identity }: OperationsProps) {
               {
                 key: "activated_at",
                 label: "Active runtime",
-                render: (row) => (row.activated_at ? "Yes" : "No"),
+                render: (row) =>
+                  isActiveRuntime(row, items(connections.data)) ? "Yes" : "No",
               },
             ]}
-            actions={(row) => (
+            actions={manage ? (row) => (
               <>
                 <button
-                  disabled={!can(identity, "connections_write") || action.busy}
+                  disabled={action.busy}
                   onClick={() => setConnectionDialog({ connection: row })}
                 >
                   Edit
                 </button>
                 <button
-                  disabled={!can(identity, "connections_write") || action.busy}
+                  disabled={action.busy}
                   onClick={() =>
                     void action
                       .run(
@@ -184,9 +199,7 @@ export function Platform({ identity }: OperationsProps) {
                 </button>
                 {["prefect", "openfaas"].includes(row.type) && (
                   <button
-                    disabled={
-                      !can(identity, "connections_write") || action.busy
-                    }
+                    disabled={action.busy}
                     onClick={() =>
                       void action
                         .run(
@@ -203,8 +216,22 @@ export function Platform({ identity }: OperationsProps) {
                     Use for new operations
                   </button>
                 )}
+                {isActiveRuntime(row, items(connections.data)) ? (
+                  <small>
+                    New operations use this connection. To remove it, first
+                    select Use for new operations on another one.
+                  </small>
+                ) : (
+                  <button
+                    className="danger"
+                    disabled={action.busy}
+                    onClick={() => setRemoving(row)}
+                  >
+                    Remove
+                  </button>
+                )}
               </>
-            )}
+            ) : undefined}
           />
         </State>
       </section>
@@ -409,6 +436,31 @@ export function Platform({ identity }: OperationsProps) {
             </State>
           </section>
         </>
+      )}
+      {removing && (
+        <ConfirmDialog
+          title={`Remove ${removing.name}`}
+          confirm="Remove connection"
+          danger
+          onClose={() => setRemoving(null)}
+          onConfirm={async () => {
+            await request(`/api/v1/connections/${encode(removing.id)}`, {
+              method: "DELETE",
+            });
+            await action.run(async () => null, `Removed ${removing.name}.`);
+          }}
+        >
+          <p>
+            Kionga forgets this {removing.type} connection to{" "}
+            {removing.endpoint || "no address"} and stops showing its health.
+            This cannot be undone, but you can add it again.
+          </p>
+          <p>
+            The service itself is not changed.
+            {removing.secret_ref !== "none" &&
+              " The credential stays on the gateway. Delete it there if nothing else uses it."}
+          </p>
+        </ConfirmDialog>
       )}
       {connectionDialog && (
         <InfrastructureConnectionDialog

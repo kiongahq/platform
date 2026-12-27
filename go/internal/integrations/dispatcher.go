@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 )
@@ -133,6 +134,23 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 			return nil
 		}
 		return err
+	}
+	if command.Kind == "connection" && command.Action == "connection.removed" {
+		// Objects are named after the connection, so one that was renamed has
+		// left others behind, and another connection may use the name by now.
+		// The label tells which objects are this connection's.
+		owned, err := resources.List(ctx, metav1.ListOptions{LabelSelector: labels.Set{"kionga.dev/resource-id": command.ID}.String()})
+		if err != nil {
+			return err
+		}
+		for _, item := range owned.Items {
+			uid, version := item.GetUID(), item.GetResourceVersion()
+			err := resources.Delete(ctx, item.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+		}
+		return nil
 	}
 	existing, err := resources.Get(ctx, object.GetName(), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {

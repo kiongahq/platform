@@ -39,6 +39,21 @@ only shows that Prefect answers. Runs start on the active engine, so without thi
 step the run check still refuses. A gateway that was started with
 `PREFECT_API_URL` already has one.
 
+## Remove a connection
+
+On **Platform**, select **Remove** next to a connection and confirm. Only people
+who can add connections see it. The removal is written to the audit log.
+
+- The active runtime cannot be removed, because new pipelines or functions use
+  it. Select **Use for new operations** on another connection of the same service
+  first.
+- The service is not changed. A credential stays in its gateway variable, because
+  the connection holds only the name of that variable.
+- If somebody changes the connection at the same moment, nothing is removed.
+
+On Kubernetes, the integration worker also deletes the cluster's copy of the
+connection.
+
 ## What the built-in pipeline trains on
 
 It generates its own sample rows. It does not read a project's datasets, and it
