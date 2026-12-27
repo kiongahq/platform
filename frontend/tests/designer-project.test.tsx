@@ -34,7 +34,9 @@ async function designer(projects: string[], { filter = "", resource = "" } = {})
     return Response.json({ items: [] });
   };
   const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
-  const view = render(<AgentDesigner identity={identity} view="agent-designer" project={filter} resource={resource} onNavigate={() => {}} />);
+  const page = (project: string) => <AgentDesigner identity={identity} view="agent-designer" project={project} resource={resource} onNavigate={() => {}} />;
+  const view = render(page(filter));
+  const filterBy = (project: string) => view.rerender(page(project));
   await view.findByRole("option", { name: "Human approval" });
   await view.findByRole("option", { name: `Project ${projects[0]}` });
   const project = () => view.container.querySelector<HTMLSelectElement>("#design-project")!;
@@ -47,7 +49,7 @@ async function designer(projects: string[], { filter = "", resource = "" } = {})
     await view.findByText("Saved revision 1.");
     return saved.at(-1)!.project_id;
   };
-  return { view, project, starter, save };
+  return { view, project, starter, save, filterBy };
 }
 
 test("a starter does not pick one of several projects", async () => {
@@ -97,4 +99,45 @@ test("the project a person chose wins over the page filter, and the saved design
   // A new design starts from the filter again.
   fireEvent.click(view.getByRole("button", { name: "Start from scratch" }));
   assert.equal(project().value, "p1");
+});
+
+test("a refresh keeps a project other than the page filter, and a new filter replaces it", async () => {
+  const { view, project, filterBy } = await designer(["p1", "p2", "p3"], { filter: "p1" });
+  await waitFor(() => assert.equal(project().value, "p1"));
+  fireEvent.change(project(), { target: { value: "p2" } });
+  window.dispatchEvent(new window.Event("kionga:refresh"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(project().value, "p2", "a refresh went back to the page filter");
+  filterBy("p3");
+  await waitFor(() => assert.equal(project().value, "p3"));
+  assert.equal(view.container.querySelector("#design-revision")!.textContent, "New design");
+});
+
+test("a project chosen for an empty design stays, and is no work that could be lost", async () => {
+  const { view, project } = await designer(["p1", "p2"]);
+  const status = () => view.container.querySelector("#design-revision")!.textContent;
+  fireEvent.change(project(), { target: { value: "p2" } });
+  assert.equal(status(), "New design");
+  const asked = window.confirm;
+  let questions = 0;
+  window.confirm = () => { questions++; return true; };
+  try {
+    // Fresh lists do not take the choice back.
+    const before = posts;
+    window.dispatchEvent(new window.Event("kionga:refresh"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(project().value, "p2", "a refresh took the choice back");
+    assert.equal(posts, before);
+    fireEvent.change(view.container.querySelector("#design-list")!, { target: { value: "d1" } });
+    await waitFor(() => assert.equal(status(), "Revision 1"));
+    assert.equal(questions, 0, "nothing was done yet, but the page asked");
+    fireEvent.change(view.container.querySelector("#design-list")!, { target: { value: "" } });
+    await waitFor(() => assert.equal(status(), "New design"));
+    fireEvent.change(view.container.querySelector("#design-name")!, { target: { value: "Mine" } });
+    assert.equal(status(), "New design, unsaved changes");
+    fireEvent.click(view.getByRole("button", { name: "Start from scratch" }));
+    assert.equal(questions, 1);
+  } finally {
+    window.confirm = asked;
+  }
 });

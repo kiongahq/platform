@@ -163,7 +163,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     scroller = useRef<HTMLDivElement>(null),
     file = useRef<HTMLInputElement>(null);
   const draft = state.draft,
-    dirty = JSON.stringify(graphPayload(draft)) !== baseline,
+    payload = JSON.stringify(graphPayload(draft)),
+    // Choosing a project for a new design that has nothing in it yet is no work to lose.
+    untouched = !draft.id && payload === JSON.stringify(graphPayload(blankGraph(draft.project_id))),
+    dirty = payload !== baseline && !untouched,
     writable = identity.permissions.agents_write === true;
   useUnsaved(dirty);
   // A new design never picks between projects for the person. The one chosen for
@@ -219,7 +222,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     flow.current?.fit();
   }
   useEffect(() => {
-    if (selection.current.resource !== resource || selection.current.project !== project)
+    // Only another page filter replaces the project chosen for an empty design.
+    const filtered = selection.current.project !== project;
+    if (selection.current.resource !== resource || filtered)
       selection.current = {resource, project, id: resource, saved: false};
     if (!designs.data) return;
     const next = items(designs.data).find(
@@ -238,7 +243,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (!dirty) {
       const value =
         (next as GraphDraft) ||
-        blankGraph(project || onlyProject);
+        blankGraph((filtered && project) || newProject);
       // A refresh that brings the same revision leaves the page as it is.
       const shown = current.current;
       if (

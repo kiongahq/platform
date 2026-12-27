@@ -25,6 +25,14 @@ test("a card without output ports keeps a row for its In label", () => {
   assert.ok(row + space(3) >= space(2) + label, `a row of ${row}px leaves the label over the node ID`);
 });
 
+test("node settings stand under the canvas on a tablet, and a short panel keeps the tabs in place", () => {
+  const tablet = css.match(/@media \(min-width: 641px\) and \(max-width: 1200px\) \{(.*)\}/)?.[1] || "";
+  assert.match(tablet, /\.graph-palette \{ grid-row: 1 \/ span 2; \}/);
+  assert.match(tablet, /\.graph-inspector \{ grid-column: 2; \}/);
+  assert.doesNotMatch(css, /\.graph-inspector \{ grid-column: 1 \/ -1/);
+  assert.match(css, /\.designer-studio > \[role=tabpanel\] \{ min-height: calc\(100dvh - 80px\); \}/);
+});
+
 test("long component names stay inside the list", () => {
   assert.match(css, /\.component-picker \{[^}]*grid-template-columns: minmax\(0,1fr\)/);
   const wraps = css.search(/\.component-picker button \{[^}]*white-space: normal/);
