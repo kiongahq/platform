@@ -115,6 +115,9 @@ type Store struct {
 	signIn signInMemory
 }
 
+// sampleRunID is the run a new file store starts with. No engine executed it.
+const sampleRunID = "run-demo"
+
 // New returns a store. With no path (or "") it is in-memory and seeded with
 // the demo project. With a path it behaves like Open and panics when the
 // data file exists but cannot be read, so a test or tool can never replace a
@@ -147,7 +150,7 @@ func Open(path string) (*Store, error) {
 	if seed {
 		now := time.Now().UTC()
 		s.data.Projects = []api.Project{{ID: "prj-demo", Name: "Fraud detection starter", Description: "A guided tabular ML project", Template: "tabular-classification", Namespace: "team-demo", Status: "ready", CreatedAt: now}}
-		s.data.Runs = []api.PipelineRun{{ID: "run-demo", ProjectID: "prj-demo", Name: "training-pipeline", Status: "succeeded", Progress: 100, CreatedAt: now, UpdatedAt: now, Steps: defaultSteps("succeeded")}}
+		s.data.Runs = []api.PipelineRun{{ID: sampleRunID, ProjectID: "prj-demo", Name: "training-pipeline", Trigger: api.TriggerSample, Status: "succeeded", Progress: 100, CreatedAt: now, UpdatedAt: now, Steps: defaultSteps("succeeded")}}
 		if err := s.persist(); err != nil {
 			return nil, fmt.Errorf("initialise file store %s: %w", s.path, err)
 		}
@@ -838,6 +841,12 @@ func (s *Store) load() (existed bool, err error) {
 	s.unconfirmed = &digest
 	for i := range s.data.Agents {
 		NormalizeAgentRecord(&s.data.Agents[i])
+	}
+	// Stores seeded by an earlier version did not mark their sample run.
+	for i := range s.data.Runs {
+		if s.data.Runs[i].ID == sampleRunID {
+			s.data.Runs[i].Trigger = api.TriggerSample
+		}
 	}
 	return true, nil
 }

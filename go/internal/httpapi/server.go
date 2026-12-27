@@ -447,22 +447,33 @@ func (s *Server) readiness(w http.ResponseWriter, _ *http.Request) {
 
 func readinessFor(repository store.Repository) api.Readiness {
 	connections := repository.Connections()
-	healthy := map[string]bool{}
-	for _, connection := range connections {
-		if connection.Status == "healthy" {
-			healthy[connection.Type] = true
+	// Four different situations: nothing connected (pending), connected but
+	// never checked (untested), checked and failing (unhealthy), and ready.
+	status := func(types ...string) string {
+		found := "pending"
+		for _, connection := range connections {
+			switch {
+			case !slices.Contains(types, connection.Type):
+			case connection.Status == "healthy":
+				return "ready"
+			case connection.Status == "pending":
+				found = choose(found == "unhealthy", found, "untested")
+			default:
+				found = "unhealthy"
+			}
 		}
+		return found
 	}
-	engine := api.ReadinessItem{Key: "prefect", Label: "Connect Prefect", Status: choose(healthy["prefect"], "ready", "pending"), Description: "The built-in training flow needs Prefect and a pipeline runner. A healthy connection alone does not verify training.", Action: "platform"}
+	engine := api.ReadinessItem{Key: "prefect", Label: "Connect Prefect", Status: status("prefect"), Description: "The built-in training flow needs Prefect and a pipeline runner. A healthy connection alone does not verify training.", Action: "platform"}
 	if kubernetesMode() {
-		engine = api.ReadinessItem{Key: "kubernetes", Label: "Connect Kubernetes", Status: choose(healthy["kubernetes"], "ready", "pending"), Description: "Use Kubernetes for workload scheduling and model serving. The built-in training flow still requires Prefect.", Action: "platform"}
+		engine = api.ReadinessItem{Key: "kubernetes", Label: "Connect Kubernetes", Status: status("kubernetes"), Description: "Use Kubernetes for workload scheduling and model serving. The built-in training flow still requires Prefect.", Action: "platform"}
 	}
 	items := []api.ReadinessItem{
 		{Key: "workspace", Label: "Create a workspace", Status: choose(len(repository.Projects()) > 0, "ready", "pending"), Description: "A project namespace and defaults are available.", Action: "projects"},
 		engine,
-		{Key: "tracking", Label: "Connect MLflow", Status: choose(healthy["mlflow"], "ready", "pending"), Description: "Tracks experiments, artifacts and model versions.", Action: "platform"},
-		{Key: "storage", Label: "Connect object storage", Status: choose(healthy["s3"] || healthy["rustfs"], "ready", "pending"), Description: "Stores datasets, models and pipeline artifacts.", Action: "platform"},
-		{Key: "events", Label: "Connect Kafka", Status: choose(healthy["kafka"], "ready", "pending"), Description: "Carries durable lifecycle and audit events.", Action: "platform"},
+		{Key: "tracking", Label: "Connect MLflow", Status: status("mlflow"), Description: "Tracks experiments, artifacts and model versions.", Action: "platform"},
+		{Key: "storage", Label: "Connect object storage", Status: status("s3", "rustfs"), Description: "Stores datasets, models and pipeline artifacts.", Action: "platform"},
+		{Key: "events", Label: "Connect Kafka", Status: status("kafka"), Description: "Carries durable lifecycle and audit events.", Action: "platform"},
 	}
 	ready := 0
 	for _, item := range items {
@@ -471,7 +482,7 @@ func readinessFor(repository store.Repository) api.Readiness {
 		}
 	}
 	percent := ready * 100 / len(items)
-	return api.Readiness{Percent: percent, Ready: ready == len(items), Items: items}
+	return api.Readiness{Percent: percent, Ready: ready == len(items), Items: items, Runtime: choose(kubernetesMode(), "kubernetes", "compose")}
 }
 func choose(condition bool, yes, no string) string {
 	if condition {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -216,5 +217,40 @@ func TestFileStorePersistsAgentOwnerFromTrustedRequestField(t *testing.T) {
 	reloaded := New(path).Agents()
 	if len(reloaded) != 1 || reloaded[0].OwnerSubject != "owner@example.com" {
 		t.Fatalf("persisted owner was not restored: %#v", reloaded)
+	}
+}
+
+// Nothing executed the seeded run, so it must never pass for a real one, also
+// in a store that an earlier version seeded without the mark.
+func TestSeededRunIsMarkedAsASample(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	trigger := func(s *Store) string {
+		t.Helper()
+		run, err := s.Run(sampleRunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.Trigger
+	}
+	if got := trigger(New(path)); got != api.TriggerSample {
+		t.Fatalf("new store: %q", got)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := regexp.MustCompile(`,\s*"trigger": "sample"`).ReplaceAll(raw, nil)
+	if len(old) == len(raw) {
+		t.Fatal("the mark was not saved")
+	}
+	if err := os.WriteFile(path, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := trigger(reopened); got != api.TriggerSample {
+		t.Fatalf("store from an earlier version: %q", got)
 	}
 }

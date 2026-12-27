@@ -57,3 +57,40 @@ func TestLegacyMinIOConnectionDoesNotMarkBundledStorageReady(t *testing.T) {
 		}
 	}
 }
+
+// A connection that fails its check is a fault, not missing setup.
+func TestReadinessSeparatesMissingUntestedAndFailing(t *testing.T) {
+	t.Setenv("KIONGA_RUNTIME", "compose")
+	repository := store.New()
+	engine := func() string { return readinessFor(repository).Items[1].Status }
+	if got := engine(); got != "pending" {
+		t.Fatalf("nothing connected: %q", got)
+	}
+	connect := func(name string) string {
+		connection, err := repository.CreateConnection(api.CreateConnectionRequest{Name: name, Type: "prefect", Endpoint: "http://prefect-server:4200/api", SecretRef: "none"}, "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return connection.ID
+	}
+	first := connect("first")
+	if got := engine(); got != "untested" {
+		t.Fatalf("never checked: %q", got)
+	}
+	if _, err := repository.UpdateConnectionStatus(first, "unhealthy", "refused", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine(); got != "unhealthy" {
+		t.Fatalf("failing: %q", got)
+	}
+	second := connect("second")
+	if got := engine(); got != "unhealthy" {
+		t.Fatalf("a failing connection was hidden by an untested one: %q", got)
+	}
+	if _, err := repository.UpdateConnectionStatus(second, "healthy", "", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readinessFor(repository); got.Items[1].Status != "ready" || got.Runtime != "compose" {
+		t.Fatalf("one healthy connection: %+v", got)
+	}
+}

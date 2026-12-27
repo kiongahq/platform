@@ -192,6 +192,9 @@ type SetProjectRepositoryRequest struct {
 	LastCommit    string `json:"last_commit,omitempty"`
 }
 
+// TriggerSample marks a run that was seeded as an example. Nothing executed.
+const TriggerSample = "sample"
+
 type PipelineRun struct {
 	ID          string    `json:"id"`
 	ProjectID   string    `json:"project_id"`
@@ -210,7 +213,8 @@ type PipelineRun struct {
 	Parameters    map[string]any `json:"parameters,omitempty"`
 	Steps         []PipelineStep `json:"steps"`
 	Logs          []RunLog       `json:"logs,omitempty"`
-	// Trigger records how the run started: manual, schedule, api, event or retry.
+	// Trigger records how the run started: manual, schedule, api, event or
+	// retry. TriggerSample marks a seeded record.
 	Trigger string `json:"trigger,omitempty"`
 	// ScheduledFor is the schedule slot a scheduled run fills.
 	ScheduledFor *time.Time `json:"scheduled_for,omitempty"`
@@ -619,6 +623,8 @@ type Readiness struct {
 	Percent int             `json:"percent"`
 	Ready   bool            `json:"ready"`
 	Items   []ReadinessItem `json:"items"`
+	// Runtime is kubernetes or compose, so clients can show matching setup steps.
+	Runtime string `json:"runtime,omitempty"`
 }
 
 type AgentSession struct {

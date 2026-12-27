@@ -104,6 +104,10 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		if req.Overrides != nil {
 			result.add("overrides", "fail", "The built-in training pipeline does not accept overrides; define a flow to configure runs.")
 		}
+		result.add("training data", "warn", "The built-in training pipeline trains on sample data that it generates. It does not read your project's datasets. Define a flow to train on your own data.")
+		if len(req.Parameters) > 0 {
+			result.add("parameters", "warn", "The built-in training pipeline ignores run parameters. They are only recorded with the run.")
+		}
 		for key, value := range req.Parameters {
 			result.Parameters[key] = value
 		}

@@ -7,6 +7,8 @@ import { OperationsView } from "../features/operations/OperationsView";
 import { applicationFormValues, applicationRequest } from "../features/operations/Applications";
 import { functionTriggerOptions } from "../features/operations/Resources";
 import { ownerLabel } from "../features/operations/Pipelines";
+import { SetupGuide } from "../features/operations/Platform";
+import { addressHelp } from "../features/operations/InfrastructureConnectionDialog";
 import type { Identity } from "../lib/types";
 const identity: Identity = {
   subject: "admin",
@@ -507,6 +509,96 @@ test("project deep links preserve the resource and scaffold sends only server-ap
   await waitFor(() => assert.ok(view.getByText("main.py")));
   fireEvent.click(view.getByRole("button", { name: "All projects" }));
   assert.deepEqual(navigate.at(-1), { view: "projects", resource: "" });
+});
+
+test("an imported Hugging Face model says why it has no Deploy action", async () => {
+  setup({
+    "/api/v1/models": { items: [
+      { id: "m1", project_id: "p1", name: "Imported", version: "abc", artifact_uri: "hf://org/repo@abc" },
+      { id: "m2", project_id: "p1", name: "Trained", version: "1", artifact_uri: "models:/churn/1" },
+    ] },
+    "/api/v1/project-options": { items: [] },
+  }, "http://localhost/console/models");
+  const view = app("models", { identity: appWriter });
+  await waitFor(() => assert.ok(view.getByText(/loads MLflow models, not Hugging\s+Face repositories/)));
+  assert.equal(view.getAllByRole("button", { name: "Deploy" }).length, 1);
+});
+
+test("setup steps match the runtime, and only an administrator sees them", async () => {
+  const compose = render(<SetupGuide runtime="compose" />);
+  assert.ok(compose.getByText("make local-start"));
+  compose.unmount();
+  const kubernetes = render(<SetupGuide runtime="kubernetes" />);
+  assert.equal(kubernetes.queryByText(/make /), null);
+  assert.ok(kubernetes.getByText(/Helm chart/));
+  kubernetes.unmount();
+  // A gateway that does not report its runtime gets no guess.
+  const unknown = render(<SetupGuide />);
+  assert.equal(unknown.container.textContent, "");
+  unknown.unmount();
+  for (const role of ["admin", "engineer"]) {
+    setup({
+      "/api/v1/components": { items: [] },
+      "/api/v1/connections": { items: [] },
+      "/api/v1/onboarding/readiness": { percent: 20, ready: false, runtime: "compose", items: [{ key: "prefect", label: "Connect Prefect", status: "unhealthy", description: "" }] },
+      "/api/v1/observability/log-export": {},
+      "/api/v1/admin/feature-stores": { items: [] },
+      "/api/v1/admin/storage-connections": { items: [] },
+      "/api/v1/admin/feature-store-providers": { items: [] },
+    });
+    const view = app("platform", { identity: { ...identity, roles: [role] } });
+    await waitFor(() => assert.ok(view.getByText("unhealthy")));
+    assert.equal(!!view.queryByText("Start the missing services"), role === "admin");
+    view.unmount();
+  }
+});
+
+test("the connection form suggests addresses only for services that have a known one", () => {
+  assert.match(addressHelp("prefect"), /prefect-server:4200\/api.*localhost:4200\/api/);
+  assert.match(addressHelp("mlflow"), /mlflow:5000.*localhost:15000/);
+  assert.doesNotMatch(addressHelp("s3"), /http/);
+});
+
+test("the seeded sample run is never shown as a success", async () => {
+  const sample = { id: "run-demo", name: "training-pipeline", project_id: "p1", status: "succeeded", trigger: "sample", progress: 100, steps: [] };
+  const real = { ...sample, id: "run-1", name: "real run", trigger: "manual" };
+  setup({
+    "/api/v1/pipelines/runs": [sample, real],
+    "/api/v1/pipelines/definitions": { items: [] },
+    "/api/v1/project-options": { items: [] },
+    "/api/v1/pipelines/runs/run-demo": sample,
+  });
+  const view = app("pipelines", { resource: "run-demo" });
+  await waitFor(() => assert.match(view.getByRole("note").textContent || "", /sample record[^]*Nothing was executed/));
+  const row = (name: string) => view.getAllByRole("row", { hidden: true }).find((item) => item.textContent?.includes(name))!;
+  assert.match(row("training-pipeline").textContent || "", /Sample/);
+  assert.doesNotMatch(row("training-pipeline").textContent || "", /succeeded/i);
+  assert.match(row("real run").textContent || "", /succeeded/i);
+});
+
+test("the built-in training pipeline offers no inputs that it would ignore", async () => {
+  setup({
+    "/api/v1/pipelines/runs": [],
+    "/api/v1/pipelines/definitions": { items: [{ id: "d1", name: "Own flow", version: "1", project_id: "p1", jobs: [] }] },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+    "POST /api/v1/pipelines/preflight": { allowed: true, checks: [] },
+  });
+  const view = app("pipelines");
+  fireEvent.click(view.getByRole("button", { name: "Run pipeline" }));
+  assert.match(view.getByRole("note").textContent || "", /sample data.*does not\s+read your project datasets/);
+  assert.equal(view.queryByText("Parameters JSON"), null);
+  assert.equal(view.queryByText("Additional permitted overrides"), null);
+  fireEvent.change(view.getByLabelText("Run name"), { target: { value: "Sample" } });
+  fireEvent.click(view.getByRole("button", { name: "Check run" }));
+  await waitFor(() => assert.ok(calls.some((call) => call.path === "/api/v1/pipelines/preflight")));
+  const sent = calls.find((call) => call.path === "/api/v1/pipelines/preflight")!.body;
+  assert.deepEqual(Object.keys(sent).sort(), ["name", "project_id"]);
+  // A flow of your own keeps both inputs.
+  await waitFor(() => assert.ok(view.getByRole("option", { name: "Own flow v1" })));
+  fireEvent.change(view.getByLabelText("Flow definition"), { target: { value: "d1" } });
+  await waitFor(() => assert.ok(view.getByText("Parameters JSON")));
+  assert.ok(view.getByText("Additional permitted overrides"));
+  assert.equal(view.queryByRole("note"), null);
 });
 
 test("successful preflight is invalidated when run inputs change", async () => {

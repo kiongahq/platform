@@ -21,6 +21,46 @@ import {
 import { StorageConnectionDialog } from "./StorageConnectionDialog";
 import { FeatureStoreDialog } from "./FeatureStoreDialog";
 import { InfrastructureConnectionDialog } from "./InfrastructureConnectionDialog";
+/** How an operator starts the services that the checks above look for. */
+export function SetupGuide({ runtime }: { runtime?: string }) {
+  if (runtime === "kubernetes")
+    return (
+      <details>
+        <summary>Start the missing services</summary>
+        <p>
+          The Helm chart in the Kionga deploy repository installs these services.
+          The built-in training pipeline also needs Prefect and a pipeline
+          runner. Then add each service under Add connection and select Test.
+        </p>
+      </details>
+    );
+  if (runtime !== "compose") return null;
+  return (
+    <details>
+      <summary>Start the missing services</summary>
+      <p>
+        Run these in your copy of the Kionga deploy repository. They need a
+        running container engine.
+      </p>
+      <dl className="facts">
+        <dt><code>make local-start</code></dt>
+        <dd>Starts the stack from images you already have. Downloads nothing.</dd>
+        <dt><code>make local-up</code></dt>
+        <dd>Starts the stack, and downloads or builds what is missing.</dd>
+        <dt><code>make local-status</code></dt>
+        <dd>Lists every service and its state.</dd>
+        <dt><code>make preflight</code></dt>
+        <dd>Checks the training services before you submit a run.</dd>
+        <dt><code>make first-model</code></dt>
+        <dd>Trains the built-in sample model and serves it.</dd>
+      </dl>
+      <p>
+        Then add each service under Add connection and select Test. A gateway
+        started outside this stack needs addresses that it can reach.
+      </p>
+    </details>
+  );
+}
 export function Platform({ identity }: OperationsProps) {
   const components = useResource("/api/v1/components"),
     connections = useResource("/api/v1/connections"),
@@ -180,6 +220,9 @@ export function Platform({ identity }: OperationsProps) {
               { key: "description", label: "Detail" },
             ]}
           />
+          {admin(identity) && readiness.data && !readiness.data.ready && (
+            <SetupGuide runtime={readiness.data.runtime} />
+          )}
         </State>
       </section>
       <section className="panel">

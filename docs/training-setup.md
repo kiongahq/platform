@@ -1,0 +1,51 @@
+# Set up training
+
+The console can start a training run only when a pipeline engine is connected.
+**Platform**, **Production readiness** shows what is there:
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | Nothing of this type is connected. |
+| `untested` | It is connected, but was never checked. Select **Test**. |
+| `unhealthy` | The last check failed. The connection list shows the reason. |
+| `ready` | The last check passed. |
+
+`ready` is about the service answering. It does not prove that a model can be
+trained.
+
+## Start the services
+
+With Compose, run these in your copy of the
+[deploy repository](https://github.com/kiongahq/deploy). Administrators see the
+same list on the Platform page.
+
+| Command | Result |
+| --- | --- |
+| `make local-start` | Starts the stack from images you already have. |
+| `make local-up` | Also downloads or builds what is missing. |
+| `make local-status` | Lists every service and its state. |
+| `make preflight` | Checks the training services. |
+| `make first-model` | Trains the sample model and serves it. |
+
+With Kubernetes, use the Helm chart in the same repository. The built-in training
+pipeline also needs Prefect there.
+
+## What the built-in pipeline trains on
+
+It generates its own sample rows. It does not read a project's datasets, and it
+ignores run parameters. The run form and the run check both say so.
+
+To train on your own data, select **Define flow** and give it a container that
+reads the data. Run parameters reach the container as JSON in
+`KIONGA_PARAMETERS`.
+
+## The sample run
+
+A new file store has one example run, `run-demo`. Its trigger is `sample`. Nothing
+executed it and it is not proof that training works.
+
+## Deploy a model
+
+**Models** has a **Deploy** action for models with an MLflow artifact, such as
+`models:/churn/1`. The model server cannot load a Hugging Face repository, so an
+imported one has **Download / notebook** only.
