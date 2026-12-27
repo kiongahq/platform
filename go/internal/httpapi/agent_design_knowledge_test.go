@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -455,6 +456,132 @@ func TestQueuedTokensStreamInOrder(t *testing.T) {
 	if rest := f.until(lines, ""); !strings.Contains(rest, `"succeeded"`) || !strings.Contains(rest, passage) {
 		t.Fatalf("end of the stream: %s", rest)
 	}
+}
+
+// heldWriter is a client that stops reading at the first text with a marker.
+type heldWriter struct {
+	*httptest.ResponseRecorder
+	marker        string
+	held, release chan struct{}
+	once          sync.Once
+}
+
+func (w *heldWriter) Write(raw []byte) (int, error) {
+	if strings.Contains(string(raw), w.marker) {
+		w.once.Do(func() { close(w.held); <-w.release })
+	}
+	return w.ResponseRecorder.Write(raw)
+}
+
+// hold opens a run's stream for a client that stops reading at the marker, and
+// returns once it has stopped. resume lets it read on and returns all it got.
+func (f *designerKnowledge) hold(path, marker string) (resume func() string) {
+	f.t.Helper()
+	w := &heldWriter{ResponseRecorder: httptest.NewRecorder(), marker: marker, held: make(chan struct{}), release: make(chan struct{})}
+	request := newTestRequest("GET", path+"/events", nil)
+	request.Header.Set("Accept", "text/event-stream")
+	request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}}))
+	closed := make(chan struct{})
+	go func() { f.handler.ServeHTTP(w, request); close(closed) }()
+	select {
+	case <-w.held:
+	case <-time.After(5 * time.Second):
+		f.t.Fatalf("the stream never sent %q", marker)
+	}
+	return func() string {
+		close(w.release)
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			f.t.Fatal("the stream did not end")
+		}
+		return w.Body.String()
+	}
+}
+
+// Access can go while a slow client holds up the first of many stored events.
+func TestStoredEventsStopWithKnowledgeAccess(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	design := f.save(f.design(f.p1, f.ref))
+	run := f.finish(f.user("POST", design+"/runs", `{"input":"When?"}`))
+	path := design + "/runs/" + run.ID
+	if all := f.hold(path, "run.started")(); !strings.Contains(all, passage) || !strings.Contains(all, `"succeeded"`) {
+		t.Fatalf("with access: %s", all)
+	}
+	resume := f.hold(path, "run.started")
+	f.revoke()
+	time.Sleep(2 * knowledgeCheckAge)
+	if rest := resume(); strings.Contains(rest, passage) || !strings.Contains(rest, `"missing"`) {
+		t.Fatalf("after access was lost the stream sent: %s", rest)
+	}
+}
+
+// Tokens still queued when the run ends are sent before the end. Eight clients,
+// because the old code lost them only when its timer came first.
+func TestQueuedTokensArriveBeforeTheEnd(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	design := f.save(f.design(f.p1, f.ref))
+	run := f.quoting(design)
+	clients := []func() string{}
+	for range 8 {
+		clients = append(clients, f.hold(design+"/runs/"+run.ID, "run.started"))
+	}
+	want := ""
+	for i := range 20 {
+		word := fmt.Sprintf("w%d.", i)
+		want += word
+		f.say(word)
+	}
+	f.say("")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if stored, err := store.GetDoc[designRun](f.repo, designRunKind, run.ID); err == nil && stored.terminal() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the run did not finish")
+		}
+	}
+	time.Sleep(300 * time.Millisecond) // the streams' own timers are due too
+	for i, resume := range clients {
+		body, got := resume(), ""
+		for _, line := range strings.Split(body, "\n") {
+			var event struct{ Type, Delta string }
+			if data, ok := strings.CutPrefix(line, "data: "); ok && json.Unmarshal([]byte(data), &event) == nil && event.Type == "node.delta" {
+				got += event.Delta
+			}
+		}
+		if got != want || !strings.HasSuffix(strings.TrimSpace(body), `{"status":"succeeded"}`) {
+			t.Errorf("client %d got %q: %s", i, got, body)
+		}
+	}
+}
+
+// Steady tokens share access checks instead of reading the store for each one.
+func TestPacedTokensShareAccessChecks(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	design := f.save(f.design(f.p1, f.ref))
+	run := f.quoting(design)
+	lines := f.follow(design + "/runs/" + run.ID)
+	f.until(lines, "run.started")
+	var reads atomic.Int64
+	f.faults.fail(func(kind, _ string) bool {
+		if kind == store.RAGSummaryKind {
+			reads.Add(1)
+		}
+		return false
+	})
+	started := time.Now()
+	for i := range 300 {
+		deltas.publish(run.ID, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","node_id":"model","delta":"t%d."}`, 100+i, i))
+		time.Sleep(time.Millisecond)
+	}
+	f.until(lines, "t299.")
+	// One check for each 50 ms, one for each 250 ms tick, and the edges.
+	limit := int64(time.Since(started)/knowledgeCheckAge) + int64(time.Since(started)/(250*time.Millisecond)) + 3
+	if got := reads.Load(); got == 0 || got > limit {
+		t.Errorf("300 tokens read the index %d times, want 1 to %d", got, limit)
+	}
+	f.say("")
 }
 
 func TestCancelActiveKnowledgeRun(t *testing.T) {

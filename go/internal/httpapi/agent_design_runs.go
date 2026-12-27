@@ -725,6 +725,11 @@ func (s *Server) cancelDesignRun(w http.ResponseWriter, r *http.Request) {
 	respond(202, updated)
 }
 
+// knowledgeCheckAge is how long one check of the caller's knowledge access
+// covers what a run's stream sends. Steady tokens are collected for that long,
+// so that each token does not read the store.
+const knowledgeCheckAge = 50 * time.Millisecond
+
 // designRunEvents serves events after a sequence number: as Server-Sent
 // Events when the client asks for text/event-stream (resuming from
 // Last-Event-ID), otherwise as a JSON page for polling clients.
@@ -776,15 +781,40 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	live, unsubscribe := deltas.subscribe(run.ID)
 	defer unsubscribe()
+	missing := func() {
+		fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
+		flusher.Flush()
+	}
+	queued := func(text *strings.Builder) {
+		for n := len(live); n > 0; n-- {
+			fmt.Fprintf(text, "event: delta\ndata: %s\n\n", <-live)
+		}
+	}
+	var checked time.Time
+	// Access counts from before the check, so a change during it is seen next time.
+	readable := func() bool {
+		checked = time.Now()
+		return s.knowledgeReader(r)(run.ProjectID, run.LocalKnowledge)
+	}
 	for {
 		current, err := store.GetDoc[designRun](s.store, designRunKind, run.ID)
-		if err != nil || !s.knowledgeReader(r)(current.ProjectID, current.LocalKnowledge) {
-			fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
-			flusher.Flush()
+		run.LocalKnowledge = current.LocalKnowledge
+		var text strings.Builder
+		if err == nil && current.view().terminal() {
+			queued(&text) // all of the run's tokens came before its end was stored
+		}
+		if err != nil || !readable() {
+			missing()
 			return
 		}
+		fmt.Fprint(w, text.String()) // #nosec G705 -- JSON events from the runner
 		events, last := page(current)
 		for _, raw := range events {
+			// A slow reader can hold up a write for long enough to lose access.
+			if time.Since(checked) > knowledgeCheckAge && !readable() {
+				missing()
+				return
+			}
 			var head runEventHead
 			_ = json.Unmarshal(raw, &head)
 			fmt.Fprintf(w, "id: %d\nevent: run\ndata: %s\n\n", head.Seq, raw) // #nosec G705 -- stored JSON event
@@ -814,14 +844,18 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 			// A token can quote a passage, so access is checked after it
 			// arrives and before it is sent. One check covers everything that
 			// queued meanwhile, and a run without a local index needs none.
+			if pause := knowledgeCheckAge - time.Since(checked); pause > 0 && len(run.LocalKnowledge) > 0 {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(pause):
+				}
+			}
 			var text strings.Builder
 			fmt.Fprintf(&text, "event: delta\ndata: %s\n\n", raw)
-			for queued := len(live); queued > 0; queued-- {
-				fmt.Fprintf(&text, "event: delta\ndata: %s\n\n", <-live)
-			}
-			if !s.knowledgeReader(r)(run.ProjectID, run.LocalKnowledge) {
-				fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
-				flusher.Flush()
+			queued(&text)
+			if !readable() {
+				missing()
 				return
 			}
 			fmt.Fprint(w, text.String()) // #nosec G705 -- JSON events from the runner
