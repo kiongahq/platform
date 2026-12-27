@@ -125,7 +125,7 @@ func TestRedactionIsStableAndFast(t *testing.T) {
 			t.Errorf("%.20q and more: %v", text, time.Since(began))
 		}
 	}
-	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "cookie=a;", "cookie=a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `} {
+	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "cookie=a;", "cookie=a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `, `password='x'`, `password="x"`, `token=x'y'`, `token=x\ `, `token=x\`, `token='x'"y"`, `cookie=a;b+c=d`, `token="x"}`, `token=\'`, `token="\`, `'token=x'y`} {
 		text := strings.Repeat(part, 200_000/len(part))
 		began := time.Now()
 		once := With(text, nil)

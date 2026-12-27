@@ -556,7 +556,7 @@ func plainValue(key string, value any) bool {
 func redactValue(value any) any {
 	switch typed := value.(type) {
 	case string:
-		return redact.String(typed)
+		return redact.Shown(typed)
 	case json.Number:
 		if text := typed.String(); redact.String(text) != text {
 			return redact.Mask
