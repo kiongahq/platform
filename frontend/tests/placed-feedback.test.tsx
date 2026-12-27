@@ -1,0 +1,199 @@
+import { dom } from "./setup-dom";
+import { afterEach, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { AgentDesigner } from "../features/designer/AgentDesigner";
+import { OperationsView } from "../features/operations/OperationsView";
+import { PipelineEditor } from "../features/pipelines/PipelineEditor";
+import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
+import { TeamForm } from "../features/teams/TeamsView";
+import { blankDefinition, blankTeam } from "../features/teams/validation";
+import type { Identity } from "../lib/types";
+
+const admin: Identity = {
+  subject: "admin", email: "admin@example.com", roles: ["admin"], services: [], mode: "local", provisioned: true,
+  permissions: { connections_write: true, pipelines_write: true, agents_write: true, projects_write: true },
+};
+type Answer = unknown | ((body: any) => unknown);
+const refused = (message: string, status = 422, extra = {}) => ({ __status: status, body: { message, ...extra } });
+function gateway(answers: Record<string, Answer>) {
+  globalThis.fetch = async (input, options) => {
+    const method = options?.method || "GET", path = String(input);
+    const found = answers[`${method} ${path}`] ?? (method === "GET" ? { items: [] } : refused("Not expected", 500));
+    const answer: any = typeof found === "function" ? found(options?.body ? JSON.parse(String(options.body)) : undefined) : found;
+    return new Response(JSON.stringify(answer.__status ? answer.body : answer), { status: answer.__status || 200 });
+  };
+}
+const page = (view: string, resource = "") =>
+  render(<OperationsView view={view} identity={admin} project="" resource={resource} onNavigate={() => {}} />);
+/** The message is an announced error and follows this control closely in the page. */
+function beside(message: HTMLElement, control: HTMLElement) {
+  assert.equal(message.getAttribute("role"), "alert");
+  const row = control.closest("tr");
+  if (row) {
+    const holder = message.closest("tr");
+    assert.ok(holder && (holder === row || holder === row.nextElementSibling), `"${message.textContent}" stands apart from its row`);
+    return;
+  }
+  const group = control.closest(".button-row, .toolbar, fieldset") || control;
+  assert.ok(group.contains(message) || group.nextElementSibling === message, `"${message.textContent}" stands apart from its button`);
+}
+beforeEach(() => {
+  history.replaceState(null, "", "/console");
+  Object.assign(globalThis, { localStorage: dom.window.localStorage, FormData: window.FormData });
+  localStorage.clear();
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+  window.confirm = () => true;
+  globalThis.confirm = window.confirm;
+});
+afterEach(cleanup);
+
+test("a failed connection check shows under that connection only", async () => {
+  gateway({
+    "GET /api/v1/connections": { items: [
+      { id: "c1", name: "First", type: "mlflow", endpoint: "http://mlflow:5000", status: "ready" },
+      { id: "c2", name: "Second", type: "redis", endpoint: "http://redis:6379", status: "ready" },
+    ] },
+    "POST /api/v1/connections/c2/test": refused("Connection refused"),
+  });
+  const view = page("platform");
+  const row = (await view.findByText("Second")).closest("tr")!;
+  const button = within(row).getByRole("button", { name: "Test" });
+  button.focus();
+  fireEvent.click(button);
+  const message = await view.findByText("Connection refused");
+  beside(message, button);
+  assert.equal(view.getAllByText("Connection refused").length, 1);
+  await waitFor(() => assert.equal(button.matches(":disabled"), false));
+  assert.ok(document.activeElement === button, "the keyboard stays on the button");
+});
+
+test("a failed revocation shows under that account", async () => {
+  gateway({
+    "GET /api/v1/admin/users": { items: [{ subject: "ada", role: "user" }, { subject: "grace", role: "user" }] },
+    "DELETE /api/v1/admin/users/grace": refused("The last administrator cannot be removed"),
+  });
+  const view = page("access");
+  const button = within((await view.findAllByText("grace"))[0].closest("tr")!).getByRole("button", { name: "Revoke access" });
+  fireEvent.click(button);
+  beside(await view.findByText("The last administrator cannot be removed"), button);
+});
+
+test("a failed retry shows inside the run dialog", async () => {
+  gateway({
+    "GET /api/v1/pipelines/runs/r1": { id: "r1", name: "nightly", project_id: "p1", status: "failed", steps: [] },
+    "POST /api/v1/pipelines/runs/r1/retry": refused("No engine is running"),
+  });
+  const view = page("pipelines", "r1");
+  const button = await view.findByRole("button", { name: "Retry whole run", hidden: true });
+  fireEvent.click(button);
+  const message = await view.findByText("No engine is running");
+  assert.ok(message.closest("dialog"), "the message is in the dialog, not behind it");
+  beside(message, button);
+});
+
+test("a revision that cannot be read says so beside its button", async () => {
+  gateway({
+    "GET /api/v1/pipelines/definitions": { items: [{ id: "d1", name: "Training", project_id: "p1", jobs: [], version: "1" }] },
+    "GET /api/v1/pipelines/definitions/d1/revisions": { items: [{ revision: 1, message: "First" }] },
+    "GET /api/v1/pipelines/definitions/d1/revisions/1": refused("Revision not found", 404),
+    "GET /api/v1/pipelines/definitions/d1/yaml": refused("YAML not available", 503),
+  });
+  const view = page("pipelines");
+  fireEvent.click(await view.findByRole("button", { name: "Details" }));
+  const button = await view.findByRole("button", { name: "View revision", hidden: true });
+  fireEvent.click(button);
+  beside(await view.findByText("Revision not found"), button);
+  fireEvent.click(view.getByRole("button", { name: "View YAML", hidden: true }));
+  beside(await view.findByText("YAML not available"), view.getByRole("button", { name: "View YAML", hidden: true }));
+});
+
+test("the pipeline editor reports a failed roll back beside its revision", async () => {
+  gateway({
+    "GET /api/v1/pipelines/definitions/d1": { id: "d1", name: "Training", project_id: "p1", version: "1", revision: 2, jobs: [] },
+    "GET /api/v1/pipelines/definitions/d1/revisions": { items: [{ revision: 2, message: "Second" }, { revision: 1, message: "First" }] },
+    "POST /api/v1/pipelines/definitions/d1/revisions/1/rollback": refused("The definition changed", 409),
+  });
+  const view = render(<PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource="d1" onNavigate={() => {}} />);
+  const button = await view.findByRole("button", { name: "Roll back" });
+  await waitFor(() => assert.equal(button.matches(":disabled"), false));
+  fireEvent.click(button);
+  beside(await view.findByText("The definition changed"), button);
+  view.getByRole("heading", { name: "Active schedules" });
+});
+
+test("the agent editor reports a refused save beside Save, with the way out of a conflict", async () => {
+  const agent = { ...blankDefinition("p1"), id: "a1", revision: 1, name: "bug-fixer", description: "Fixes bugs", instructions: "Fix it" };
+  let latest: unknown;
+  gateway({
+    "GET /api/v1/agent-definitions/a1": agent,
+    "PUT /api/v1/agent-definitions/a1": () => latest ? refused("Revision conflict", 409, { latest }) : refused("Model is not available"),
+  });
+  const view = render(<AgentDefinitionsView view="agent-definitions" identity={admin} project="p1" resource="a1" onNavigate={() => {}} />);
+  const save = await view.findByRole("button", { name: "Save revision" });
+  save.focus();
+  fireEvent.click(save);
+  beside(await view.findByText("Model is not available"), save);
+  await waitFor(() => assert.ok(document.activeElement === save, "the keyboard stays on Save"));
+  latest = { ...agent, revision: 2 };
+  fireEvent.click(save);
+  const conflict = await view.findByText("Someone else saved this agent after you opened it.");
+  beside(conflict, save);
+  assert.ok(conflict.nextElementSibling === view.getByRole("button", { name: "Discard my changes and load the latest revision" }), "the way out follows the message");
+});
+
+test("the agent editor reports a refused project beside Create project", async () => {
+  gateway({ "POST /api/v1/projects": refused("Project limit reached", 403) });
+  const view = render(<AgentDefinitionsView view="agent-definitions" identity={admin} project="p1" resource="new" onNavigate={() => {}} />);
+  fireEvent.click(await view.findByRole("button", { name: "New project" }));
+  fireEvent.change(view.getByLabelText(/Project name/), { target: { value: "Claims" } });
+  const create = view.getByRole("button", { name: "Create project" });
+  fireEvent.click(create);
+  beside(await view.findByText("Project limit reached"), create);
+});
+
+test("the team editor reports a refused save beside Save", async () => {
+  gateway({ "PUT /api/v1/agent-teams/t1": refused("A member was deleted") });
+  const team = { ...blankTeam("p1"), id: "t1", revision: 1, name: "code-change", coordinator: { instructions: "Coordinate", model: "llm" }, members: ["a1"] };
+  const view = render(<TeamForm initial={team} writable notice="" onNotice={() => {}} onBack={() => {}} onStarted={() => {}} />);
+  const save = view.getByRole("button", { name: "Save revision" });
+  fireEvent.click(save);
+  beside(await view.findByText("A member was deleted"), save);
+});
+
+test("the designer keeps canvas, validation and test case messages beside their own controls", async () => {
+  const nodes = Array.from({ length: 100 }, (_, i) => ({ id: `n${i}`, kind: "prompt", name: `Prompt ${i}`, x: 40, y: 40, config: {} }));
+  const design = { id: "d1", project_id: "p1", name: "Full", revision: 1, nodes, edges: [] };
+  gateway({
+    "GET /api/v1/agent-designs": { items: [design] },
+    "GET /api/v1/agent-designs/components": { components: [{ kind: "prompt", label: "Prompt", config: [] }] },
+    "GET /api/v1/agent-designs/d1/fixtures": { revision: 1, cases: [] },
+    "POST /api/v1/agent-designs/d1/validate": refused("Validation is unavailable", 503),
+    "PUT /api/v1/agent-designs/d1/fixtures": refused("Too many test cases"),
+  });
+  const view = render(<AgentDesigner view="agent-designer" identity={admin} project="p1" resource="d1" onNavigate={() => {}} />);
+  await waitFor(() => assert.equal((view.getByLabelText("Name") as HTMLInputElement).value, "Full"));
+  const add = await waitFor(() => {
+    const found = view.container.querySelector<HTMLButtonElement>(".component-picker button");
+    assert.ok(found, "the palette lists the component");
+    return found;
+  });
+  fireEvent.click(add);
+  const full = await view.findByText("A design can have at most 100 nodes.");
+  assert.equal(full.getAttribute("role"), "alert");
+  assert.ok(full.closest(".agent-graph-workspace"), "the message stands with the canvas");
+
+  fireEvent.click(view.getByRole("tab", { name: "Validation" }));
+  const validate = view.getByRole("button", { name: "Validate graph" });
+  fireEvent.click(validate);
+  beside(await view.findByText("Validation is unavailable"), validate);
+  assert.ok(view.queryByText("A design can have at most 100 nodes."), "validating keeps the message about the canvas");
+
+  fireEvent.click(view.getByRole("tab", { name: "Tests" }));
+  const save = await view.findByRole("button", { name: "Save test cases" });
+  fireEvent.click(save);
+  beside(await view.findByText("Too many test cases"), save);
+  assert.equal(view.container.querySelector("#design-message")?.textContent, "");
+});

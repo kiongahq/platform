@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
-import { DataState, Feedback, ResourceTable, type ViewProps } from "@/features/shared/View";
+import { DataState, Feedback, ResourceTable, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import { Icon } from "@/components/ui/Icon";
 import { definitionsApi, DEFINITIONS_PATH } from "./api";
 import { RevisionHistory } from "./RevisionHistory";
@@ -185,9 +185,11 @@ export function DefinitionForm({
     [saved, setSaved] = useState<AgentDefinition>(initial),
     [errors, setErrors] = useState<FieldErrors>({}),
     [attempt, setAttempt] = useState(0),
-    [error, setError] = useState(""),
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false);
+  // Each message stands beside the button it is about. The form is long.
+  const notes = usePlacedFeedback();
+  useHeldFocus(busy);
   const [projectName, setProjectName] = useState<string | null>(null);
   const [created, setCreated] = useState<{id:string; name:string}>();
   const [copying, setCopying] = useState(false);
@@ -216,9 +218,9 @@ export function DefinitionForm({
     event.preventDefault();
     if (!writable || busy) return;
     if (projectName !== null) {
-      if (!projectName.trim()) { setError("Enter a project name."); return; }
+      if (!projectName.trim()) { notes.fail("project", "Enter a project name."); return; }
       setBusy(true);
-      setError("");
+      notes.clear();
       try {
         const project = await request<{id:string; name:string}>("/api/v1/projects", {
           method: "POST", body: {name: projectName.trim(), template: "none"},
@@ -229,7 +231,7 @@ export function DefinitionForm({
         setProjectName(null);
         onNotice("Created " + project.name + ". Save the agent when ready.");
       } catch (failure) {
-        setError(failureText(failure));
+        notes.fail("project", failureText(failure));
       } finally {
         setBusy(false);
       }
@@ -243,7 +245,7 @@ export function DefinitionForm({
       found.description = "Describe what the agent should do or choose a starting point.";
     }
     setErrors(found);
-    setError("");
+    notes.clear();
     setConflict(null);
     onNotice("");
     if (Object.keys(found).length) {
@@ -265,7 +267,7 @@ export function DefinitionForm({
     } catch (failure) {
       const clash = conflictFrom(failure);
       setConflict(clash);
-      setError(clash ? "Someone else saved this agent after you opened it." : failureText(failure));
+      notes.fail("save", clash ? "Someone else saved this agent after you opened it." : failureText(failure));
     } finally {
       setBusy(false);
     }
@@ -283,22 +285,7 @@ export function DefinitionForm({
       </div>
       {!writable && <p className="feedback">You have read-only access to agents.</p>}
       <ErrorSummary errors={errors} idFor={fieldId} focusToken={attempt} />
-      <Feedback error={error} message={notice} />
-      {conflict?.latest && (
-        <button
-          type="button"
-          onClick={() => {
-            const latest = conflict.latest as AgentDefinition;
-            setDraft(latest);
-            setSaved(latest);
-            setBaseline(comparable(latest));
-            setConflict(null);
-            setError("");
-          }}
-        >
-          Discard my changes and load the latest revision
-        </button>
-      )}
+      <Feedback message={notice} />
       <div className="form-grid">
         <ProjectField personal created={created} id="definition-project_id" value={draft.project_id || ""} error={errors.project_id}
           disabled={disabled || (!!saved.id && !copying) || projectName !== null} onChange={chooseProject} />
@@ -311,7 +298,7 @@ export function DefinitionForm({
             setCopying(false);
             onNotice("");
             setProjectName(null);
-            setError("");
+            notes.clear();
             chooseProject("personal");
           }}>Cancel copy</button>
         </>}
@@ -319,9 +306,10 @@ export function DefinitionForm({
           projectName === null ? <button type="button" disabled={busy} onClick={() => setProjectName("")}>New project</button> :
           <fieldset className="field-wide">
             <legend>New project</legend>
-            <TextField id="agent-project-name" label="Project name" required value={projectName} disabled={busy} onChange={setProjectName} />
+            <TextField id="agent-project-name" label="Project name" required value={projectName} disabled={busy} onChange={(value) => { notes.clear("project"); setProjectName(value); }} />
             <button type="submit" disabled={busy || !projectName.trim()}>Create project</button>
-            <button type="button" disabled={busy} onClick={() => { setProjectName(null); setError(""); }}>Cancel</button>
+            <button type="button" disabled={busy} onClick={() => { setProjectName(null); notes.clear("project"); }}>Cancel</button>
+            {notes.at("project")}
           </fieldset>
         )}
         {(!saved.id || copying) && (draft.tools.length > 0 || draft.workspace !== "none") &&
@@ -376,6 +364,22 @@ export function DefinitionForm({
             {busy ? "Saving…" : copying ? "Create project copy" : saved.id ? "Save revision" : "Create agent"}
           </button>
         </div>
+      )}
+      {notes.at("save")}
+      {conflict?.latest && (
+        <button
+          type="button"
+          onClick={() => {
+            const latest = conflict.latest as AgentDefinition;
+            setDraft(latest);
+            setSaved(latest);
+            setBaseline(comparable(latest));
+            setConflict(null);
+            notes.clear("save");
+          }}
+        >
+          Discard my changes and load the latest revision
+        </button>
       )}
       {saved.id && !copying && (
         <RevisionHistory<AgentDefinition>

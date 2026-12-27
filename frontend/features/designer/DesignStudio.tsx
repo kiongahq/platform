@@ -1,9 +1,10 @@
 "use client";
 import {Select} from "@/components/ui/Select";
 import {CodeEditor} from "@/components/ui/CodeEditor";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import { eventLabel } from "@/lib/labels";
 import { items, type Entity } from "@/lib/types";
 import {
   ActionForm,
@@ -13,6 +14,7 @@ import {
   Modal,
   ResourceTable,
   Status,
+  usePlacedFeedback,
   type Field,
 } from "@/features/shared/View";
 import { Speak } from "@/features/persona/Persona";
@@ -32,6 +34,7 @@ export function DesignStudio({
   dirty,
   writable,
   validation,
+  validateNote,
   onValidate,
   onIssueNode,
   onSettingsChange,
@@ -41,6 +44,7 @@ export function DesignStudio({
   dirty: boolean;
   writable: boolean;
   validation: Entity | null;
+  validateNote?: ReactNode;
   onValidate: () => Promise<unknown>;
   onIssueNode: (id: string) => void;
   onSettingsChange: (settings: Entity) => void;
@@ -63,6 +67,9 @@ export function DesignStudio({
     [comparison, setComparison] = useState<Entity[] | null>(null),
     [opsAgent, setOpsAgent] = useState(""),
     [requireEvaluation, setRequireEvaluation] = useState(true);
+  // What a run or an evaluation reports by itself shows above the panel. An
+  // action inside a panel reports beside its own button.
+  const notes = usePlacedFeedback();
   const casesPanel = useRef<HTMLDivElement>(null);
   const path = draft.id
     ? `/api/v1/agent-designs/${encodeURIComponent(draft.id)}`
@@ -97,6 +104,7 @@ export function DesignStudio({
     setOpsAgent("");
     setError("");
     setMessage("");
+    notes.clear();
   }, [draft.id]);
   useEffect(() => {
     if (fixtures.data) setCaseDraft(structuredClone(fixtures.data));
@@ -242,13 +250,14 @@ export function DesignStudio({
       clearInterval(timer);
     };
   }, [evaluation?.id, evaluation?.status]);
-  async function execute(task: () => Promise<any>) {
+  async function execute(at: string, task: () => Promise<any>) {
     setError("");
     setMessage("");
+    notes.clear();
     try {
       return await task();
     } catch (e) {
-      setError(errorMessage(e));
+      notes.fail(at, errorMessage(e));
       return null;
     }
   }
@@ -346,7 +355,7 @@ export function DesignStudio({
         <button onClick={() => setPendingDeploy(null)}>Cancel</button>
         <button disabled={!writable || !!blocker} onClick={() => {
           setPendingDeploy(null);
-          void execute(async () => {
+          void execute("version:" + pendingDeploy.id, async () => {
             await request(`/api/v1/agent-versions/${pendingDeploy.id}/deploy`, {
               method: "POST", body: { require_evaluation: requireEvaluation },
             });
@@ -459,7 +468,7 @@ export function DesignStudio({
             {run && (
               <button
                 onClick={() =>
-                  void execute(() =>
+                  void execute("run", () =>
                     request(`${path}/runs/${run.id}/cancel`, {
                       method: "POST",
                       body: {},
@@ -470,6 +479,7 @@ export function DesignStudio({
                 Cancel run
               </button>
             )}
+            {notes.at("run")}
             {last && (
               <button
                 disabled={!ready || !writable}
@@ -541,7 +551,7 @@ export function DesignStudio({
               rows={events}
               columns={[
                 { key: "seq", label: "Sequence" },
-                { key: "type", label: "Event" },
+                { key: "type", label: "Event", render: (event) => eventLabel(event.type) },
                 { key: "node_id", label: "Node" },
                 { key: "duration_ms", label: "Duration (ms)" },
               ]}
@@ -554,6 +564,7 @@ export function DesignStudio({
             <button id="design-validate" onClick={() => void onValidate()}>
               Validate graph
             </button>
+            {validateNote}
             {validation ? (
               <>
                 <p role="status">
@@ -639,7 +650,7 @@ export function DesignStudio({
                 className="primary"
                 disabled={!ready || !writable}
                 onClick={() =>
-                  void execute(async () => {
+                  void execute("cases", async () => {
                     const invalid = [...(casesPanel.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea") || [])].find(control => !control.reportValidity());
                     if (invalid) throw new Error("Correct the invalid test case fields before saving.");
                     const saved = await request<Entity>(`${path}/fixtures`, {
@@ -650,7 +661,7 @@ export function DesignStudio({
                       },
                     });
                     setCaseDraft(saved);
-                    setMessage("Test cases saved.");
+                    notes.say("cases", "Test cases saved.");
                     fixtures.reload();
                   })
                 }
@@ -658,7 +669,7 @@ export function DesignStudio({
                 Save test cases
               </button>
             </div>
-          </DataState></div>
+          </DataState>{notes.at("cases")}</div>
         )}
         {tab === "evaluations" && (
           <>
@@ -767,9 +778,10 @@ export function DesignStudio({
                   },
                 ]}
                 actions={(item) => (
+                  <>
                   <button
                     onClick={() =>
-                      void execute(async () =>
+                      void execute("evaluation:" + item.id, async () =>
                         setEvaluation(
                           await request<Entity>(
                             `/api/v1/agent-evaluations/${item.id}`,
@@ -780,13 +792,15 @@ export function DesignStudio({
                   >
                     View
                   </button>
+                  {notes.at("evaluation:" + item.id)}
+                  </>
                 )}
               />
             </DataState>
             {compare.length === 2 && (
               <button
                 onClick={() =>
-                  void execute(async () =>
+                  void execute("compare", async () =>
                     setComparison(
                       await Promise.all(
                         compare.map((id) =>
@@ -800,6 +814,7 @@ export function DesignStudio({
                 Compare selected
               </button>
             )}
+            {notes.at("compare")}
             {comparison && (
               <section>
                 <h3>Evaluation comparison</h3>
@@ -886,7 +901,7 @@ export function DesignStudio({
                               "Review note (optional)",
                             );
                             if (note === null) return;
-                            void execute(async () =>
+                            void execute("case:" + item.id, async () =>
                               setEvaluation(
                                 await request<Entity>(
                                   `/api/v1/agent-evaluations/${evaluation.id}/cases/${item.id}/review`,
@@ -902,6 +917,7 @@ export function DesignStudio({
                           <option value="rejected">Reject</option>
                         </Select>
                       )}
+                      {notes.at("case:" + item.id)}
                     </>
                   )}
                 />
@@ -975,6 +991,7 @@ export function DesignStudio({
                     </button>
                     <button disabled={!writable || !!blocker || (requireEvaluation && !item.evaluation?.passed)}
                       onClick={() => setPendingDeploy(item)}>Deploy</button>
+                    {notes.at("version:" + item.id)}
                     {requireEvaluation && !item.evaluation?.passed && <small>Publish with a passing evaluation to deploy with this gate.</small>}
                     <Detail value={item} />
                   </>

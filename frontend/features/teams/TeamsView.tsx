@@ -5,7 +5,7 @@ import { useUnsaved } from "@/hooks/useUnsaved";
 import { APIError, errorMessage } from "@/lib/api";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
-import { DataState, Feedback, Modal, ResourceTable, type ViewProps } from "@/features/shared/View";
+import { DataState, Feedback, Modal, ResourceTable, useHeldFocus, type ViewProps } from "@/features/shared/View";
 import { definitionsApi, DEFINITIONS_PATH, runsApi, teamsApi, TEAMS_PATH } from "./api";
 import { PersonaEditor } from "./PersonaEditor";
 import { MemberDiscovery } from "./AgentCapabilities";
@@ -387,6 +387,7 @@ export function TeamForm({
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false),
     [starting, setStarting] = useState(false);
+  useHeldFocus(busy);
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
   const change = (patch: Partial<Team>) => setDraft((old) => ({ ...old, ...patch }));
@@ -433,22 +434,7 @@ export function TeamForm({
       </div>
       {!writable && <p className="feedback">You have read-only access to teams.</p>}
       <ErrorSummary errors={errors} idFor={fieldId} focusToken={attempt} />
-      <Feedback error={error} message={notice} />
-      {conflict?.latest && (
-        <button
-          type="button"
-          onClick={() => {
-            const latest = conflict.latest as Team;
-            setDraft(latest);
-            setSaved(latest);
-            setBaseline(comparable(latest));
-            setConflict(null);
-            setError("");
-          }}
-        >
-          Discard my changes and load the latest revision
-        </button>
-      )}
+      <Feedback message={notice} />
       <div className="form-grid">
         <ProjectField id="team-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value, members: [] })} />
         <TextField id="team-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} onChange={(value) => change({ name: value })} />
@@ -546,6 +532,22 @@ export function TeamForm({
           )}
           {saved.id && dirty && <small className="team-muted">Save to start a run of the current team.</small>}
         </div>
+      )}
+      <Feedback error={error} />
+      {conflict?.latest && (
+        <button
+          type="button"
+          onClick={() => {
+            const latest = conflict.latest as Team;
+            setDraft(latest);
+            setSaved(latest);
+            setBaseline(comparable(latest));
+            setConflict(null);
+            setError("");
+          }}
+        >
+          Discard my changes and load the latest revision
+        </button>
       )}
       {saved.id && (
         <RevisionHistory<Team>

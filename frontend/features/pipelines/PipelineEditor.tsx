@@ -4,13 +4,15 @@ import { DownloadButton } from "@/components/ui/DownloadButton";
 import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { CodeBlock } from "@/components/ui/CodeBlock";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { request, errorMessage, APIError } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { items, hasService, type Entity } from "@/lib/types";
 import {
   Feedback,
+  useHeldFocus,
+  usePlacedFeedback,
   DataState,
   ResourceTable,
   type ViewProps,
@@ -191,6 +193,8 @@ export function PipelineEditor({
         : null,
     );
   const [dirty, setDirty] = useState(false);
+  // Schedules and revisions stand far below Save, so each reports beside itself.
+  const notes = usePlacedFeedback();
   useUnsaved(dirty);
   const [definition, setDefinition] = useState<Definition>(() =>
       defaultDefinition(project),
@@ -210,6 +214,7 @@ export function PipelineEditor({
       revision: number;
       parts: ReturnType<typeof pipelineLineDiff>;
     } | null>(null);
+  useHeldFocus(busy);
   const yamlRef = useRef<HTMLTextAreaElement>(null),
     sequence = useRef(0),
     loaded = useRef("");
@@ -1081,8 +1086,10 @@ export function PipelineEditor({
             <section className="panel">
               <h2>Active schedules</h2>
               {schedules.length ? (
-                schedules.map((schedule) => (
-                  <div className="toolbar" key={schedule.index}>
+                schedules.map((schedule) => {
+                  const place = `schedule:${schedule.index}`;
+                  return <Fragment key={schedule.index}>
+                  <div className="toolbar">
                     <span className="status">
                       {schedule.paused ? "Paused" : "Active"}
                     </span>
@@ -1106,6 +1113,7 @@ export function PipelineEditor({
                       disabled={!writable || busy}
                       onClick={async () => {
                         setBusy(true);
+                        notes.clear();
                         try {
                           await request(
                             `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/triggers/${schedule.index}/${schedule.paused ? "resume" : "pause"}`,
@@ -1113,13 +1121,14 @@ export function PipelineEditor({
                           );
                           loaded.current = "";
                           definitionQuery.reload();
-                          setNotice(
+                          notes.say(
+                            place,
                             schedule.paused
                               ? "Schedule resumed."
                               : "Schedule paused.",
                           );
                         } catch (failure) {
-                          setError(errorMessage(failure));
+                          notes.fail(place, errorMessage(failure));
                         } finally {
                           setBusy(false);
                         }
@@ -1128,7 +1137,9 @@ export function PipelineEditor({
                       {schedule.paused ? "Resume" : "Pause"}
                     </button>
                   </div>
-                ))
+                  {notes.at(place)}
+                  </Fragment>;
+                })
               ) : (
                 <p>Manual / API execution only.</p>
               )}
@@ -1158,6 +1169,7 @@ export function PipelineEditor({
                       <>
                         <button
                           onClick={async () => {
+                            notes.clear();
                             try {
                               const [old, current] = await Promise.all([
                                 request<Entity>(
@@ -1172,7 +1184,7 @@ export function PipelineEditor({
                                 parts: pipelineLineDiff(old.yaml, current.yaml),
                               });
                             } catch (failure) {
-                              setError(errorMessage(failure));
+                              notes.fail(`revision:${revision.revision}`, errorMessage(failure));
                             }
                           }}
                         >
@@ -1188,6 +1200,7 @@ export function PipelineEditor({
                             )
                               return;
                             setBusy(true);
+                            notes.clear();
                             try {
                               await request(
                                 `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/revisions/${revision.revision}/rollback`,
@@ -1196,11 +1209,12 @@ export function PipelineEditor({
                               loaded.current = "";
                               definitionQuery.reload();
                               revisions.reload();
-                              setNotice(
+                              notes.say(
+                                `revision:${revision.revision}`,
                                 `Restored revision ${revision.revision}.`,
                               );
                             } catch (failure) {
-                              setError(errorMessage(failure));
+                              notes.fail(`revision:${revision.revision}`, errorMessage(failure));
                             } finally {
                               setBusy(false);
                             }
@@ -1208,6 +1222,7 @@ export function PipelineEditor({
                         >
                           Roll back
                         </button>
+                        {notes.at(`revision:${revision.revision}`)}
                       </>
                     ) : (
                       <span>Current revision</span>
@@ -1236,6 +1251,7 @@ export function PipelineEditor({
               )}
               <button
                 onClick={async () => {
+                  notes.clear();
                   try {
                     const saved = await request<Entity>(
                       `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
@@ -1243,7 +1259,7 @@ export function PipelineEditor({
                     setYaml(saved.yaml);
                     setMode("yaml");
                   } catch (failure) {
-                    setError(errorMessage(failure));
+                    notes.fail("yaml", errorMessage(failure));
                   }
                 }}
               >
@@ -1251,19 +1267,21 @@ export function PipelineEditor({
               </button>
               <button
                 onClick={async () => {
+                  notes.clear();
                   try {
                     const saved = await request<Entity>(
                       `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
                     );
                     await navigator.clipboard.writeText(saved.yaml);
-                    setNotice("YAML copied.");
+                    notes.say("yaml", "YAML copied.");
                   } catch (failure) {
-                    setError(errorMessage(failure));
+                    notes.fail("yaml", errorMessage(failure));
                   }
                 }}
               >
                 Copy saved YAML
               </button>
+              {notes.at("yaml")}
             </section>
           </>
         )}

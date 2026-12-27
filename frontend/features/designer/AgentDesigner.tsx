@@ -11,7 +11,7 @@ import { request, APIError, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { items, hasService, type Entity } from "@/lib/types";
-import { DataState, Feedback, type ViewProps } from "@/features/shared/View";
+import { DataState, Feedback, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import {
   activeEdge,
   type NodeActivity,
@@ -94,6 +94,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     [saving, setSaving] = useState(false),
     [validation, setValidation] = useState<Entity | null>(null),
     [conflict, setConflict] = useState<Entity | null>(null);
+  // Messages of the canvas and the validation panel. Saving and opening a design
+  // report beside their own buttons, at the top.
+  const notes = usePlacedFeedback();
+  useHeldFocus(saving);
   const [paletteOpen, setPaletteOpen] = useState(true);
   const [expanded, setExpanded] = useState(false),
     [context, setContext] = useState<{
@@ -157,11 +161,14 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         : node.kind === "output"
           ? []
           : ["out"]);
-  const update = (next: GraphDraft, record = true) =>
+  const update = (next: GraphDraft, record = true) => {
+    notes.clear("canvas");
     dispatch({ type: "change", draft: next, record });
+  };
   function open(next: GraphDraft, changed = false) {
     if (dirty && !window.confirm("Discard unsaved changes?")) return;
     generation.current++;
+    notes.clear();
     dispatch({
       type: "open",
       draft: {
@@ -262,7 +269,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     const clip = copied.current;
     if (!clip) return;
     if (draft.nodes.length + clip.nodes.length > 100) {
-      setError("A design can have at most 100 nodes.");
+      notes.fail("canvas", "A design can have at most 100 nodes.");
       return;
     }
     const ids = new Map(
@@ -295,7 +302,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (!source) return;
     const issue = connectionIssue(draft, source.id, to, source.port);
     if (issue) {
-      setError(issue);
+      notes.fail("canvas", issue);
       return;
     }
     update({
@@ -303,7 +310,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       edges: [...draft.edges, { from: source.id, to, from_port: source.port }],
     });
     setConnecting(null);
-    setError("");
   }
   async function save() {
     if (graphIssues(draft).length) {
@@ -348,7 +354,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     }
   }
   async function validate() {
-    setError("");
+    notes.clear("validate");
     try {
       const result = await request<Entity>(
         draft.id
@@ -367,7 +373,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       setValidation(result);
       return result;
     } catch (e) {
-      setError(errorMessage(e));
+      notes.fail("validate", errorMessage(e));
       if (e instanceof APIError && e.body.issues)
         setValidation({ runnable: false, issues: e.body.issues });
     }
@@ -384,7 +390,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }
   function add(kind: string, position?: { x: number; y: number }) {
     if (draft.nodes.length >= 100) {
-      setError("A design can have at most 100 nodes.");
+      notes.fail("canvas", "A design can have at most 100 nodes.");
       return;
     }
     const spec = component(kind);
@@ -462,7 +468,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               if (draft.nodes.length < 100) {
                 update({ ...draft, nodes: [...draft.nodes, clone] });
                 setSelected([clone.id]);
-              }
+              } else notes.fail("canvas", "A design can have at most 100 nodes.");
               setContext(null);
             }}
           >
@@ -626,7 +632,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             onClick={() =>
               void request<GraphDraft>(
                 `/api/v1/agent-designs/${draft.id}`,
-              ).then((value) => open(value))
+              )
+                .then((value) => open(value))
+                .catch((e) => setError(errorMessage(e)))
             }
           >
             Load latest revision
@@ -778,6 +786,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               </label>
             </div>
           </div>
+          {notes.at("canvas")}
           <p className="graph-help">
             Drag components onto the canvas. Move nodes by their labels, connect
             output and input handles, and right-click a node to configure it.
@@ -1291,6 +1300,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           writable={writable}
           validation={validation}
           onValidate={validate}
+          validateNote={notes.at("validate")}
           onIssueNode={(id) => setSelected([id])}
           onSettingsChange={(settings) => update({ ...draft, settings })}
           onNodeStatus={(id, status, port) => {
