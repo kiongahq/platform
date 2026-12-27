@@ -3,9 +3,9 @@ import { TabPanel, Tabs } from "@/components/ui/Tabs";
 import { AccessGuide } from "@/components/console/AccessGuide";
 import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
-import { usePlacedFeedback } from "@/features/shared/View";
+import { FormLock, useHeldFocus, usePlacedFeedback, useRowKeys } from "@/features/shared/View";
 import { useOnScreen } from "@/lib/lateFailure";
 import { serviceLabel } from "@/lib/navigation";
 import {
@@ -74,6 +74,11 @@ const userFields: Field[] = [
 /** The gateway checks no grant or capacity for these roles. See the quota checks
  * in go/internal/httpapi/access.go. */
 const unlimited = (row: RecordData) => ["admin", "operator"].includes(row.role);
+/** The fields that a resource profile decides. */
+const ALLOCATION = [
+  "storage_gb", "vcpus", "memory_gb", "gpus", "gpu_type",
+  "max_vms", "max_projects", "max_runs", "max_functions",
+];
 export function Access({ identity }: OperationsProps) {
   const users = useResource("/api/v1/admin/users"),
     requests = useResource("/api/v1/admin/access-requests"),
@@ -83,6 +88,8 @@ export function Access({ identity }: OperationsProps) {
   const [tab, setTab] = useState("users"),
     [edit, setEdit] = useState<RecordData | null>(null),
     [profile, setProfile] = useState("custom"),
+    // What was typed for the account in the dialog.
+    typed = useRef<{ of: unknown; values: RecordData }>({ of: null, values: {} }),
     [reject, setReject] = useState<RecordData | null>(null);
   const action = useAction(() => {
     users.reload();
@@ -322,10 +329,17 @@ export function Access({ identity }: OperationsProps) {
               max_runs: compute.max_concurrent_runs ?? 1,
               max_functions: compute.max_functions ?? 3,
               disabled: !!edit.disabled,
+              // Another profile changes the allocation, not the rest of the form.
+              ...Object.fromEntries(
+                Object.entries(typed.current.of === edit ? typed.current.values : {})
+                  .filter(([name]) => !ALLOCATION.includes(name)),
+              ),
             };
             return (
               <Form
-                key={profile}
+                // The profiles can arrive after the dialog opened.
+                key={`${profile}:${profile !== "custom" && preset ? "known" : ""}`}
+                onChange={(values) => { typed.current = { of: edit, values }; }}
                 fields={userFields
                   .filter(
                     (field) =>
@@ -340,17 +354,7 @@ export function Access({ identity }: OperationsProps) {
                           (row) => row.subject === edit.subject,
                         )) ||
                       (profile !== "custom" &&
-                        [
-                          "storage_gb",
-                          "vcpus",
-                          "memory_gb",
-                          "gpus",
-                          "gpu_type",
-                          "max_vms",
-                          "max_projects",
-                          "max_runs",
-                          "max_functions",
-                        ].includes(field.name)),
+                        ALLOCATION.includes(field.name)),
                   }))}
                 initial={initial}
                 submit="Save access"
@@ -443,16 +447,13 @@ export function Access({ identity }: OperationsProps) {
 function IAM({ tab }: { tab: string }) {
   const groups = useResource("/api/v1/admin/iam/groups"),
     policies = useResource("/api/v1/admin/iam/policies"),
-    attachments = useResource("/api/v1/admin/iam/attachments"),
-    catalog = useResource("/api/v1/iam/catalog");
+    attachments = useResource("/api/v1/admin/iam/attachments");
   // One dialog at a time. A history that arrives late never replaces an open one.
   const [dialog, setDialog] = useState<{
       kind: "group" | "policy" | "view";
       item: RecordData;
       history?: RecordData[];
-    } | null>(null),
-    [explanation, setExplanation] = useState<RecordData | null>(null),
-    [effective, setEffective] = useState<RecordData | null>(null);
+    } | null>(null);
   const action = useAction(() => {
     groups.reload();
     policies.reload();
@@ -712,80 +713,7 @@ function IAM({ tab }: { tab: string }) {
           </State>
         </section>
       )}
-      {tab === "simulator" && (
-        <section className="panel">
-          <h2>Access simulator</h2>
-          <p>
-            Evaluate an action and resource using effective role, group and
-            policy bindings.
-          </p>
-          <Form
-            fields={[
-              {
-                name: "action",
-                label: "Action",
-                type: "select",
-                required: true,
-                options: (catalog.data?.actions || []).map(
-                  (item: RecordData) => ({
-                    value: item.action,
-                    label: item.action,
-                  }),
-                ),
-              },
-              {
-                name: "resource",
-                label: "Resource",
-                required: true,
-                placeholder: "kionga:project/project-id/pipeline/pipeline-id",
-              },
-              {
-                name: "principal",
-                label: "Account subject",
-                help: "Empty evaluates the current caller.",
-              },
-              { name: "ip", label: "Source IP address" },
-              {
-                name: "resource_profile",
-                label: "Resource profile",
-                type: "select",
-                options: [
-                  { value: "", label: "Caller's profile" },
-                  ...(catalog.data?.profiles || []).map(option),
-                ],
-              },
-            ]}
-            submit="Explain access"
-            onSubmit={async (value) => {
-              const query = new URLSearchParams(
-                Object.entries(value)
-                  .filter(([, value]) => !!value)
-                  .map(([key, value]) => [key, String(value)]),
-              );
-              const result = await request<RecordData>(
-                `/api/v1/iam/explain?${query}`,
-              );
-              setExplanation(result);
-              setEffective(
-                await request<RecordData>(
-                  `/api/v1/iam/effective${value.principal ? `?principal=${encode(value.principal)}` : ""}`,
-                ),
-              );
-            }}
-          />
-          {explanation && (
-            <>
-              <h3>Decision</h3>
-              <Status
-                value={explanation.decision?.allowed ? "Allowed" : "Denied"}
-              />
-              <Facts value={explanation} />
-              <h3>Effective policies</h3>
-              <Detail value={effective} />
-            </>
-          )}
-        </section>
-      )}
+      {tab === "simulator" && <Simulator />}
       {group && (
         <Modal
           title={group.id ? `Edit ${group.name}` : "New group"}
@@ -880,6 +808,98 @@ function IAM({ tab }: { tab: string }) {
   );
 }
 
+/** Explains one access at a time. The decision and the effective policies arrive
+ * together with the question they answer, and leave when the tab does. */
+function Simulator() {
+  const catalog = useResource("/api/v1/iam/catalog");
+  const [answer, setAnswer] = useState<{
+    asked: RecordData;
+    explanation: RecordData;
+    effective: RecordData;
+  } | null>(null);
+  return (
+    <section className="panel">
+      <h2>Access simulator</h2>
+      <p>
+        Evaluate an action and resource using effective role, group and
+        policy bindings.
+      </p>
+      <Form
+        fields={[
+          {
+            name: "action",
+            label: "Action",
+            type: "select",
+            required: true,
+            options: (catalog.data?.actions || []).map(
+              (item: RecordData) => ({
+                value: item.action,
+                label: item.action,
+              }),
+            ),
+          },
+          {
+            name: "resource",
+            label: "Resource",
+            required: true,
+            placeholder: "kionga:project/project-id/pipeline/pipeline-id",
+          },
+          {
+            name: "principal",
+            label: "Account subject",
+            help: "Empty evaluates the current caller.",
+          },
+          { name: "ip", label: "Source IP address" },
+          {
+            name: "resource_profile",
+            label: "Resource profile",
+            type: "select",
+            options: [
+              { value: "", label: "Caller's profile" },
+              ...(catalog.data?.profiles || []).map(option),
+            ],
+          },
+        ]}
+        submit="Explain access"
+        onSubmit={async (value) => {
+          // The answer to the previous question is gone before the next is asked.
+          setAnswer(null);
+          const query = new URLSearchParams(
+            Object.entries(value)
+              .filter(([, value]) => !!value)
+              .map(([key, value]) => [key, String(value)]),
+          );
+          const [explanation, effective] = await Promise.all([
+            request<RecordData>(`/api/v1/iam/explain?${query}`),
+            request<RecordData>(
+              `/api/v1/iam/effective${value.principal ? `?principal=${encode(value.principal)}` : ""}`,
+            ),
+          ]);
+          setAnswer({ asked: value, explanation, effective });
+        }}
+      />
+      {answer && (
+        <>
+          <h3>Decision for {answer.asked.principal || "your account"}</h3>
+          <p>
+            {[
+              `${answer.asked.action} on ${answer.asked.resource}`,
+              answer.asked.ip && `from ${answer.asked.ip}`,
+              answer.asked.resource_profile && `with profile ${answer.asked.resource_profile}`,
+            ].filter(Boolean).join(", ")}
+          </p>
+          <Status
+            value={answer.explanation.decision?.allowed ? "Allowed" : "Denied"}
+          />
+          <Facts value={answer.explanation} />
+          <h3>Effective policies</h3>
+          <Detail value={answer.effective} />
+        </>
+      )}
+    </section>
+  );
+}
+
 function PolicyEditor({
   policy,
   onClose,
@@ -898,6 +918,8 @@ function PolicyEditor({
     ),
     [json, setJson] = useState(""),
     [busy, setBusy] = useState(false);
+  const rows = useRowKeys(statements.length);
+  useHeldFocus(busy);
   const notes = usePlacedFeedback(),
     onScreen = useOnScreen();
   function changeMode(next: string) {
@@ -910,6 +932,7 @@ function PolicyEditor({
         setName(draft.name || "");
         setDescription(draft.description || "");
         setStatements(draft.statements || []);
+        rows.reset();
       }
       setMode(next);
     } catch (error) {
@@ -963,19 +986,22 @@ function PolicyEditor({
     >
       <div className="tabs">
         <button
+          disabled={busy}
           aria-pressed={mode === "form"}
           onClick={() => mode !== "form" && changeMode("form")}
         >
           Form
         </button>
         <button
+          disabled={busy}
           aria-pressed={mode === "json"}
           onClick={() => mode !== "json" && changeMode("json")}
         >
           JSON
         </button>
       </div>
-      <form onSubmit={save} onChange={() => notes.clear()} className="stack">
+      <form onSubmit={save} onChange={() => notes.clear()} className="stack" aria-busy={busy}>
+        <FormLock busy={busy}>
         <label>
           Policy ID
           <input
@@ -1013,7 +1039,7 @@ function PolicyEditor({
               />
             </label>
             {statements.map((statement, index) => (
-              <fieldset key={index}>
+              <fieldset key={rows.at(index)}>
                 <legend>Statement {index + 1}</legend>
                 <div className="form-grid">
                   <label>
@@ -1070,9 +1096,10 @@ function PolicyEditor({
                 <button
                   type="button"
                   className="danger"
-                  onClick={() =>
-                    setStatements((old) => old.filter((_, i) => i !== index))
-                  }
+                  onClick={() => {
+                    rows.remove(index);
+                    setStatements((old) => old.filter((_, i) => i !== index));
+                  }}
                 >
                   Remove statement
                 </button>
@@ -1091,6 +1118,7 @@ function PolicyEditor({
             </button>
           </>
         )}
+        </FormLock>
         {notes.at("")}
         <button disabled={busy} type="submit" className="primary">
           {busy ? "Saving…" : "Save policy"}
