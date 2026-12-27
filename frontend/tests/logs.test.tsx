@@ -240,6 +240,101 @@ test("a refresh drops lines that the new page no longer holds", async () => {
   assert.deepEqual(Tail.all.map(tail => tail.closed), [true, true, false]);
 });
 
+// The gateway's paging: newest first, a page of lines is cut before access is
+// checked, so a page can come back short or empty with more behind it.
+function logGateway(entries: { sequence: number; pipeline: string }[], size: number) {
+  const hidden = new Set<string>();
+  const visible = (rows: typeof entries) => rows.filter(row => !hidden.has(row.pipeline))
+    .map(row => ({ sequence: row.sequence, message: `${row.pipeline}${row.sequence}`, ts: "2026-01-01T00:00:00Z" }));
+  const read = (path: string) => {
+    const before = Number(new URL(path, "http://localhost").searchParams.get("before")) || Infinity;
+    const page = entries.filter(row => row.sequence < before).sort((a, b) => b.sequence - a.sequence).slice(0, size);
+    return { body: { items: visible(page), ...(page.length === size ? { next_before: page.at(-1)!.sequence } : {}) } };
+  };
+  const after = (tail: Tail) => visible(entries.filter(row => row.sequence > Number(new URL(tail.url, "http://localhost").searchParams.get("after"))));
+  return { hidden, read, after };
+}
+const shown = () => [...document.querySelectorAll(".logs tbody tr")].map(row => row.lastElementChild?.textContent);
+const numbered = (pipeline: string, from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ pipeline, sequence: from + i }));
+
+test("loading earlier lines reads the shown ones again, with the access of now", async () => {
+  Object.assign(globalThis, { EventSource: Tail });
+  Tail.all = [];
+  const entries = [...numbered("A", 1, 4), ...numbered("B", 5, 6), ...numbered("A", 7, 8)];
+  const logs = logGateway(entries, 3);
+  const { view } = open({ "/api/v1/logs": logs.read });
+  await view.findByText("A8");
+  assert.deepEqual(shown(), ["B6", "A7", "A8"]);
+  fireEvent.click(view.getByLabelText("Live tail"));
+  await waitFor(() => assert.equal(Tail.all.length, 1));
+  // New lines move the page borders. Every line still shows once, in order.
+  entries.push(...numbered("B", 9, 10));
+  Tail.all[0].send(...logs.after(Tail.all[0]));
+  fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+  await waitFor(() => assert.deepEqual(shown(), ["A2", "A3", "A4", "B5", "B6", "A7", "A8", "B9", "B10"]));
+  await waitFor(() => assert.equal(Tail.all.length, 2));
+  assert.match(Tail.all[1].url, /after=10(&|$)/);
+
+  logs.hidden.add("B");
+  fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+  Tail.all[1].send({ sequence: 11, message: "B11", ts: "2026-01-01T00:00:00Z" });
+  await waitFor(() => assert.deepEqual(shown(), ["A1", "A2", "A3", "A4", "A7", "A8"]));
+  assert.ok(!view.queryByRole("button", { name: "Load earlier lines" }));
+  await waitFor(() => assert.deepEqual(Tail.all.map(tail => tail.closed), [true, true, false]));
+});
+
+test("a page without readable lines does not make the tail repeat earlier ones", async () => {
+  for (const tailFirst of [true, false]) {
+    Object.assign(globalThis, { EventSource: Tail });
+    Tail.all = [];
+    const logs = logGateway([...numbered("A", 1, 3), ...numbered("B", 4, 6)], 3);
+    logs.hidden.add("B");
+    const { view } = open({ "/api/v1/logs": logs.read });
+    const earlier = await view.findByRole("button", { name: "Load earlier lines" });
+    fireEvent.click(view.getByLabelText("Live tail"));
+    await waitFor(() => assert.equal(Tail.all.length, 1));
+    if (tailFirst) Tail.all[0].send(...logs.after(Tail.all[0]));
+    fireEvent.click(earlier);
+    await waitFor(() => assert.deepEqual(shown(), ["A1", "A2", "A3"]));
+    await waitFor(() => assert.equal(Tail.all.length, 2));
+    Tail.all[1].send(...logs.after(Tail.all[1]));
+    assert.deepEqual(shown(), ["A1", "A2", "A3"]);
+    assert.match(Tail.all[0].url, /after=3(&|$)/);
+    cleanup();
+  }
+});
+
+test("the live tail returns after a failed read and ignores one opened during a read", async () => {
+  Object.assign(globalThis, { EventSource: Tail });
+  Tail.all = [];
+  const line = (sequence: number, message: string) => ({ sequence, message, ts: "2026-01-01T00:00:00Z" });
+  let answer = (_: Reply) => {};
+  const { view } = open({ "/api/v1/logs": () => new Promise<Reply>(resolve => { answer = resolve; }) });
+  const reply = (value: Reply) => act(async () => answer(value));
+  await reply({ body: { items: [line(5, "first")] } });
+  const live = view.getByLabelText("Live tail");
+  fireEvent.click(live);
+  await waitFor(() => assert.equal(Tail.all.length, 1));
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await reply({ status: 503, body: { message: "Try later" } });
+  await view.findByText("Try later");
+  assert.ok(Tail.all[0].closed);
+  assert.ok(!view.queryByText("first"));
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await reply({ body: { items: [line(5, "first")] } });
+  await waitFor(() => assert.equal(Tail.all.length, 2));
+
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  fireEvent.click(live);
+  fireEvent.click(live);
+  assert.equal(Tail.all.length, 3);
+  Tail.all[2].send(line(6, "during"));
+  await reply({ body: { items: [line(5, "first")] } });
+  Tail.all[2].send(line(7, "late"));
+  assert.deepEqual(shown(), ["first"]);
+  await waitFor(() => assert.deepEqual(Tail.all.map(tail => tail.closed), [true, true, true, false]));
+});
+
 test("results of one design never show under another", async () => {
   const seen: string[] = [];
   const onCommit = () => {

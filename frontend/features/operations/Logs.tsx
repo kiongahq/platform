@@ -22,7 +22,7 @@ function LogLines({
     [loading, setLoading] = useState(false),
     [loaded, setLoaded] = useState(false),
     [error, setError] = useState("");
-  // Counts the pages read, so that the live tail opens again after each one.
+  // Counts the reads, so that the live tail opens again after each one.
   const [pages, setPages] = useState(0);
   const newest = useRef(0);
   const stopTail = useRef(() => {});
@@ -48,26 +48,33 @@ function LogLines({
     setLoading(true);
     setError("");
     // Lines still on their way were allowed before this read, and perhaps not
-    // after it. The tail starts again behind the new page, so none is lost.
-    if (!earlier) stopTail.current();
-    const reached = newest.current;
+    // after it. The tail starts again behind what is read, so none is lost.
+    stopTail.current();
     try {
-      const page = await request<RecordData>(
-        `/api/v1/logs?${params({ order: "desc", limit: 200, ...(earlier ? { before } : {}) })}`,
-        { signal },
-      );
-      if (signal?.aborted) return;
-      const next = [...(page.items || [])].reverse();
-      const last = next.at(-1)?.sequence || 0;
-      setBefore(page.next_before || 0);
-      if (earlier) {
-        setLines((old) => [...next, ...old]);
-        return;
+      // Every line on the page is read again, also to add earlier ones, because
+      // access or the time window may have changed. Pages never overlap.
+      const next: RecordData[] = [];
+      let cursor = 0, top = newest.current, more = true;
+      while (more) {
+        const page = await request<RecordData>(
+          `/api/v1/logs?${params({ order: "desc", limit: 200, before: cursor || undefined })}`,
+          { signal },
+        );
+        if (signal?.aborted) return;
+        next.unshift(...[...(page.items || [])].reverse());
+        const following = page.next_before || 0;
+        // A page can hold only lines that this person may not read. The tail
+        // then starts at its end, so that it does not repeat earlier lines.
+        if (!cursor && !page.items?.length && following) top = Math.max(top, following - 1);
+        // Earlier lines are one full page that starts where the old ones ended.
+        more = earlier && following > 0 && (!cursor || cursor > before);
+        cursor = following;
       }
-      // The new page replaces every line, because access or the time window
-      // may have changed.
+      // Someone may have turned the tail off and on during the read.
+      stopTail.current();
+      setBefore(cursor);
       setLines(next);
-      newest.current = last || reached;
+      newest.current = next.at(-1)?.sequence || top;
       setLoaded(true);
       setPages((count) => count + 1);
     } catch (error) {
