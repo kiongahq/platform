@@ -33,3 +33,49 @@ func TestFrontendRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestUnknownAddressShowsAPage(t *testing.T) {
+	files := fstest.MapFS{"404.html": {Data: []byte("the page with a way back")}, "console.html": {Data: []byte("console")}, "console/rags.html": {Data: []byte("RAGs")}, "_next/static/app.js": {Data: []byte("code")}}
+	browser := "text/html,application/xhtml+xml,*/*;q=0.8"
+	for _, tc := range []struct {
+		name, method, path, accept string
+		page                       bool
+	}{
+		{"a mistyped page", http.MethodGet, "/console/overview", browser, true},
+		{"a trailing slash", http.MethodGet, "/console/overview/", browser, true},
+		{"a page that the export lacks", http.MethodGet, "/console/logs", browser, true},
+		{"an old address", http.MethodGet, "/blog.html?slug=first", browser, true},
+		{"the page itself", http.MethodGet, "/404.html", browser, true},
+		{"a folder", http.MethodGet, "/_next/static", browser, true},
+		{"only the headers", http.MethodHead, "/missing", browser, true},
+		{"a script", http.MethodGet, "/_next/static/old.js", "*/*", false},
+		{"an image", http.MethodGet, "/old.png", "image/avif,image/*,*/*;q=0.8", false},
+		{"no preference", http.MethodGet, "/missing", "", false},
+		{"an unknown API route", http.MethodGet, "/api/v1/nothing", browser, false},
+		{"a write", http.MethodPost, "/missing", browser, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRequest(tc.method, tc.path, nil)
+			r.Header.Set("Accept", tc.accept)
+			w := httptest.NewRecorder()
+			frontendHandler(files).ServeHTTP(w, r)
+			want, kind := "404 page not found\n", "text/plain; charset=utf-8"
+			if tc.page {
+				want, kind = "the page with a way back", "text/html; charset=utf-8"
+			}
+			if tc.method == http.MethodHead {
+				want = ""
+			}
+			if w.Code != http.StatusNotFound || w.Body.String() != want || w.Header().Get("Content-Type") != kind {
+				t.Fatalf("got %d %q %q", w.Code, w.Header().Get("Content-Type"), w.Body.String())
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	r := newTestRequest(http.MethodGet, "/missing", nil)
+	r.Header.Set("Accept", browser)
+	frontendHandler(fstest.MapFS{}).ServeHTTP(w, r)
+	if w.Code != http.StatusNotFound || w.Body.String() != "404 page not found\n" {
+		t.Fatalf("an export without the page: got %d %q", w.Code, w.Body.String())
+	}
+}

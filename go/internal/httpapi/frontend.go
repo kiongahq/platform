@@ -19,6 +19,22 @@ func frontendHandler(files fs.FS) http.Handler {
 	for _, view := range []string{"posts", "drafts", "reviews", "media", "authors", "settings", "new", "edit"} {
 		pages["/studio/"+view] = "studio/" + view + ".html"
 	}
+	// A person who opens an unknown address gets a page with a way back. Scripts,
+	// images and API clients get the short text.
+	notFound := func(w http.ResponseWriter, r *http.Request) {
+		page, err := fs.ReadFile(files, "404.html")
+		reads := r.Method == http.MethodGet || r.Method == http.MethodHead
+		if err != nil || !reads || strings.HasPrefix(r.URL.Path, "/api/") || !strings.Contains(r.Header.Get("Accept"), "text/html") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNotFound)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(page)
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route := r.URL.Path
 		if route == "/" {
@@ -50,7 +66,7 @@ func frontendHandler(files fs.FS) http.Handler {
 			}
 			data, err := fs.ReadFile(files, file)
 			if err != nil {
-				http.NotFound(w, r)
+				notFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -60,8 +76,9 @@ func frontendHandler(files fs.FS) http.Handler {
 			}
 			return
 		}
-		if strings.HasSuffix(route, ".html") || strings.HasSuffix(route, "/") {
-			http.NotFound(w, r)
+		// A folder of the export is not a page either.
+		if file, err := fs.Stat(files, strings.TrimPrefix(route, "/")); err != nil || file.IsDir() || strings.HasSuffix(route, ".html") {
+			notFound(w, r)
 			return
 		}
 		// Next.js static exports include text component payloads for client navigation.

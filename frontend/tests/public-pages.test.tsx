@@ -2,11 +2,13 @@ import './setup-dom';
 import React from 'react';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { render, cleanup, waitFor, fireEvent } from '@testing-library/react';
 import { LoginPage } from '../components/pages/LoginPage';
 import { WorkspacePage } from '../components/pages/WorkspacePage';
 import { ApiDocsPage } from '../components/pages/ApiDocsPage';
 import RootPage from '../app/page';
+import NotFound from '../app/not-found';
 import { safeWebsiteURL, websiteHref } from '../lib/site';
 import { publicationHref } from '../lib/publication';
 Object.assign(globalThis, { self: window });
@@ -15,6 +17,21 @@ function setup(path: string, handler: (path: string, options?: RequestInit) => u
   globalThis.fetch = async (path, options) => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => handler(String(path), options) }) as unknown as Response;
 }
 afterEach(cleanup);
+test('an unknown address says so and leads back to the console',()=>{
+  const view=render(<NotFound/>);
+  view.getByRole('heading',{level:1,name:'Page not found'});
+  assert.equal(view.getByRole('link',{name:'Open the console'}).getAttribute('href'),'/console');
+});
+test('a page title leaves the product name to the layout, which adds it',()=>{
+  const app=new URL('../app/',import.meta.url);
+  assert.match(readFileSync(new URL('layout.tsx',app),'utf8'),/template: "%s \| Kionga"/);
+  const pages=readdirSync(app,{recursive:true}).map(String).filter(file=>/(page|not-found)\.tsx$/.test(file)&&file!=='page.tsx'&&!file.startsWith('(app)/console'));
+  assert.ok(pages.length>10);
+  for(const file of pages){
+    const title=/title: (["'])(.*?)\1/.exec(readFileSync(new URL(file,app),'utf8'))?.[2];
+    assert.ok(title&&!title.includes('Kionga'),`${file}: ${title}`);
+  }
+});
 test('login displays organization providers safely and retains local fallback', async () => {
   setup('/login?return_to=%2Fconsole%2Fprojects', () => ({local:true,providers:[{id:'team',name:'<img src=x onerror=bad()>',type:'oidc'}]}));
   const view=render(<LoginPage/>);

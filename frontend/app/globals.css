@@ -122,6 +122,7 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 
 .login-page { min-height: 100dvh; padding: var(--space-8); display: grid; align-content: center; }
 .login-page > .wordmark { position: absolute; top: var(--space-6); left: var(--space-8); }
+.not-found { width: min(560px,100%); margin: auto; }
 .login-shell { width: min(960px,100%); margin: auto; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); border: 1px solid var(--color-rule); background: var(--color-key-face); border-radius: var(--radius-card); }
 .login-copy { padding: var(--space-12); background: var(--color-paper-2); border-right: 1px solid var(--color-rule); } .login-copy h1 { font-size: 44px; }
 .login-card { padding: var(--space-12); } .login-card h2 { margin-top: 0; } .sso-options { display: grid; gap: var(--space-3); margin-bottom: var(--space-5); } .login-divider { font-size: 13px; color: var(--color-muted); }
