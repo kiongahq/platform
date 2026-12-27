@@ -1,0 +1,328 @@
+package redact
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// These masks are for somebody who decides about a command. They say that more
+// than a secret may be hidden: other text in the same place, or everything up to
+// the end of the argument.
+const (
+	hiddenMore = Mask + " [more is hidden here]"
+	hiddenRest = Mask + " and the rest of this argument"
+)
+
+// Shown is String for somebody who decides about a command. It has two rules: it
+// shows no part of a secret, and it says so where it may hide more than one.
+//
+// A secret is hidden alone only when the text up to its end can be read in one
+// way. Everything else goes from the secret to the end of the text: a guess about
+// escaped quotes or a command in the middle of a value would break a rule.
+func Shown(text string) string {
+	for _, value := range known() {
+		text = strings.ReplaceAll(text, value, Mask)
+	}
+	text, cut := cutPatterns(text)
+	var out strings.Builder
+	whole := &reading{text: text}
+	// The part that is hidden and not written yet.
+	from, to, more, line := 0, 0, false, false
+	flush := func() {
+		if to == from {
+			return
+		}
+		if out.WriteString(Mask); more {
+			out.WriteString(strings.TrimPrefix(hiddenMore, Mask))
+		}
+	}
+	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
+		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
+		rest := text[start:]
+		word := rest[:len(rest)-len(strings.TrimLeft(rest, letters))]
+		if rest == "" || masks.MatchString(rest) || Plain(name, word) && ends.MatchString(rest[len(word):]) {
+			continue
+		}
+		kind := strings.TrimSpace(separator)
+		if kind == "" {
+			if at[2] < 0 || !optionValue(name, rest[:nextStop(rest)]) {
+				continue // ordinary words, or an option without a value
+			}
+		}
+		v := value{
+			name: at[0], start: start,
+			cookie: at[6] >= 0 && cookieName.MatchString(name),
+			field:  literal.MatchString(separator),
+			// password: a b and password = a b have the rest of the line.
+			line: kind != "" && kind != separator || strings.HasSuffix(kind, ":"),
+			// TOKEN= deploy runs deploy.
+			more: strings.Contains(separator, "\n") || kind == "=" && separator != kind && separator[0] == '=',
+		}
+		// TOKEN=a;COOKIE=b; c=d is hidden up to the first space, and the second
+		// name goes on after it.
+		inside := to > from && start <= to
+		if start < to && (line || !v.cookie && !v.line) {
+			continue
+		}
+		end, hidesMore, ok := whole.end(v)
+		if !ok {
+			if !inside {
+				flush()
+				out.WriteString(text[to:start])
+				from = start
+			}
+			text, cut, to = text[:from], true, from
+			break
+		}
+		switch {
+		case inside && end > start:
+			to, more, line = max(to, end), true, true
+		case end > start:
+			flush()
+			out.WriteString(text[to:start])
+			from, to, more, line = start, end, hidesMore, v.cookie || v.line
+		}
+	}
+	flush()
+	out.WriteString(text[to:])
+	shown := maskPatterns(out.String())
+	if cut {
+		shown += hiddenMore
+	}
+	return shown
+}
+
+const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+var (
+	masks      = regexp.MustCompile(`^` + regexp.QuoteMeta(Mask) + `(?:$|[\s,;&|<>)}\]@]|(?:\\*["'])+(?:$|[\s,;:&|<>)}\]]))`)
+	ends       = regexp.MustCompile(`^(?:$|[\s"',;&|)}\]\\])`)
+	cookieName = regexp.MustCompile(`(?i)cookies?$`)
+	schemeOnly = regexp.MustCompile(`(?i)^(?:basic|bearer|token|apikey|negotiate|ntlm)[ \t]+[A-Za-z0-9._~+/=:-]+$`)
+	// A program in quotes follows: sh -c "TOKEN=a deploy".
+	programNext = regexp.MustCompile(`\s-[A-Za-z]*c\s*$`)
+	withLogin   = regexp.MustCompile(`://[^\s:/@]+:[^\s@/]+@`)
+	keyBlock    = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
+)
+
+// cutPatterns ends the text before a login or a private key that has something
+// in it that a shell would act on.
+func cutPatterns(text string) (string, bool) {
+	from := len(text)
+	for _, at := range withLogin.FindAllStringIndex(text, -1) {
+		if strings.ContainsAny(text[at[0]:at[1]], "'\"\\`$;|&<>(){}") {
+			from = min(from, at[0]+len("://"))
+			break
+		}
+	}
+	for _, at := range keyBlock.FindAllStringIndex(text, -1) {
+		if strings.ContainsAny(text[at[0]:at[1]], "'\"`$;|&<>(){}") {
+			from = min(from, at[0])
+			break
+		}
+	}
+	return text[:from], from < len(text)
+}
+
+// value is a place where a secret starts.
+type value struct {
+	name, start int
+	cookie      bool
+	field       bool // its name is in quotes, as in JSON
+	line        bool // it can have spaces
+	more        bool // something else may be hidden with it
+}
+
+// reading is a text that is read as a shell reads it, from left to right. What
+// is in quotes is a text of its own, with the quotes in it.
+type reading struct {
+	text    string
+	from    []int // where each byte is in the text around it; nil outside quotes
+	next    int   // up to where it has been read
+	open    int   // where the quote that is open starts, or -1 behind the last one
+	inside  *reading
+	close   int
+	program bool // the text is a command, not an argument
+	depth   int
+	comment int // where the last comment ends
+	unclear bool
+}
+
+// maxNesting is how many quotes inside quotes are followed.
+const maxNesting = 3
+
+// end returns where a value ends and whether it may have more in it than a
+// secret. It is not ok when there is more than one way to read the text.
+func (r *reading) end(v value) (end int, more, ok bool) {
+	if !r.read(v.start) {
+		return 0, false, false
+	}
+	if r.inside == nil {
+		return r.valueEnd(v)
+	}
+	in, inner := r.inside, v
+	inner.name, _ = slices.BinarySearch(in.from, v.name)
+	inner.start, _ = slices.BinarySearch(in.from, v.start)
+	if inner.name == 0 && v.name > r.open && !in.program {
+		// "TOKEN=a b" is one argument.
+		end, more = len(in.text), v.more || !plainText(in.text[inner.start:])
+	} else if end, more, ok = in.end(inner); !ok {
+		return 0, false, false
+	}
+	if end == len(in.text) {
+		// "TOKEN=a"b goes on behind the quote.
+		return r.close, more && end > inner.start, stops.MatchString(r.text[r.close+1:])
+	}
+	return in.from[end], more, true
+}
+
+// read goes on to a position and reports whether the text up to there is clear.
+func (r *reading) read(to int) bool {
+	for !r.unclear && r.next < to {
+		if r.inside != nil {
+			if to <= r.close {
+				return true
+			}
+			r.next, r.inside = r.close+1, nil
+			continue
+		}
+		at := r.next
+		r.next++
+		switch c := r.text[at]; c {
+		case '\\':
+			r.unclear = true
+		case '<':
+			r.unclear = strings.HasPrefix(r.text[at+1:], "<")
+		case '#':
+			if at >= r.comment && (at == 0 || strings.IndexByte(" \t\n;&|(", r.text[at-1]) >= 0) {
+				line, _, _ := strings.Cut(r.text[at:], "\n")
+				r.comment = at + len(line)
+				r.unclear = strings.ContainsAny(line, "'\"") // it can have only one
+			}
+		case '"', '\'':
+			close, _, ok := quotedPart(r.text, at)
+			if !ok || r.depth == maxNesting {
+				r.unclear = true
+			} else if to > close {
+				r.next = close + 1
+			} else {
+				r.open, r.close = at, close
+				r.inside = r.quoted(at, close)
+			}
+		}
+	}
+	return !r.unclear
+}
+
+// quoted returns the text between two quotes as the command there gets it.
+func (r *reading) quoted(open, close int) *reading {
+	in := &reading{depth: r.depth + 1, program: programNext.MatchString(r.text[max(0, open-20):open])}
+	var text strings.Builder
+	for at := open + 1; at < close; at++ {
+		position := at
+		if r.text[open] == '"' && r.text[at] == '\\' && strings.IndexByte("\"\\$`", r.text[at+1]) >= 0 {
+			at++
+		}
+		in.from = append(in.from, position)
+		text.WriteByte(r.text[at])
+	}
+	in.text = text.String()
+	return in
+}
+
+// quotedPart returns where the quote that opens at a position closes, and
+// whether a command runs in it. It is not ok when that is unclear: 'a\' ends in a
+// shell and goes on in other languages.
+func quotedPart(text string, open int) (close int, runs, ok bool) {
+	for at := open + 1; at < len(text); at++ {
+		switch {
+		case text[at] == text[open]:
+			return at, runs, text[open] == '"' || text[at-1] != '\\'
+		case text[open] == '\'':
+		case text[at] == '\\':
+			at++
+		case text[at] == '`', strings.HasPrefix(text[at:], "$("):
+			return 0, true, false // it can have quotes of its own
+		}
+	}
+	return 0, false, false
+}
+
+// stops matches what can follow a value in quotes.
+var stops = regexp.MustCompile(`^(?:$|[\s,;:&|<>)}\]])`)
+
+// valueEnd returns the end of a value outside quotes.
+func (r *reading) valueEnd(v value) (end int, more, ok bool) {
+	text, at := r.text, v.start
+	if at == len(text) || strings.IndexByte("|<>{[(", text[at]) >= 0 {
+		return at, false, at == len(text)
+	}
+	quote := text[at] == '"' || text[at] == '\''
+	if v.cookie && !v.field || v.line && !v.field && !quote {
+		line, after, _ := strings.Cut(text[at:], "\n")
+		// A value can go on in the next line when that starts with a space.
+		ok = !strings.ContainsAny(line, "'\"\\`") && !strings.HasPrefix(after, " ") && !strings.HasPrefix(after, "\t")
+		return at + len(line), v.more || !plainText(line), ok
+	}
+	return word(text, at, v.field, v.more)
+}
+
+// nextField finds a comma that can end a value, as in token=a,amount=500.
+var nextField = regexp.MustCompile(`,-{0,2}[A-Za-z0-9_.-]*[=:]`)
+
+// plainText reports that a text can only be a secret: one word, or the scheme
+// and the credential of a header.
+func plainText(text string) bool {
+	return schemeOnly.MatchString(text) || !strings.ContainsAny(text, operators+" \t\r'\"{}[]$\\#") && !nextField.MatchString(text)
+}
+
+// nextStop returns where the space after a word is.
+func nextStop(text string) int {
+	if i := strings.IndexAny(text, " \t\r\n"); i >= 0 {
+		return i
+	}
+	return len(text)
+}
+
+// word returns the end of a word that has parts with and without quotes. An
+// operator between two parts can belong to a password, so the word goes on.
+func word(text string, at int, field, hidden bool) (end int, more, ok bool) {
+	more = hidden
+	start, comma, afterQuote := at, false, false
+	defer func() {
+		more = more || ok && comma && nextField.MatchString(text[start:end])
+	}()
+	for at < len(text) {
+		switch c := text[at]; {
+		case strings.IndexByte(" \t\r\n", c) >= 0:
+			return at, more, true
+		case c == '"' || c == '\'':
+			close, _, ok := quotedPart(text, at)
+			if !ok {
+				return 0, false, false
+			}
+			more = more || strings.ContainsAny(text[at+1:close], operators+`'"`)
+			at, afterQuote = close, true
+		case strings.IndexByte(",;&|<>)}]", c) >= 0:
+			behind := strings.TrimLeft(text[at:], ",;&|<>)}]")
+			run := text[at : len(text)-len(behind)]
+			if afterQuote || field || behind == "" || strings.IndexByte(" \t\r\n", behind[0]) >= 0 {
+				return at, more, true
+			}
+			comma, more = true, more || strings.Trim(run, ",") != ""
+			at += len(run) - 1
+		case c == '$':
+			if at+1 == len(text) || text[at+1] != '_' && strings.IndexByte(letters, text[at+1]) < 0 {
+				return 0, false, false
+			}
+			afterQuote = false
+		case strings.IndexByte("\\`(){}[]#", c) >= 0:
+			return 0, false, false
+		default:
+			afterQuote = false
+		}
+		at++
+	}
+	return at, more, true
+}

@@ -54,18 +54,6 @@ func Plain(name, value string) bool {
 	return countName.MatchString(name) && count.MatchString(value)
 }
 
-// These masks are for somebody who decides about a command. They say that more
-// than a secret may be hidden: other text in the same place, or everything up to
-// the end of the argument.
-const (
-	hiddenMore = Mask + " [more is hidden here]"
-	hiddenRest = Mask + " and the rest of this argument"
-)
-
-// Shown is String for somebody who decides about a command: the mask says so
-// where more than a secret may be hidden.
-func Shown(text string) string { return masked(text, known(), shownMask) }
-
 // Arguments masks the strings in a list that may be the arguments of a command,
 // and passes everything else to other. The end of an argument is known, so a
 // secret in it goes with every comma and space, to the end of the argument.
@@ -116,25 +104,6 @@ func hide(value string) string {
 	}
 	return Mask
 }
-
-// shownMask returns the mask for a part of a text. A header has a scheme and a
-// credential. A value in quotes is one value, unless it has a quote inside or
-// runs a command.
-func shownMask(hidden string, header bool) string {
-	open := opening.FindString(hidden)
-	inner := strings.TrimSuffix(strings.TrimPrefix(hidden, open), open)
-	switch {
-	case open != "" && len(inner) == len(hidden)-2*len(open):
-		if strings.HasSuffix(inner, `\`) || strings.ContainsAny(inner, "`"+open[len(open)-1:]) || strings.Contains(inner, "$(") {
-			return hiddenMore
-		}
-	case strings.ContainsAny(hidden, operators), strings.ContainsAny(hidden, " \t\r") && !(header && schemeValue.MatchString(hidden)):
-		return hiddenMore
-	}
-	return Mask
-}
-
-var schemeValue = regexp.MustCompile(`(?i)^(?:basic|bearer|token|apikey|negotiate|ntlm)[ \t]+[^\s"']+$`)
 
 // argument masks what follows a secret name at the start of text, also behind
 // other names and options that are written together with it, as in
@@ -198,14 +167,14 @@ var (
 // found one by one, because a quoted value has no single end: \' ends a string
 // in a shell and continues it in JSON or Python. The longer reading is masked,
 // and names inside it are followed too, so neither reading shows a secret.
-func maskAssignments(text string, mask func(hidden string, header bool) string) string {
+func maskAssignments(text string) string {
 	var out strings.Builder
-	from, to, isHeader := 0, 0, false // the masked part that is not written yet
+	from, to := 0, 0 // the masked part that is not written yet
 	fresh := border{at: 1}
-	ends := valueEnds{word: fresh, gap: fresh, second: fresh, line: fresh, pairs: fresh, joins: map[int]int{}, quotes: map[string]bool{}, closes: map[string]*border{}}
+	ends := valueEnds{shell: &reading{text: text}, word: fresh, gap: fresh, second: fresh, line: fresh, pairs: fresh, joins: map[int]int{}, quotes: map[string]bool{}, closes: map[string]*border{}}
 	flush := func() {
 		if to > from {
-			out.WriteString(mask(text[from:to], isHeader))
+			out.WriteString(Mask)
 		}
 	}
 	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
@@ -223,7 +192,7 @@ func maskAssignments(text string, mask func(hidden string, header bool) string) 
 		if start > to {
 			flush()
 			out.WriteString(text[to:start])
-			from, isHeader = start, at[6] >= 0 && !assigned
+			from = start
 		}
 		to = end
 	}
@@ -295,6 +264,8 @@ func (b *border) next(text string, start int, find func(string) int) int {
 
 type valueEnds struct {
 	word, gap, second, line, pairs border
+
+	shell *reading // which quotes are open, when a shell has one answer
 
 	closes  map[string]*border // where the next closing quote of each kind is
 	joins   map[int]int        // where the word that goes on at a position ends
@@ -373,8 +344,12 @@ func (e *valueEnds) shellWord(text string, start int) int {
 	return max(end, start)
 }
 
-// quoted reports whether the position that countQuotes reached is in quotes.
-func (e *valueEnds) quoted() bool {
+// quoted reports whether the value at a position is in quotes. countQuotes has
+// reached the name before it.
+func (e *valueEnds) quoted(start int) bool {
+	if e.shell.read(start) {
+		return e.shell.inside != nil
+	}
 	for _, open := range e.quotes {
 		if open {
 			return true
@@ -388,7 +363,7 @@ func (e *valueEnds) quoted() bool {
 // is no command can be read in another way, so the longer reading counts.
 func (e *valueEnds) wordFrom(text string, start, end int) int {
 	end = e.joined(text, end)
-	if !e.quoted() {
+	if !e.quoted(start) {
 		end = max(end, e.shellWord(text, start))
 	}
 	return end
@@ -474,7 +449,7 @@ func (e *valueEnds) value(text string, start int, name string, header bool, oute
 		return start
 	case !header:
 		return end
-	case value[0] == '{' || value[0] == '[':
+	case json && (value[0] == '{' || value[0] == '['):
 		return start // a definition, such as a JSON schema, not a header
 	}
 	cookie := strings.HasSuffix(strings.TrimSuffix(strings.ToLower(name), "s"), "cookie")
@@ -591,31 +566,27 @@ func String(text string) string {
 
 // With redacts patterns plus the given exact secret values.
 func With(text string, secrets []string) string {
-	return masked(text, secrets, func(string, bool) string { return Mask })
-}
-
-// masked redacts text. mask returns what stands for a part that is hidden.
-func masked(text string, secrets []string, mask func(hidden string, header bool) string) string {
 	for _, value := range secrets {
 		if len(value) >= 8 {
 			text = strings.ReplaceAll(text, value, Mask)
 		}
 	}
+	return maskAssignments(maskPatterns(text))
+}
+
+func maskPatterns(text string) string {
 	for _, pattern := range patterns {
 		text = pattern.ReplaceAllStringFunc(text, func(match string) string {
 			if strings.Contains(match, "://") {
-				scheme, hidden, _ := strings.Cut(match, "://")
-				return scheme + "://" + mask(hidden, false) + "@"
+				scheme, _, _ := strings.Cut(match, "://")
+				return scheme + "://" + Mask + "@"
 			}
 			if lower := strings.ToLower(match); strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(lower, "token ") {
 				prefix, _, _ := strings.Cut(match, " ")
 				return prefix + " " + Mask
 			}
-			if strings.HasPrefix(match, "-----BEGIN ") && !strings.ContainsAny(match, "$;|&<>()`") {
-				return Mask // its lines and spaces are no other text
-			}
-			return mask(match, false)
+			return Mask
 		})
 	}
-	return maskAssignments(basic.ReplaceAllStringFunc(text, maskBasic), mask)
+	return basic.ReplaceAllStringFunc(text, maskBasic)
 }

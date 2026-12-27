@@ -2,40 +2,85 @@ package redact
 
 import (
 	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestShownSaysThatMoreIsHidden(t *testing.T) {
+	const more = "[REDACTED] [more is hidden here]"
 	for text, want := range map[string]string{
-		`COOKIE=abc&&deploy production`:                  `COOKIE=[REDACTED] [more is hidden here] production`,
-		`cookie=id=abc; session+id=private`:              `cookie=[REDACTED] [more is hidden here]`,
-		`TOKEN=abc||deployProduction()`:                  `TOKEN=[REDACTED] [more is hidden here]`,
-		`TOKEN='first'private deploy`:                    `TOKEN=[REDACTED] deploy`,
-		`TOKEN='first'"sec ond"third deploy`:             `TOKEN=[REDACTED] [more is hidden here] deploy`,
-		`TOKEN=first'second' deploy`:                     `TOKEN=[REDACTED] deploy`,
-		`TOKEN=first\ second deploy`:                     `TOKEN=[REDACTED] [more is hidden here] deploy`,
-		`TOKEN='a b' deploy`:                             `TOKEN=[REDACTED] deploy`,
-		`TOKEN='a\' && deploy 'production'`:              `TOKEN=[REDACTED] [more is hidden here]`,
-		"TOKEN=\"`deploy`\" next":                        `TOKEN=[REDACTED] [more is hidden here] next`,
-		`TOKEN="$(deploy)" next`:                         `TOKEN=[REDACTED] [more is hidden here] next`,
-		`TOKEN=a; deploy`:                                `TOKEN=[REDACTED]; deploy`,
-		`COOKIE=a; PATH=/tmp/evil deploy`:                `COOKIE=[REDACTED] [more is hidden here] deploy`,
-		`curl -H 'Authorization: Basic abc' https://x`:   `curl -H 'Authorization: [REDACTED]' https://x`,
-		`echo authorization: abc deploy`:                 `echo authorization: [REDACTED] [more is hidden here]`,
-		`git clone https://me:a;deploy@example.com next`: `git clone https://[REDACTED] [more is hidden here]@example.com next`,
-		`bash -c "TOKEN='a'"; deploy`:                    `bash -c "TOKEN=[REDACTED]"; deploy`,
-		`{"password":"a b","next":"c"}`:                  `{"password":[REDACTED],"next":"c"}`,
+		`TOKEN='first'private deploy`:                   `TOKEN=[REDACTED] deploy`,
+		`TOKEN='first'"sec ond"third deploy`:            `TOKEN=[REDACTED] deploy`,
+		`TOKEN=first'second' deploy`:                    `TOKEN=[REDACTED] deploy`,
+		`TOKEN='a b' deploy`:                            `TOKEN=[REDACTED] deploy`,
+		`TOKEN=a; deploy`:                               `TOKEN=[REDACTED]; deploy`,
+		`TOKEN=a,b deploy`:                              `TOKEN=[REDACTED] deploy`,
+		`TOKEN='a';deploy`:                              `TOKEN=[REDACTED];deploy`,
+		`echo "it's"; TOKEN=abc' private' deploy`:       `echo "it's"; TOKEN=[REDACTED] deploy`,
+		`echo 'say "hi'; TOKEN="a b" deploy`:            `echo 'say "hi'; TOKEN=[REDACTED] deploy`,
+		`curl -H 'Authorization: Basic abc' https://x`:  `curl -H 'Authorization: [REDACTED]' https://x`,
+		`curl -d "{\"password\":\"x y\"}" https://x`:    `curl -d "{\"password\":[REDACTED]}" https://x`,
+		`curl -d '{"password":"x","amount":5}' x`:       `curl -d '{"password":[REDACTED],"amount":5}' x`,
+		`bash -c "TOKEN='a'"; deploy`:                   `bash -c "TOKEN=[REDACTED]"; deploy`,
+		`bash -c "TOKEN=a deploy" next`:                 `bash -c "TOKEN=[REDACTED] deploy" next`,
+		"echo `date`; TOKEN=a deploy":                   "echo `date`; TOKEN=[REDACTED] deploy",
+		`echo $(date '+%d'); (TOKEN=a deploy)`:          `echo $(date '+%d'); (TOKEN=[REDACTED] deploy)`,
+		`echo $'it\'s'; TOKEN=a' b' deploy`:             `echo $'it\'s'; TOKEN=[REDACTED] [more is hidden here]`,
+		`{"password":"a b","next":"c"}`:                 `{"password":[REDACTED],"next":"c"}`,
+		`{"password":123456,"next":"c"}`:                `{"password":[REDACTED],"next":"c"}`,
+		`{"max_tokens":77,"use_token":true}`:            `{"max_tokens":77,"use_token":true}`,
+		"# it is a test\nTOKEN=a deploy":                "# it is a test\nTOKEN=[REDACTED] deploy",
+		"Cookie: abc\nHost: example.com":                "Cookie: [REDACTED]\nHost: example.com",
+		"the token was removed, deploy --use-token now": "the token was removed, deploy --use-token now",
+
+		// Something else is hidden too, and the end of it is known.
+		`COOKIE=abc&&deploy production`:       "COOKIE=" + more,
+		`cookie=id=abc; session+id=private`:   "cookie=" + more,
+		`cookie=session=private; o=private2`:  "cookie=" + more,
+		`TOKEN=a&&deploy production`:          "TOKEN=" + more + " production",
+		`TOKEN=a,amount=500 deploy`:           "TOKEN=" + more + " deploy",
+		`TOKEN='a;deploy' next`:               "TOKEN=" + more + " next",
+		`export "TOKEN=a b" next`:             `export "TOKEN=` + more + `" next`,
+		`TOKEN= deploy`:                       "TOKEN= " + more,
+		`TOKEN= deploy production`:            "TOKEN= " + more,
+		"TOKEN=\ndeploy production":           "TOKEN=\n" + more,
+		"password: a b\nhost: x":              "password: " + more + "\nhost: x",
+		`echo authorization: abc deploy`:      "echo authorization: " + more,
+		`docker run --env "TOKEN=a b"c next`:  `docker run --env "TOKEN=` + more,
+		`x?token=a&page=2 next`:               `x?token=` + more + ` next`,
+		`TOKEN=a;COOKIE=b; c=private`:         "TOKEN=" + more,
+		`TOKEN=a&&--api-key 'private' deploy`: "TOKEN=" + more + " [REDACTED] deploy",
+		`psql "host=x password=a;b" next`:     `psql "host=x password=` + more + `" next`,
+		`cookie: a; Path=/` + "\nHost: x.org": "cookie: " + more + "\nHost: x.org",
+
+		// There is more than one way to read these, or a command in the value.
+		`TOKEN=\"abc; deploy; echo \"`:                   "TOKEN=" + more,
+		`TOKEN=first$(printf private)tail deploy`:        "TOKEN=" + more,
+		"TOKEN=`printf private`tail deploy":              "TOKEN=" + more,
+		`TOKEN="$(printf ")private")" next`:              "TOKEN=" + more,
+		`TOKEN=${A:-first private} next`:                 "TOKEN=" + more,
+		`TOKEN=first\ second deploy`:                     "TOKEN=" + more,
+		`TOKEN='a\' && deploy 'production'`:              "TOKEN=" + more,
+		`TOKEN=abc||deployProduction()`:                  "TOKEN=" + more,
+		`cookie=[session=private; other=private2`:        "cookie=" + more,
+		`cookie={session=private; other=private2`:        "cookie=" + more,
+		`"cookie": ["session=private"]`:                  `"cookie": ` + more,
+		`TOKEN=a;COOKIE=b;\ c=private`:                   "TOKEN=" + more,
+		`it's TOKEN=a deploy`:                            "it's TOKEN=" + more,
+		"# it's a test\nTOKEN=a' b' deploy":              "# it's a test\nTOKEN=" + more,
+		"cat <<EOF\nit's\nEOF\nTOKEN=a' b' deploy":       "cat <<EOF\nit's\nEOF\nTOKEN=" + more,
+		"password: >\n  first\n  private":                "password: " + more,
+		"password: first\n  private\nhost: x":            "password: " + more,
+		`git clone https://me:a;deploy@example.com next`: "git clone https://" + more,
 	} {
 		got := Shown(text)
 		if got != want {
-			t.Errorf("%q became %q, want %q", text, got, want)
+			t.Errorf("%q became\n%q, want\n%q", text, got, want)
 		}
 		if again := Shown(got); again != got {
-			t.Errorf("%q: a second pass made %q", text, again)
-		}
-		if plain := With(text, nil); plain != strings.ReplaceAll(want, hiddenMore, Mask) {
-			t.Errorf("%q became %q without the notes", text, plain)
+			t.Errorf("%q: a second pass made %q", got, again)
 		}
 	}
 	if got := arguments("node", "-e", "TOKEN=abc||deployProduction()")[2]; got != "TOKEN="+hiddenRest {
@@ -43,36 +88,84 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 	}
 }
 
-// Shell words are put together from parts, so what belongs to the secret and
-// what is another command is known here. "s" stands for the secret only.
+// commands puts shell commands together from parts, so what belongs to a secret
+// is known: it has the letter s and never a D, and everything else has no s and
+// may have a D.
+type commands struct{ *rand.Rand }
+
+func (c commands) pick(from ...string) string { return from[c.IntN(len(from))] }
+
+func (c commands) secret(parts ...string) string {
+	text := c.pick("TOKEN=", "DB_PWDX_TOKEN=", "COOKIE=", "--api-key ", "--api-key=", "X=1 TOKEN=")
+	for range 1 + c.IntN(4) {
+		text += c.pick(parts...)
+	}
+	return text
+}
+
+func (c commands) line(depth int) string {
+	bare := []string{"ss", "s,s", `'ss'`, `'s s'`, `'s;s'`, `'s"s'`, `"ss"`, `"s s"`, `"s's"`}
+	hard := append([]string{`s\ s`, `s\;s`, `\'s`, `\"s`, `"s\"s"`, `"s\\"`, `s$(Dx s)s`, "s`Dx s`s", `"s$(Dx "s s")s"`, `${D:-s s}s`, `$'s\'s'`, "\\\ns"}, bare...)
+	var text strings.Builder
+	for i := range 1 + c.IntN(4) {
+		if i > 0 {
+			text.WriteString(c.pick(" ", "; ", ";", " && ", "&&", " | ", "|", "||", "\n"))
+		}
+		switch n := c.IntN(12); {
+		case n < 3:
+			text.WriteString(c.secret(bare...))
+		case n < 5:
+			text.WriteString(c.secret(hard...))
+		case n < 9 || depth == 0:
+			text.WriteString(c.pick("Deploy", "Deploy x", `echo "it'D"`, `echo 'D "x'`, `echo \"D`, `echo \"; D; echo \"`, `echo "D \" x"`, `echo '{"D":1}'`, "echo D # it'D", `D=\'`, "D $X ${Y}", "echo $(D)", "echo 'D\\'"))
+		case n == 9:
+			text.WriteString("bash -c '" + strings.ReplaceAll(c.line(depth-1), "'", `'\''`) + "'" + c.pick("", " D"))
+		default:
+			text.WriteString(c.pick(`bash -c "`, `echo "`, `eval "`) + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(c.line(depth-1)) + `"` + c.pick("", " D"))
+		}
+	}
+	return text.String()
+}
+
+// hiddenParts matches what a shown text may stand for: a mask alone hides
+// nothing but a secret, and a mask with a note can hide anything.
+func hiddenParts(shown string) *regexp.Regexp {
+	pattern := regexp.QuoteMeta(shown)
+	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta(hiddenMore), `[\s\S]*`)
+	return regexp.MustCompile(`^` + strings.ReplaceAll(pattern, regexp.QuoteMeta(Mask), `[^D]*`) + `$`)
+}
+
 func TestShellCommandsShowNoSecretAndHideNothingSilently(t *testing.T) {
-	random := rand.New(rand.NewPCG(1, 2))
-	pick := func(from ...string) string { return from[random.IntN(len(from))] }
-	unmasked := strings.NewReplacer(hiddenMore, "", Mask, "", "password", "")
-	for _, around := range []struct {
-		before, after string
-		parts         []string
-	}{
-		{"", "", []string{"sss", `s\ s`, `s\;s`, `s\&s`, `\'s`, `\"s`, "s,s", `'sss'`, `'s s'`, `'s;s'`, `'s,s'`, `'s"s'`, `'s\s'`, `"sss"`, `"s s"`, `"s; s"`, `"s's"`, `"s\"s"`, `"s&&s"`, `"s\\"`}},
-		{`bash -c "`, `"`, []string{"sss", "s,s", `'sss'`, `'s s'`, `'s;s'`, `'s&&s'`, `\"s s\"`, `\"s;s\"`}},
-		{`bash -c '`, `'`, []string{"sss", "s,s", `"sss"`, `"s s"`, `"s;s"`, `"s&&s"`}},
-	} {
-		for range 15_000 {
-			var command strings.Builder
-			command.WriteString(around.before + pick("", "X=1 ", "cd /x && ") + pick("TOKEN=", "DB_PASSWORD=", "COOKIE=", "--api-key ", "--password="))
-			for range 1 + random.IntN(4) {
-				command.WriteString(pick(around.parts...))
-			}
-			command.WriteString(pick(" ", "; ", "&&", " && ", "||", " | ", "|", "&", "\n") + pick("deploy", "Y=2 deploy") + around.after + pick("", "; ", " x"))
-			got := Shown(command.String())
-			if strings.Contains(strings.ReplaceAll(unmasked.Replace(got), "bash", ""), "s") {
-				t.Fatalf("%q shows a part of the secret: %q", command.String(), got)
-			}
-			if !strings.Contains(got, "deploy") && !strings.Contains(got, hiddenMore) {
-				t.Fatalf("%q hides a command without saying so: %q", command.String(), got)
-			}
-			if again := Shown(got); again != got {
-				t.Fatalf("%q became %q, and a second pass made %q", command.String(), got, again)
+	c := commands{rand.New(rand.NewPCG(1, 2))}
+	clear := 0
+	for range 30_000 {
+		command := c.line(2)
+		got := Shown(command)
+		if strings.Contains(strings.NewReplacer(hiddenMore, "", Mask, "", "bash", "").Replace(got), "s") {
+			t.Fatalf("%s\nshows a part of a secret:\n%s", command, got)
+		}
+		if !hiddenParts(got).MatchString(command) {
+			t.Fatalf("%s\nhides something without saying so:\n%s", command, got)
+		}
+		if again := Shown(got); again != got {
+			t.Fatalf("%q became %q, and a second pass made %q", command, got, again)
+		}
+		if strings.Contains(got, Mask) && !strings.Contains(got, hiddenMore) {
+			clear++
+		}
+	}
+	if clear < 1_500 {
+		t.Errorf("only %d commands stayed readable around their secrets", clear)
+	}
+}
+
+func TestShownIsFast(t *testing.T) {
+	for _, part := range []string{"TOKEN=a ", "TOKEN='a' ", `TOKEN="a";`, "TOKEN=a,", "password: a\n", "cookie=a;", `"token":"x",`, "max_tokens=1 ", "# x\n", "#", "# TOKEN=a ", "$X TOKEN=a\n", `'TOKEN=a' `, `"X=1 TOKEN=a" `, "https://a:b@c ", "--token a ", "x token ", "TOKEN=a\n "} {
+		for _, around := range []string{"%", `"X %"`, `'X "Y %"'`} {
+			text := strings.Replace(around, "%", strings.Repeat(part, 100_000/len(part)), 1)
+			began := time.Now()
+			if Shown(text); time.Since(began) > 3*time.Second {
+				t.Errorf("%q in %s: %v", part, around, time.Since(began))
 			}
 		}
 	}

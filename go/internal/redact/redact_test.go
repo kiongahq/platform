@@ -46,6 +46,8 @@ func TestRedactsCredentialShapes(t *testing.T) {
 		`{"Proxy-Authorization": "ApiKey sensitive-suffix"}`:                     "sensitive-suffix",
 		`Authorization: Digest username="u", response="sensitive-suffix"`:        "sensitive-suffix",
 		`curl -H "Cookie: a=b; session=sensitive-suffix" https://x`:              "sensitive-suffix",
+		`echo "it's"; TOKEN=abc' sensitive-suffix' deploy`:                       "sensitive-suffix",
+		`cookie=[session=sensitive-suffix; other=b`:                              "sensitive-suffix",
 		`["Basic dXNlcjpwYXNz"]`:                                                 "dXNlcjpwYXNz",
 		"MY_SECRET=plainvalue123 next":                                           "plainvalue123",
 		"-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----": "MIIabc",
@@ -120,9 +122,14 @@ func TestRedactionIsStableAndFast(t *testing.T) {
 	}
 	spaces := strings.Repeat(" ", 100_000)
 	for _, text := range []string{strings.Repeat("authorization=", 10_000) + "x" + spaces + "end", strings.Repeat("password=", 10_000) + spaces, "authorization=x" + strings.Repeat(spaces+"authorization", 2), depths.String() + strings.Repeat("x", 2_000_000), "password=" + strings.Repeat("x,", 200_000)} {
+		// Other text of this length sets the measure, so a busy machine does too.
 		began := time.Now()
-		if With(text, nil); time.Since(began) > time.Second {
-			t.Errorf("%.20q and more: %v", text, time.Since(began))
+		With(strings.Repeat("word ", len(text)/5), nil)
+		usual := time.Since(began)
+		began = time.Now()
+		With(text, nil)
+		if spent := time.Since(began); spent > 10*usual+100*time.Millisecond {
+			t.Errorf("%.20q and more: %v, other text %v", text, spent, usual)
 		}
 	}
 	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "cookie=a;", "cookie=a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `, `password='x'`, `password="x"`, `token=x'y'`, `token=x\ `, `token=x\`, `token='x'"y"`, `cookie=a;b+c=d`, `token="x"}`, `token=\'`, `token="\`, `'token=x'y`} {
@@ -179,8 +186,8 @@ func TestArguments(t *testing.T) {
 		{"", "--use-token=true", "--use-token=true"},
 		{"--use-token", "production", "production"},
 		{"", "--region=eu,us", "--region=eu,us"},
-		{"", "--url=https://x?token=private&page=2", "--url=https://x?token=[REDACTED]&page=2"},
-		{"", "token: see the guide, page 2", "token: [REDACTED] the guide, page 2"},
+		{"", "--url=https://x?token=private&page=2", "--url=https://x?token=" + hiddenMore},
+		{"", "token: see the guide, page 2", "token: " + hiddenMore},
 		{"", "--password=", "--password="},
 	} {
 		if got := arguments(tc[0], tc[1])[1]; got != tc[2] {
