@@ -304,7 +304,7 @@ test("a playground run shows its own graph with live node states beside the conv
     : { events: [{ type: "node.completed", seq: 1, node_id: "input" }, { type: "node.started", seq: 2, node_id: "chat" }], done: false };
   const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
   const view = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="d1" onNavigate={() => {}} />);
-  await waitFor(() => assert.ok(view.container.querySelector('[data-design-node="chat"]')));
+  await waitFor(() => assert.ok(view.container.querySelector('[data-design-node="chat"]'), "the design is not on the canvas"));
   assert.ok(!view.container.querySelector("[data-run-node]"));
   send(view);
   const state = (id: string) => view.container.querySelector(`[data-run-node="${id}"] .execution-node-status`)?.textContent;
@@ -331,4 +331,73 @@ test("the save message uses a row that is always there with room for one line", 
   const height = Number(css.match(/\.designer-status \{[^}]*min-height: (\d+)px/)?.[1]);
   // One line of 15px text at 1.55, 8px of padding above and below, two borders.
   assert.ok(height >= 15 * 1.55 + 16 + 2, `the row is ${height}px`);
+});
+
+// An answer that arrives after another design was opened changes nothing there.
+const other = "/api/v1/agent-designs/d2";
+const studio = (id: string) => (
+  <DesignStudio draft={{ ...design, id }} dirty={false} writable validation={null} onValidate={async () => {}}
+    onIssueNode={() => {}} onSettingsChange={() => {}} onNodeStatus={() => {}} onOutputChange={() => {}} />
+);
+function late(route: string) {
+  let answer!: (value: unknown) => void;
+  const reply = new Promise((resolve) => { answer = resolve; });
+  routes[route] = () => reply;
+  return {
+    asked: () => waitFor(() => assert.equal(calls.includes(route), true, `${route} was not sent`)),
+    answer: (value: unknown) => act(async () => answer(value)),
+  };
+}
+
+test("a run that starts late does not appear in the design opened meanwhile", async () => {
+  const run = late(`POST ${base}/runs`);
+  const view = render(studio("d1"));
+  send(view, "For the first design");
+  await run.asked();
+  view.rerender(studio("d2"));
+  await run.answer({ id: "r1" });
+  assert.equal(view.queryAllByText("Working…").length, 0, "the run of the first design started in the second");
+  assert.equal(view.queryAllByText("For the first design").length, 0);
+  assert.deepEqual(calls.filter((call) => call.startsWith(`GET ${other}/runs/`)), []);
+});
+
+test("no run is started for a design that was left while its version loaded", async () => {
+  routes[`GET ${base}/versions`] = () => ({ items: [{ id: "v1", version: 1, created_at: "2026-12-26T00:00:00Z" }] });
+  const version = late("GET /api/v1/agent-versions/v1");
+  const view = render(studio("d1"));
+  tab(view, "Versions");
+  fireEvent.click(await view.findByRole("button", { name: "Run version" }));
+  send(view);
+  await version.asked();
+  view.rerender(studio("d2"));
+  await version.answer({ graph: design });
+  assert.deepEqual(calls.filter((call) => call.startsWith("POST")), []);
+});
+
+test("test cases saved late do not replace those of the design opened meanwhile", async () => {
+  const cases = (id: string, revision = 1) => ({ revision, cases: [{ id, input: "Hello", expected: {} }] });
+  routes[`GET ${base}/fixtures`] = () => cases("of-d1");
+  routes[`GET ${other}/fixtures`] = () => cases("of-d2");
+  const saved = late(`PUT ${base}/fixtures`);
+  const view = render(studio("d1"));
+  tab(view, "Tests");
+  await view.findByDisplayValue("of-d1");
+  fireEvent.click(view.getByRole("button", { name: "Save test cases" }));
+  await saved.asked();
+  view.rerender(studio("d2"));
+  await view.findByDisplayValue("of-d2");
+  await saved.answer(cases("of-d1", 2));
+  assert.equal(view.queryAllByDisplayValue("of-d1").length, 0, "the cases of the first design replaced those of the second");
+  assert.equal(view.queryAllByText("Test cases saved.").length, 0);
+});
+
+test("an evaluation that starts late does not open in the design opened meanwhile", async () => {
+  const evaluation = late(`POST ${base}/evaluations`);
+  const view = render(studio("d1"));
+  tab(view, "Evaluations");
+  fireEvent.click(view.getByRole("button", { name: "Run evaluation" }));
+  await evaluation.asked();
+  view.rerender(studio("d2"));
+  await evaluation.answer({ id: "e1", status: "running", cases: [] });
+  assert.equal(view.queryAllByText(/e1/).length, 0, "the evaluation of the first design opened in the second");
 });

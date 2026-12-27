@@ -23,18 +23,7 @@ import { RunGraph } from "./RunGraph";
 import type { GraphDraft, NodeActivity } from "./graph";
 
 const approvalID = (event: Entity) => event.approval_id || event.approval?.id;
-export function DesignStudio({
-  draft,
-  dirty,
-  writable,
-  validation,
-  onValidate,
-  onIssueNode,
-  onSettingsChange,
-  onOutputChange,
-  onNodeStatus,
-  nodeStatus = {},
-}: {
+type StudioProps = {
   draft: GraphDraft;
   dirty: boolean;
   writable: boolean;
@@ -45,10 +34,60 @@ export function DesignStudio({
   onOutputChange: (output: GraphDraft["output"]) => void;
   onNodeStatus: (id: string, status: string, port?: string) => void;
   nodeStatus?: NodeActivity;
-}) {
+};
+/** Each design gets its own panels, so an answer that arrives after another design was opened changes nothing there. */
+export function DesignStudio(props: StudioProps) {
+  const { draft } = props;
   const [tab, setTab] = useState("playground"),
     [voice, setVoice] = useState<Voice>("steady"),
-    [error, setError] = useState(""),
+    [requireEvaluation, setRequireEvaluation] = useState(true);
+  const overview = useQuery<Entity>(
+    `/api/v1/agent-designs/overview${draft.project_id ? `?project_id=${encodeURIComponent(draft.project_id)}` : ""}`,
+  );
+  // A save adds to the counters.
+  const counted = useRef(`${draft.id}:${draft.revision}`);
+  useEffect(() => {
+    const key = `${draft.id}:${draft.revision}`;
+    if (counted.current === key) return;
+    counted.current = key;
+    overview.reload();
+  }, [draft.id, draft.revision]);
+  return (
+    <StudioPanels
+      key={draft.id || ""}
+      {...props}
+      {...{ tab, setTab, voice, setVoice, requireEvaluation, setRequireEvaluation, overview }}
+    />
+  );
+}
+function StudioPanels({
+  tab,
+  setTab,
+  voice,
+  setVoice,
+  requireEvaluation,
+  setRequireEvaluation,
+  overview,
+  draft,
+  dirty,
+  writable,
+  validation,
+  onValidate,
+  onIssueNode,
+  onSettingsChange,
+  onOutputChange,
+  onNodeStatus,
+  nodeStatus = {},
+}: StudioProps & {
+  tab: string;
+  setTab: (tab: string) => void;
+  voice: Voice;
+  setVoice: (voice: Voice) => void;
+  requireEvaluation: boolean;
+  setRequireEvaluation: (required: boolean) => void;
+  overview: ReturnType<typeof useQuery<Entity>>;
+}) {
+  const [error, setError] = useState(""),
     [message, setMessage] = useState(""),
     [run, setRun] = useState<Entity | null>(null),
     [runGraph, setRunGraph] = useState<Pick<GraphDraft, "nodes" | "edges"> | null>(null),
@@ -63,8 +102,7 @@ export function DesignStudio({
     [evaluation, setEvaluation] = useState<Entity | null>(null),
     [compare, setCompare] = useState<string[]>([]),
     [comparison, setComparison] = useState<Entity[] | null>(null),
-    [opsAgent, setOpsAgent] = useState(""),
-    [requireEvaluation, setRequireEvaluation] = useState(true);
+    [opsAgent, setOpsAgent] = useState("");
   const casesPanel = useRef<HTMLDivElement>(null);
   const path = draft.id
     ? `/api/v1/agent-designs/${encodeURIComponent(draft.id)}`
@@ -73,9 +111,6 @@ export function DesignStudio({
     evaluations = useQuery<Entity>(path ? `${path}/evaluations` : null),
     versions = useQuery<Entity>(path ? `${path}/versions` : null),
     agents = useQuery<Entity>("/api/v1/agents");
-  const overview = useQuery<Entity>(
-    `/api/v1/agent-designs/overview${draft.project_id ? `?project_id=${encodeURIComponent(draft.project_id)}` : ""}`,
-  );
   const [pendingDeploy, setPendingDeploy] = useState<Entity | null>(null);
   // The overview needs no saved design, so the blocker shows from the start.
   const blocker = overview.data?.deployment_blocker ?? versions.data?.deployment_blocker;
@@ -89,35 +124,21 @@ export function DesignStudio({
   const ready = !!draft.id && !dirty,
     abort = useRef<AbortController | null>(null),
     lastInput = useRef("");
+  const open = useRef(true);
   useEffect(() => {
+    open.current = true;
     onNodeStatus("", "");
-    setDelta("");
-    setEvents([]);
-    setTurns([]);
-    setPendingDeploy(null);
-    setRun(null);
-    setRunGraph(null);
-    setTarget("");
-    setHistory([]);
-    setSession("");
-    setEvaluation(null);
-    setCompare([]);
-    setComparison(null);
-    setCaseDraft(null);
-    setLast(null);
-    setOpsAgent("");
-    setError("");
-    setMessage("");
-  }, [draft.id]);
-  // A save adds to the counters and can change which evaluations still apply.
-  const counted = useRef(`${draft.id}:${draft.revision}`);
+    return () => {
+      open.current = false;
+    };
+  }, []);
+  // A save can change which evaluations still apply.
+  const checked = useRef(draft.revision);
   useEffect(() => {
-    const key = `${draft.id}:${draft.revision}`;
-    if (counted.current === key) return;
-    counted.current = key;
-    overview.reload();
+    if (checked.current === draft.revision) return;
+    checked.current = draft.revision;
     evaluations.reload();
-  }, [draft.id, draft.revision]);
+  }, [draft.revision]);
   useEffect(() => {
     if (fixtures.data) setCaseDraft(structuredClone(fixtures.data));
   }, [fixtures.data]);
@@ -313,6 +334,8 @@ export function DesignStudio({
           )
         : { nodes: draft.nodes, edges: draft.edges },
     );
+    // Another design was opened while the version loaded: start nothing.
+    if (!open.current) return;
     const value = await request<Entity>(
       version_id ? `/api/v1/agent-versions/${version_id}/runs` : `${path}/runs`,
       {
@@ -488,7 +511,7 @@ export function DesignStudio({
                   passesOn={events.findLast((item) => item.type === "node.started" && item.node_id === event.node_id)?.input_preview}
                   writable={writable}
                   onDecide={async (body) => {
-                    const result = await request<Entity>(`/api/v1/agent-approvals/${id}/decision`, { method: "POST", body });
+                    const result = await request<Entity>(`/api/v1/agent-approvals/${encodeURIComponent(id)}/decision`, { method: "POST", body });
                     setEvents((old) => [...old, { type: "approval.resolved", approval_id: id, approval: result }]);
                   }}
                 />
