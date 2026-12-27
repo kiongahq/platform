@@ -118,6 +118,14 @@ func AccessChecks(t *testing.T, repo store.Repository, suffix string) {
 	}
 	suspension := grant
 	suspension.Disabled = true
+	// Spaces around a subject do not make a second profile.
+	if access, err := repo.UpsertUserAccess(" "+names[0]+" ", grant, "ring"); err != nil || access.Subject != names[0] {
+		t.Errorf("a padded subject is stored as %q: %v", access.Subject, err)
+	}
+	profiles, err := repo.UserAccess()
+	if err != nil || enabled(profiles) != people {
+		t.Errorf("%d profiles after a write with a padded subject (%v), want %d", enabled(profiles), err, people)
+	}
 	// Another change waits until the checked one is written.
 	other := make(chan error, 1)
 	if _, err := repo.UpsertUserAccess(names[0], grant, "ring", func([]api.UserAccess) error {
@@ -150,7 +158,7 @@ func AccessChecks(t *testing.T, repo store.Repository, suffix string) {
 			t.Errorf("suspend: %v", err)
 		}
 	}
-	profiles, err := repo.UserAccess()
+	profiles, err = repo.UserAccess()
 	if err != nil || enabled(profiles) != 1 || refusals != 1 {
 		t.Fatalf("%d enabled after %d refusals (%v), want 1 and 1", enabled(profiles), refusals, err)
 	}
