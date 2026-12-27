@@ -29,9 +29,9 @@ saved revision or a published version.
 A run that reaches an approval step waits below the conversation. The box shows
 the name of the step and the text to review. Read it, choose **Approve** or
 **Reject**, then select **Submit decision**; nothing is chosen for you. The box
-says so when the text may be shortened (the limit is 2,000 characters). When the
-message of the step does not quote the text it passes on, the box shows that text
-too.
+says so when the text may be shortened (the limit is 2,000 characters). The run
+continues with the text the step received, not with the message, so the box shows
+that text too unless the message is exactly the same.
 
 ## 3. Require a reply format (optional)
 

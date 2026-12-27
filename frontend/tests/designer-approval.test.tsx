@@ -19,7 +19,7 @@ const design: GraphDraft = {
   edges: [{ from: "input", to: "approve" }, { from: "approve", to: "output", from_port: "approved" }],
 };
 const reply = 'Thank you for your patience!\n<img src="x" onerror="alert(1)">Your refund is on its way.';
-let events: Record<string, unknown>[], decisions: unknown[];
+let events: Record<string, unknown>[], decisions: { path: string; body: unknown }[];
 beforeEach(() => {
   decisions = [];
   events = [
@@ -29,8 +29,8 @@ beforeEach(() => {
   globalThis.fetch = async (input, init) => {
     const path = String(input);
     if (path.endsWith("/decision")) {
-      decisions.push(JSON.parse(String(init?.body)));
-      return Response.json({ id: "apr-1", status: "rejected" });
+      decisions.push({ path, body: JSON.parse(String(init?.body)) });
+      return Response.json({ status: "rejected" });
     }
     if (path.endsWith("/runs") && init?.method === "POST") return Response.json({ id: "r1" });
     if (path.includes("/runs/r1/events")) {
@@ -69,9 +69,9 @@ test("an approval shows the step and the whole text as plain text, beside the wa
   const readable = [...request.querySelectorAll("*")].filter((element) =>
     !details.contains(element) && element.textContent === `Send this reply to the customer?\n\n${reply}`);
   assert.equal(readable.length, 1, "the text is only in Details");
+  assert.equal(within(request).getByText("Text this step passes on").nextElementSibling!.textContent, reply);
   assert.equal(request.querySelector("img"), null, "model output became markup");
   assert.ok(!request.textContent?.includes("shortened"));
-  assert.ok(!within(request).queryByText("Text this step passes on"), "the same text is shown twice");
   const log = view.container.querySelector("#design-chat-log")!;
   assert.match(log.lastElementChild!.textContent || "", /Waiting for approval/);
   assert.equal(log.nextElementSibling, request);
@@ -93,7 +93,7 @@ test("no decision is preselected and a rejection takes the same steps as an appr
   fireEvent.click(within(request).getByRole("radio", { name: "Reject" }));
   assert.equal(submit.disabled, false);
   fireEvent.click(submit);
-  await waitFor(() => assert.deepEqual(decisions, [{ decision: "reject", comment: "" }]));
+  await waitFor(() => assert.deepEqual(decisions, [{ path: "/api/v1/agent-approvals/apr-1/decision", body: { decision: "reject", comment: "" } }]));
   await view.findByText("Working…");
   assert.ok(!view.queryByRole("heading", { name: /^Approval/ }));
   assert.ok(!view.queryByText("Saved."), "the person saved nothing");
@@ -126,4 +126,39 @@ test("an approval says when text is missing and shows what the question leaves o
   events[1].output_preview = `Send it? token=[REDACTED]`;
   events[0].input_preview = "token=[REDACTED]";
   within(await box(start())).getByText(/Parts that look like secrets were replaced/);
+});
+
+test("with several approvals each box shows its own text and decides its own request", async () => {
+  events = [
+    { type: "node.started", seq: 1, node_id: "approve", input_preview: "$100" },
+    { type: "node.started", seq: 2, node_id: "input", input_preview: "$7" },
+    { type: "approval.requested", seq: 3, node_id: "approve", approval_id: "apr-1", output_preview: "Pay the first?" },
+    { type: "approval.requested", seq: 4, node_id: "input", approval_id: "apr/2", output_preview: "Pay the second?" },
+  ];
+  const view = start();
+  const second = (await view.findByRole("heading", { name: "Approval needed: Question" })).closest("section")!;
+  within(second).getByText("$7");
+  assert.ok(!within(second).queryByText("$100"));
+  fireEvent.click(within(second).getByRole("radio", { name: "Approve" }));
+  fireEvent.click(within(second).getByRole("button", { name: "Submit decision" }));
+  await waitFor(() => assert.deepEqual(decisions, [{ path: "/api/v1/agent-approvals/apr%2F2/decision", body: { decision: "approve", comment: "" } }]));
+  await waitFor(() => assert.ok(!view.queryByRole("heading", { name: "Approval needed: Question" })));
+  view.getByRole("heading", { name: "Approval needed: Approve reply" });
+});
+
+test("the text a step passes on is shown unless the question is exactly that text", async () => {
+  const passedOn = async (question: string, text?: string) => {
+    events[1].output_preview = question;
+    events[0].input_preview = text;
+    const request = await box(start());
+    const shown = within(request).queryByText("Text this step passes on")?.nextElementSibling?.textContent;
+    const unknown = !!within(request).queryByText("The text this step passes on is not available here.");
+    cleanup();
+    return { shown, unknown };
+  };
+  assert.deepEqual(await passedOn("Approve a refund of $1000?", "$100"), { shown: "$100", unknown: false });
+  assert.deepEqual(await passedOn("Refund $100", "Refund $100 "), { shown: "Refund $100 ", unknown: false });
+  assert.deepEqual(await passedOn("Approve a refund of $1000?", ""), { shown: "The text is empty.", unknown: false });
+  assert.deepEqual(await passedOn("Refund $100", "Refund $100"), { shown: undefined, unknown: false });
+  assert.deepEqual(await passedOn("Refund $100"), { shown: undefined, unknown: true });
 });

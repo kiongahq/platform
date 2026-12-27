@@ -4,7 +4,9 @@ import { errorMessage } from "@/lib/api";
 import type { Entity } from "@/lib/types";
 import { Detail, Feedback } from "@/features/shared/View";
 
-// The runner cuts the text of an approval step, and every preview, at this many characters.
+// The runner cuts the question of an approval step, and every preview, at this many
+// characters. It replaces secrets in the question after that, so a question that was
+// cut can be shorter than this, but then it contains [REDACTED].
 const PREVIEW_LIMIT = 2000;
 const cut = (text: string) => [...text].length >= PREVIEW_LIMIT;
 
@@ -12,13 +14,13 @@ const cut = (text: string) => [...text].length >= PREVIEW_LIMIT;
 export function ApprovalRequest({
   request: approval,
   label,
-  passesOn = "",
+  passesOn,
   writable,
   onDecide,
 }: {
   request: Entity;
   label: string;
-  /** What the step received. The run continues with this, whatever the question quotes. */
+  /** What the step received, if known. The run continues with this, whatever the question says. */
   passesOn?: string;
   writable: boolean;
   onDecide: (body: { decision: string; comment: string }) => Promise<unknown>;
@@ -30,7 +32,9 @@ export function ApprovalRequest({
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const question = String(approval.message || approval.prompt || approval.output_preview || "");
-  const extra = passesOn && !question.includes(passesOn) ? passesOn : "";
+  // A question that contains the text does not prove it: "$1000" contains "$100".
+  // Only a question that is the text, whole, needs no second copy.
+  const extra = passesOn === question ? undefined : passesOn;
   // Bring the box into view, but never move the page under someone who works elsewhere on it.
   useEffect(() => {
     const active = document.activeElement;
@@ -40,19 +44,20 @@ export function ApprovalRequest({
     <section ref={box} className="feedback approval-request" aria-labelledby={`${id}-title`}>
       <h3 id={`${id}-title`}>Approval needed: {label}</h3>
       <div className="approval-text">{question || "This step sent no text to review."}</div>
-      {extra && (
+      {extra !== undefined && (
         <>
           <h4>Text this step passes on</h4>
-          <div className="approval-text">{extra}</div>
+          <div className="approval-text">{extra || "The text is empty."}</div>
         </>
       )}
-      {(cut(question) || cut(extra)) && (
+      {passesOn === undefined && <p role="note">The text this step passes on is not available here.</p>}
+      {(cut(question) || cut(extra || "")) && (
         <p role="note">
           This text reached the limit of {PREVIEW_LIMIT.toLocaleString("en")} characters and was probably
           shortened. You may not be seeing all of it.
         </p>
       )}
-      {(question + extra).includes("[REDACTED") && (
+      {`${question}${extra || ""}`.includes("[REDACTED") && (
         <p role="note">
           Parts that look like secrets were replaced with [REDACTED], and a long text may also have been
           shortened.
