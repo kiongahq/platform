@@ -2,7 +2,7 @@ import { dom } from "./setup-dom";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
-import { render, cleanup, waitFor, within } from "@testing-library/react";
+import { render, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext, SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import ConsolePage from "../components/pages/ConsolePage";
@@ -18,19 +18,19 @@ const router: any = { push: (url: string) => pushed.push(url), replace: () => {}
 let media: Record<string, boolean> = {};
 class QuietEvents { onmessage: unknown = null; close() {} addEventListener() {} removeEventListener() {} }
 
-function shell(view: string, { me = ADMIN as any, fixtures = {} as Record<string, unknown>, width }: { me?: any; fixtures?: Record<string, unknown>; width?: number } = {}) {
+function shell(view: string, { me = ADMIN, fixtures = {}, stored = {}, site = {} }: { me?: any; fixtures?: Record<string, unknown>; stored?: Record<string, string>; site?: any } = {}) {
   pushed.length = 0;
   history.replaceState(null, "", view === "overview" ? "/console" : `/console/${view}`);
-  Object.assign(globalThis, { localStorage: dom.window.localStorage, EventSource: QuietEvents, self: window });
+  Object.assign(globalThis, { localStorage: dom.window.localStorage, EventSource: QuietEvents, Element: window.Element, self: window });
   localStorage.clear();
-  if (width) localStorage.setItem("kionga.sidebar.width", String(width));
+  for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
   (window as any).matchMedia = (query: string) => ({
     matches: media[query] ?? query.includes("hover: hover"), media: query,
     addEventListener() {}, removeEventListener() {},
   });
   globalThis.fetch = async (input) => {
     const path = String(input).split("?")[0];
-    const body = path === "/api/v1/me" ? me : fixtures[path] ?? { items: [] };
+    const body = path === "/api/v1/me" ? me : path === "/api/v1/site" ? site : fixtures[path] ?? { items: [] };
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   };
   return render(
@@ -73,4 +73,69 @@ test("pages that are not about building agents show no agent guide", async () =>
   const view = shell("projects");
   await waitFor(() => assert.ok(navigation(view).getByRole("link", { name: "Projects" })));
   assert.equal(view.container.querySelectorAll(".agent-guide").length, 0);
+});
+
+test("with a mouse the menu keeps its own column, and only an explicit choice lets it cover the page", async () => {
+  const view = shell("projects");
+  const root = view.container.querySelector(".app-shell") as HTMLElement;
+  const pin = await view.findByRole("button", { name: "Keep menu open" });
+  assert.equal(pin.getAttribute("aria-pressed"), "true");
+  assert.equal(root.style.getPropertyValue("--sidebar-width"), root.style.getPropertyValue("--sidebar-panel"));
+  assert.doesNotMatch(root.className, /nav-auto|nav-icons/);
+
+  fireEvent.click(pin);
+  assert.equal(pin.getAttribute("aria-pressed"), "false");
+  assert.match(root.className, /nav-auto/);
+  assert.equal(root.style.getPropertyValue("--sidebar-width"), "64px");
+  assert.equal(localStorage.getItem("kionga.sidebar.pinned"), "false");
+
+  fireEvent.click(pin);
+  assert.doesNotMatch(root.className, /nav-auto|nav-icons/);
+  assert.equal(localStorage.getItem("kionga.sidebar.pinned"), "true");
+});
+
+test("a stored choice to unpin the menu survives a reload", async () => {
+  const view = shell("projects", { stored: { "kionga.sidebar.pinned": "false" } });
+  const pin = await view.findByRole("button", { name: "Keep menu open" });
+  assert.equal(pin.getAttribute("aria-pressed"), "false");
+  assert.match(view.container.querySelector(".app-shell")!.className, /nav-auto nav-icons|nav-icons nav-auto/);
+});
+
+test("the phone drawer and a menu already narrowed to icons have no pin", async () => {
+  media = { "(max-width: 960px)": true };
+  const phone = shell("projects");
+  await waitFor(() => assert.ok(navigation(phone).getByRole("link", { name: "Projects", hidden: true })));
+  assert.equal(phone.queryAllByRole("button", { name: "Keep menu open", hidden: true }).length, 0);
+  cleanup();
+  media = {};
+  const rail = shell("projects", { stored: { "kionga.sidebar.width": "64" } });
+  await waitFor(() => assert.ok(navigation(rail).getByRole("link", { name: "Projects" })));
+  assert.equal(rail.queryAllByRole("button", { name: "Keep menu open" }).length, 0);
+  assert.match(rail.container.querySelector(".app-shell")!.className, /nav-icons/);
+});
+
+test("every menu entry has its own name, destination and icon", async () => {
+  const view = shell("projects", { site: { website_url: "https://example.com", blog_authoring: true } });
+  await view.findByRole("link", { name: "Publishing" });
+  await view.findByRole("link", { name: "Kionga website" });
+  const links = Array.from(view.container.querySelectorAll<HTMLAnchorElement>("#sidebar a:not(.wordmark)"));
+  assert.ok(links.length > 20, String(links.length));
+  for (const [what, read] of [
+    ["name", (link: HTMLAnchorElement) => link.getAttribute("aria-label")],
+    ["destination", (link: HTMLAnchorElement) => link.getAttribute("href")],
+    ["icon", (link: HTMLAnchorElement) => link.querySelector("svg")?.innerHTML],
+  ] as const) {
+    const values = links.map(read);
+    assert.ok(values.every(Boolean), what);
+    assert.deepEqual(values.filter((value, index) => values.indexOf(value) !== index), [], `repeated ${what}`);
+  }
+});
+
+test("My access and Settings sit outside the scrolling menu groups", async () => {
+  const view = shell("settings");
+  const account = within(await view.findByRole("navigation", { name: "Account" }));
+  assert.equal(account.getByRole("link", { name: "Settings" }).getAttribute("aria-current"), "page");
+  assert.ok(account.getByRole("link", { name: "My access" }));
+  assert.equal(navigation(view).queryAllByRole("link", { name: /Settings|My access/ }).length, 0);
+  assert.equal(view.container.querySelector("#page-title")!.textContent, "Settings");
 });

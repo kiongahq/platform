@@ -274,8 +274,9 @@ label:has(> input[type="checkbox"]) > input, label:has(> input[type="radio"]) > 
 }
 
 @media (min-width: 961px) {
-  .app-shell:not(.studio-shell) .sidebar-nav { min-height: 0; overflow-y: auto; flex: 1; }
-  .app-shell:not(.studio-shell) .workspace-links { flex-shrink: 0; }
+  .app-shell:not(.studio-shell) .app-sidebar { gap: var(--space-3); }
+  .app-shell:not(.studio-shell) .sidebar-nav { min-height: 160px; overflow-y: auto; flex: 1; }
+  .app-shell:not(.studio-shell) .workspace-links, .sidebar-account, .sidebar-pin { flex-shrink: 0; }
 }
 @media (max-width: 640px) {
   .table-wrap td:last-child:has(button), .table-scroll td:last-child:has(button) { position: sticky; right: 0; background: var(--color-paper); z-index: 1; }
@@ -481,7 +482,7 @@ button, .button, .button-link { white-space: nowrap; }
 .pipeline-graph { margin-block: var(--space-5); }.pipeline-graph svg { width: auto; height: auto; }.pipeline-graph .react-flow svg { display: block; }.pipeline-node-inspector { margin-block: var(--space-6); border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); padding: var(--space-5); background: var(--color-paper-2); }.pipeline-node-inspector .code-frame { margin-block: var(--space-4); }
 #definition-yaml-panel { margin-block: var(--space-5); } #definition-yaml-panel > * + * { margin-top: var(--space-5); }
 .github-connection > * + *, .repository-picker > * + * { margin-top: var(--space-4); }.repository-picker { padding-bottom: var(--space-5); margin-bottom: var(--space-5); border-bottom: 1px solid var(--color-rule); }.repository-list { max-height: 360px; overflow: auto; border: 1px solid var(--color-rule); border-radius: var(--radius-input); }.repository-list > label { display: flex; gap: var(--space-3); align-items: center; padding: var(--space-3); border-bottom: 1px solid var(--color-rule); }.repository-list > label > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }.repository-list small { display: block; color: var(--color-muted); font-size: 12px; }.repository-list input[type=checkbox] { flex: 0 0 16px; width: 16px; }
-.access-guide { margin-bottom: var(--space-5); }.access-guide > summary { cursor: pointer; font-weight: 500; }.access-guide > .stack { margin-top: var(--space-5); }.access-guide li + li { margin-top: var(--space-3); }.access-guide p { max-width: 75ch; }
+.access-guide { margin-bottom: var(--space-5); }.access-guide > summary { cursor: pointer; font-weight: 500; }.access-guide > .stack { margin-top: var(--space-5); }.access-guide li + li { margin-top: var(--space-3); }.access-guide p, .access-guide dd { max-width: 75ch; }.agent-guide dd { margin-bottom: 0; }
 #pipeline-definition-form > section, #pipeline-definition-form > .panel { margin-top: var(--space-6); }
 /* Expanded mode dedicates the viewport to graph work instead of enlarging page metadata. */
 .agent-graph-workspace.designer-expanded { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; overflow: hidden; background: var(--color-paper); padding: var(--space-4); }
@@ -505,7 +506,7 @@ button, .button, .button-link { white-space: nowrap; }
   .nav-icons:not(.nav-auto) .nav-group { padding-block: 12px; }
   .nav-icons:not(.nav-auto) .workspace-links { gap: 4px; }
   .sidebar-resizer { right: 0; touch-action: none; }
-  /* Auto-collapse: the grid keeps the icon column and the expanded panel slides over the page. */
+  /* Auto-collapse, once unpinned: the grid keeps the icon column and the expanded panel slides over the page. */
   .nav-auto .app-sidebar { width: var(--sidebar-panel); z-index: 40; overflow-x: hidden; transition: width .24s cubic-bezier(.2,.8,.2,1), box-shadow .24s ease; }
   .nav-auto.nav-icons .app-sidebar { width: 64px; }
   .nav-auto.nav-peek .app-sidebar { box-shadow: 6px 0 24px rgb(0 0 0 / 14%); }
@@ -513,7 +514,7 @@ button, .button, .button-link { white-space: nowrap; }
      expanding never moves the item under the cursor. */
   .nav-auto.nav-icons .app-sidebar { overflow-x: hidden; }
   .nav-auto.nav-icons .app-sidebar .wordmark > span, .nav-auto.nav-icons .app-sidebar nav a > span,
-  .nav-auto.nav-icons .workspace-links a > span, .nav-auto.nav-icons .nav-group-label { opacity: 0; visibility: hidden; pointer-events: none; }
+  .nav-auto.nav-icons .workspace-links a > span, .nav-auto.nav-icons .sidebar-pin > span, .nav-auto.nav-icons .nav-group-label { opacity: 0; visibility: hidden; pointer-events: none; }
   .nav-auto .app-sidebar .wordmark img { width: 40px; flex-shrink: 0; }
   /* Collapse labels immediately. Fading through the background obscures them
      during the initial switch to icon navigation. The panel still slides. */
@@ -521,6 +522,24 @@ button, .button, .button-link { white-space: nowrap; }
   .nav-auto.nav-icons .app-sidebar nav a > span { transform: translateX(-4px); }
   .nav-auto .nav-group-label, .nav-auto .app-sidebar .wordmark > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sidebar-resizer:focus-visible { background: var(--color-accent); outline-offset: -2px; }
+}
+/* My access and Settings stay below the scrolling groups. An edge shadow shows that the
+   groups continue: the covers scroll with the content and uncover the fixed shadows. */
+.sidebar-account { padding-top: var(--space-3); border-top: 1px solid var(--color-rule); }
+.sidebar-pin { justify-content: flex-start; padding-inline: var(--space-3); font-size: 13px; font-weight: 400; color: var(--color-ink-2); background: var(--color-clear); border-color: var(--color-clear); box-shadow: none; overflow: hidden; }
+.sidebar-pin .material-icon { width: 18px; height: 18px; flex-basis: 18px; color: var(--color-muted); }
+.sidebar-pin[aria-pressed="true"] .material-icon { color: var(--color-accent); }
+.app-shell:not(.studio-shell) :is(.sidebar-nav, .drawer-scroll) {
+  background:
+    linear-gradient(var(--color-paper-2), var(--color-paper-2)) top / 100% 10px no-repeat local,
+    linear-gradient(var(--color-paper-2), var(--color-paper-2)) bottom / 100% 10px no-repeat local,
+    linear-gradient(var(--color-rule-2), var(--color-clear)) top / 100% 10px no-repeat scroll,
+    linear-gradient(var(--color-clear), var(--color-rule-2)) bottom / 100% 10px no-repeat scroll;
+}
+@media (max-width: 960px) {
+  .app-shell:not(.studio-shell) .sidebar-nav { background: none; }
+  .sidebar-account { position: sticky; bottom: 0; background: var(--color-paper-2); }
+  .drawer-scroll { scroll-padding-bottom: 112px; } /* a focused link stops above My access and Settings */
 }
 .sidebar-tooltip { position: fixed; z-index: 200; transform: translateY(-50%); padding: 7px 11px; border: 1px solid var(--color-rule); border-radius: var(--radius-input); color: var(--color-ink); background: var(--color-paper); box-shadow: var(--shadow-key); font-size: 13px; line-height: 1.4; white-space: nowrap; pointer-events: none; }
 

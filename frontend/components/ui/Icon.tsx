@@ -3,10 +3,14 @@ import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import SaveAsIcon from "@mui/icons-material/SaveAs";
 import RocketLaunchOutlinedIcon from "@mui/icons-material/RocketLaunchOutlined";
 import LanguageOutlinedIcon from "@mui/icons-material/LanguageOutlined";
+import PushPinIcon from "@mui/icons-material/PushPin";
+import PushPinOutlinedIcon from "@mui/icons-material/PushPinOutlined";
 const materialIcons = {
   langflow: HubOutlinedIcon,
   applications: RocketLaunchOutlinedIcon,
   website: LanguageOutlinedIcon,
+  pin: PushPinOutlinedIcon,
+  pinned: PushPinIcon,
   storage: SaveAsIcon,
   bucket: SaveAsIcon,
 };

@@ -63,6 +63,16 @@ workspace isolation. Frontend routing does not intercept API, auth, media or
 workspace proxy endpoints. Effects cancel requests and release subscriptions
 when a page unmounts. Unsaved editors protect navigation and browser exit.
 
+## Console menu
+
+On a wide screen the menu has its own column, so it never covers search or the
+page. With a mouse, **Keep menu open** can be switched off. The menu then shows
+icons and opens over the page while the pointer or keyboard focus is on it.
+Dragging the edge below 112 pixels keeps the icons. The browser remembers both
+choices. On narrow screens the menu is a drawer. **My access** and **Settings**
+stay visible below the scrolling groups, and an edge shadow shows that there is
+more to scroll.
+
 ## System health in the console
 
 Open **System health** in the top bar for the latest recorded check of

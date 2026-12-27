@@ -78,13 +78,16 @@ const groups = [
       ["platform", "Platform"],
       ["access", "Access"],
       ["blogs", "Publishing"],
-      ["profile", "My access"],
-      ["settings", "Settings"],
     ],
   },
 ];
+// Kept below the scrolling groups, so they stay in view at every height.
+const accountViews = [
+  ["profile", "My access"],
+  ["settings", "Settings"],
+];
 const titles: Record<string, string> = Object.fromEntries(
-  groups.flatMap((group) => group.views),
+  [...groups.flatMap((group) => group.views), ...accountViews],
 );
 const service = (view: string) =>
   ({
@@ -146,8 +149,10 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const maxWidth = isMobile ? drawerMax : 360;
   const panelWidth = isMobile ? Math.min(drawerWidth, drawerMax) : sidebarWidth;
   const [navigationHint, setNavigationHint] = useState<{label:string;left:number;top:number} | null>(null);
-  // With a mouse, the sidebar shows icons until the pointer or focus is on it, then
-  // expands over the page. A width already narrowed to icons stays as chosen.
+  // The menu keeps its own column, so its labels never cover the page. With a mouse,
+  // someone who wants the space can unpin it: it then shows icons until the pointer or
+  // focus is on it and opens over the page. A width narrowed to icons stays as chosen.
+  const [pinned, setPinned] = useState(true);
   const [canHover, setCanHover] = useState(false);
   useEffect(() => {
     const media = window.matchMedia("(hover: hover) and (pointer: fine)");
@@ -156,12 +161,13 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  const autoCollapse = !isMobile && canHover && sidebarWidth > 112;
+  const canUnpin = !isMobile && canHover && sidebarWidth > 112;
+  const autoCollapse = canUnpin && !pinned;
   const sidebarPeek = useAutoCollapse({ enabled: autoCollapse });
   const iconNavigation = !isMobile && (sidebarWidth <= 112 || (autoCollapse && !sidebarPeek.expanded));
   useEffect(() => setNavigationHint(null), [sidebarWidth, isMobile, view, iconNavigation]);
   function showNavigationHint(target: EventTarget | null) {
-    const link = target instanceof Element ? target.closest<HTMLAnchorElement>("a[aria-label]") : null;
+    const link = target instanceof Element ? target.closest<HTMLElement>("a[aria-label], .sidebar-pin") : null;
     if (!iconNavigation || !link) { setNavigationHint(null); return; }
     const bounds = link.getBoundingClientRect();
     setNavigationHint({label:link.getAttribute("aria-label")!,left:bounds.right+12,top:Math.max(24,Math.min(window.innerHeight-24,bounds.top+bounds.height/2))});
@@ -228,6 +234,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
       if (drawer >= 224 && drawer <= 360) setDrawerWidth(drawer);
       const width = Number(localStorage.getItem("kionga.sidebar.width"));
       if (width >= 64 && width <= 360) setSidebarWidth(width);
+      setPinned(localStorage.getItem("kionga.sidebar.pinned") !== "false");
     } catch {
       /* preferences are optional */
     }
@@ -322,6 +329,29 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     else setSidebarWidth(value);
     try { localStorage.setItem(isMobile ? "kionga.drawer.width" : "kionga.sidebar.width", String(value)); } catch { /* resizing remains available without storage */ }
   }
+  function pin(value: boolean) {
+    setPinned(value);
+    try { localStorage.setItem("kionga.sidebar.pinned", String(value)); } catch { /* the choice lasts until the page closes */ }
+  }
+  const menuLink = ([id, label]: string[]) => (
+    <Link
+      key={id}
+      data-view={id}
+      aria-label={label}
+      href={url(id)}
+      onMouseEnter={() => route.prefetch(url(id))}
+      onFocus={() => route.prefetch(url(id))}
+      aria-current={view === id ? "page" : undefined}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        navigate(id);
+      }}
+    >
+      <Icon name={id} />
+      <span>{label}</span>
+    </Link>
+  );
   return (
     <UnsavedContext.Provider value={setDirty}>
       <div
@@ -386,25 +416,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 </h2>
                 {group.views
                   .filter(([id]) => allowed(id))
-                  .map(([id, label]) => (
-                    <Link
-                      key={id}
-                      data-view={id}
-                      aria-label={label}
-                      href={url(id)}
-                      onMouseEnter={() => route.prefetch(url(id))}
-                      onFocus={() => route.prefetch(url(id))}
-                      aria-current={view === id ? "page" : undefined}
-                      onClick={(event) => {
-                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                        event.preventDefault();
-                        navigate(id);
-                      }}
-                    >
-                      <Icon name={id} />
-                      <span>{label}</span>
-                    </Link>
-                  ))}
+                  .map(menuLink)}
               </section>
             ))}
           </nav>
@@ -431,6 +443,16 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               </a>
             )}
           </div>
+          <nav className="sidebar-account" aria-label="Account">
+            {accountViews.filter(([id]) => allowed(id)).map(menuLink)}
+          </nav>
+          {canUnpin && (
+            <button type="button" className="sidebar-pin" aria-label="Keep menu open"
+              aria-pressed={pinned} onClick={() => pin(!pinned)}>
+              <Icon name={pinned ? "pinned" : "pin"} />
+              <span>Keep menu open</span>
+            </button>
+          )}
           </div>
           <button
             className="sidebar-resizer"
