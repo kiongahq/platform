@@ -48,7 +48,7 @@ function LogLines({
       query.set("since", new Date(Date.now() - duration[time]).toISOString());
     return query;
   }
-  async function load(next: Range, signal?: AbortSignal) {
+  async function load(wanted: Range, signal?: AbortSignal, past = 0) {
     setLoading(true);
     setError("");
     // Lines still on their way were allowed before this read, and perhaps not
@@ -57,11 +57,18 @@ function LogLines({
     try {
       // One request reads every line that is shown, also to add earlier ones.
       // Access or the time window may have changed, and one reply is checked
-      // at one moment.
-      const page = await request<RecordData>(
-        `/api/v1/logs?${params({ order: "desc", limit: next.limit, before: next.end || undefined })}`,
+      // at one moment. past is where the lines on the page began.
+      const read = (range: Range) => request<RecordData>(
+        `/api/v1/logs?${params({ order: "desc", limit: range.limit, before: range.end || undefined })}`,
         { signal },
       );
+      let next = wanted;
+      let page = await read(next);
+      if (past && page.next_before >= past) {
+        // So many lines came in that this reply holds nothing earlier.
+        next = { end: past, limit: mostLines };
+        page = await read(next);
+      }
       if (signal?.aborted) return;
       const found = [...(page.items || [])].reverse();
       // Someone may have turned the tail off and on during the read.
@@ -158,7 +165,7 @@ function LogLines({
       </State>
       <div className="button-row">
         {before > 0 && (
-          <button disabled={loading} onClick={() => void load(earlier(), reading.current)}>
+          <button disabled={loading} onClick={() => void load(earlier(), reading.current, before)}>
             Load earlier lines
           </button>
         )}

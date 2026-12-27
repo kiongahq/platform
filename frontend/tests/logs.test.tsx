@@ -321,6 +321,34 @@ test("more than 1,000 lines are shown part by part, and the tail waits at the ne
   assert.ok(!view.queryByRole("button", { name: "Show newest lines" }));
 });
 
+test("earlier lines appear however many lines came in meanwhile", async () => {
+  // [clicks before, lines that come in, of a readable pipeline, first and last line shown then]
+  for (const [clicks, arrivals, readable, from, to] of [
+    [3, 300, true, 1, 900], [3, 200, true, 1, 900], [3, 199, true, 900, 1899], [0, 900, false, 501, 1500], [0, 50, false, 1351, 1700],
+  ] as [number, number, boolean, number, number][]) {
+    Object.assign(globalThis, { EventSource: Tail });
+    Tail.all = [];
+    const entries = numbered("A", 1, 1700);
+    const logs = logGateway(entries);
+    logs.hidden.add("B");
+    const { view } = open({ "/api/v1/logs": logs.read });
+    await view.findByText("A1700");
+    fireEvent.click(view.getByLabelText("Live tail"));
+    for (let i = 1; i <= clicks; i++) {
+      fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+      await waitFor(() => assert.equal(shown().length, 200 * (i + 1)));
+    }
+    await waitFor(() => assert.equal(Tail.all.at(-1)?.closed, false));
+    const added = numbered(readable ? "A" : "B", 1701, 1700 + arrivals);
+    entries.push(...added);
+    Tail.all.at(-1)!.send(...logs.visible(added));
+    fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+    await waitFor(() => assert.equal(shown()[0], "A" + from));
+    assert.deepEqual(shown(), logs.visible(entries).slice(from - 1, to).map(row => row.message));
+    cleanup();
+  }
+});
+
 test("a page without readable lines does not make the tail repeat earlier ones", async () => {
   Object.assign(globalThis, { EventSource: Tail });
   Tail.all = [];
