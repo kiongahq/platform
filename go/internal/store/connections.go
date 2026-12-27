@@ -142,8 +142,11 @@ func applyConnectionUpdate(current api.Connection, req api.CreateConnectionReque
 }
 
 // UpdateConnection replaces the name, service, address and credential
-// reference of a connection. See applyConnectionUpdate for the rules.
-func (s *Store) UpdateConnection(connectionID string, req api.CreateConnectionRequest, verified bool, actor string) (api.Connection, error) {
+// reference of a connection while it still has the version the caller was
+// shown (ConnectionVersion). An empty or older version is refused with
+// ErrConnectionChanged, so an edit never overwrites what somebody saved since.
+// See applyConnectionUpdate for the other rules.
+func (s *Store) UpdateConnection(connectionID, version string, req api.CreateConnectionRequest, verified bool, actor string) (api.Connection, error) {
 	if err := ValidateConnectionRequest(req); err != nil {
 		return api.Connection{}, err
 	}
@@ -154,6 +157,9 @@ func (s *Store) UpdateConnection(connectionID string, req api.CreateConnectionRe
 			continue
 		}
 		current := s.data.Connections[i]
+		if ConnectionVersion(current) != version {
+			return api.Connection{}, ErrConnectionChanged
+		}
 		if !strings.EqualFold(current.Name, req.Name) && connectionNameTaken(s.data.Connections, req.Name, connectionID) {
 			return api.Connection{}, ErrConflict
 		}
@@ -173,9 +179,9 @@ func (s *Store) UpdateConnection(connectionID string, req api.CreateConnectionRe
 	return api.Connection{}, ErrNotFound
 }
 
-// UpdateConnection replaces the name, service, address and credential
-// reference of a connection. See applyConnectionUpdate for the rules.
-func (p *Postgres) UpdateConnection(connectionID string, req api.CreateConnectionRequest, verified bool, actor string) (api.Connection, error) {
+// UpdateConnection follows the rules of the file store. The version is
+// compared under the lock that every connection write on any replica takes.
+func (p *Postgres) UpdateConnection(connectionID, version string, req api.CreateConnectionRequest, verified bool, actor string) (api.Connection, error) {
 	if err := ValidateConnectionRequest(req); err != nil {
 		return api.Connection{}, err
 	}
@@ -183,6 +189,9 @@ func (p *Postgres) UpdateConnection(connectionID string, req api.CreateConnectio
 		current, err := findConnection(existing, connectionID)
 		if err != nil {
 			return current, nil, err
+		}
+		if ConnectionVersion(current) != version {
+			return current, nil, ErrConnectionChanged
 		}
 		if !strings.EqualFold(current.Name, req.Name) && connectionNameTaken(existing, req.Name, connectionID) {
 			return current, nil, ErrConflict

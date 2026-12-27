@@ -149,6 +149,30 @@ func writeRuntimeError(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// shownVersion reads the version of the connection the person was shown
+// (?version=). An edit or a removal without one is refused: the gateway could
+// not tell whether that person has seen the record as it is now. outcome says
+// what did not happen, such as "Nothing was saved."
+func shownVersion(w http.ResponseWriter, r *http.Request, outcome string) (string, bool) {
+	version := r.URL.Query().Get("version")
+	if version == "" {
+		writeError(w, http.StatusConflict, "version_required", outcome+" Read the connection and send its version, so that only the record you saw is changed.")
+	}
+	return version, version != ""
+}
+
+// writeConnectionChanged refuses an edit or a removal of a record that changed
+// since the person was shown it, and sends the current one, as the list shows
+// it, so that they can decide again.
+func (s *Server) writeConnectionChanged(w http.ResponseWriter, id, outcome string) {
+	latest := s.findConnection(id)
+	if latest == nil {
+		writeError(w, http.StatusNotFound, "not_found", "Connection not found")
+		return
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{"error": "connection_changed", "message": "This connection changed after you opened it. " + outcome, "latest": viewConnection(*latest)})
+}
+
 func (s *Server) runsInFlight() bool {
 	for _, run := range s.store.Runs() {
 		if run.Status == "queued" || run.Status == "running" {
@@ -187,6 +211,10 @@ func (s *Server) activateConnection(w http.ResponseWriter, r *http.Request) {
 // as activation, so new operations never reach a target nobody verified. A
 // connection that was never activated returns to pending when its target
 // changes, until it is tested again.
+//
+// The request names the version that person was shown, as for a removal. The
+// store compares it in the same step as the write, so an edit never overwrites
+// what somebody saved since.
 func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request) {
 	var req api.CreateConnectionRequest
 	if err := decode(r, &req); err != nil {
@@ -202,12 +230,22 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request) {
 		writeDenied(w, decision)
 		return
 	}
+	const outcome = "Nothing was saved."
+	version, ok := shownVersion(w, r, outcome)
+	if !ok {
+		return
+	}
 	if err := store.ValidateConnectionRequest(req); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "validation_error", err.Error())
 		return
 	}
 	if message := connectionSecretIssue(req); message != "" {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_request", message)
+		return
+	}
+	// Refused here too, so that an outdated edit sends nothing to a service.
+	if store.ConnectionVersion(*current) != version {
+		s.writeConnectionChanged(w, current.ID, outcome)
 		return
 	}
 	verified := false
@@ -223,11 +261,10 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		verified = true
 	}
-	item, err := s.store.UpdateConnection(current.ID, req, verified, actor(r))
-	// Reached only when the connection was activated between the read above
-	// and the write: nothing was saved.
-	if errors.Is(err, store.ErrConnectionTypeLocked) || errors.Is(err, store.ErrConnectionUnverified) {
-		writeError(w, http.StatusConflict, "active_runtime", err.Error())
+	item, err := s.store.UpdateConnection(current.ID, version, req, verified, actor(r))
+	// Somebody edited, checked or activated it after the read above.
+	if errors.Is(err, store.ErrConnectionChanged) {
+		s.writeConnectionChanged(w, current.ID, outcome)
 		return
 	}
 	// A pipeline submitted after the checks above: nothing was saved.
@@ -253,9 +290,9 @@ func (s *Server) removeConnection(w http.ResponseWriter, r *http.Request) {
 		writeDenied(w, decision)
 		return
 	}
-	version := r.URL.Query().Get("version")
-	if version == "" {
-		writeError(w, http.StatusConflict, "version_required", "Nothing was removed. Read the connection and send its version, so that only the record you saw is removed.")
+	const outcome = "Nothing was removed."
+	version, ok := shownVersion(w, r, outcome)
+	if !ok {
 		return
 	}
 	err := s.store.RemoveConnection(current.ID, version, actor(r))
@@ -265,12 +302,7 @@ func (s *Server) removeConnection(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrConnectionActive):
 		writeError(w, http.StatusConflict, "active_runtime", err.Error())
 	case errors.Is(err, store.ErrConnectionChanged):
-		latest := s.findConnection(current.ID)
-		if latest == nil {
-			writeError(w, http.StatusNotFound, "not_found", "Connection not found")
-			return
-		}
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "connection_changed", "message": "This connection changed after you opened it. Nothing was removed.", "latest": viewConnection(*latest)})
+		s.writeConnectionChanged(w, current.ID, outcome)
 	default:
 		writeMutation(w, struct{}{}, err, http.StatusNoContent)
 	}

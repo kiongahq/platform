@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { APIError, request } from "@/lib/api";
+import { request } from "@/lib/api";
 import {
   admin,
   can,
@@ -21,7 +21,13 @@ import {
 import { ConfirmDialog } from "@/features/teams/shared";
 import { StorageConnectionDialog } from "./StorageConnectionDialog";
 import { FeatureStoreDialog } from "./FeatureStoreDialog";
-import { InfrastructureConnectionDialog } from "./InfrastructureConnectionDialog";
+import {
+  ConnectionChanges,
+  connectionChanges,
+  InfrastructureConnectionDialog,
+  overtaken,
+  versioned,
+} from "./InfrastructureConnectionDialog";
 /** Whether new operations use this connection. The gateway takes the one of its
  * service that was activated last; earlier ones keep their activation time. */
 export const isActiveRuntime = (row: RecordData, connections: RecordData[]) =>
@@ -40,16 +46,6 @@ function passed(checked: RecordData): RecordData {
       `${checked.name} failed its check. ${checked.health?.detail || checked.message || ""}`.trim(),
     );
   return checked;
-}
-/** What somebody else changed between two readings of a connection. The
- * credential reference is only said to differ: its name is not shown here. */
-function connectionChanges(before: RecordData, now: RecordData): string[] {
-  const changes = [["name", "Name"], ["type", "Service"], ["endpoint", "Address"], ["status", "Status"]]
-    .filter(([key]) => before[key] !== now[key])
-    .map(([key, label]) => `${label}: ${before[key] || "none"}, now ${now[key] || "none"}`);
-  if (before.secret_ref !== now.secret_ref) changes.push("The credential reference is a different one.");
-  if (before.activated_at !== now.activated_at) changes.push("It was selected for new operations.");
-  return changes;
 }
 /** Confirms the removal of the connection as it is shown. The gateway removes
  * nothing when the record changed since. The dialog then shows the current
@@ -75,14 +71,12 @@ function RemoveConnectionDialog({
       onClose={onClose}
       onConfirm={async () => {
         try {
-          await request(
-            `/api/v1/connections/${encode(shown.id)}?version=${encode(shown.version ?? "")}`,
-            { method: "DELETE" },
-          );
+          await request(versioned(shown), { method: "DELETE" });
         } catch (failure) {
-          if (failure instanceof APIError && failure.code === "connection_changed" && failure.latest) {
-            setChanges(connectionChanges(shown, failure.latest));
-            setShown(failure.latest);
+          const latest = overtaken(failure);
+          if (latest) {
+            setChanges(connectionChanges(shown, latest));
+            setShown(latest);
           }
           onRefused();
           throw failure;
@@ -90,17 +84,9 @@ function RemoveConnectionDialog({
         await onRemoved(shown);
       }}
     >
-      {changes.length > 0 && (
-        <section aria-label="What changed">
-          <p>What changed since you opened this:</p>
-          <ul>
-            {changes.map((change) => (
-              <li key={change}>{change}</li>
-            ))}
-          </ul>
-          <p>Remove it only if you still want to.</p>
-        </section>
-      )}
+      <ConnectionChanges changes={changes}>
+        Remove it only if you still want to.
+      </ConnectionChanges>
       <p>
         Kionga forgets this {shown.type} connection to{" "}
         {shown.endpoint || "no address"} and stops showing its health. This
@@ -540,6 +526,7 @@ export function Platform({ identity }: OperationsProps) {
           connection={connectionDialog.connection}
           initial={connectionDialog.initial}
           onClose={() => setConnectionDialog(null)}
+          onRefused={reload}
           onSaved={(checked) => {
             setConnectionDialog(null);
             report(

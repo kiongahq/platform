@@ -1,6 +1,6 @@
 "use client";
-import { useRef } from "react";
-import { request } from "@/lib/api";
+import { useState, type ReactNode } from "react";
+import { APIError, request } from "@/lib/api";
 import { encode, Form, Modal, option, type RecordData } from "./shared";
 
 const COLLECTION = "/api/v1/connections";
@@ -54,30 +54,83 @@ export function connectionBody(value: RecordData): RecordData {
   };
 }
 
+/** Address that edits or removes the connection as it was shown. The gateway
+ * refuses both when the record has another version by then. */
+export const versioned = (shown: RecordData) =>
+  `${COLLECTION}/${encode(shown.id)}?version=${encode(shown.version ?? "")}`;
+
+/** The current record when the gateway refused a write because somebody else
+ * changed the connection, otherwise undefined. */
+export const overtaken = (failure: unknown): RecordData | undefined =>
+  failure instanceof APIError && failure.code === "connection_changed"
+    ? failure.latest
+    : undefined;
+
+/** What somebody else changed between two readings of a connection. The
+ * credential reference is only said to differ: its name is not shown here. */
+export function connectionChanges(before: RecordData, now: RecordData): string[] {
+  const changes = [["name", "Name"], ["type", "Service"], ["endpoint", "Address"], ["status", "Status"]]
+    .filter(([key]) => before[key] !== now[key])
+    .map(([key, label]) => `${label}: ${before[key] || "none"}, now ${now[key] || "none"}`);
+  if (before.secret_ref !== now.secret_ref) changes.push("The credential reference is a different one.");
+  if (before.activated_at !== now.activated_at) changes.push("It was selected for new operations.");
+  return changes;
+}
+
+/** Says what changed, and with children what the person decides now. */
+export function ConnectionChanges({
+  changes,
+  children,
+}: {
+  changes: string[];
+  children: ReactNode;
+}) {
+  if (!changes.length) return null;
+  return (
+    <section aria-label="What changed">
+      <p>What changed since you opened this:</p>
+      <ul>
+        {changes.map((change) => (
+          <li key={change}>{change}</li>
+        ))}
+      </ul>
+      <p>{children}</p>
+    </section>
+  );
+}
+
 /**
  * Connect or edit infrastructure. With a connection it saves through PUT,
  * otherwise through POST, then runs the connection test. onSaved receives the
  * tested connection. A connection activated as a runtime keeps its service:
  * the gateway refuses to change it, and verifies a new address or credential
  * before saving it.
+ *
+ * An edit names the version of the record the person was shown. When somebody
+ * else changed it since, the gateway saves nothing. The dialog then keeps what
+ * was typed and shows what changed, and the next save is a new decision.
  */
 export function InfrastructureConnectionDialog({
   connection,
   initial,
   onClose,
   onSaved,
+  onRefused,
 }: {
   connection?: RecordData | null;
   /** Starting values when creating, such as a component preset. */
   initial?: RecordData;
   onClose: () => void;
   onSaved: (checked: RecordData) => void;
+  /** Called when somebody else changed the connection and nothing was saved. */
+  onRefused?: () => void;
 }) {
-  // After a create succeeds but the test call fails, a retry must update the
-  // saved record instead of creating a second one with the same name.
-  const savedId = useRef<string>(connection?.id ?? "");
+  // The stored record this person has seen last. After a create succeeds but
+  // the test call fails, a retry must update the saved record instead of
+  // creating a second one with the same name.
+  const [shown, setShown] = useState<RecordData | null>(connection ?? null),
+    [changes, setChanges] = useState<string[]>([]);
   const editing = Boolean(connection);
-  const activated = Boolean(connection?.activated_at);
   return (
     <Modal
       title={editing ? "Edit connection" : "Connect infrastructure"}
@@ -91,8 +144,10 @@ export function InfrastructureConnectionDialog({
             label: "Service",
             type: "select",
             options: SERVICES.map(option),
-            readOnly: activated,
-            help: activated
+            // By the record the dialog opened with: when it was activated
+            // since, a service chosen before that can still be set back.
+            readOnly: Boolean(connection?.activated_at),
+            help: shown?.activated_at
               ? "This connection is an active runtime, so its service cannot change. A new address or credential is verified before it is saved."
               : undefined,
           },
@@ -114,20 +169,34 @@ export function InfrastructureConnectionDialog({
         submit="Save and test"
         onSubmit={async (value) => {
           const body = connectionBody(value);
-          const saved = savedId.current
-            ? await request<RecordData>(
-                `${COLLECTION}/${encode(savedId.current)}`,
-                { method: "PUT", body },
-              )
-            : await request<RecordData>(COLLECTION, { method: "POST", body });
-          savedId.current = saved.id;
+          let saved: RecordData;
+          try {
+            saved = shown
+              ? await request<RecordData>(versioned(shown), { method: "PUT", body })
+              : await request<RecordData>(COLLECTION, { method: "POST", body });
+          } catch (failure) {
+            const latest = overtaken(failure);
+            if (shown && latest) {
+              setChanges(connectionChanges(shown, latest));
+              setShown(latest);
+              onRefused?.();
+            }
+            throw failure;
+          }
+          setShown(saved);
+          setChanges([]);
           const checked = await request<RecordData>(
             `${COLLECTION}/${encode(saved.id)}/test`,
             { method: "POST", body: {} },
           );
           onSaved(checked);
         }}
-      />
+      >
+        <ConnectionChanges changes={changes}>
+          Your entries are still in the form. Save again only if they should
+          replace the current values.
+        </ConnectionChanges>
+      </Form>
     </Modal>
   );
 }

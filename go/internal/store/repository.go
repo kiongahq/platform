@@ -75,7 +75,7 @@ type Repository interface {
 	// credential reference; the bool records a passing check of the new target.
 	// A change to an active runtime is refused with ErrRunsActive while a
 	// pipeline is queued or running, checked in the same step as the write.
-	UpdateConnection(string, api.CreateConnectionRequest, bool, string) (api.Connection, error)
+	UpdateConnection(string, string, api.CreateConnectionRequest, bool, string) (api.Connection, error)
 	// ActivateConnection activates the connection the caller verified, and
 	// refuses when its target changed since (ErrConnectionChanged) or while a
 	// pipeline is queued or running (ErrRunsActive).

@@ -85,7 +85,7 @@ func ConnectionRemoval(t *testing.T, repository store.Repository) {
 	}
 	update := func(req api.CreateConnectionRequest) func() (api.Connection, error) {
 		return func() (api.Connection, error) {
-			return repository.UpdateConnection(kept.ID, req, false, "someone-else")
+			return repository.UpdateConnection(kept.ID, store.ConnectionVersion(kept), req, false, "someone-else")
 		}
 	}
 	for _, change := range []struct {

@@ -57,6 +57,20 @@ nothing accepts connections at that address, the certificate is not trusted, or
 the service did not answer in time. The gateway log has the original error.
 `localhost` means the gateway's own machine or container.
 
+## Edit a connection
+
+On **Platform**, select **Edit** next to a connection, then **Save and test**. An
+active runtime keeps its service, and a new address or credential is checked
+before it is saved.
+
+If somebody changes the connection after you opened the dialog, nothing is saved.
+The dialog keeps what you typed and shows what changed. Select **Save and test**
+again only if your entries should replace the current values. A changed credential
+reference is reported, but its name is not shown.
+
+With the API, a change needs the `version` of the record you read:
+`PUT /api/v1/connections/{id}?version=...`. See the next section for the answers.
+
 ## Remove a connection
 
 On **Platform**, select **Remove** next to a connection and confirm. Only people
@@ -73,7 +87,8 @@ who can add connections see it. The removal is written to the audit log.
 With the API, read `/api/v1/connections` first and send the `version` of the
 record: `DELETE /api/v1/connections/{id}?version=...`. A missing version is
 refused with `409 version_required`. An older one is refused with
-`409 connection_changed`, and `latest` in the answer is the current record.
+`409 connection_changed`, and `latest` in the answer is the current record. Both
+answers are the same when you edit a connection.
 
 On Kubernetes, the integration worker also deletes the cluster's copies of the
 connection that carry the label of the same tenant. It keeps a copy without a

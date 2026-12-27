@@ -61,6 +61,7 @@ const runtime = {
   status: "healthy",
   activated_at: "2026-11-03T00:00:00Z",
   created_at: "2026-11-01T00:00:00Z",
+  version: "v-runtime",
 };
 
 const shell = (identity: any) => ({ identity, view: "platform", project: "", resource: "", onNavigate: () => {} });
@@ -117,7 +118,7 @@ test("connectionFormValues and connectionBody carry the reference name and nothi
 test("Edit opens the dialog prefilled, saves through PUT and then re-runs the test", async () => {
   const calls = api({
     ...list,
-    "PUT /api/v1/connections/conn-1": { ...tracking, endpoint: "http://mlflow-2:5000/health", status: "pending" },
+    "PUT /api/v1/connections/conn-1?version=v-tracking": { ...tracking, endpoint: "http://mlflow-2:5000/health", status: "pending" },
     "POST /api/v1/connections/conn-1/test": { ...tracking, endpoint: "http://mlflow-2:5000/health", message: "Connection succeeded again" },
   });
   const view = render(<Platform {...shell(operator)} />);
@@ -139,7 +140,7 @@ test("Edit opens the dialog prefilled, saves through PUT and then re-runs the te
   await waitFor(() => assert.ok(calls.some((c) => c.url.endsWith("/conn-1/test"))));
   const sent = writes(calls);
   assert.deepEqual(sent.map((c) => `${c.method} ${c.url}`), [
-    "PUT /api/v1/connections/conn-1",
+    "PUT /api/v1/connections/conn-1?version=v-tracking",
     "POST /api/v1/connections/conn-1/test",
   ]);
   assert.deepEqual(sent[0].body, {
@@ -156,7 +157,7 @@ test("Edit opens the dialog prefilled, saves through PUT and then re-runs the te
 
 test("an active runtime keeps its service in the dialog and a refusal keeps the dialog open", async () => {
   const calls = api(list, {
-    "PUT /api/v1/connections/conn-2": [
+    "PUT /api/v1/connections/conn-2?version=v-runtime": [
       { status: 422, error: "connection_failed", message: "Service could not be reached" },
     ],
   });
@@ -176,12 +177,81 @@ test("an active runtime keeps its service in the dialog and a refusal keeps the 
   assert.ok(view.getByRole("dialog", { name: "Edit connection", hidden: true }));
 });
 
+const refusedSave = (latest: any) => ({ status: 409, error: "connection_changed", message: "This connection changed after you opened it. Nothing was saved.", latest });
+
+test("an edit of a connection that somebody changed keeps what was typed, shows what changed and saves only on a new click", async () => {
+  const repaired = { ...tracking, endpoint: "http://repaired:5000/health", secret_ref: "env:KIONGA_PLATFORM_SECRET_NEW", status: "unhealthy", version: "v-repaired" };
+  const routes: Record<string, any> = {
+    ...list,
+    "PUT /api/v1/connections/conn-1?version=v-repaired": { ...tracking, name: "tracking-main", version: "v-mine" },
+    "POST /api/v1/connections/conn-1/test": { ...tracking, name: "tracking-main", message: "Connection succeeded again" },
+  };
+  const calls = api(routes, { "PUT /api/v1/connections/conn-1?version=v-tracking": [refusedSave(repaired)] });
+  const view = render(<Platform {...shell(operator)} />);
+  await waitFor(() => assert.ok(view.getByText("tracking")));
+  fireEvent.click(row(view, "tracking").getByRole("button", { name: "Edit" }));
+  const form = within(await view.findByRole("dialog", { name: "Edit connection", hidden: true }));
+  const value = (label: string | RegExp) => (form.getByLabelText(label) as HTMLInputElement).value;
+  fireEvent.change(form.getByLabelText("Connection name"), { target: { value: "tracking-main" } });
+  fireEvent.change(form.getByLabelText("Service address"), { target: { value: "http://mine:5000/health" } });
+  // The other administrator saves, and the table behind the dialog reads it.
+  routes["/api/v1/connections"] = { items: [repaired, runtime] };
+  window.dispatchEvent(new window.Event("kionga:refresh"));
+  await waitFor(() => assert.ok(row(view, "tracking").getByText(repaired.endpoint)));
+  const reads = calls.filter((c) => c.url === "/api/v1/connections").length;
+  fireEvent.click(form.getByRole("button", { name: "Save and test" }));
+  await waitFor(() => assert.ok(form.getByText(/Nothing was saved/)));
+  const changes = within(form.getByRole("region", { name: "What changed", hidden: true }));
+  assert.ok(changes.getByText("Address: http://mlflow:5000/health, now http://repaired:5000/health"));
+  assert.ok(changes.getByText("Status: healthy, now unhealthy"));
+  assert.ok(changes.getByText("The credential reference is a different one."));
+  // The new reference is not shown, and what the person typed is still there.
+  assert.equal(view.container.ownerDocument.body.innerHTML.includes("SECRET_NEW"), false);
+  assert.equal(value("Connection name"), "tracking-main");
+  assert.equal(value("Service address"), "http://mine:5000/health");
+  assert.equal(value(/^Credential reference/), "env:KIONGA_PLATFORM_SECRET_MLFLOW");
+  await waitFor(() => assert.ok(calls.filter((c) => c.url === "/api/v1/connections").length > reads));
+  // Nothing is sent again, and nothing is tested, until the person decides.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(writes(calls).map((c) => `${c.method} ${c.url}`), ["PUT /api/v1/connections/conn-1?version=v-tracking"]);
+  fireEvent.click(form.getByRole("button", { name: "Save and test" }));
+  await waitFor(() => assert.ok(view.getByText("Connection succeeded again")));
+  assert.deepEqual(writes(calls).map((c) => `${c.method} ${c.url}`), [
+    "PUT /api/v1/connections/conn-1?version=v-tracking",
+    "PUT /api/v1/connections/conn-1?version=v-repaired",
+    "POST /api/v1/connections/conn-1/test",
+  ]);
+  assert.deepEqual(writes(calls)[1].body, writes(calls)[0].body);
+});
+
+test("a service chosen before somebody activated the connection can be set back", async () => {
+  const waiting = { ...runtime, activated_at: undefined, version: "v-waiting" };
+  const calls = api({ "/api/v1/connections": { items: [waiting] } }, { "PUT /api/v1/connections/conn-2?version=v-waiting": [refusedSave(runtime)] });
+  const view = render(<Platform {...shell(operator)} />);
+  await waitFor(() => assert.ok(view.getByText("pipelines")));
+  fireEvent.click(row(view, "pipelines").getByRole("button", { name: "Edit" }));
+  const form = within(await view.findByRole("dialog", { name: "Edit connection", hidden: true }));
+  const service = form.getByLabelText(/^Service(?! address)/) as HTMLSelectElement;
+  fireEvent.change(service, { target: { value: "openfaas" } });
+  fireEvent.click(form.getByRole("button", { name: "Save and test" }));
+  await waitFor(() => assert.ok(form.getByText("It was selected for new operations.")));
+  assert.ok(form.getByText(/active runtime, so its service cannot change/));
+  assert.equal(service.value, "openfaas");
+  assert.equal(service.disabled, false);
+  fireEvent.change(service, { target: { value: "prefect" } });
+  fireEvent.click(form.getByRole("button", { name: "Save and test" }));
+  await waitFor(() => assert.equal(writes(calls).filter((c) => c.method === "PUT").length, 2));
+  const again = writes(calls).filter((c) => c.method === "PUT")[1];
+  assert.equal(again.url, "/api/v1/connections/conn-2?version=v-runtime");
+  assert.equal(again.body.type, "prefect");
+});
+
 test("Add connection still creates through POST, and a failed test retries through PUT", async () => {
   const calls = api(
     {
       ...list,
-      "POST /api/v1/connections": { ...tracking, id: "conn-9", name: "events" },
-      "PUT /api/v1/connections/conn-9": { ...tracking, id: "conn-9", name: "events" },
+      "POST /api/v1/connections": { ...tracking, id: "conn-9", name: "events", version: "v-created" },
+      "PUT /api/v1/connections/conn-9?version=v-created": { ...tracking, id: "conn-9", name: "events" },
       "POST /api/v1/connections/conn-9/test": { ...tracking, id: "conn-9", name: "events" },
     },
     { "POST /api/v1/connections/conn-9/test": [{ status: 500, error: "boom", message: "gateway is down" }] },
@@ -201,7 +271,7 @@ test("Add connection still creates through POST, and a failed test retries throu
   assert.deepEqual(writes(calls).map((c) => `${c.method} ${c.url}`), [
     "POST /api/v1/connections",
     "POST /api/v1/connections/conn-9/test",
-    "PUT /api/v1/connections/conn-9",
+    "PUT /api/v1/connections/conn-9?version=v-created",
     "POST /api/v1/connections/conn-9/test",
   ]);
   assert.deepEqual(writes(calls)[0].body, {

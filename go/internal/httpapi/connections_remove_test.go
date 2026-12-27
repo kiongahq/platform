@@ -17,7 +17,7 @@ import (
 func TestRemoveConnectionAuthorization(t *testing.T) {
 	repository := store.New()
 	connection := connectionFixture(t, repository, "tracking", "mlflow", "http://mlflow:5000")
-	path := removalPath(t, repository, connection.ID)
+	path := shownPath(t, repository, connection.ID)
 	for name, who := range map[string]auth.Principal{
 		"engineer": {Subject: "eng", Roles: []string{auth.RoleEngineer}},
 		"viewer":   {Subject: "view", Roles: []string{auth.RoleViewer}},
@@ -77,7 +77,7 @@ func TestRemoveConnectionRefusesWhatIsInUse(t *testing.T) {
 	}
 	old, current := add("old"), add("current")
 	activate(old.ID)
-	refused := remove(removalPath(t, repository, old.ID))
+	refused := remove(shownPath(t, repository, old.ID))
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"active_runtime"`) || !strings.Contains(refused.Body.String(), "Use for new operations") {
 		t.Fatalf("active runtime: %d %s", refused.Code, refused.Body.String())
 	}
@@ -85,7 +85,7 @@ func TestRemoveConnectionRefusesWhatIsInUse(t *testing.T) {
 		t.Fatal("a refused removal changed the active runtime")
 	}
 	activate(current.ID)
-	replaced := removalPath(t, repository, old.ID)
+	replaced := shownPath(t, repository, old.ID)
 	if response := remove(replaced); response.Code != http.StatusNoContent {
 		t.Fatalf("replaced runtime: %d %s", response.Code, response.Body.String())
 	}
@@ -125,7 +125,7 @@ func TestRemoveConnectionThatChangedMeanwhile(t *testing.T) {
 		code string
 	}{
 		"edited": {func(r store.Repository, c api.Connection) error {
-			_, err := r.UpdateConnection(c.ID, api.CreateConnectionRequest{Name: c.Name, Type: c.Type, Endpoint: "http://repaired:4200/api", SecretRef: "none"}, false, "someone-else")
+			_, err := r.UpdateConnection(c.ID, store.ConnectionVersion(c), api.CreateConnectionRequest{Name: c.Name, Type: c.Type, Endpoint: "http://repaired:4200/api", SecretRef: "none"}, false, "someone-else")
 			return err
 		}, "connection_changed"},
 		"activated": {func(r store.Repository, c api.Connection) error {
@@ -135,7 +135,7 @@ func TestRemoveConnectionThatChangedMeanwhile(t *testing.T) {
 	} {
 		repository := &changedOnRead{Repository: store.New()}
 		connection := connectionFixture(t, repository, "pipelines", "prefect", "http://prefect:4200/api")
-		path := removalPath(t, repository, connection.ID)
+		path := shownPath(t, repository, connection.ID)
 		repository.edit = func() {
 			if err := tc.edit(repository.Repository, connection); err != nil {
 				t.Errorf("%s: %v", name, err)
@@ -156,14 +156,14 @@ func TestStaleRemovalConfirmationKeepsARepairedConnection(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("true")) }))
 	defer upstream.Close()
 	t.Setenv("KIONGA_PLATFORM_SECRET_REPAIRED", "private-test-token")
-	for name, repair := range map[string]func(admin http.Handler, id string) *httptest.ResponseRecorder{
-		"address": func(admin http.Handler, id string) *httptest.ResponseRecorder {
-			return call(t, admin, http.MethodPut, "/api/v1/connections/"+id, connectionBody("pipelines", "prefect", "http://repaired:4200/api", "none"))
+	for name, repair := range map[string]func(admin http.Handler, shown, id string) *httptest.ResponseRecorder{
+		"address": func(admin http.Handler, shown, id string) *httptest.ResponseRecorder {
+			return call(t, admin, http.MethodPut, shown, connectionBody("pipelines", "prefect", "http://repaired:4200/api", "none"))
 		},
-		"credential": func(admin http.Handler, id string) *httptest.ResponseRecorder {
-			return call(t, admin, http.MethodPut, "/api/v1/connections/"+id, connectionBody("pipelines", "prefect", upstream.URL+"/api", "env:KIONGA_PLATFORM_SECRET_REPAIRED"))
+		"credential": func(admin http.Handler, shown, id string) *httptest.ResponseRecorder {
+			return call(t, admin, http.MethodPut, shown, connectionBody("pipelines", "prefect", upstream.URL+"/api", "env:KIONGA_PLATFORM_SECRET_REPAIRED"))
 		},
-		"the service itself": func(admin http.Handler, id string) *httptest.ResponseRecorder {
+		"the service itself": func(admin http.Handler, shown, id string) *httptest.ResponseRecorder {
 			return call(t, admin, http.MethodPost, "/api/v1/connections/"+id+"/test", `{}`)
 		},
 	} {
@@ -173,8 +173,8 @@ func TestStaleRemovalConfirmationKeepsARepairedConnection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		shown := removalPath(t, repository, broken.ID) // the dialog opens
-		if saved := repair(admin, broken.ID); saved.Code != http.StatusOK {
+		shown := shownPath(t, repository, broken.ID) // the dialog opens
+		if saved := repair(admin, shown, broken.ID); saved.Code != http.StatusOK {
 			t.Fatalf("%s: repair: %d %s", name, saved.Code, saved.Body.String())
 		}
 		repaired := storedConnection(t, repository, broken.ID)
@@ -182,10 +182,7 @@ func TestStaleRemovalConfirmationKeepsARepairedConnection(t *testing.T) {
 		if stale.Code != http.StatusConflict {
 			t.Fatalf("%s: a stale confirmation: %d %s", name, stale.Code, stale.Body.String())
 		}
-		answer := decodeInto[struct {
-			Error, Message string
-			Latest         struct{ ID, Endpoint, Status, Version string }
-		}](t, stale)
+		answer := decodeInto[changedAnswer](t, stale)
 		if answer.Error != "connection_changed" || !strings.Contains(answer.Message, "Nothing was removed") || answer.Latest.Endpoint != repaired.Endpoint || answer.Latest.Status != repaired.Status {
 			t.Fatalf("%s: the refusal does not show the current record: %s", name, stale.Body.String())
 		}
