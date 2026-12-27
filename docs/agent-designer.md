@@ -91,8 +91,9 @@ not saved within 10 seconds. Try again. After `503 publish_unconfirmed` the
 version may have been saved: publish again, and you get that version if it was.
 
 The gateway keeps the newest 20 evaluations of a design, and every evaluation that
-a published version cites. An older one can be deleted while you publish. Publishing
-then stops with `404 not_found`; run the evaluation again.
+a published version cites. It deletes the others when an evaluation starts. If that
+request ends too early, the next evaluation deletes them. An older one can be deleted
+while you publish. Publishing then stops with `404 not_found`; run the evaluation again.
 
 ## 6. Deploy
 

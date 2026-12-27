@@ -261,8 +261,7 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "evaluation_failed", err.Error())
 		return
 	}
-	// The evaluation is saved, so a caller who leaves now does not stop this.
-	s.pruneEvaluations(context.WithoutCancel(r.Context()), design.ID, actor(r))
+	s.pruneEvaluations(r.Context(), design.ID, actor(r))
 	caller := callerOf(r)
 	caller.idempotencyKey = ""
 	go s.executeEvaluation(caller, design, graph, revision, saved)
@@ -330,8 +329,9 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 // deletes the runs of the ones it removes (bounded retention). Evaluations a
 // published version cites are kept: publishing uses the same transaction, so
 // no version can start to cite an evaluation between the check and the
-// delete. When something cannot be read or deleted, nothing is deleted; the
-// next evaluation prunes again.
+// delete. When something cannot be read or deleted, or the caller leaves or
+// designStoreTimeout passes first, nothing is deleted; the next evaluation
+// prunes again.
 func (s *Server) pruneEvaluations(ctx context.Context, designID, actorName string) {
 	ctx, cancel := context.WithTimeout(ctx, designStoreTimeout)
 	defer cancel()

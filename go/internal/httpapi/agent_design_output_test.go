@@ -25,7 +25,11 @@ func (s *studio) evaluate(designID, body string) agentEvaluation {
 	if started.Code != 202 {
 		s.t.Fatalf("evaluate: %d %s", started.Code, started.Body.String())
 	}
-	id := decodeInto[agentEvaluation](s.t, started).ID
+	return s.waitEvaluation(decodeInto[agentEvaluation](s.t, started).ID)
+}
+
+func (s *studio) waitEvaluation(id string) agentEvaluation {
+	s.t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if item := decodeInto[agentEvaluation](s.t, s.do("GET", "/api/v1/agent-evaluations/"+id, "")); item.Status == "completed" {
 			return item

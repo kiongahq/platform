@@ -283,3 +283,31 @@ func TestPublishingDoesNotWaitForEver(t *testing.T) {
 		}
 	}
 }
+
+// Cleanup after an evaluation starts belongs to the request: it ends with the
+// caller and with the time limit. The evaluation itself goes on.
+func TestEvaluationCleanupEndsWithItsCaller(t *testing.T) {
+	s := newStudio(t)
+	design := s.create(runnableDesign)
+	caller, leave := context.WithCancel(context.Background())
+	defer leave()
+	asked := false
+	s.api = New(&gatedDocs{Repository: s.repo, instead: func(ctx context.Context) error {
+		asked = true
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > designStoreTimeout {
+			t.Errorf("cleanup has deadline %v (%v)", deadline, ok)
+		}
+		leave()
+		if ctx.Err() == nil {
+			t.Error("cleanup goes on after its caller left")
+		}
+		return ctx.Err()
+	}}, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}})
+	request := designRequest("POST", "/api/v1/agent-designs/"+design.ID+"/evaluations", `{"cases":[{"id":"greets","input":"hello","expected":{}}]}`, auth.RoleUser)
+	response := httptest.NewRecorder()
+	s.api.ServeHTTP(response, request.WithContext(auth.WithPrincipal(caller, principal(request))))
+	if !asked || response.Code != 202 {
+		t.Fatalf("evaluate: asked=%v, %d %s", asked, response.Code, response.Body.String())
+	}
+	s.waitEvaluation(decodeInto[agentEvaluation](t, response).ID)
+}
