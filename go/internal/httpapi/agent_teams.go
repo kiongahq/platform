@@ -1,12 +1,15 @@
 package httpapi
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -519,39 +522,85 @@ func workerView(worker agentteam.Worker, withTranscript bool) agentteam.Worker {
 	return worker
 }
 
-// redactArguments keeps arguments valid JSON: redacting raw text could cut a string.
+// redactArguments masks secrets value by value. The result is valid JSON and
+// final: a pattern over the whole text would take the end of one value for
+// another, and could hide an argument from the person who approves the call.
+// Numbers and characters such as & stay as the agent wrote them.
 func redactArguments(raw json.RawMessage) json.RawMessage {
 	var value any
-	if json.Unmarshal(raw, &value) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
 		return json.RawMessage(`{}`)
 	}
-	out, err := json.Marshal(redactValue(value))
-	if err != nil {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if encoder.Encode(redactValue(value)) != nil {
 		return json.RawMessage(`{}`)
 	}
-	return out
+	return json.RawMessage(bytes.TrimSpace(out.Bytes()))
+}
+
+func plainValue(key string, value any) bool {
+	switch typed := value.(type) {
+	case nil, bool:
+		return true
+	case json.Number:
+		return redact.Plain(key, typed.String())
+	}
+	return false
 }
 
 func redactValue(value any) any {
 	switch typed := value.(type) {
 	case string:
 		return redact.String(typed)
+	case json.Number:
+		if text := typed.String(); redact.String(text) != text {
+			return redact.Mask
+		}
 	case []any:
 		for i := range typed {
+			// ["--password", "..."], as in a command given as a list.
+			if i > 0 {
+				option, _ := typed[i-1].(string)
+				value, text := typed[i].(string)
+				if text && strings.HasPrefix(option, "-") && !strings.ContainsAny(option, "=: ") && redact.Key(option) && !strings.HasPrefix(value, "-") && !redact.Plain(option, value) {
+					typed[i] = redact.Mask
+					continue
+				}
+			}
 			typed[i] = redactValue(typed[i])
 		}
 	case map[string]any:
-		for key, item := range typed {
-			// The whole value goes, whatever it contains. A flag is not a
-			// secret, and neither is a count such as max_tokens.
-			_, flag := item.(bool)
-			_, number := item.(float64)
-			if item != nil && !flag && redact.Key(key) && !(number && strings.HasSuffix(strings.ToLower(key), "tokens")) {
-				typed[key] = redact.Mask
-				continue
+		out := make(map[string]any, len(typed))
+		for _, key := range slices.Sorted(maps.Keys(typed)) {
+			item, field, secret := typed[key], key, redact.Key(key)
+			// {"name": "DB_PASSWORD", "value": "..."}, as in lists of headers
+			// and of environment variables.
+			if strings.EqualFold(key, "value") {
+				for _, label := range []string{"name", "key", "header"} {
+					if name, _ := typed[label].(string); redact.Key(name) {
+						field, secret = name, true
+					}
+				}
 			}
-			typed[key] = redactValue(item)
+			// The whole value goes, whatever it contains.
+			if secret && !plainValue(field, item) {
+				item = redact.Mask
+			} else {
+				item = redactValue(item)
+			}
+			// A name can hold a secret too. No argument may disappear when two
+			// masked names are the same.
+			name := redact.String(key)
+			for _, taken := out[name]; taken; _, taken = out[name] {
+				name += "*"
+			}
+			out[name] = item
 		}
+		return out
 	}
 	return value
 }

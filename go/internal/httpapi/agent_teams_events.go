@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -73,8 +74,9 @@ type teamEventPage struct {
 
 // previewText redacts first, so a cut cannot leave half a secret, then trims to
 // the contract's limit in characters.
-func previewText(text string, limit int) string {
-	text = redact.String(text)
+func previewText(text string, limit int) string { return cutText(redact.String(text), limit) }
+
+func cutText(text string, limit int) string {
 	if utf8.RuneCountInString(text) <= limit {
 		return text
 	}
@@ -82,6 +84,9 @@ func previewText(text string, limit int) string {
 }
 
 func preview(text string) string { return previewText(text, 2000) }
+
+// previewArguments shows a tool call's arguments as an approval does.
+func previewArguments(raw json.RawMessage) string { return cutText(string(redactArguments(raw)), 2000) }
 
 func eventError(code, message string) *teamEventError {
 	return &teamEventError{Code: code, Message: previewText(message, 500)}

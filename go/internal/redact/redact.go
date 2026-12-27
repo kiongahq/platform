@@ -1,18 +1,22 @@
 // Package redact removes secrets from text before it is stored or exported.
 //
 // Two layers: well-known credential patterns (cloud keys, bearer tokens,
-// provider API keys, private key blocks, key=value pairs whose key names a
-// secret), and exact values of secrets the process itself knows (environment
-// variables whose names mark them as secrets). Values shorter than 8
-// characters are not matched exactly, to avoid redacting common words.
+// provider API keys, private key blocks, HTTP credentials, key=value pairs
+// whose key names a secret), and exact values of secrets the process itself
+// knows (environment variables whose names mark them as secrets). Values
+// shorter than 8 characters are not matched exactly, to avoid redacting
+// common words.
 package redact
 
 import (
+	"encoding/base64"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 const Mask = "[REDACTED]"
@@ -29,16 +33,156 @@ var patterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@/]+@`),
 }
 
-// keyValue redacts the value in key=value / key: value pairs whose key names
-// a secret, keeping the key so logs stay readable.
-var keyValue = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[a-z0-9_.-]*)(["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&"']+)`)
+const secretNames = `password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential`
 
-// secretKey matches the same names as keyValue.
-var secretKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)`)
+// secretKey matches the names of fields that hold a secret. A name that ends
+// in "authorization" or "cookie" is an HTTP header.
+var secretKey = regexp.MustCompile(`(?i)` + secretNames + `|(?:authorization|cookies?)$`)
 
 // Key reports whether a field of this name holds a secret, for callers that
 // have the field's whole value and need no pattern to find its end.
 func Key(name string) bool { return secretKey.MatchString(name) }
+
+// Plain reports that the value of a field with a secret name is none: a flag
+// such as use_token, or a count such as max_tokens.
+func Plain(name, value string) bool {
+	switch value {
+	case "true", "false", "null":
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(name), "tokens") && count.MatchString(value)
+}
+
+var count = regexp.MustCompile(`^[0-9]+$`)
+
+// assignment finds a secret name and what separates it from its value:
+// key=value, key: value, "key": "value", the same with escaped quotes, and
+// --key value.
+var (
+	assignment = regexp.MustCompile(`(?i)(--?)?\b([a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*|[a-z0-9_.-]*(authorization|cookies?))(\\*["']?\s*[=:]\s*|\s+)`)
+	opening    = regexp.MustCompile(`^\\*["']`)
+	word       = regexp.MustCompile(`^[^\s,;&"']+`)
+	// A header's value is a scheme and a credential, or a list.
+	twoWords = regexp.MustCompile(`^[^\s,;&"']+(?:[ \t]+[^\s,;&"']+)?`)
+	list     = regexp.MustCompile(`(?i)^(?:digest|hawk|oauth|aws4-[a-z0-9-]+)\s`)
+)
+
+// maskAssignments masks the values in key=value and key: value pairs whose key
+// names a secret, and keeps the key so that logs stay readable. Values are
+// found one by one, because a quoted value has no single end: \' ends a string
+// in a shell and continues it in JSON or Python. The longer reading is masked,
+// and names inside it are followed too, so neither reading shows a secret.
+func maskAssignments(text string) string {
+	var out strings.Builder
+	from, to := 0, 0 // the masked part that is not written yet
+	flush := func() {
+		if to > from {
+			out.WriteString(Mask)
+		}
+	}
+	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
+		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
+		flag := strings.TrimSpace(separator) == ""
+		if flag && (at[2] < 0 || strings.HasPrefix(text[start:], "-")) {
+			continue // ordinary words, or a flag without a value
+		}
+		end := start + valueLength(text[start:], name, at[6] >= 0, quoteBefore(text, at[0]))
+		if end <= to || end == start {
+			continue
+		}
+		if start > to {
+			flush()
+			out.WriteString(text[to:start])
+			from = start
+		}
+		to = end
+	}
+	flush()
+	out.WriteString(text[to:])
+	return out.String()
+}
+
+// quoteBefore returns the quote directly before a key, or 0.
+func quoteBefore(text string, at int) byte {
+	if at > 0 && (text[at-1] == '"' || text[at-1] == '\'') {
+		return text[at-1]
+	}
+	return 0
+}
+
+// valueLength returns the length of the value that text starts with, or 0
+// when there is nothing to mask.
+func valueLength(text, name string, header bool, outer byte) int {
+	if open := opening.FindString(text); open != "" {
+		length := len(open) + quotedLength(text[len(open):], open)
+		if strings.Trim(text[:length], `\"'`) == Mask {
+			return 0
+		}
+		return length
+	}
+	line := text
+	if end := strings.IndexByte(line, '\n'); end >= 0 {
+		line = line[:end]
+	}
+	value := word.FindString(text)
+	switch {
+	case value == "" || value == Mask || Plain(name, strings.TrimRight(value, "}])")):
+		return 0
+	case !header:
+		return len(value)
+	case value[0] == '{' || value[0] == '[':
+		return 0 // a definition, such as a JSON schema, not a header
+	case outer != 0 && strings.IndexByte(line, outer) >= 0:
+		return strings.IndexByte(line, outer) // 'Authorization: ...'
+	case strings.HasSuffix(strings.TrimSuffix(strings.ToLower(name), "s"), "cookie") || list.MatchString(text):
+		return len(line)
+	}
+	return len(twoWords.FindString(text))
+}
+
+// quotedLength returns the length of a quoted value and its closing quote.
+// open may have backslashes, as in {\"password\":\"x\"} inside a string. The
+// value goes to the first quote that is not escaped; without one, to the
+// first quote at all; without that, to the end of the line.
+func quotedLength(body, open string) int {
+	quote, depth := open[len(open)-1], len(open)-1
+	first, run := 0, 0
+	for i := range len(body) {
+		switch body[i] {
+		case '\\':
+			run++
+			continue
+		case quote:
+			if run%(2*(depth+1)) == depth {
+				return i + 1
+			}
+			if first == 0 {
+				first = i + 1
+			}
+		}
+		run = 0
+	}
+	if first > 0 {
+		return first
+	}
+	if end := strings.IndexByte(body, '\n'); end >= 0 {
+		return end
+	}
+	return len(body)
+}
+
+// basic finds HTTP Basic credentials without a header name. Ordinary words
+// follow "basic" too, so the value has to decode to name:password.
+var basic = regexp.MustCompile(`(?i)\bbasic\s+[a-z0-9+/_-]{4,}={0,2}`)
+
+func maskBasic(match string) string {
+	value := match[strings.LastIndexAny(match, " \t\r\n")+1:]
+	plain, err := base64.RawStdEncoding.DecodeString(strings.NewReplacer("-", "+", "_", "/").Replace(strings.TrimRight(value, "=")))
+	if err != nil || !utf8.Valid(plain) || !strings.Contains(string(plain), ":") || strings.ContainsFunc(string(plain), unicode.IsControl) {
+		return match
+	}
+	return strings.TrimSuffix(match, value) + Mask
+}
 
 var secretEnv = regexp.MustCompile(`(?i)(SECRET|PASSWORD|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL)`)
 
@@ -89,5 +233,5 @@ func With(text string, secrets []string) string {
 			return Mask
 		})
 	}
-	return keyValue.ReplaceAllString(text, "${1}${3}"+Mask)
+	return maskAssignments(basic.ReplaceAllStringFunc(text, maskBasic))
 }

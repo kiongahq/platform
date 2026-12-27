@@ -1039,17 +1039,37 @@ func TestTeamApprovalSaysWhenTheCallIsShortened(t *testing.T) {
 	if !strings.Contains(detail, "pay everything") {
 		t.Fatal("the transcript does not hold the whole call")
 	}
-	secrets := map[string]any{"password": `prefix"sensitive-suffix`, "nested": []any{map[string]any{"api_key": map[string]any{"part": "sensitive-suffix"}, "pin_token": 424242}}, "max_tokens": 77, "z": strings.Repeat("y", 3000)}
+	secrets := map[string]any{"password": `prefix"sensitive-suffix`, "nested": []any{map[string]any{"api_key": map[string]any{"part": "sensitive-suffix"}, "pin_token": 424242}}, "max_tokens": 77, "use_token": true, "order": json.Number("9007199254740993"),
+		"headers": map[string]any{"Authorization": "Basic dXNlcjpwYXNz"}, "env": []any{map[string]any{"name": "DB_PASSWORD", "value": "sensitive-suffix"}},
+		"argv": []any{"login", "--password", "sensitive-suffix", "--region", "eu"}, "run": "a && b", "z": strings.Repeat("y", 3000)}
 	h = newTeamHarness(t, store.New())
 	connection, _ = h.connectionStub(nil)
 	secretRun, secret := approvalRunWith(t, h, connection, secrets)
 	for _, text := range []string{secret.Message, string(h.api("GET", "/api/v1/team-runs/"+secretRun+"/workers/"+secret.WorkerID, "", 200)), string(h.api("GET", "/api/v1/team-runs/"+secretRun+"/events", "", 200))} {
-		if strings.Contains(text, "sensitive-suffix") || strings.Contains(text, "424242") || !strings.Contains(text, "REDACTED") {
+		if strings.Contains(text, "sensitive-suffix") || strings.Contains(text, "424242") || strings.Contains(text, "dXNlcjpwYXNz") || !strings.Contains(text, "REDACTED") {
 			t.Fatalf("a secret is readable: %.600s", text)
+		}
+		for _, shown := range []string{`"max_tokens":77`, `"use_token":true`, `"order":9007199254740993`, `"--region","eu"`} {
+			if !strings.Contains(strings.ReplaceAll(text, `\"`, `"`), shown) {
+				t.Errorf("%s is hidden: %.900s", shown, text)
+			}
 		}
 	}
 	if detail := string(redactArguments([]byte(`{"max_tokens":77,"use_token":true,"password":null}`))); detail != `{"max_tokens":77,"password":null,"use_token":true}` {
 		t.Fatal(detail)
+	}
+	if !strings.Contains(secret.Message, "a && b") {
+		t.Errorf("a command is hard to read: %.900s", secret.Message)
+	}
+	// Text in one argument cannot hide the next one, and no argument is lost.
+	for given, want := range map[string]string{
+		`{"a":"password: '","amount":50000,"b":"'"}`:                        `{"a":"password: [REDACTED]","amount":50000,"b":"'"}`,
+		`{"hf_abcdefghijklmnopqrstuvwx":1,"hf_bbcdefghijklmnopqrstuvwx":2}`: `{"[REDACTED]":1,"[REDACTED]*":2}`,
+		`{"name":"max_tokens","value":77}`:                                  `{"name":"max_tokens","value":77}`,
+	} {
+		if got := string(redactArguments([]byte(given))); got != want || cutText(got, 2000) != previewArguments([]byte(given)) {
+			t.Errorf("%s became %s", given, got)
+		}
 	}
 	exact := strings.Repeat("x", 2000)
 	if approvalMessage(exact) != exact || approvalMessage(exact+"y") == exact {
