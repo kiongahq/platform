@@ -39,7 +39,18 @@ only shows that Prefect answers. Runs start on the active engine, so without thi
 step the run check still refuses. A gateway that was started with
 `PREFECT_API_URL` already has one.
 
-Until then the Overview says that the connection is not in use.
+Until then the Overview, and the services that a project needs, say that the
+connection is not in use.
+
+The state of the pipeline engine is the state of the engine in use. Another
+connection that answers does not count. On **Platform** it can be:
+
+| Status | Meaning |
+| --- | --- |
+| `healthy`, `unhealthy` | The last check of the engine in use. |
+| `configured` | An engine is in use, from `PREFECT_API_URL` or on Kubernetes, but no connection checks it. Add one with the same address to see its state. |
+| `inactive` | A Prefect connection passed its check, but no engine is in use. |
+| `not_configured` | There is no engine. |
 
 A failed check is shown as an error with its reason: no server has that name,
 nothing accepts connections at that address, the certificate is not trusted, or

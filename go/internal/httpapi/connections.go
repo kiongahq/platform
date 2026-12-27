@@ -71,6 +71,23 @@ func (s *Server) prefectConfigured() bool {
 	return s.activeConnection("prefect") != nil || os.Getenv("PREFECT_API_URL") != ""
 }
 
+// prefectInUse reports whether c describes the Prefect that new runs use: the
+// activated connection or, when none was activated, a connection to the
+// address in PREFECT_API_URL.
+func prefectInUse(connections []api.Connection, c api.Connection) bool {
+	if c.Type != "prefect" {
+		return false
+	}
+	if active := store.ActiveRuntime(connections, "prefect"); active != nil {
+		return active.ID == c.ID
+	}
+	base := os.Getenv("PREFECT_API_URL")
+	address := func(value string) string {
+		return strings.TrimSuffix(strings.TrimRight(value, "/"), "/api")
+	}
+	return base != "" && address(c.Endpoint) == address(base)
+}
+
 // connectionSecretIssue is the credential reference rule create and update
 // share: an env: reference must be one the platform scope permits, so the
 // gateway's own secrets can never be attached to a connection.

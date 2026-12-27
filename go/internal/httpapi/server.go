@@ -411,7 +411,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	var components []api.Component
 	if auth.Allowed(value, http.MethodGet, "/api/v1/components") {
-		components = platform.Components(s.store.Connections())
+		components = s.platformComponents()
 	}
 	var missing []string
 	active, healthy := 0, 0
@@ -422,7 +422,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	pipelineStatus := ""
 	for _, component := range components {
-		if component.Name == "Pipeline Engine" {
+		if component.Name == pipelineEngine {
 			pipelineStatus = component.Status
 		}
 		if component.Status == "not_configured" {
@@ -431,10 +431,6 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		if component.Status == "healthy" {
 			healthy++
 		}
-	}
-	// A connection that passed its check starts nothing until it is activated.
-	if pipelineStatus == "healthy" && !s.prefectConfigured() && !kubernetesExecutorEnabled() {
-		pipelineStatus = "inactive"
 	}
 	if len(runs) > 5 {
 		runs = runs[:5]
@@ -454,6 +450,14 @@ func readinessFor(repository store.Repository) api.Readiness {
 	connections := repository.Connections()
 	// Four different situations: nothing connected (pending), connected but
 	// never checked (untested), checked and failing (unhealthy), and ready.
+	// Once a connection describes the engine in use, only that one counts:
+	// another Prefect that answers does not make it ready.
+	if slices.ContainsFunc(connections, func(c api.Connection) bool { return prefectInUse(connections, c) }) {
+		all := connections
+		connections = slices.DeleteFunc(slices.Clone(all), func(c api.Connection) bool {
+			return c.Type == "prefect" && !prefectInUse(all, c)
+		})
+	}
 	status := func(types ...string) string {
 		found := "pending"
 		for _, connection := range connections {
@@ -840,7 +844,58 @@ func (s *Server) serviceHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) components(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, platform.Components(s.store.Connections()))
+	writeJSON(w, http.StatusOK, s.platformComponents())
+}
+
+// pipelineEngine is the component that starts training runs.
+const pipelineEngine = "Pipeline Engine"
+
+// platformComponents is the component grid with the pipeline engine reported
+// as runs find it. Any healthy connection makes another component healthy, but
+// runs use one engine only.
+func (s *Server) platformComponents() []api.Component {
+	components := platform.Components(s.store.Connections())
+	for i := range components {
+		if components[i].Name == pipelineEngine {
+			components[i].Status = s.pipelineEngineStatus()
+		}
+	}
+	return components
+}
+
+// pipelineEngineStatus describes the engine that new runs use, not another
+// connection that happens to answer:
+//
+//   - an activated Prefect connection: its last check
+//   - PREFECT_API_URL, or the Kubernetes executor: the last check of a
+//     connection to that engine, or "configured" when there is none, because
+//     nothing has checked it
+//   - no engine in use: "inactive" when a Prefect connection passed its check
+//     but was never activated, otherwise "unhealthy" or "not_configured"
+func (s *Server) pipelineEngineStatus() string {
+	connections := s.store.Connections()
+	// lastCheck summarises the matching connections, or answers none.
+	lastCheck := func(none string, match func(api.Connection) bool) string {
+		status := none
+		for _, c := range connections {
+			if !match(c) {
+				continue
+			}
+			if c.Status == "healthy" {
+				return "healthy"
+			}
+			status = "unhealthy"
+		}
+		return status
+	}
+	if s.prefectConfigured() {
+		return lastCheck("configured", func(c api.Connection) bool { return prefectInUse(connections, c) })
+	}
+	if kubernetesExecutorEnabled() {
+		return lastCheck("configured", func(c api.Connection) bool { return c.Type == "kubernetes" })
+	}
+	status := lastCheck("not_configured", func(c api.Connection) bool { return c.Type == "prefect" })
+	return choose(status == "healthy", "inactive", status)
 }
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {

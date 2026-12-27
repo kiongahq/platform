@@ -1208,3 +1208,21 @@ test("a project shows the real state of the services its template needs", async 
   fireEvent.change(list.getByLabelText("Starting point"), { target: { value: "production-ml" } });
   await waitFor(() => assert.equal(state(list, "pipelines"), "unhealthy"));
 });
+  cleanup();
+  // An engine that passed its check and is not in use starts no training.
+  const engine = (status: string) => ({ ...fixtures, "/api/v1/components": [{ name: "Pipeline Engine", status }] });
+  setup(engine("inactive"));
+  const unused = app("projects", { identity: admin, resource: "p1" });
+  await waitFor(() => assert.match(state(unused, "pipelines")!, /not in use, so training cannot start. On Platform, select Use for new operations/));
+  cleanup();
+  setup(engine("inactive"));
+  const reader = app("projects", { identity: { ...ordinary, services: ["projects", "platform"] }, resource: "p1" });
+  await waitFor(() => assert.equal(state(reader, "pipelines"), "Connected, but not in use, so training cannot start. Ask an administrator."));
+  cleanup();
+  setup(engine("configured"));
+  const unchecked = app("projects", { identity: admin, resource: "p1" });
+  await waitFor(() => assert.equal(state(unchecked, "pipelines"), "In use. Kionga has not checked it."));
+  cleanup();
+  setup({ ...fixtures, "/api/v1/components": { __status: 503, body: { error: "unavailable", message: "Could not be read." } } });
+  const failed = app("projects", { identity: admin, resource: "p1" });
+  await waitFor(() => assert.equal(state(failed, "pipelines"), "Its state could not be read. Try again."));

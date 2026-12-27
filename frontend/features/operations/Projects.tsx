@@ -50,8 +50,15 @@ function RequiredServices({ names, identity, workspaces }: { names: string[]; id
       return workspace.available ? <Status value="available" /> : workspace.message || "Not available";
     if (name === "functions" && functions.data)
       return <Status value={functions.data.configured ? "connected" : "not_configured"} />;
+    if (serviceComponents[name] && components.error) return "Its state could not be read. Try again.";
     if (serviceComponents[name]) {
       const component = items(components.data).find((item) => item.name === serviceComponents[name]);
+      // Only the pipeline engine has these two states: runs use one engine.
+      if (component?.status === "inactive")
+        return can(identity, "connections_write")
+          ? "Connected, but not in use, so training cannot start. On Platform, select Use for new operations on the Prefect connection."
+          : "Connected, but not in use, so training cannot start. Ask an administrator.";
+      if (component?.status === "configured") return "In use. Kionga has not checked it.";
       if (component) return <Status value={component.status} />;
       if (!has(identity, "platform")) return "Not shown to your account. Ask an administrator.";
     }

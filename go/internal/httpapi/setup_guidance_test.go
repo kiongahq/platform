@@ -52,6 +52,77 @@ func TestDashboardSeparatesAHealthyConnectionFromAnActiveEngine(t *testing.T) {
 }
 
 // Storage that was never set up is not a fault. A set address that does not
+// The status describes the engine that runs use. Another connection that
+// answers does not make it healthy, and the component grid, the dashboard and
+// the readiness list agree.
+func TestEngineStatusDescribesTheEngineInUse(t *testing.T) {
+	type connection struct{ kind, endpoint, check string }
+	prefect := func(check string) connection { return connection{"prefect", "http://prefect:4200/api", check} }
+	other := func(check string) connection { return connection{"prefect", "http://other:4200/api", check} }
+	cluster := func(check string) connection { return connection{"kubernetes", "https://cluster", check} }
+	for name, tc := range map[string]struct {
+		active         *connection
+		others         []connection
+		address        string
+		executor       string
+		want, prefect  string
+		missingInSetup bool
+	}{
+		"nothing connected":                            {want: "not_configured", prefect: "pending", missingInSetup: true},
+		"connected, not in use":                        {others: []connection{prefect("healthy")}, want: "inactive", prefect: "ready"},
+		"active and healthy":                           {active: &connection{"prefect", "http://prefect:4200/api", "healthy"}, want: "healthy", prefect: "ready"},
+		"active and healthy, another one down":         {active: &connection{"prefect", "http://prefect:4200/api", "healthy"}, others: []connection{other("unhealthy")}, want: "healthy", prefect: "ready"},
+		"active one down, another one healthy":         {active: &connection{"prefect", "http://prefect:4200/api", "unhealthy"}, others: []connection{other("healthy")}, want: "unhealthy", prefect: "unhealthy"},
+		"active one down, a cluster healthy":           {active: &connection{"prefect", "http://prefect:4200/api", "unhealthy"}, others: []connection{cluster("healthy")}, want: "unhealthy", prefect: "unhealthy"},
+		"only a cluster, which starts nothing here":    {others: []connection{cluster("healthy")}, want: "not_configured", prefect: "pending", missingInSetup: true},
+		"gateway address, never checked":               {address: "http://prefect:4200/api", want: "configured", prefect: "pending"},
+		"gateway address, its connection healthy":      {address: "http://prefect:4200/api/", others: []connection{prefect("healthy")}, want: "healthy", prefect: "ready"},
+		"gateway address, its connection down":         {address: "http://prefect:4200/api", others: []connection{prefect("unhealthy"), other("healthy")}, want: "unhealthy", prefect: "unhealthy"},
+		"cluster executor, another engine connected":   {executor: "kubernetes", others: []connection{prefect("healthy")}, want: "configured", prefect: "ready"},
+		"cluster executor, its connection healthy":     {executor: "kubernetes", others: []connection{cluster("healthy")}, want: "healthy", prefect: "pending"},
+		"cluster executor, down while Prefect answers": {executor: "kubernetes", others: []connection{cluster("unhealthy"), prefect("healthy")}, want: "unhealthy", prefect: "ready"},
+	} {
+		t.Setenv("KIONGA_RUNTIME", "")
+		t.Setenv("PREFECT_API_URL", tc.address)
+		t.Setenv("KIONGA_EXECUTOR", tc.executor)
+		repository := store.New()
+		add := func(label string, c connection, activate bool) {
+			item := connectionFixture(t, repository, label, c.kind, c.endpoint)
+			if activate {
+				activated, err := repository.ActivateConnection(item, "admin")
+				if err != nil {
+					t.Fatal(err)
+				}
+				item = activated
+			}
+			if _, err := repository.RecordConnectionCheck(item, c.check, "checked", "admin"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.active != nil {
+			add("active", *tc.active, true)
+		}
+		for i, c := range tc.others {
+			add("other-"+string(rune('a'+i)), c, false)
+		}
+		server := &Server{store: repository}
+		dashboard := decodeInto[api.Dashboard](t, call(t, asAdmin(server.dashboard), http.MethodGet, "/api/v1/dashboard", ""))
+		if dashboard.PipelineStatus != tc.want || slices.Contains(dashboard.MissingConnections, "Pipeline Engine") != tc.missingInSetup {
+			t.Errorf("%s: dashboard says %q, missing %v; want %q", name, dashboard.PipelineStatus, dashboard.MissingConnections, tc.want)
+		}
+		for _, component := range decodeInto[[]api.Component](t, call(t, asAdmin(server.components), http.MethodGet, "/api/v1/components", "")) {
+			if component.Name == "Pipeline Engine" && component.Status != tc.want {
+				t.Errorf("%s: component says %q, want %q", name, component.Status, tc.want)
+			}
+		}
+		for _, item := range readinessFor(repository).Items {
+			if item.Key == "prefect" && item.Status != tc.prefect {
+				t.Errorf("%s: readiness says %q, want %q", name, item.Status, tc.prefect)
+			}
+		}
+	}
+}
+
 // answer is, and only administrators read which variable to check.
 func TestStorageSeparatesMissingSetupFromAFault(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/storage/buckets", nil)
