@@ -450,7 +450,7 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		flushMu.Lock()
 		defer flushMu.Unlock()
 		mu.Lock()
-		events := pending
+		taken := pending
 		pending = []json.RawMessage{}
 		snapshot := final
 		mu.Unlock()
@@ -461,6 +461,11 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		updated, err := store.UpdateDoc(s.store, designRunKind, run.ID, func(current designRun, exists bool) (designRun, error) {
 			if !exists {
 				return designRun{}, store.ErrNotFound
+			}
+			// A write that failed may have been stored all the same.
+			events := taken
+			for len(events) > 0 && len(current.Events) > 0 && eventSeq(events[0]) <= eventSeq(current.Events[len(current.Events)-1]) {
+				events = events[1:]
 			}
 			if len(events) == 0 && !done {
 				return designRun{}, store.ErrSkipWrite
@@ -477,10 +482,13 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 			}
 			return current, nil
 		}, action, "system:agent-designer")
-		if err == nil && done {
-			mu.Lock()
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case err == nil && done:
 			final = updated
-			mu.Unlock()
+		case err != nil && !errors.Is(err, store.ErrSkipWrite) && !errors.Is(err, store.ErrNotFound):
+			pending = append(taken, pending...) // the next flush tries again
 		}
 	}
 	// Watch for cancellation requested on any replica.
@@ -517,7 +525,9 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		lastStored = head.Seq
 		mu.Lock()
 		defer mu.Unlock()
-		pending = append(pending, append(json.RawMessage(nil), raw...))
+		if len(pending) < maxRunEvents {
+			pending = append(pending, append(json.RawMessage(nil), raw...))
+		}
 		switch head.Type {
 		case "run.completed":
 			usage := designRunUsage{}
@@ -731,6 +741,9 @@ func (s *Server) cancelDesignRun(w http.ResponseWriter, r *http.Request) {
 // so that each token does not read the store.
 const knowledgeCheckAge = 50 * time.Millisecond
 
+// tokenQueue is how many live tokens may wait for one stream.
+const tokenQueue = 256
+
 // designRunEvents serves events after a sequence number: as Server-Sent
 // Events when the client asks for text/event-stream (resuming from
 // Last-Event-ID), otherwise as a JSON page for polling clients.
@@ -788,9 +801,11 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	// Tokens are live and stored events come a little later, so a token waits
 	// here until the event before it was sent. all also gives the waiting ones.
+	// When too many wait, the rest stays in the queue, which drops what does
+	// not fit.
 	var held []liveToken
 	arrived := func(sent int, all bool) (ready [][]byte) {
-		for range len(live) {
+		for len(live) > 0 && (all || len(held) < tokenQueue) {
 			held = append(held, <-live)
 		}
 		for len(held) > 0 && (all || held[0].previous <= sent) {
@@ -808,9 +823,10 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 		current, err := store.GetDoc[designRun](s.store, designRunKind, run.ID)
 		run.LocalKnowledge = current.LocalKnowledge
 		events, last := page(current)
+		view := current.view()
 		// Taken after the run was read: once its end is stored, every token of
 		// it is here. No event follows the end or the limit of stored events.
-		tokens := arrived(last, current.view().terminal() || len(current.Events) >= maxRunEvents)
+		tokens := arrived(last, view.terminal() || len(current.Events) >= maxRunEvents)
 		if err != nil || !readable() {
 			missing()
 			return
@@ -825,7 +841,6 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 			heartbeat = time.Now()
 		}
 		after = last
-		view := current.view()
 		if view.terminal() {
 			status, _ := json.Marshal(map[string]string{"status": view.Status})
 			fmt.Fprintf(w, "event: end\ndata: %s\n\n", status) // #nosec G705 -- JSON-encoded status
@@ -841,10 +856,14 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	wait:
+		arriving := live
+		if len(held) >= tokenQueue {
+			arriving = nil
+		}
 		select {
 		case <-r.Context().Done():
 			return
-		case raw := <-live:
+		case raw := <-arriving:
 			// A token can quote a passage, so access is checked after it
 			// arrives and before it is sent. One check covers everything that
 			// queued meanwhile, and a run without a local index needs none.
@@ -874,23 +893,24 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func eventSeq(raw []byte) int {
+	var head runEventHead
+	_ = json.Unmarshal(raw, &head)
+	return head.Seq
+}
+
 // runFrames writes stored events and live tokens as Server-Sent Events in the
 // order of the run. Both lists are in that order. Only a stored event has an
 // ID, because a client can resume only from those.
 func runFrames(events []json.RawMessage, tokens [][]byte) []string {
-	seq := func(raw []byte) int {
-		var head runEventHead
-		_ = json.Unmarshal(raw, &head)
-		return head.Seq
-	}
 	frames := make([]string, 0, len(events)+len(tokens))
 	for len(events)+len(tokens) > 0 {
-		if len(events) == 0 || len(tokens) > 0 && seq(tokens[0]) < seq(events[0]) {
+		if len(events) == 0 || len(tokens) > 0 && eventSeq(tokens[0]) < eventSeq(events[0]) {
 			frames = append(frames, fmt.Sprintf("event: delta\ndata: %s\n\n", tokens[0]))
 			tokens = tokens[1:]
 			continue
 		}
-		frames = append(frames, fmt.Sprintf("id: %d\nevent: run\ndata: %s\n\n", seq(events[0]), events[0]))
+		frames = append(frames, fmt.Sprintf("id: %d\nevent: run\ndata: %s\n\n", eventSeq(events[0]), events[0]))
 		events = events[1:]
 	}
 	return frames
@@ -915,7 +935,7 @@ type liveToken struct {
 var deltas = &deltaHub{subs: map[string]map[chan liveToken]struct{}{}}
 
 func (h *deltaHub) subscribe(runID string) (<-chan liveToken, func()) {
-	ch := make(chan liveToken, 256)
+	ch := make(chan liveToken, tokenQueue)
 	h.mu.Lock()
 	if h.subs[runID] == nil {
 		h.subs[runID] = map[chan liveToken]struct{}{}

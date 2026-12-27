@@ -58,6 +58,19 @@ func (s *faultyStore) GetDocument(kind, id string) (json.RawMessage, error) {
 	return s.Store.GetDocument(kind, id)
 }
 
+// UpdateDocument can fail before the write ("update <action>") or after it, as
+// when the reply of the database is lost ("updated <action>").
+func (s *faultyStore) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if s.down("update "+action, id) {
+		return nil, errStoreDown
+	}
+	raw, err := s.Store.UpdateDocument(kind, id, fn, action, actor)
+	if err == nil && s.down("updated "+action, id) {
+		return nil, errStoreDown
+	}
+	return raw, err
+}
+
 func (s *faultyStore) AccessFor(subject string) (api.UserAccess, error) {
 	if s.down("user_access", subject) {
 		return api.UserAccess{}, errStoreDown
@@ -619,7 +632,7 @@ func TestTokensWaitForTheEventBeforeThem(t *testing.T) {
 			lines := f.follow(design + "/runs/" + run.ID)
 			got := f.until(lines, "run.started")
 			deltas.publish(run.ID, 1, []byte(`{"seq":2,"type":"node.delta","delta":"Orders"}`))
-			time.Sleep(2 * knowledgeCheckAge) // long enough to be sent too early
+			f.drained(run.ID) // the stream has it, and the event is not stored
 			deltas.publish(run.ID, 1, []byte(`{"seq":3,"type":"node.delta","delta":"arrive"}`))
 			write(tc.store)
 			marker := "arrive"
@@ -642,6 +655,106 @@ func TestTokensWaitForTheEventBeforeThem(t *testing.T) {
 			}
 			write(func(run *designRun) { run.Status = "succeeded" })
 			f.until(lines, "")
+		})
+	}
+}
+
+// drained waits until the streams of a run took every token from their queue.
+func (f *designerKnowledge) drained(runID string) {
+	f.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		left := 0
+		deltas.mu.Lock()
+		for queue := range deltas.subs[runID] {
+			left += len(queue)
+		}
+		deltas.mu.Unlock()
+		if left == 0 {
+			return
+		}
+	}
+	f.t.Fatal("the stream did not take its tokens")
+}
+
+// Tokens whose event is never stored must not pile up in the gateway.
+func TestWaitingTokensAreLimited(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	design := f.save(f.design(f.p1, f.ref))
+	run := designRun{ID: "agr-" + strings.Repeat("b", 24), DesignID: strings.TrimPrefix(design, "/api/v1/agent-designs/"), ProjectID: f.p1, Mode: "playground", Status: "running", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+		LocalKnowledge: []string{f.ref}, Events: []json.RawMessage{json.RawMessage(`{"seq":0,"type":"run.started"}`)}}
+	write := func() {
+		t.Helper()
+		if _, err := store.UpdateDoc(f.repo, designRunKind, run.ID, func(designRun, bool) (designRun, error) { return run, nil }, "test", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	lines := f.follow(design + "/runs/" + run.ID)
+	f.until(lines, "run.started")
+	const sent = 10 * tokenQueue
+	for i := range sent {
+		deltas.publish(run.ID, 1, fmt.Appendf(nil, `{"seq":%d,"type":"node.delta","delta":"t%d."}`, 2+i, i))
+		if i%(tokenQueue/2) == 0 {
+			time.Sleep(knowledgeCheckAge)
+		}
+	}
+	run.Status = "failed"
+	write()
+	rest := f.until(lines, "")
+	if got := strings.Count(rest, "event: delta"); got < tokenQueue || got > 2*tokenQueue {
+		t.Fatalf("%d of %d waiting tokens were kept, want %d to %d", got, sent, tokenQueue, 2*tokenQueue)
+	}
+}
+
+// Events of a write that failed are stored by the next one, once each.
+func TestFailedWriteKeepsRunEvents(t *testing.T) {
+	for name, stage := range map[string]string{"nothing stored": "update ", "stored, reply lost": "updated "} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesignerKnowledge(t)
+			design := f.save(f.design(f.p1, f.ref))
+			var failed atomic.Int64
+			f.faults.fail(func(kind, id string) bool {
+				if kind != stage || !strings.HasPrefix(id, "agr-") {
+					return false
+				}
+				failed.Add(1)
+				return true
+			})
+			run := f.quoting(design)
+			lines := f.follow(design + "/runs/" + run.ID)
+			f.say("Orders ")
+			before := failed.Load()
+			for deadline := time.Now().Add(5 * time.Second); failed.Load() == before; time.Sleep(time.Millisecond) {
+				if stage == "updated " && before > 0 {
+					break // one lost reply is enough, nothing new is written
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("no write failed")
+				}
+			}
+			f.faults.fail(func(string, string) bool { return false })
+			f.until(lines, "Orders ")
+			f.say("")
+			got := f.until(lines, "")
+			stored, err := store.GetDoc[designRun](f.repo, designRunKind, run.ID)
+			if err != nil || stored.Status != "succeeded" {
+				t.Fatalf("run: %+v %v", stored, err)
+			}
+			kinds, last := "", -1
+			for _, raw := range stored.Events {
+				var head runEventHead
+				if json.Unmarshal(raw, &head) != nil || head.Seq <= last {
+					t.Fatalf("event out of order: %s", stored.Events)
+				}
+				last = head.Seq
+				kinds += head.Type + " "
+			}
+			if kinds != "run.started node.completed run.completed " {
+				t.Fatalf("stored events: %s", kinds)
+			}
+			if !strings.Contains(got, "run.completed") {
+				t.Fatalf("stream: %s", got)
+			}
 		})
 	}
 }
