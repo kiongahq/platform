@@ -95,7 +95,7 @@ form { display: grid; gap: var(--space-4); } fieldset { min-width: 0; border: 1p
 .page-header, .section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-5); margin-bottom: var(--space-6); }
 .page-header p { margin-bottom: 0; color: var(--color-muted); max-width: 70ch; }
 .panel { min-width: 0; padding: var(--space-5); border: 1px solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-key-face); color: var(--color-ink); box-shadow: var(--shadow-card); }
-.panel + .panel, .section + .section { margin-top: var(--space-5); }
+.panel + .panel, .field + .panel, .section + .section { margin-top: var(--space-5); }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }
 .panel-heading h2, .panel-heading h3 { margin: 0; }
 .grid, .card-grid, .stat-grid { display: grid; gap: var(--space-5); grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
@@ -302,6 +302,8 @@ button, .button, .button-link { white-space: nowrap; }
 
 .graph-minimap rect { fill: var(--color-rule-2); stroke: var(--color-muted); }
 .graph-minimap rect.selected { fill: var(--color-accent); }
+/* A long name in a table wraps, so it does not push the other columns out of view. */
+.table-wrap td > .text-button { min-width: 110px; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; }
 /* A wide table scrolls under its actions, so they are always in reach. */
 @media (min-width: 641px) {
   .table-wrap .actions-column { position: sticky; right: 0; z-index: 1; }

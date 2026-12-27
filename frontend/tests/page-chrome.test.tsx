@@ -100,3 +100,27 @@ test("the browser tab of every console page has the name the menu uses", async (
   // The root layout adds the product name, once.
   assert.match(readFileSync(join(CONSOLE, "../../layout.tsx"), "utf8"), /template: "%s \| Kionga"/);
 });
+
+test("the feature view search stands clear of the card below it", async () => {
+  const view = page("features");
+  const field = (await view.findByLabelText("Search feature views")).closest("label")!;
+  assert.ok(field.classList.contains("field"));
+  assert.ok(field.nextElementSibling?.classList.contains("panel"));
+  const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
+  assert.match(css, /\.field \+ \.panel[^{]*\{ margin-top: var\(--space-5\); \}/);
+});
+
+test("a model name opens the model and wraps, so the registry fits beside it", async () => {
+  const name = "distilbert-base-uncased-finetuned-sst-2-english";
+  answer = (path) => path === "/api/v1/models"
+    ? { items: [{ id: "m1", name, version: "1", stage: "staging", gate_status: "passed", deployment_status: "not_deployed", artifact_uri: "s3://m/1" }] }
+    : { items: [] };
+  const view = page("models");
+  const link = await view.findByRole("button", { name: `${name} v1` });
+  assert.ok(link.classList.contains("text-button") && link.parentElement?.tagName === "TD");
+  assert.ok(link.closest("tr")!.lastElementChild!.classList.contains("actions-column"));
+  const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
+  assert.match(css, /\.table-wrap td > \.text-button \{[^}]*white-space: normal; overflow-wrap: anywhere;/);
+  fireEvent.click(link);
+  assert.match((await view.findByRole("dialog", { hidden: true })).textContent!, new RegExp(name));
+});
