@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -526,6 +527,68 @@ func TestCancelActiveKnowledgeEvaluation(t *testing.T) {
 		t.Fatalf("evaluation: %+v", item)
 	}
 	expectStatus(t, f.user("GET", "/api/v1/agent-evaluations/"+id, ""), 404, "read the hidden evaluation")
+}
+
+// subflow is a design that runs one published version.
+func (f *designerKnowledge) subflow(name, version string) string {
+	return fmt.Sprintf(`{"project_id":%q,"name":%q,"revision":0,"nodes":[{"id":"input","kind":"input","name":"In"},{"id":"flow","kind":"subflow","name":"Flow","config":{"subflow":%q}},{"id":"output","kind":"output","name":"Out"}],"edges":[{"from":"input","to":"flow"},{"from":"flow","to":"output"}]}`, f.p1, name, version)
+}
+
+func (f *designerKnowledge) publish(design string) string {
+	f.t.Helper()
+	published := f.user("POST", design+"/publish", `{"revision":1}`)
+	expectStatus(f.t, published, 201, "publish")
+	return decodeBody[agentVersion](f.t, published).ID
+}
+
+// An evaluation is hidden by the indexes its nested flows search. If one flow
+// cannot be read, they are unknown and the evaluation must not start.
+func TestEvaluationNeedsEveryNestedFlow(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	inner := f.publish(f.save(f.design(f.p1, f.ref)))
+	outer := f.save(f.subflow("Outer", f.publish(f.save(f.subflow("Middle", inner)))))
+	const cases = `{"cases":[{"id":"one","input":"When?"}]}`
+	var failed atomic.Bool
+	f.faults.fail(func(kind, id string) bool {
+		return kind == agentVersionKind && id == inner && failed.CompareAndSwap(false, true)
+	})
+	refused := f.user("POST", outer+"/evaluations", cases)
+	if refused.Code != 422 || !strings.Contains(refused.Body.String(), "graph_not_runnable") {
+		t.Fatalf("evaluation with an unread flow: %d %s", refused.Code, refused.Body.String())
+	}
+	if stored := store.ListDocs[agentEvaluation](f.repo, agentEvaluationKind); len(stored) != 0 {
+		t.Fatalf("stored: %+v", stored)
+	}
+	started := f.user("POST", outer+"/evaluations", cases)
+	expectStatus(t, started, 202, "evaluate once the flow is readable")
+	if item := f.finishEvaluation(decodeBody[agentEvaluation](t, started).ID); !slices.Equal(item.LocalKnowledge, []string{f.ref}) || !strings.Contains(item.Cases[0].Output, passage) {
+		t.Fatalf("evaluation: %+v", item)
+	}
+}
+
+// The reply of a case is stored together with the indexes its run could quote,
+// whatever was known when the evaluation was created.
+func TestEvaluationRecordsKnowledgeFoundByItsRuns(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	path := f.save(f.design(f.p1, f.ref))
+	design, err := store.GetDoc[agentDesign](f.repo, agentDesignKind, strings.TrimPrefix(path, "/api/v1/agent-designs/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, revision, _ := designRevisionGraph(design, 0)
+	evaluation := agentEvaluation{ID: "age-" + strings.Repeat("a", 24), DesignID: design.ID, ProjectID: f.p1, Status: "running",
+		Cases: []evaluationCase{{fixtureCase: fixtureCase{ID: "one", Input: "When?"}, Status: "pending"}}}
+	if _, err := store.UpdateDoc(f.repo, agentEvaluationKind, evaluation.ID, func(agentEvaluation, bool) (agentEvaluation, error) { return evaluation, nil }, "", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	caller := runCaller{principal: auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Provisioned: true, Services: []string{"agents", "langflow"}, ProjectIDs: []string{f.p1}}, actor: f.userName}
+	f.server.executeEvaluation(caller, design, graph, revision, evaluation)
+	item := f.finishEvaluation(evaluation.ID)
+	if !strings.Contains(item.Cases[0].Output, passage) || !slices.Equal(item.LocalKnowledge, []string{f.ref}) {
+		t.Fatalf("evaluation: %+v", item)
+	}
+	f.revoke()
+	expectStatus(t, f.user("GET", "/api/v1/agent-evaluations/"+evaluation.ID, ""), 404, "read a hidden evaluation")
 }
 
 func TestLocalKnowledgeHidesDesignRuns(t *testing.T) {

@@ -211,12 +211,16 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "runner_unavailable", "The agent designer runner is not configured (KIONGA_AGENT_DESIGNER_RUNNER_URL).")
 		return
 	}
-	issues := agentgraph.Default().Validate(graph, s.designResourceChecker(r, design.ProjectID))
+	checker := s.designResourceChecker(r, design.ProjectID)
+	issues := agentgraph.Default().Validate(graph, checker)
+	// The nested flows say which local indexes the replies can quote, so an
+	// evaluation needs all of them before it starts.
+	flows, flowIssues := s.resolveFlows(design.ProjectID, graph, checker)
+	issues = append(issues, flowIssues...)
 	if !agentgraph.Runnable(issues) {
 		writeJSON(w, 422, map[string]any{"error": "graph_not_runnable", "message": "Fix the validation errors before evaluating.", "issues": issues})
 		return
 	}
-	flows, _ := s.resolveFlows(design.ProjectID, graph, nil)
 	hash, _ := agentgraph.Hash(graph)
 	id, err := newOpaqueID("age-")
 	if err != nil {
@@ -275,6 +279,8 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 			if !exists {
 				return agentEvaluation{}, store.ErrNotFound
 			}
+			// In the same write as the reply, so it is never stored without them.
+			current.LocalKnowledge = mergeRefs(current.LocalKnowledge, run.LocalKnowledge)
 			current.Cases[index] = result
 			current.summarize()
 			return current, nil

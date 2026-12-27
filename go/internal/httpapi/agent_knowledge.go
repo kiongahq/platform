@@ -199,6 +199,12 @@ func localRefs(graph agentgraph.Graph, flows map[string]agentgraph.Graph) []stri
 	for _, flow := range flows {
 		add(flow)
 	}
+	return mergeRefs(refs)
+}
+
+// mergeRefs joins lists of local grants into one sorted list without repeats.
+func mergeRefs(lists ...[]string) []string {
+	refs := slices.Concat(lists...)
 	slices.Sort(refs)
 	return slices.Compact(refs)
 }
