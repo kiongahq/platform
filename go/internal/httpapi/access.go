@@ -555,7 +555,11 @@ func pipelineQuantity(value, kind string) (int64, error) {
 // workloads this process is still stopping, so cancel-and-resubmit cannot
 // exceed the concurrency grant while the old Jobs still hold resources.
 func (s *Server) enforceRunQuota(value auth.Principal) error {
-	repository := s.store
+	return s.runQuota(s.store, value)
+}
+
+// runQuota is enforceRunQuota over the runs and projects of repository.
+func (s *Server) runQuota(repository store.Repository, value auth.Principal) error {
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}

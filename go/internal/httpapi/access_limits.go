@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/platform"
@@ -69,6 +70,60 @@ type accessQuestion struct {
 	action   string
 	resource string
 	decision policy.Decision
+	counted  func() countedFor // what the quotas count in an answer to caller, read when one is asked for
+}
+
+// countedFor is the store without what is in projects that caller cannot open.
+// A quota that counted those would tell that the person owns such a project, or
+// that something runs in it.
+type countedFor struct {
+	store.Repository
+	opens  func(project string) bool
+	partly bool // caller cannot open every project, whoever these belong to
+}
+
+func newCountedFor(repository store.Repository, caller *authorizer) countedFor {
+	// With the tags that caller has read already, an answer about a hidden project
+	// would take one read less than one about a project that does not exist.
+	counting := *caller
+	counting.tags = map[string]map[string]string{}
+	known := map[string]bool{}
+	counted := countedFor{Repository: repository, opens: func(project string) bool {
+		opens, ok := known[project]
+		if !ok {
+			opens = counting.opensProject(project)
+			known[project] = opens
+		}
+		return opens
+	}}
+	counted.partly = len(counted.Projects()) < len(repository.Projects())
+	return counted
+}
+
+func within[T any](items []T, opens func(string) bool, project func(T) string) []T {
+	kept := make([]T, 0, len(items))
+	for _, item := range items {
+		if opens(project(item)) {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+func (c countedFor) Projects() []api.Project {
+	return within(c.Repository.Projects(), c.opens, func(item api.Project) string { return item.ID })
+}
+
+func (c countedFor) Runs() []api.PipelineRun {
+	return within(c.Repository.Runs(), c.opens, func(item api.PipelineRun) string { return item.ProjectID })
+}
+
+func (c countedFor) Functions() []api.Function {
+	return within(c.Repository.Functions(), c.opens, func(item api.Function) string { return item.ProjectID })
+}
+
+func (c countedFor) Agents() []api.Agent {
+	return within(c.Repository.Agents(), c.opens, func(item api.Agent) string { return item.ProjectID })
 }
 
 // answerAccess combines the policy decision with the limits of every route
@@ -77,7 +132,8 @@ type accessQuestion struct {
 // themselves. a is the person asked about under the simulated conditions. It
 // must not decide that, also when both are the same person.
 func (s *Server) answerAccess(caller, a *authorizer, action, resource string, decision policy.Decision) accessAnswer {
-	q := accessQuestion{s: s, caller: caller, a: a, action: action, resource: resource, decision: decision}
+	q := accessQuestion{s: s, caller: caller, a: a, action: action, resource: resource, decision: decision,
+		counted: sync.OnceValue(func() countedFor { return newCountedFor(s.store, caller) })}
 	// The routes look things up by the names in the resource. Those are names
 	// of the right kind only when the resource has the shape of the action.
 	if !policy.AsksAbout(action, resource) {
@@ -242,11 +298,16 @@ func (q accessQuestion) projectLimit() accessLimit {
 	return limit
 }
 
-func quotaLimit(name string, err error) accessLimit {
+// quotaLimit is the answer of a quota that was counted on q.counted.
+func (q accessQuestion) quotaLimit(name string, err error) accessLimit {
+	limit := accessLimit{Name: name, Passed: err == nil, Reason: "Within the quota."}
 	if err != nil {
-		return accessLimit{Name: name, Reason: "Quota: " + err.Error() + "."}
+		limit.Reason = "Quota: " + err.Error() + "."
 	}
-	return accessLimit{Name: name, Passed: true, Reason: "Within the quota."}
+	if q.counted().partly {
+		limit.Reason += " This counts only the projects that you can open, so the real answer can differ."
+	}
+	return limit
 }
 
 // also reports the other actions a route needs on the same resource.
@@ -361,7 +422,7 @@ func (q accessQuestion) functionQuota() accessLimit {
 	reads := q.callerReads("/api/v1/functions", policy.FunctionRead, q.resource)
 	reachable := projectAllowed(q.s.store, q.caller.principal, q.project())
 	assigned := projectAllowed(q.s.store, q.a.principal, q.project())
-	quota := quotaLimit("Function quota", enforceFunctionQuota(q.s.store, q.a.principal))
+	quota := q.quotaLimit("Function quota", enforceFunctionQuota(q.counted(), q.a.principal))
 	existing, err := q.s.store.Function(q.name())
 	if err == nil && policy.FunctionResource(existing.ProjectID, existing.Name) == q.resource && q.decision.Allowed && assigned && reads && reachable {
 		return accessLimit{Name: "Function quota", Passed: true, Reason: "Replacing a function takes no new capacity."}
@@ -374,11 +435,11 @@ func (q accessQuestion) functionQuota() accessLimit {
 // left out here, because the person asking may not be able to see that agent.
 func (q accessQuestion) agentCapacity() accessLimit {
 	smallest := api.DeployAgentRequest{ProjectID: q.project(), Replicas: 1, Resources: api.AgentResources{CPU: "1m", Memory: "1Mi"}}
-	err := enforceAgentResources(q.s.store, q.a.principal, smallest)
+	err := enforceAgentResources(q.counted(), q.a.principal, smallest)
 	if errors.As(err, &storedAgentError{}) {
 		err = errors.New("the resources of an agent that counts for this person cannot be read")
 	}
-	return quotaLimit("Agent capacity", err)
+	return q.quotaLimit("Agent capacity", err)
 }
 
 // tagsNote says that tags were left out where a policy goes by them. It is the
@@ -441,7 +502,7 @@ func (q accessQuestion) routes() []accessRoute {
 	const get, post, put, del = http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete
 	project := q.projectLimit()
 	runs := func() accessLimit {
-		return quotaLimit("Concurrent runs", q.s.enforceRunQuota(q.a.principal))
+		return q.quotaLimit("Concurrent runs", q.s.runQuota(q.counted(), q.a.principal))
 	}
 	// A question that names no project has no "any model of the project".
 	anyInProject := func(resource func(project, id string) string) string {
@@ -455,7 +516,7 @@ func (q accessQuestion) routes() []accessRoute {
 	case policy.ProjectRead:
 		return []accessRoute{q.route("Project", get, "/api/v1/projects/{id}")}
 	case policy.ProjectCreate:
-		return []accessRoute{q.routeOn(policy.ProjectResource("*"), "New project", post, "/api/v1/projects", quotaLimit("Project quota", enforceProjectQuota(q.s.store, q.a.principal))).
+		return []accessRoute{q.routeOn(policy.ProjectResource("*"), "New project", post, "/api/v1/projects", q.quotaLimit("Project quota", enforceProjectQuota(q.counted(), q.a.principal))).
 			onRequest("The template's services and resource profile must be within the grant.")}
 	case policy.PipelineRead:
 		return []accessRoute{q.route("Pipeline", get, "/api/v1/pipelines/definitions/{id}")}

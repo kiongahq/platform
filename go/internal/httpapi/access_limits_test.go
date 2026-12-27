@@ -1106,6 +1106,101 @@ func TestSimulatorTellsOnlyTheReachOfAnOwnedHiddenProject(t *testing.T) {
 	}
 }
 
+// A quota is about the person, but what it counts is in projects. Someone who cannot
+// open one of those gets the same answer whether it is owned, busy or neither.
+func TestSimulatorQuotasTellNothingAboutHiddenProjects(t *testing.T) {
+	ask := func(caller, role string, prepare func(f *limitsFixture, hidden string)) map[string]string {
+		f := newLimitsFixture(t)
+		hidden := f.taggedProject("root", "forecast", "planner")
+		if _, err := f.repo.UpsertUserAccess(limitsPerson, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo", hidden},
+			Compute: api.ComputeGrant{Profile: "custom", VCPUs: 1, MemoryGB: 1, MaxVMs: 1, MaxRuns: 2, MaxProjects: 1, MaxFunctions: 1}}, "root"); err != nil {
+			t.Fatal(err)
+		}
+		if caller == "helpdesk" {
+			if _, err := f.repo.UpsertUserAccess(caller, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"}}, "root"); err != nil {
+				t.Fatal(err)
+			}
+			f.attach(caller, policy.Allow, policy.PolicyRead)
+		}
+		prepare(f, hidden)
+		said := map[string]string{}
+		for action, resource := range map[string]string{
+			policy.ProjectCreate:  policy.ProjectResource("*"),
+			policy.PipelineRun:    policy.PipelineResource("prj-demo", "flow"),
+			policy.FunctionDeploy: policy.FunctionResource("prj-demo", "fresh"),
+			policy.AgentDeploy:    policy.AgentResource("prj-demo", "fresh"),
+		} {
+			answer, _ := f.explain(caller, role, limitsPerson, action, resource)
+			said[action] = strings.ReplaceAll(mustJSON(t, answer), hidden, "X")
+		}
+		return said
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, test := range map[string]struct {
+		action  string
+		prepare func(f *limitsFixture, hidden string)
+	}{
+		"a run": {policy.PipelineRun, func(f *limitsFixture, hidden string) {
+			for range 2 {
+				_, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: hidden, Name: "secret"}, "root")
+				must(err)
+			}
+		}},
+		"a function": {policy.FunctionDeploy, func(f *limitsFixture, hidden string) {
+			_, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: hidden, Name: "secret", Image: "ghcr.io/acme/secret:1"}, limitsPerson, "root")
+			must(err)
+		}},
+		"an agent": {policy.AgentDeploy, func(f *limitsFixture, hidden string) {
+			_, err := f.repo.DeployAgent(api.DeployAgentRequest{ProjectID: hidden, OwnerSubject: limitsPerson, Name: "secret", Version: "1", Image: "ghcr.io/acme/secret:1", GraphModule: "app.graph:graph", Replicas: 1}, "root")
+			must(err)
+		}},
+	} {
+		idle := func(*limitsFixture, string) {}
+		quiet, busy := ask("helpdesk", auth.RoleUser, idle), ask("helpdesk", auth.RoleUser, test.prepare)
+		for action := range quiet {
+			if quiet[action] != busy[action] {
+				t.Errorf("%s in a hidden project changes the answer about %s:\n%s\n%s", name, action, quiet[action], busy[action])
+			}
+		}
+		if !strings.Contains(busy[test.action], "counts only the projects that you can open") {
+			t.Errorf("%s: the answer does not say what it leaves out: %s", name, busy[test.action])
+		}
+		full, freed := ask("root", auth.RoleAdmin, test.prepare)[test.action], ask("root", auth.RoleAdmin, idle)[test.action]
+		if full == freed || strings.Contains(full, "counts only") {
+			t.Errorf("%s: an administrator gets the full count: %s", name, full)
+		}
+	}
+	// The same scope, once by assignment and once because the project is theirs.
+	owned := func(owner string) map[string]string {
+		f := newLimitsFixture(t)
+		hidden := f.taggedProject(owner, "forecast", "planner")
+		for subject, projects := range map[string][]string{limitsPerson: {"prj-demo", hidden}, "helpdesk": {"prj-demo"}} {
+			_, err := f.repo.UpsertUserAccess(subject, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: projects, Compute: api.ComputeGrant{Profile: "custom", MaxProjects: 1}}, "root")
+			must(err)
+		}
+		f.attach("helpdesk", policy.Allow, policy.PolicyRead)
+		answers := map[string]string{}
+		for _, caller := range []string{"helpdesk", "root"} {
+			role := map[string]string{"helpdesk": auth.RoleUser, "root": auth.RoleAdmin}[caller]
+			answer, _ := f.explain(caller, role, limitsPerson, policy.ProjectCreate, policy.ProjectResource("*"))
+			answers[caller] = strings.ReplaceAll(mustJSON(t, answer), hidden, "X")
+		}
+		return answers
+	}
+	theirs, assigned := owned(limitsPerson), owned("root")
+	if theirs["helpdesk"] != assigned["helpdesk"] {
+		t.Errorf("the answer tells who owns a hidden project:\n%s\n%s", theirs["helpdesk"], assigned["helpdesk"])
+	}
+	if !strings.Contains(theirs["root"], "project quota reached") || strings.Contains(assigned["root"], "project quota reached") {
+		t.Errorf("an administrator gets the full count:\n%s\n%s", theirs["root"], assigned["root"])
+	}
+}
+
 type brokenAgentStore struct{ *store.Store }
 
 func (s brokenAgentStore) Agents() []api.Agent {

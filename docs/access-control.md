@@ -104,6 +104,12 @@ lists the ones assigned to them and the ones they own, so whoever may read that
 access learns the ids of those projects, also of one they cannot open. The answer
 tells nothing else about such a project.
 
+The quotas in an answer count projects, runs, functions and agents. For someone
+who cannot open every project they count only what is in the projects that person
+can open, and the reason of the limit says that the real answer can differ. An
+administrator gets the full count, and so does the person when they really ask for
+capacity: the routes always count everything.
+
 A resource is read as the routes read it. `kionga:user/%20ada%20` and
 `kionga:user/%61da` are both `kionga:user/ada`, and `decision` names that one.
 
