@@ -51,6 +51,11 @@ func TestUnknownAddressShowsAPage(t *testing.T) {
 		{"a script", http.MethodGet, "/_next/static/old.js", "*/*", false},
 		{"an image", http.MethodGet, "/old.png", "image/avif,image/*,*/*;q=0.8", false},
 		{"no preference", http.MethodGet, "/missing", "", false},
+		{"HTML is refused", http.MethodGet, "/missing", "application/json, text/html;q=0", false},
+		{"HTML is refused with decimals", http.MethodGet, "/missing", "text/html; q=0.000, */*", false},
+		{"HTML as second choice", http.MethodGet, "/missing", "application/json, text/html;q=0.1", true},
+		{"capital letters", http.MethodGet, "/missing", "TEXT/HTML", true},
+		{"another type with that name in it", http.MethodGet, "/missing", "text/html-fragment", false},
 		{"an unknown API route", http.MethodGet, "/api/v1/nothing", browser, false},
 		{"a write", http.MethodPost, "/missing", browser, false},
 	} {
@@ -68,6 +73,10 @@ func TestUnknownAddressShowsAPage(t *testing.T) {
 			}
 			if w.Code != http.StatusNotFound || w.Body.String() != want || w.Header().Get("Content-Type") != kind {
 				t.Fatalf("got %d %q %q", w.Code, w.Header().Get("Content-Type"), w.Body.String())
+			}
+			// A stored answer must not be given to somebody who asks for the other one.
+			if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Vary") != "Accept" {
+				t.Fatalf("can be stored: %v", w.Header())
 			}
 		})
 	}

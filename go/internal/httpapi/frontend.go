@@ -2,9 +2,25 @@ package httpapi
 
 import (
 	"io/fs"
+	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 )
+
+// acceptsHTML reports whether an Accept header names HTML pages, as browsers do
+// when a person opens an address. A wildcard is no such request.
+func acceptsHTML(header http.Header) bool {
+	for _, item := range strings.Split(strings.Join(header.Values("Accept"), ","), ",") {
+		kind, parameters, err := mime.ParseMediaType(item)
+		if err != nil || kind != "text/html" {
+			continue
+		}
+		quality, err := strconv.ParseFloat(parameters["q"], 64)
+		return parameters["q"] == "" || err == nil && quality > 0
+	}
+	return false
+}
 
 // Application pages are authored in React and exported by Next.js. The gateway
 // serves page routes and navigation payloads after API and workspace handlers.
@@ -22,14 +38,16 @@ func frontendHandler(files fs.FS) http.Handler {
 	// A person who opens an unknown address gets a page with a way back. Scripts,
 	// images and API clients get the short text.
 	notFound := func(w http.ResponseWriter, r *http.Request) {
+		// The same address has two answers, and a page can exist after an update.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("Vary", "Accept")
 		page, err := fs.ReadFile(files, "404.html")
 		reads := r.Method == http.MethodGet || r.Method == http.MethodHead
-		if err != nil || !reads || strings.HasPrefix(r.URL.Path, "/api/") || !strings.Contains(r.Header.Get("Accept"), "text/html") {
+		if err != nil || !reads || strings.HasPrefix(r.URL.Path, "/api/") || !acceptsHTML(r.Header) {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNotFound)
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(page)

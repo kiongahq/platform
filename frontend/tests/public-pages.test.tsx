@@ -25,6 +25,9 @@ test('an unknown address says so and leads back to the console',()=>{
 test('a page title leaves the product name to the layout, which adds it',()=>{
   const app=new URL('../app/',import.meta.url);
   assert.match(readFileSync(new URL('layout.tsx',app),'utf8'),/template: "%s \| Kionga"/);
+  // A second layout with a title of its own would add the name twice, or drop it.
+  const layouts=readdirSync(app,{recursive:true}).map(String).filter(file=>/layout\.tsx$/.test(file)&&file!=='layout.tsx');
+  for(const file of layouts)assert.doesNotMatch(readFileSync(new URL(file,app),'utf8'),/\btitle\b\s*:/,file);
   const pages=readdirSync(app,{recursive:true}).map(String).filter(file=>/(page|not-found)\.tsx$/.test(file)&&file!=='page.tsx'&&!file.startsWith('(app)/console'));
   assert.ok(pages.length>10);
   for(const file of pages){
