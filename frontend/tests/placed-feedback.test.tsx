@@ -2,7 +2,7 @@ import { dom } from "./setup-dom";
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
-import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
 import { OperationsView } from "../features/operations/OperationsView";
 import { PipelineEditor } from "../features/pipelines/PipelineEditor";
@@ -16,12 +16,24 @@ const admin: Identity = {
   permissions: { connections_write: true, pipelines_write: true, agents_write: true, projects_write: true },
 };
 type Answer = unknown | ((body: any) => unknown);
+/** An answer that the test gives when it wants to, so answers can arrive out of order. */
+function held() {
+  const asked: ((value: unknown) => void)[] = [];
+  return { answer: () => new Promise((give) => asked.push(give)), asked };
+}
+/** A browser moves focus to the page once the focused button is disabled. This DOM
+ * does not, and refuses to blur a disabled button, so enable it for the blur. */
+async function loseFocus(button: HTMLButtonElement) {
+  await waitFor(() => assert.ok(button.matches(":disabled"), "the button waits for the answer"));
+  button.disabled = false; button.blur(); button.disabled = true;
+  assert.ok(document.activeElement === document.body, "focus is lost while the request runs");
+}
 const refused = (message: string, status = 422, extra = {}) => ({ __status: status, body: { message, ...extra } });
 function gateway(answers: Record<string, Answer>) {
   globalThis.fetch = async (input, options) => {
     const method = options?.method || "GET", path = String(input);
     const found = answers[`${method} ${path}`] ?? (method === "GET" ? { items: [] } : refused("Not expected", 500));
-    const answer: any = typeof found === "function" ? found(options?.body ? JSON.parse(String(options.body)) : undefined) : found;
+    const answer: any = typeof found === "function" ? await found(options?.body ? JSON.parse(String(options.body)) : undefined) : found;
     return new Response(JSON.stringify(answer.__status ? answer.body : answer), { status: answer.__status || 200 });
   };
 }
@@ -51,18 +63,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 test("a failed connection check shows under that connection only", async () => {
+  const check = held();
   gateway({
     "GET /api/v1/connections": { items: [
       { id: "c1", name: "First", type: "mlflow", endpoint: "http://mlflow:5000", status: "ready" },
       { id: "c2", name: "Second", type: "redis", endpoint: "http://redis:6379", status: "ready" },
     ] },
-    "POST /api/v1/connections/c2/test": refused("Connection refused"),
+    "POST /api/v1/connections/c2/test": check.answer,
   });
   const view = page("platform");
   const row = (await view.findByText("Second")).closest("tr")!;
-  const button = within(row).getByRole("button", { name: "Test" });
+  const button = within(row).getByRole("button", { name: "Test" }) as HTMLButtonElement;
   button.focus();
   fireEvent.click(button);
+  await loseFocus(button);
+  check.asked[0](refused("Connection refused"));
   const message = await view.findByText("Connection refused");
   beside(message, button);
   assert.equal(view.getAllByText("Connection refused").length, 1);
@@ -127,14 +142,17 @@ test("the pipeline editor reports a failed roll back beside its revision", async
 test("the agent editor reports a refused save beside Save, with the way out of a conflict", async () => {
   const agent = { ...blankDefinition("p1"), id: "a1", revision: 1, name: "bug-fixer", description: "Fixes bugs", instructions: "Fix it" };
   let latest: unknown;
+  const first = held();
   gateway({
     "GET /api/v1/agent-definitions/a1": agent,
-    "PUT /api/v1/agent-definitions/a1": () => latest ? refused("Revision conflict", 409, { latest }) : refused("Model is not available"),
+    "PUT /api/v1/agent-definitions/a1": () => latest ? refused("Revision conflict", 409, { latest }) : first.answer(),
   });
   const view = render(<AgentDefinitionsView view="agent-definitions" identity={admin} project="p1" resource="a1" onNavigate={() => {}} />);
-  const save = await view.findByRole("button", { name: "Save revision" });
+  const save = (await view.findByRole("button", { name: "Save revision" })) as HTMLButtonElement;
   save.focus();
   fireEvent.click(save);
+  await loseFocus(save);
+  first.asked[0](refused("Model is not available"));
   beside(await view.findByText("Model is not available"), save);
   await waitFor(() => assert.ok(document.activeElement === save, "the keyboard stays on Save"));
   latest = { ...agent, revision: 2 };

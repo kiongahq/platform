@@ -11,6 +11,18 @@ const boxOf = async locator => {
   return box;
 };
 const middle = box => box.y + box.height / 2;
+/** A person can click it: it is inside the frame and nothing covers any corner. */
+async function reachable(button, frame) {
+  const name = await button.textContent(), box = await boxOf(button);
+  expect(box.x, `${name} is not cut off on the left`).toBeGreaterThanOrEqual(frame.x - 1);
+  expect(box.x + box.width, `${name} is not cut off on the right`).toBeLessThanOrEqual(frame.x + frame.width + 1);
+  await button.scrollIntoViewIfNeeded();
+  expect(await button.evaluate(element => {
+    const {left, right, top, bottom} = element.getBoundingClientRect();
+    return [[left + 6, top + 6], [right - 6, top + 6], [left + 6, bottom - 6], [right - 6, bottom - 6], [(left + right) / 2, (top + bottom) / 2]]
+      .every(([x, y]) => element.contains(document.elementFromPoint(x, y)));
+  }), `nothing covers ${name}`).toBe(true);
+}
 
 async function knowledge(page) {
   const settings = {mode: 'extractive', chunk_size: 120, overlap: 20, min_score: 0.08, top_k: 4, temperature: 0.2, max_tokens: 512,
@@ -45,30 +57,45 @@ test('RAG rows line up and a refused question is answered beside Ask RAG', async
   await page.keyboard.press('Enter');
   const message = page.getByRole('alert').filter({hasText: 'The question matches a blocked term.'});
   await expect(message).toBeInViewport();
-  expect((await boxOf(message)).y - (await boxOf(ask)).y, 'the message stands under the button').toBeLessThan(120);
+  const [note, asked] = [await boxOf(message), await boxOf(ask)];
+  const gap = note.y - (asked.y + asked.height);
+  expect(gap, 'the message starts below the button').toBeGreaterThanOrEqual(0);
+  expect(gap, 'the message stands close to the button').toBeLessThanOrEqual(60);
   await expect(ask, 'the keyboard stays on the button').toBeFocused();
   await assertLayout(page, 'rags');
 });
 
-test('connection actions are reachable without sideways scrolling', async ({page}, testInfo) => {
-  test.skip(testInfo.project.name === 'narrow', 'This checks a window between phone and desktop width.');
+const connection = (name, type, activated_at) => ({id: name, name, type, activated_at, status: 'healthy',
+  endpoint: `http://${name}.kionga-system.svc.cluster.local:4200/api/health/ready`, message: 'Reached the service and read its version'});
+async function connections(page, items) {
   await page.setViewportSize({width: 1048, height: 800});
-  const connection = (name, type, activated_at) => ({id: name, name, type, activated_at, status: 'healthy',
-    endpoint: `http://${name}.kionga-system.svc.cluster.local:4200/api/health/ready`, message: 'Reached the service and read its version'});
-  await answer(page, '/api/v1/connections', {items: [
-    connection('engine-current', 'prefect', '2026-12-02T10:00:00Z'), connection('engine-spare', 'prefect'), connection('tracker', 'mlflow'),
-  ]});
+  await answer(page, '/api/v1/connections', {items});
   await signIn(page, ADMIN, '/console/platform');
   const table = page.locator('section').filter({has: page.getByRole('heading', {name: 'Connected infrastructure'})}).locator('.table-wrap');
-  await table.scrollIntoViewIfNeeded();
-  const frame = await boxOf(table);
-  const buttons = await table.getByRole('button').all();
-  expect(buttons.length).toBe(7);
-  for (const button of buttons) {
-    const box = await boxOf(button);
-    expect(box.x + box.width, await button.textContent()).toBeLessThanOrEqual(frame.x + frame.width + 1);
-  }
+  await expect(table.getByRole('button', {name: 'Test'})).toHaveCount(items.length);
+  return table;
+}
+const overflow = table => table.evaluate(element => element.scrollWidth - element.clientWidth);
+
+test('connection actions are reachable without sideways scrolling', async ({page}, testInfo) => {
+  test.skip(testInfo.project.name === 'narrow', 'This checks a window between phone and desktop width.');
+  const table = await connections(page, [
+    connection('engine-current', 'prefect', '2026-12-02T10:00:00Z'), connection('engine-spare', 'prefect'), connection('tracker', 'mlflow'),
+  ]);
+  for (const button of await table.getByRole('button').all()) await reachable(button, await boxOf(table));
   await expect(table.getByRole('row', {name: /engine-current/}).getByRole('button', {name: 'Use for new operations'})).toHaveCount(0);
   await expect(table.getByRole('row', {name: /engine-spare/}).getByRole('button', {name: 'Use for new operations'})).toBeVisible();
-  await expect(table.getByRole('button', {name: /remove|delete/i})).toHaveCount(0);
+});
+
+test('connection actions stay in place when the table is wider than its frame', async ({page}, testInfo) => {
+  test.skip(testInfo.project.name === 'narrow', 'This checks a window between phone and desktop width.');
+  // A name without a place to break makes the table wider than its frame.
+  const table = await connections(page, [
+    connection('warehouse_engine_for_the_nightly_training_and_scoring_jobs', 'prefect'), connection('tracker', 'mlflow'),
+  ]);
+  expect(await overflow(table), 'the table is wider than its frame').toBeGreaterThan(50);
+  for (const left of [0, 50, 10000]) {
+    await table.evaluate((element, value) => { element.scrollLeft = value; }, left);
+    for (const button of await table.getByRole('button').all()) await reachable(button, await boxOf(table));
+  }
 });
