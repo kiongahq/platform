@@ -71,12 +71,12 @@ func (d agentDesign) upgraded() agentDesign {
 	registry := agentgraph.Default()
 	graph := d.graph()
 	graph.Nodes = cloneNodes(graph.Nodes)
-	graph.Edges = append([]designEdge(nil), graph.Edges...)
+	graph.Edges = append([]designEdge{}, graph.Edges...) // no connections are [] in an answer, not null
 	registry.Normalize(&graph)
 	d.SchemaVersion, d.Nodes, d.Edges, d.Settings = graph.SchemaVersion, graph.Nodes, graph.Edges, graph.Settings
 	history := make([]designRevision, len(d.History))
 	for index, revision := range d.History {
-		old := agentgraph.Graph{Nodes: cloneNodes(revision.Nodes), Edges: append([]designEdge(nil), revision.Edges...), Settings: revision.Settings}
+		old := agentgraph.Graph{Nodes: cloneNodes(revision.Nodes), Edges: append([]designEdge{}, revision.Edges...), Settings: revision.Settings}
 		registry.Normalize(&old)
 		revision.SchemaVersion, revision.Nodes, revision.Edges, revision.Settings = old.SchemaVersion, old.Nodes, old.Edges, old.Settings
 		history[index] = revision

@@ -90,8 +90,11 @@ test("Show node brings the canvas back into view with the node, and is left out 
   const canvas = view.getByLabelText("Agent graph canvas");
   let shown = 0;
   canvas.scrollIntoView = () => { shown++; };
+  const position = () => view.container.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform;
+  const before = position();
   fireEvent.click(show);
   assert.equal(shown, 1);
+  await waitFor(() => assert.notEqual(position(), before, "the graph did not move to the node"));
   assert.ok(document.activeElement === canvas, "the keys do not work on the canvas");
   assert.equal(view.container.querySelector<HTMLInputElement>("#design-node-name")?.value, "Reply");
 });

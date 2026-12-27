@@ -459,13 +459,18 @@ test("a validation answers only for the design it was asked about", async () => 
   // graph that was corrected since, saved or not, is not shown.
   // The gateway completes what it saves: default ports, settings and model.
   const completed = {
-    edges: design.edges.map((edge) => ({ to_port: "in", from_port: "out", to: edge.to, from: edge.from })),
     settings: { max_steps: 50, timeout_seconds: 60, max_tokens: 50000 },
   };
   const save = async (revision: number, nodes: any[] = design.nodes) => {
-    const saved = { ...design, ...completed, revision, nodes };
-    routes[`PUT ${base}`] = () => saved;
-    routes["GET /api/v1/agent-designs"] = () => ({ items: [saved] });
+    let saved: any;
+    routes[`PUT ${base}`] = (init) => {
+      const { edges } = JSON.parse(String(init!.body));
+      const ids = new Set(nodes.map((node) => node.id));
+      assert.ok(edges.every((edge: any) => ids.has(edge.from) && ids.has(edge.to)), "a connection to a removed node was sent");
+      saved = { ...design, ...completed, revision, nodes, edges: edges.map((edge: any) => ({ to_port: "in", from_port: "out", to: edge.to, from: edge.from })) };
+      return saved;
+    };
+    routes["GET /api/v1/agent-designs"] = () => ({ items: [saved, { ...design, id: "d2", name: "Sales" }] });
     fireEvent.click(view.getByRole("button", { name: "Save revision" }));
     await view.findByText(`Saved revision ${revision}.`);
   };
@@ -504,6 +509,12 @@ test("a validation answers only for the design it was asked about", async () => 
   await save(4, design.nodes.filter((node) => node.id !== "chat"));
   await replaced.answer(about("The model is missing."));
   assert.equal(view.queryAllByText(/The model is missing/).length, 0, "findings about a replaced graph appeared");
+  assert.match(view.container.textContent!, /2 nodes \/ 0 connections/);
+
+  // The message is about this design, so it goes away with it.
+  await view.findByText(/The graph changed while it was being checked/);
+  await choose("d2");
+  assert.ok(!view.queryByText(/The graph changed while it was being checked/), "the message about the first design is still shown");
 });
 
 test("only what a save returned counts as the graph that was sent", () => {
