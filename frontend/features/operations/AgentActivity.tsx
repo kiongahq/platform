@@ -84,14 +84,47 @@ const seconds = (value: unknown) => typeof value === "number" ? (value / 1000).t
 const percent = (value: unknown) => typeof value === "number" ? Math.round(value * 100) + "%" : "—";
 const cost = (value: unknown) => typeof value === "number" ? "$" + value.toFixed(4) : "—";
 
+// Keyed by design, so results of one design never show under another.
+function DesignResults({ id }: { id: string }) {
+  const path = "/api/v1/agent-designs/" + encode(id);
+  const runs = useQuery<List<RecordData>>(path + "/runs");
+  const evaluations = useQuery<List<RecordData>>(path + "/evaluations");
+  return <>
+    <h3>Playground runs</h3>
+    <p>The gateway keeps the latest runs of each design. Older runs are removed.</p>
+    <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.data?.items?.length} retry={runs.reload}>
+      <Table rows={runs.data?.items || []} columns={[
+        { key: "created_at", label: "Started", render: row => date(row.created_at) },
+        { key: "id", label: "Run" },
+        { key: "status", label: "Status" },
+        { key: "revision", label: "Revision" },
+        { key: "duration_ms", label: "Duration", render: row => seconds(row.duration_ms) },
+        { key: "tokens", label: "Tokens in / out", render: row => `${row.usage?.input_tokens ?? 0} / ${row.usage?.output_tokens ?? 0}` },
+        { key: "cost", label: "Cost", render: row => cost(row.usage?.cost_usd) },
+      ]}/>
+    </State>
+    <h3>Evaluations and judge scores</h3>
+    <State loading={evaluations.loading && !evaluations.data} error={evaluations.error} empty={!evaluations.data?.items?.length} retry={evaluations.reload}>
+      <Table rows={evaluations.data?.items || []} columns={[
+        { key: "created_at", label: "Started", render: row => date(row.created_at) },
+        { key: "id", label: "Evaluation" },
+        { key: "status", label: "Status" },
+        { key: "revision", label: "Revision" },
+        { key: "completed", label: "Cases done", render: row => `${row.completed ?? 0} of ${row.case_count ?? 0}` },
+        { key: "pass_rate", label: "Pass rate", render: row => row.status === "completed" ? percent(row.pass_rate) : "—" },
+        { key: "judge", label: "Judge model", render: row => row.judge?.model || "Not judged" },
+        { key: "judge_scores", label: "Judge scores", render: row =>
+          Object.entries(row.judge_scores || {}).map(([name, score]) => `${name.replaceAll("_", " ")} ${percent(score)}`).join(", ") || "—" },
+      ]}/>
+    </State>
+  </>;
+}
+
 export function DesignerActivity({ project, onNavigate }: Props) {
   const [selected, setSelected] = useState("");
   const designs = useQuery<List<RecordData>>("/api/v1/agent-designs");
   const list = (designs.data?.items || []).filter(design => !project || design.project_id === project);
   const id: string | undefined = list.find(design => design.id === selected)?.id || list[0]?.id;
-  const path = id ? "/api/v1/agent-designs/" + encode(id) : null;
-  const runs = useQuery<List<RecordData>>(path && path + "/runs");
-  const evaluations = useQuery<List<RecordData>>(path && path + "/evaluations");
   return <section className="panel">
     <h2>Designer runs and evaluations</h2>
     <State loading={designs.loading && !designs.data} error={designs.error} retry={designs.reload}>
@@ -102,33 +135,7 @@ export function DesignerActivity({ project, onNavigate }: Props) {
           </Select>
         </label>
         <button onClick={() => onNavigate("agent-designer", id)}>Open design</button>
-        <h3>Playground runs</h3>
-        <p>The gateway keeps the latest runs of each design. Older runs are removed.</p>
-        <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.data?.items?.length} retry={runs.reload}>
-          <Table rows={runs.data?.items || []} columns={[
-            { key: "created_at", label: "Started", render: row => date(row.created_at) },
-            { key: "id", label: "Run" },
-            { key: "status", label: "Status" },
-            { key: "revision", label: "Revision" },
-            { key: "duration_ms", label: "Duration", render: row => seconds(row.duration_ms) },
-            { key: "tokens", label: "Tokens in / out", render: row => `${row.usage?.input_tokens ?? 0} / ${row.usage?.output_tokens ?? 0}` },
-            { key: "cost", label: "Cost", render: row => cost(row.usage?.cost_usd) },
-          ]}/>
-        </State>
-        <h3>Evaluations and judge scores</h3>
-        <State loading={evaluations.loading && !evaluations.data} error={evaluations.error} empty={!evaluations.data?.items?.length} retry={evaluations.reload}>
-          <Table rows={evaluations.data?.items || []} columns={[
-            { key: "created_at", label: "Started", render: row => date(row.created_at) },
-            { key: "id", label: "Evaluation" },
-            { key: "status", label: "Status" },
-            { key: "revision", label: "Revision" },
-            { key: "completed", label: "Cases done", render: row => `${row.completed ?? 0} of ${row.case_count ?? 0}` },
-            { key: "pass_rate", label: "Pass rate", render: row => row.status === "completed" ? percent(row.pass_rate) : "—" },
-            { key: "judge", label: "Judge model", render: row => row.judge?.model || "Not judged" },
-            { key: "judge_scores", label: "Judge scores", render: row =>
-              Object.entries(row.judge_scores || {}).map(([name, score]) => `${name.replaceAll("_", " ")} ${percent(score)}`).join(", ") || "—" },
-          ]}/>
-        </State>
+        <DesignResults key={id} id={id}/>
       </>}
     </State>
   </section>;

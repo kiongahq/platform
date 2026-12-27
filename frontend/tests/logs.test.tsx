@@ -1,15 +1,25 @@
 import "./setup-dom";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import React, { Profiler } from "react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { ConsoleLogs } from "../features/operations/Logs";
 
 const realFetch = globalThis.fetch;
-afterEach(() => { cleanup(); globalThis.fetch = realFetch; });
+afterEach(() => { cleanup(); globalThis.fetch = realFetch; Reflect.deleteProperty(globalThis, "EventSource"); });
+
+class Tail {
+  static all: Tail[] = [];
+  closed = false;
+  listeners: Record<string, (event: { data: string }) => void> = {};
+  constructor(public url: string) { Tail.all.push(this); }
+  addEventListener(name: string, listener: (event: { data: string }) => void) { this.listeners[name] = listener; }
+  close() { this.closed = true; }
+  send(...items: unknown[]) { act(() => this.listeners.logs({ data: JSON.stringify(items) })); }
+}
 
 type Reply = { status?: number; body: unknown };
-function open(replies: Record<string, unknown>, { project = "p1", services = ["pipelines", "agents", "langflow"] } = {}) {
+function open(replies: Record<string, unknown>, { project = "p1", services = ["pipelines", "agents", "langflow"], onCommit = () => {} } = {}) {
   history.replaceState(null, "", "http://localhost/console/logs");
   const calls: string[] = [];
   const opened: string[] = [];
@@ -22,12 +32,13 @@ function open(replies: Record<string, unknown>, { project = "p1", services = ["p
     const { status = 200, body } = (typeof value === "function" ? await value(path) : { body: value }) as Reply;
     return new Response(JSON.stringify(body), { status });
   };
-  const element = (granted: string[]) => <ConsoleLogs view="logs" project={project} resource=""
+  const element = (granted: string[], shown = project) => <ConsoleLogs view="logs" project={shown} resource=""
     identity={{ subject: "u", roles: ["user"], services: granted, mode: "local", permissions: {}, provisioned: true }}
     onNavigate={(view, id) => opened.push(view + ":" + id)}/>;
-  const view = render(element(services));
+  // Every commit is checked, including one that a later update replaces at once.
+  const view = render(element(services), { wrapper: ({ children }) => <Profiler id="logs" onRender={onCommit}>{children}</Profiler> });
   const tab = (name: string) => fireEvent.click(view.getByRole("button", { name }));
-  return { view, calls, opened, tab, grant: (granted: string[]) => view.rerender(element(granted)) };
+  return { view, calls, opened, tab, grant: (granted: string[]) => view.rerender(element(granted)), show: (next: string) => view.rerender(element(services, next)) };
 }
 const event = (seq: number) => ({ seq, type: "tool.finished", agent: "worker", ts: "2026-01-01T00:00:00Z", status: "succeeded",
   input_preview: "PRIVATE PROMPT", output_preview: "PRIVATE SOURCE", message_preview: "PRIVATE MESSAGE" });
@@ -138,4 +149,74 @@ test("a failed read removes old service log lines and earlier lines never mix wi
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
   await view.findByText("project not found");
   await waitFor(() => view.getByText(/0 lines shown/));
+});
+
+test("a new filter or project drops lines, paging and the live cursor at once", async () => {
+  Object.assign(globalThis, { EventSource: Tail });
+  Tail.all = [];
+  const line = (sequence: number, message: string) => ({ sequence, message, ts: "2026-01-01T00:00:00Z" });
+  const waiting: { path: string; answer: (reply: Reply) => void }[] = [];
+  const { view, show } = open({ "/api/v1/logs": (path: string) => new Promise<Reply>(answer => waiting.push({ path, answer })) });
+  const reply = (index: number, ...items: unknown[]) => act(async () => waiting[index].answer({ body: { items, next_before: 5 } }));
+  await waitFor(() => assert.equal(waiting.length, 1));
+  fireEvent.click(view.getByLabelText("Live tail"));
+  assert.equal(Tail.all.length, 0, "the tail needs the cursor of the first page");
+  await reply(0, line(50, "old line"));
+  await view.findByText("old line");
+  assert.match(Tail.all[0].url, /project_id=p1.*after=50/);
+  Tail.all[0].send(line(51, "old live line"));
+  await view.findByText("old live line");
+  view.getByRole("button", { name: "Load earlier lines" });
+
+  fireEvent.change(view.getByLabelText("Search"), { target: { value: "new" } });
+  const cleared = () => {
+    assert.ok(!view.queryByText(/old/));
+    assert.ok(!view.queryByRole("button", { name: "Load earlier lines" }));
+    view.getByText(/0 lines shown. Live tail on/);
+  };
+  cleared();
+  assert.ok(Tail.all[0].closed);
+  // A message already on its way when the stream closed.
+  Tail.all[0].send(line(52, "old late line"));
+  cleared();
+  assert.equal(Tail.all.length, 1);
+  await waitFor(() => assert.equal(waiting.length, 2));
+
+  // The project changes before the page for the filter arrives.
+  show("p2");
+  await waitFor(() => assert.equal(waiting.length, 3));
+  await reply(2, line(9, "current line"));
+  await reply(1, line(60, "old filter line"));
+  await view.findByText("current line");
+  assert.ok(!view.queryByText(/old/));
+  assert.equal(Tail.all.length, 2);
+  assert.match(Tail.all[1].url, /project_id=p2.*q=new.*after=9/);
+
+  // A refresh keeps lines that the tail delivered after the page was requested.
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => assert.equal(waiting.length, 4));
+  Tail.all[1].send(line(10, "live line"));
+  await reply(3, line(9, "current line"));
+  view.getByText("live line");
+  view.getByText("current line");
+  view.getByText(/2 lines shown/);
+});
+
+test("results of one design never show under another", async () => {
+  const seen: string[] = [];
+  const onCommit = () => {
+    const chosen = (document.querySelector("select") as HTMLSelectElement | null)?.value;
+    for (const id of ["d1", "d2"]) if (document.body.textContent?.includes("run-of-" + id)) seen.push(chosen + " shows " + id);
+  };
+  const { view, tab } = open({
+    ...noLogs,
+    "/api/v1/agent-designs": { items: [{ id: "d1", name: "First", project_id: "p1" }, { id: "d2", name: "Second", project_id: "p1" }] },
+    "/api/v1/agent-designs/d1/": { items: [{ id: "run-of-d1", status: "completed" }] },
+    "/api/v1/agent-designs/d2/": { items: [{ id: "run-of-d2", status: "completed" }] },
+  }, { onCommit });
+  tab("Designer activity");
+  await waitFor(() => assert.equal(view.queryAllByText("run-of-d1").length, 2));
+  fireEvent.change(view.getByLabelText("Agent design"), { target: { value: "d2" } });
+  await waitFor(() => assert.equal(view.queryAllByText("run-of-d2").length, 2));
+  assert.deepEqual([...new Set(seen)], ["d1 shows d1", "d2 shows d2"]);
 });
