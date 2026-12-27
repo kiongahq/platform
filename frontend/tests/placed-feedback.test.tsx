@@ -554,6 +554,47 @@ test("pausing one flow neither reloads nor reports under the next one", async ()
   await view.findByText("An action you started earlier did not succeed: The engine is offline");
 });
 
+const DESIGNS = ["d1", "d2"].map((id) => ({ id, project_id: "p1", name: `Design ${id}`, revision: 1, nodes: [], edges: [] }));
+function designs(extra: Record<string, unknown>) {
+  gateway({ "GET /api/v1/agent-designs": { items: DESIGNS }, "GET /api/v1/agent-designs/components": { components: [] }, ...extra });
+  const view = render(<><LateFailures /><AgentDesigner view="agent-designer" identity={admin} project="p1" resource="d1" onNavigate={() => {}} /></>);
+  const shown = (id: string) => waitFor(() => assert.equal((view.getByLabelText("Name") as HTMLInputElement).value, `Design ${id}`));
+  const choose = async (id: string) => {
+    fireEvent.change(view.container.querySelector("#design-list")!, { target: { value: id } });
+    await shown(id);
+  };
+  return { view, shown, choose };
+}
+
+test("a validation answers only for the design it was asked about", async () => {
+  const check = held();
+  const { view, shown, choose } = designs({ "POST /api/v1/agent-designs/d1/validate": check.answer });
+  await shown("d1");
+  fireEvent.click(view.getByRole("tab", { name: "Validation" }));
+  const ask = async (count: number) => {
+    fireEvent.click(view.getByRole("button", { name: "Validate graph" }));
+    await waitFor(() => assert.equal(check.asked.length, count));
+  };
+  await ask(1);
+  await choose("d2");
+  check.asked[0]({ runnable: true, issues: [] });
+  await settle();
+  assert.equal(view.queryByText("Runnable")?.textContent, undefined);
+  await choose("d1");
+  await ask(2);
+  await choose("d2");
+  check.asked[1](refused("Validation is unavailable", 503));
+  await settle();
+  assert.equal(view.queryByText(/Validation is unavailable/)?.textContent, undefined, "a check that nobody waits for says nothing");
+  // A refresh of the same revision does not lose the answer.
+  await choose("d1");
+  await ask(3);
+  act(() => { window.dispatchEvent(new window.Event("kionga:refresh")); });
+  await settle();
+  check.asked[2]({ runnable: true, issues: [] });
+  await view.findByText("Runnable");
+});
+
 /** One control for each shared way to report a failure. */
 function Actor({ kind, task }: { kind: string; task: () => Promise<unknown> }) {
   const action = useAction(), notes = usePlacedFeedback();
