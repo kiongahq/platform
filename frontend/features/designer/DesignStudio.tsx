@@ -634,9 +634,6 @@ export function DesignStudio({
                     </li>
                   ))}
                 </ul>
-                {validation.content_sha256 && (
-                  <code>{validation.content_sha256}</code>
-                )}
               </>
             ) : (
               <p>

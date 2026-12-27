@@ -111,6 +111,7 @@ func normalizedRequest(req saveDesignRequest) (saveDesignRequest, agentgraph.Gra
 
 func validateAgentDesign(req saveDesignRequest) []string {
 	issues := []string{}
+	label := agentgraph.NodeLabels(req.Nodes)
 	if strings.TrimSpace(req.Name) == "" || len(req.Name) > 100 {
 		issues = append(issues, "Name must contain 1–100 characters.")
 	}
@@ -130,23 +131,23 @@ func validateAgentDesign(req saveDesignRequest) []string {
 			issues = append(issues, "Every node needs a unique lowercase ID.")
 		}
 		if agentgraph.Default().Component(node.Kind) == nil {
-			issues = append(issues, fmt.Sprintf("Node %q has an unsupported type.", node.ID))
+			issues = append(issues, fmt.Sprintf("%s has an unsupported type.", label(node.ID)))
 		}
 		if strings.TrimSpace(node.Name) == "" || len(node.Name) > 100 {
-			issues = append(issues, fmt.Sprintf("Node %q needs a name of at most 100 characters.", node.ID))
+			issues = append(issues, fmt.Sprintf("%s needs a name of at most 100 characters.", label(node.ID)))
 		}
 		if node.X < 0 || node.X > 10000 || node.Y < 0 || node.Y > 10000 {
-			issues = append(issues, fmt.Sprintf("Node %q is outside the canvas.", node.ID))
+			issues = append(issues, fmt.Sprintf("%s is outside the canvas.", label(node.ID)))
 		}
 		if len(node.Group) > 60 {
-			issues = append(issues, fmt.Sprintf("Node %q has a group name over 60 characters.", node.ID))
+			issues = append(issues, fmt.Sprintf("%s has a group name over 60 characters.", label(node.ID)))
 		}
 		if len(node.Config) > 30 {
-			issues = append(issues, fmt.Sprintf("Node %q has too many settings.", node.ID))
+			issues = append(issues, fmt.Sprintf("%s has too many settings.", label(node.ID)))
 		}
 		for key, value := range node.Config {
 			if len(key) > 80 || len(value) > 16000 {
-				issues = append(issues, fmt.Sprintf("Node %q has an oversized setting.", node.ID))
+				issues = append(issues, fmt.Sprintf("%s has an oversized setting.", label(node.ID)))
 				break
 			}
 		}
@@ -177,14 +178,14 @@ func validateAgentDesign(req saveDesignRequest) []string {
 			key = edge.From + "." + edge.FromPort + ">" + edge.To + "." + edge.ToPort
 		}
 		if seen[key] {
-			issues = append(issues, "Duplicate connection: "+key)
+			issues = append(issues, fmt.Sprintf("The connection from %s to %s is duplicated.", label(edge.From), label(edge.To)))
 			continue
 		}
 		seen[key] = true
 		if nodes[edge.From].Kind == "output" || nodes[edge.To].Kind == "input" {
 			issues = append(issues, "Connections cannot leave output or enter input.")
 		}
-		if issue := designPortIssue(nodes[edge.From], nodes[edge.To], edge); issue != "" {
+		if issue := designPortIssue(nodes[edge.From], nodes[edge.To], edge, label); issue != "" {
 			issues = append(issues, issue)
 		}
 		children[edge.From] = append(children[edge.From], edge.To)
@@ -220,7 +221,7 @@ func validateAgentDesign(req saveDesignRequest) []string {
 // designPortIssue rejects explicit ports the components do not have. Type
 // compatibility and required settings are reported by validate, because a
 // draft may be saved while it is still incomplete.
-func designPortIssue(from, to designNode, edge designEdge) string {
+func designPortIssue(from, to designNode, edge designEdge, label func(string) string) string {
 	registry := agentgraph.Default()
 	source, target := registry.Component(from.Kind), registry.Component(to.Kind)
 	if source == nil || target == nil {
@@ -232,7 +233,7 @@ func designPortIssue(from, to designNode, edge designEdge) string {
 			found = found || port.Name == edge.FromPort
 		}
 		if !found {
-			return fmt.Sprintf("Node %q has no output named %q.", from.ID, edge.FromPort)
+			return fmt.Sprintf("%s has no output named %q.", label(from.ID), edge.FromPort)
 		}
 	}
 	if edge.ToPort != "" {
@@ -241,7 +242,7 @@ func designPortIssue(from, to designNode, edge designEdge) string {
 			found = found || port.Name == edge.ToPort
 		}
 		if !found {
-			return fmt.Sprintf("Node %q has no input named %q.", to.ID, edge.ToPort)
+			return fmt.Sprintf("%s has no input named %q.", label(to.ID), edge.ToPort)
 		}
 	}
 	return ""

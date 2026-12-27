@@ -215,6 +215,16 @@ test("a prompt that asks for JSON without a required format says replies are not
   assert.ok(!render(<Studio initial={{ ...design, nodes, output: { format: "json" } }} />).queryByText(/replies are not checked/));
 });
 
+test("validation shows its findings without an unexplained hash", () => {
+  const content_sha256 = "b".repeat(64);
+  const view = render(<DesignStudio draft={design} dirty={false} writable onValidate={async () => {}} onIssueNode={() => {}}
+    onSettingsChange={() => {}} onOutputChange={() => {}} onNodeStatus={() => {}}
+    validation={{ runnable: false, content_sha256, issues: [{ severity: "error", message: "Search knowledge needs a knowledge base.", node_id: "retrieve" }] }} />);
+  tab(view, "Validation");
+  assert.ok(view.getByText(/Search knowledge needs a knowledge base/));
+  assert.ok(!view.container.textContent?.includes(content_sha256));
+});
+
 test("a failed run shows one outcome and updates the counters", async () => {
   let runs = 0, designs = 1;
   routes["GET /api/v1/agent-designs/overview"] = () => ({ designs, runs });

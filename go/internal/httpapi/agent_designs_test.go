@@ -99,3 +99,17 @@ func TestAgentDesignSavesDisconnectedDraftNodes(t *testing.T) {
 		t.Fatalf("draft graph: %#v", design)
 	}
 }
+
+func TestDesignSaveIssuesNameNodesByTheirLabels(t *testing.T) {
+	req := saveDesignRequest{Name: "Labels", Nodes: []designNode{
+		{ID: "input", Kind: "input", Name: "Question"},
+		{ID: "retrieve", Kind: "knowledge", Name: "Search knowledge", X: -1},
+		{ID: "output", Kind: "output", Name: "Reply"},
+	}, Edges: []designEdge{{From: "input", To: "retrieve", FromPort: "nope"}, {From: "retrieve", To: "output"}, {From: "retrieve", To: "output"}}}
+	issues := strings.Join(validateAgentDesign(req), "\n")
+	for _, want := range []string{"Search knowledge is outside the canvas.", `Question has no output named "nope".`, "The connection from Search knowledge to Reply is duplicated."} {
+		if !strings.Contains(issues, want) {
+			t.Errorf("missing %q in:\n%s", want, issues)
+		}
+	}
+}

@@ -279,3 +279,35 @@ func TestErrorPortsAndExtract(t *testing.T) {
 		t.Fatalf("registry %s", registry.Version)
 	}
 }
+
+func TestIssuesNameNodesByTheirLabels(t *testing.T) {
+	graph := Graph{Nodes: []Node{
+		{ID: "input", Kind: "input", Name: "Question"},
+		{ID: "retrieve", Kind: "knowledge", Name: "Search knowledge"},
+		{ID: "api-1", Kind: "api", Name: "Lookup"},
+		{ID: "api-2", Kind: "api", Name: "Lookup"},
+		{ID: "bare", Kind: "prompt"},
+		{ID: "output", Kind: "output", Name: "Reply"},
+	}, Edges: []Edge{{From: "input", To: "retrieve"}, {From: "retrieve", To: "output", ToPort: "side"}}}
+	Default().Normalize(&graph)
+	messages := []string{}
+	for _, issue := range Default().Validate(graph, nil) {
+		messages = append(messages, issue.Message)
+	}
+	all := strings.Join(messages, "\n")
+	for _, want := range []string{
+		"Search knowledge needs a knowledge base.",
+		"Lookup (api-1) needs an API connection.",
+		"Lookup (api-2) needs an API connection.",
+		"bare needs a prompt template.",
+		"Reply has no input named \"side\".",
+		"Connect something to Reply's in input.",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "retrieve") {
+		t.Errorf("a labelled node is named by its ID:\n%s", all)
+	}
+}
