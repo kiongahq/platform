@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import { request, errorMessage } from "@/lib/api";
+import { APIError, request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { type Entity } from "@/lib/types";
 import { DataState, Modal, ResourceTable } from "@/features/shared/View";
@@ -42,7 +42,7 @@ export function DatasetActions({ dataset }: { dataset: Entity }) {
 
 function DatasetFiles({ dataset }: { dataset: Entity }) {
   const root: string = dataset.prefix || "";
-  const [folder, setFolder] = useState(""), [file, setFile] = useState(""), [table, setTable] = useState<Entity | null>(null), [error, setError] = useState("");
+  const [folder, setFolder] = useState(""), [file, setFile] = useState(""), [table, setTable] = useState<Entity | null>(null), [error, setError] = useState(""), [importing, setImporting] = useState(false);
   const latest = useRef(0);
   const base = `/api/v1/datasets/${encodeURIComponent(dataset.id)}`;
   const listing = useQuery<Entity>(`${base}/objects?prefix=${encodeURIComponent(folder)}`);
@@ -70,11 +70,11 @@ function DatasetFiles({ dataset }: { dataset: Entity }) {
   }
   return <div className="stack">
     {dataset.can_import
-      ? <ImportFile base={base} folder={folder} onSaved={name => { listing.reload(); preview(root + name); }} onUnsure={listing.reload} />
+      ? <ImportFile base={base} root={root} folder={folder} onBusy={setImporting} onSaved={name => { listing.reload(); preview(root + name); }} onUnsure={listing.reload} />
       : <p role="note">You can read this dataset but not add files. To import, ask an administrator for the dataset:Import permission on this project and bucket.</p>}
-    {folder && <p><button onClick={() => openFolder(folder.replace(/[^/]*\/$/, ""))}>Up one folder</button> {folder}</p>}
+    {folder && <p><button disabled={importing} onClick={() => openFolder(folder.replace(/[^/]*\/$/, ""))}>Up one folder</button> {folder}</p>}
     <DataState loading={listing.loading} error={listing.error} onRetry={listing.reload}>
-      {folders.map(prefix => <button key={prefix} onClick={() => openFolder(inside(prefix))}>{inside(prefix)}</button>)}
+      {folders.map(prefix => <button key={prefix} disabled={importing} onClick={() => openFolder(inside(prefix))}>{inside(prefix)}</button>)}
       {files.length ? <ResourceTable
         rows={files.map((item: Entity) => ({ ...item, id: item.key, name: inside(item.key) }))}
         columns={[{ key: "name", label: "File" }, { key: "size", label: "Bytes" }]}
@@ -101,7 +101,7 @@ function DatasetFiles({ dataset }: { dataset: Entity }) {
 const importLimit = 10 * 1024 * 1024;
 
 /** Adds one CSV file to the folder that is open. The gateway checks the file and never replaces one. */
-function ImportFile({ base, folder, onSaved, onUnsure }: { base: string; folder: string; onSaved: (name: string) => void; onUnsure: () => void }) {
+function ImportFile({ base, root, folder, onBusy, onSaved, onUnsure }: { base: string; root: string; folder: string; onBusy: (busy: boolean) => void; onSaved: (name: string) => void; onUnsure: () => void }) {
   const [file, setFile] = useState<File | null>(null), [name, setName] = useState(""), [status, setStatus] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   function choose(next: File | null) {
@@ -112,22 +112,28 @@ function ImportFile({ base, folder, onSaved, onUnsure }: { base: string; folder:
   }
   async function send() {
     if (!file || busy) return;
+    const target = folder + name;
     setBusy(true);
+    onBusy(true);
     setError("");
-    setStatus(`Importing ${name}…`);
+    setStatus(`Importing ${target}…`);
     try {
-      const saved = await request<Entity>(`${base}/files?name=${encodeURIComponent(folder + name)}`, { method: "POST", file });
-      setStatus(`Saved ${name} with ${saved.rows} ${saved.rows === 1 ? "row" : "rows"}.`);
+      const saved = await request<Entity>(`${base}/files?name=${encodeURIComponent(target)}`, { method: "POST", file, headers: { "Content-Type": "text/csv" } });
+      if (saved?.state !== "saved" || saved.key !== root + target) throw new Error("not confirmed");
+      setStatus(`Saved ${target} with ${saved.rows} ${saved.rows === 1 ? "row" : "rows"}.`);
       setFile(null);
       setName("");
       if (input.current) input.current.value = "";
-      onSaved(folder + name);
+      onSaved(target);
     } catch (failure) {
       setStatus("");
-      setError(errorMessage(failure));
+      // Only an answer with a code comes from the gateway and says what happened.
+      setError(failure instanceof APIError && failure.code ? errorMessage(failure)
+        : `The answer was lost, so ${target} may or may not be saved. Check the file list before you try again.`);
       onUnsure();
     } finally {
       setBusy(false);
+      onBusy(false);
     }
   }
   return <form aria-label="Import a CSV file" onSubmit={event => { event.preventDefault(); send(); }}>

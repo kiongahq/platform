@@ -182,11 +182,11 @@ test("a CSV file can be imported by people with the permission, and its preview 
   choose(big);
   await view.findByText(/larger than 10 MiB/);
   assert.equal(button.disabled, true);
-  choose(new File(["id\n7\n"], "a.csv", { type: "text/csv" }));
+  choose(new File(["id\n7\n"], "a.csv", { type: "application/vnd.ms-excel" }));
   fireEvent.click(button);
   await view.findByText(/Nothing was replaced/);
   fireEvent.change(view.getByLabelText("Save as"), { target: { value: "jan.csv" } });
-  answer = { status: 201, body: { rows: 1 } };
+  answer = { status: 201, body: { rows: 1, state: "saved", key: "orders/jan.csv" } };
   stored = ["jan.csv"];
   await waitFor(() => assert.equal(button.disabled, false));
   fireEvent.click(button);
@@ -194,6 +194,43 @@ test("a CSV file can be imported by people with the permission, and its preview 
   await within(await view.findByRole("region", { name: "File preview" })).findByText("7");
   await view.findByRole("button", { name: "Preview jan.csv" });
   assert.deepEqual(sent, [[`${base}/files?name=a.csv`, "id\n7\n", "text/csv"], [`${base}/files?name=jan.csv`, "id\n7\n", "text/csv"]]);
+});
+
+test("an import with a lost or strange answer is not called saved or failed", async () => {
+  const base = "/api/v1/datasets/ds-1";
+  const { view } = open({
+    "/api/v1/datasets": { items: [{ ...orders, can_import: true }] },
+    [`${base}/objects?prefix=`]: { objects: [], prefixes: ["orders/2026/"] },
+    [`${base}/objects?prefix=2026%2F`]: { objects: [], prefixes: ["orders/2026/jan/"] },
+  });
+  const read = globalThis.fetch;
+  let reply: () => Promise<Response> = () => Promise.reject(new TypeError("Failed to fetch"));
+  globalThis.fetch = (async (input: any, init: any) => init?.method === "POST" ? reply() : read(input, init)) as any;
+  fireEvent.click(await view.findByRole("button", { name: "Browse files in orders" }));
+  fireEvent.click(await view.findByRole("button", { name: "2026/" }));
+  const up = await view.findByRole("button", { name: "Up one folder" }) as HTMLButtonElement;
+  fireEvent.change(view.getByLabelText(/^CSV file/), { target: { files: [new File(["id\n7\n"], "a.csv")] } });
+  const button = view.getByRole("button", { name: "Import file" }) as HTMLButtonElement;
+  for (const next of [
+    () => Promise.reject(new TypeError("Failed to fetch")),
+    async () => new Response("<html>", { status: 502 }),
+    async () => new Response("{}", { status: 200 }),
+    async () => new Response(JSON.stringify({ state: "started", key: "orders/2026/a.csv", rows: 1 }), { status: 201 }),
+    async () => new Response(JSON.stringify({ state: "saved", key: "orders/other.csv", rows: 1 }), { status: 201 }),
+  ]) {
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    reply = async () => { await held; return next(); };
+    fireEvent.click(button);
+    await view.findByText("Importing 2026/a.csv…");
+    assert.equal(up.disabled, true);
+    assert.equal((view.getByRole("button", { name: "2026/jan/" }) as HTMLButtonElement).disabled, true);
+    assert.equal(view.queryByRole("alert"), null);
+    release();
+    await view.findByText("The answer was lost, so 2026/a.csv may or may not be saved. Check the file list before you try again.");
+    await waitFor(() => assert.equal(up.disabled, false));
+    assert.equal(view.queryByText(/^Saved/), null);
+  }
 });
 
 test("without the import permission the files say what to ask for", async () => {

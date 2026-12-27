@@ -229,7 +229,10 @@ func TestCreateObjectNeverReplacesAndSaysWhatIsCertain(t *testing.T) {
 			}
 		})
 	}
-	if err := testBrowser("http://127.0.0.1:1").CreateObject(t.Context(), "team-data", "../a.csv", "text/csv", nil); err == nil {
-		t.Error("a key outside the bucket was accepted")
+	asked := false
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+	defer server.Close()
+	if err := testBrowser(server.URL).CreateObject(t.Context(), "team-data", "../a.csv", "text/csv", nil); err == nil || asked {
+		t.Errorf("a key outside the bucket: %v, store asked: %v", err, asked)
 	}
 }

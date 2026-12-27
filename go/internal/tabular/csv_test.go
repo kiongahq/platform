@@ -1,6 +1,8 @@
 package tabular
 
 import (
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -48,7 +50,7 @@ func TestParseCSVRefusesBadFilesWithoutQuotingThem(t *testing.T) {
 		"binary":           {"a,b\n\x00" + secret, "not UTF-8"},
 		"latin-1":          {"a\ncaf\xe9 " + secret + "\n", "row 2"},
 		"replaced bytes":   {"a\ncaf\uFFFD " + secret + "\n", "row 2"},
-		"too wide":         {strings.Repeat("x,", MaxColumns) + "y\n", "limit is 500"},
+		"too wide":         {strings.Repeat("x,", MaxColumns) + "y\n", "more than 500"},
 	} {
 		_, err := ParseCSV([]byte(test.content), false, 5)
 		if _, whole := CheckCSV([]byte(test.content)); whole == nil || err == nil || whole.Error() != err.Error() {
@@ -102,5 +104,35 @@ func TestParseCSVDropsOnlyTheCutRecord(t *testing.T) {
 		if _, err := ParseCSV([]byte(broken), true, 10); err == nil {
 			t.Errorf("%q was accepted", broken)
 		}
+	}
+}
+
+// The parser builds a whole row before its columns can be counted.
+func TestCheckCSVRefusesVeryWideRowsWithoutBuildingThem(t *testing.T) {
+	commas := strings.Repeat(",", 5<<20)
+	for name, content := range map[string]string{"header": commas + "\n1\n", "later row": "id,name\n1,Ada\n" + commas + "\n"} {
+		data := []byte(content)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := CheckCSV(data)
+		runtime.ReadMemStats(&after)
+		allocated := after.TotalAlloc - before.TotalAlloc
+		if err == nil || !strings.Contains(err.Error(), "more than 500 columns") || allocated > 1<<20 {
+			t.Errorf("%s: %v, %d bytes", name, err, allocated)
+		}
+	}
+	if _, err := CheckCSV([]byte("id\n" + strings.Repeat("\"\n\",", 1000) + "\n")); err == nil || !strings.Contains(err.Error(), "row 2 has more than 500") {
+		t.Errorf("a wide row with quoted line breaks: %v", err)
+	}
+	text := strings.Repeat(",", 1000) + strings.Repeat("a,\"\"b\n", 1000)
+	if rows, err := CheckCSV([]byte("id,note\n1,\"" + text + "\"\n2,x\n")); rows != 2 || err != nil {
+		t.Errorf("separators inside quotes: %d %v", rows, err)
+	}
+	header := strings.TrimSuffix(strings.Repeat("a,", MaxColumns), ",")
+	for i := range MaxColumns {
+		header = strings.Replace(header, "a", "c"+strconv.Itoa(i), 1)
+	}
+	if rows, err := CheckCSV([]byte(header + "\n" + strings.Repeat(",", MaxColumns-1) + "\n")); rows != 1 || err != nil {
+		t.Errorf("the widest file allowed: %d %v", rows, err)
 	}
 }

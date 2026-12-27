@@ -8,10 +8,14 @@ import (
 	"errors"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
@@ -19,31 +23,40 @@ import (
 	"github.com/kiongahq/platform/internal/storage"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/internal/tabular"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 const datasetImportKind = "dataset_import"
 
 // datasetImport records one attempt to add a file. It is saved before the
 // store is asked, so no file can arrive without a record. State is one of:
-//   - started: the outcome was not recorded
+//   - started: the outcome was not recorded, so the file may be there
 //   - saved: the store confirmed the file
 //   - refused: nothing was saved
 //   - unknown: the store did not confirm it, so the file may be there
 type datasetImport struct {
-	ID        string    `json:"id"`
-	DatasetID string    `json:"dataset_id"`
-	ProjectID string    `json:"project_id"`
-	Key       string    `json:"key"`
-	Size      int       `json:"size"`
-	SHA256    string    `json:"sha256"`
-	Rows      int       `json:"rows"`
-	State     string    `json:"state"`
-	Actor     string    `json:"actor"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        string `json:"id"`
+	DatasetID string `json:"dataset_id"`
+	ProjectID string `json:"project_id"`
+	Bucket    string `json:"bucket"`
+	Key       string `json:"key"`
+	Size      int    `json:"size"`
+	SHA256    string `json:"sha256"`
+	Rows      int    `json:"rows"`
+	State     string `json:"state"`
+	Actor     string `json:"actor"`
+	// Credential tells a person's session from an API token or a workspace.
+	// It is empty for the local development administrator.
+	Credential string    `json:"credential,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // Each import holds one whole file in memory, so only a few run at once.
 var datasetImports = make(chan struct{}, 4)
+
+// datasetWrites holds the bucket and key of each file being written, so two
+// imports through this gateway cannot both take one new name.
+var datasetWrites sync.Map
 
 // datasetImportTime bounds receiving one file. A variable so tests can shorten it.
 var datasetImportTime = time.Minute
@@ -51,11 +64,22 @@ var datasetImportTime = time.Minute
 // Characters that every S3 store signs the same way, in folders and names.
 var importName = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._ -]*/)*[A-Za-z0-9][A-Za-z0-9._ -]*\.[cC][sS][vV]$`)
 
+// datasetFolderLimit is the longest folder that browsing opens, in bytes.
+const datasetFolderLimit = 512
+
 // canImport is the one rule for adding files: a role that may write, and a
 // policy that allows dataset:Import for this project and bucket.
 func canImport(a *authorizer, dataset projectDataset) bool {
-	return auth.Allowed(a.principal, http.MethodPost, "/api/v1/datasets") &&
+	return auth.Allowed(a.principal, http.MethodPost, "/api/v1/datasets") && !viewerToken(a) &&
 		a.allowed(policy.DatasetImport, policy.DatasetBucketResource(dataset.ProjectID, dataset.Bucket))
+}
+
+// viewerToken reports whether the caller is an API token of someone who is a
+// viewer now. A token carries the user role, whatever its owner's role is.
+func viewerToken(a *authorizer) bool {
+	return a.principal.Credential == "api_token" && slices.ContainsFunc(a.store.UserAccess(), func(owner api.UserAccess) bool {
+		return owner.Subject == a.principal.Subject && owner.Role == auth.RoleViewer
+	})
 }
 
 // importDatasetFile adds one CSV file to a dataset. The body is the file. It
@@ -65,15 +89,28 @@ func (s *Server) importDatasetFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	resource := policy.DatasetBucketResource(dataset.ProjectID, dataset.Bucket)
-	if decision := s.authorizerFor(r).gate(r, policy.DatasetImport, resource); !decision.Allowed {
-		writeDenied(w, decision)
+	a := s.authorizerFor(r)
+	if !canImport(a, dataset) {
+		if decision := a.gate(r, policy.DatasetImport, policy.DatasetBucketResource(dataset.ProjectID, dataset.Bucket)); !decision.Allowed {
+			writeDenied(w, decision)
+			return
+		}
+		writeError(w, http.StatusForbidden, "access_denied", "The owner of this API token is a viewer, so it cannot add files.")
+		return
+	}
+	// A browser asks before it sends this type to another origin, unlike plain text.
+	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "text/csv" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Send the file with Content-Type: text/csv. Nothing was saved.")
 		return
 	}
 	name := r.URL.Query().Get("name")
 	key := dataset.Prefix + name
 	if !importName.MatchString(name) || !dataset.holds(key) {
 		writeError(w, 422, "invalid_name", "Use a .csv file name with letters, digits, spaces, dots, dashes and underscores. It must start with a letter or digit.")
+		return
+	}
+	if strings.LastIndex(name, "/")+1 > datasetFolderLimit {
+		writeError(w, 422, "invalid_name", "The folder is too long to open again. Use at most 512 characters.")
 		return
 	}
 	select {
@@ -110,9 +147,15 @@ func (s *Server) importDatasetFile(w http.ResponseWriter, r *http.Request) {
 	}
 	sum := sha256.Sum256(content)
 	record := datasetImport{
-		ID: "imp-" + knowledgeID(), DatasetID: dataset.ID, ProjectID: dataset.ProjectID, Key: key, Size: len(content),
-		SHA256: hex.EncodeToString(sum[:]), Rows: rows, State: "started", Actor: actor(r), CreatedAt: time.Now().UTC(),
+		ID: "imp-" + knowledgeID(), DatasetID: dataset.ID, ProjectID: dataset.ProjectID, Bucket: dataset.Bucket, Key: key, Size: len(content),
+		SHA256: hex.EncodeToString(sum[:]), Rows: rows, State: "started", Actor: actor(r), Credential: principal(r).Credential, CreatedAt: time.Now().UTC(),
 	}
+	target := dataset.Bucket + "/" + key
+	if _, busy := datasetWrites.LoadOrStore(target, true); busy {
+		writeError(w, 409, "already_importing", "Another import is saving a file with this name now. Nothing was saved by this one. Check the file list, then choose another name if you need one.")
+		return
+	}
+	defer datasetWrites.Delete(target)
 	save := func(state, action string) error {
 		record.State = state
 		_, err := store.UpdateDoc(s.store, datasetImportKind, record.ID, func(datasetImport, bool) (datasetImport, error) { return record, nil }, action, record.Actor)
@@ -150,9 +193,12 @@ func (s *Server) importDatasetFile(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The storage proxy's codes that prove nothing was written.
+var nothingWritten = []string{"exists", "access_denied", "missing_bucket", "not_found", "not_configured", "unreachable", "not_received"}
+
 // storagePut asks the storage proxy to add an object. An empty answer means the
 // store confirmed it, and "unconfirmed" that it may be there. Every other answer
-// means nothing was written.
+// means nothing was written. An answer this gateway does not know proves nothing.
 func storagePut(ctx context.Context, bucket, key string, content []byte) string {
 	response, err := storageSend(ctx, http.MethodPut, "/object", url.Values{"bucket": {bucket}, "key": {key}}.Encode(), content)
 	if err != nil {
@@ -177,7 +223,7 @@ func storagePut(ctx context.Context, bucket, key string, content []byte) string 
 		return "unconfirmed"
 	case response.StatusCode == http.StatusCreated && answer.Size == len(content):
 		return ""
-	case answer.Code != "":
+	case (response.StatusCode == http.StatusBadGateway || response.StatusCode == http.StatusBadRequest) && slices.Contains(nothingWritten, answer.Code):
 		return answer.Code
 	}
 	return "unconfirmed"

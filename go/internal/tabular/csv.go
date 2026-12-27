@@ -93,6 +93,9 @@ func CheckCSV(content []byte) (int, error) {
 	if bytes.IndexByte(content, 0) >= 0 {
 		return 0, errors.New("the file is not UTF-8 text")
 	}
+	if row := tooWide(content); row > 0 {
+		return 0, wide(row)
+	}
 	reader := csv.NewReader(bytes.NewReader(content))
 	reader.ReuseRecord = true
 	for records := 0; ; records++ {
@@ -117,6 +120,30 @@ func CheckCSV(content []byte) (int, error) {
 	}
 }
 
+// tooWide returns the first row with more than MaxColumns columns, or 0. The
+// parser builds a whole row before anything can count it, so a small file of
+// commas would take many times its size in memory. Up to the first misplaced
+// quote, where the parser stops, both split rows the same way.
+func tooWide(content []byte) int {
+	quoted, row, columns := false, 1, 1
+	for _, char := range content {
+		switch {
+		case char == '"':
+			quoted = !quoted
+		case quoted:
+		case char == '\n':
+			row, columns = row+1, 1
+		case char == ',':
+			if columns++; columns > MaxColumns {
+				return row
+			}
+		}
+	}
+	return 0
+}
+
+func wide(row int) error { return fmt.Errorf("row %d has more than %d columns", row, MaxColumns) }
+
 // isText refuses the replacement character too: the storage proxy sends text,
 // so bytes that were not UTF-8 arrive as that character.
 func isText(record []string) bool {
@@ -130,7 +157,7 @@ func isText(record []string) bool {
 
 func checkHeader(header []string) error {
 	if len(header) > MaxColumns {
-		return fmt.Errorf("the file has %d columns; the limit is %d", len(header), MaxColumns)
+		return wide(1)
 	}
 	seen := map[string]int{}
 	for i, name := range header {

@@ -56,23 +56,27 @@ attaches the policy to a person or group:
 ```
 
 The person must also be able to see the dataset. A viewer cannot import, even
-with this policy. A policy that already allows `*` on the project or on `*` also
-allows importing.
+with this policy, and neither can an API token that belongs to a viewer. A policy
+that already allows `*` on `kionga:project/prj-demo/*` or on `*` also allows
+importing. One on `kionga:project/prj-demo` alone does not.
 
 Kionga checks the whole file before it saves anything, by the same rules as the
 preview below. The file also needs at least one row under the header, and can be
-up to 10 MiB. It is saved in the folder that is open.
+up to 10 MiB. It is saved in the folder that is open. An API client sends the
+file as the body, with `Content-Type: text/csv`.
 
-An import never replaces a file. If the name is taken, choose another. Kionga
-looks for the name first and also asks the store to refuse a name that appeared
-meanwhile. A store that ignores `If-None-Match` leaves a short gap between the
-two.
+If the name is taken, the import is refused and nothing is replaced. Kionga looks
+for the name first, allows one import of a name at a time, and asks the store to
+refuse a name that appeared meanwhile. One case remains. If the store ignores
+`If-None-Match`, and another gateway or another tool writes the same new name at
+the same moment, the later file wins.
 
-Every attempt that reaches storage is in the audit log with its outcome:
+Every attempt that reaches storage is in the audit log, normally with its
+outcome:
 
 | Audit action | Meaning |
 | --- | --- |
-| `dataset.import_started` | Recorded before the store is asked. |
+| `dataset.import_started` | Recorded before the store is asked. If no outcome follows, the gateway stopped or could not record it, and the file may be there. Check the file list. |
 | `dataset.imported` | The store confirmed the file. |
 | `dataset.import_refused` | Nothing was saved. |
 | `dataset.import_unknown` | The store did not confirm it, so the file may be there. Check the file list before you try again. |

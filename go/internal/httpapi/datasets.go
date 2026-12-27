@@ -207,7 +207,7 @@ func (s *Server) datasetObjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	suffix := r.URL.Query().Get("prefix")
-	if len(suffix) > 512 || strings.Contains(suffix, "..") || strings.HasPrefix(suffix, "/") {
+	if len(suffix) > datasetFolderLimit || strings.Contains(suffix, "..") || strings.HasPrefix(suffix, "/") {
 		writeError(w, 422, "invalid_request", "Use a relative object prefix")
 		return
 	}
