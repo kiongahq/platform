@@ -113,3 +113,16 @@ test("the saved YAML does not replace what was typed while it was loading", asyn
   assert.equal(mode(), "Form");
   assert.equal(name().value, "edited");
 });
+
+test("the status of a flow names the first of its issues", async () => {
+  const issues = [{ message: "Choose an image", node: "train" }, { message: "Another" }];
+  gateway({ ...PROJECT, [VALIDATE]: (body: any) => ({ ...checked(body), valid: false, issues }) });
+  const view = render(<PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource="" onNavigate={() => {}} />);
+  await view.findByText("2 issues. The first: Node train: Choose an image");
+});
+
+test("one issue is counted as one, and says where it is", async () => {
+  gateway({ ...PROJECT, [VALIDATE]: (body: any) => ({ ...checked(body), valid: false, issues: [{ message: "Bad indent", line: 3 }] }) });
+  const view = render(<PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource="" onNavigate={() => {}} />);
+  await view.findByText("1 issue: Line 3: Bad indent");
+});

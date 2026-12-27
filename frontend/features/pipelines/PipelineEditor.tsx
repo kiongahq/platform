@@ -51,6 +51,22 @@ type Validation = {
   layers?: string[][];
   issues: Issue[];
 };
+/** The part of the flow that an issue is about. */
+const issuePlace = (issue: Issue) =>
+  [
+    issue.node && `Node ${issue.node}`,
+    issue.line && `Line ${issue.line}`,
+    !issue.node && !issue.line && issue.path,
+  ]
+    .filter(Boolean)
+    .join(", ");
+/** Says what is wrong with a flow, not only how much. The full list is under the form. */
+function issueSummary(issues: Issue[] = []) {
+  if (!issues.length) return "Not valid";
+  const [first] = issues,
+    place = issuePlace(first);
+  return `${issues.length === 1 ? "1 issue" : `${issues.length} issues. The first`}: ${place && `${place}: `}${first.message}`;
+}
 const DISCARD =
   "Your unsaved changes to this flow will be discarded.";
 const blankNode = (index: number): Job => ({
@@ -508,7 +524,7 @@ function FlowEditor({
               {validation
                 ? validation.valid
                   ? `${validation.request.jobs?.length || 0} nodes, ${validation.layers?.length || 0} stages, valid`
-                  : `${validation.issues?.length || 0} issues`
+                  : issueSummary(validation.issues)
                 : "Validating…"}
             </span>
             <button type="button" onClick={() => void validate()}>
@@ -1014,13 +1030,7 @@ function FlowEditor({
             {validation?.issues?.map((issue, index) => (
               <li key={index}>
                 <strong>
-                  {[
-                    issue.node && `Node ${issue.node}`,
-                    issue.line && `Line ${issue.line}`,
-                    !issue.node && !issue.line && issue.path,
-                  ]
-                    .filter(Boolean)
-                    .join(", ")}
+                  {issuePlace(issue)}
                 </strong>{" "}
                 {issue.message}
                 {issue.line && mode === "yaml" && (
