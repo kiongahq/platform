@@ -142,13 +142,29 @@ test("a failed read removes old service log lines and earlier lines never mix wi
   fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
   fireEvent.change(view.getByLabelText("Search"), { target: { value: "new" } });
   await view.findByText("new line");
-  release({ body: { items: [line(1, "earlier line")] } });
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await act(async () => release({ body: { items: [line(1, "earlier line")] } }));
   assert.ok(!view.queryByText("earlier line"));
   mode = "denied";
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
   await view.findByText("project not found");
   await waitFor(() => view.getByText(/0 lines shown/));
+});
+
+test("a reply from before a refresh never replaces the lines after it", async () => {
+  let reads = 0;
+  let release = (_: Reply) => {};
+  const line = (sequence: number, message: string) => ({ sequence, message, ts: "2026-01-01T00:00:00Z" });
+  // The second read, for earlier lines, is still on its way during the refresh.
+  const { view } = open({ "/api/v1/logs": () => ++reads === 2
+    ? new Promise<Reply>(resolve => { release = resolve; })
+    : { body: { items: [line(5, `read ${reads}`)], next_before: 5 } } });
+  await view.findByText("read 1");
+  fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await view.findByText("read 3");
+  await act(async () => release({ body: { items: [line(1, "no longer permitted")] } }));
+  assert.ok(!view.queryByText("no longer permitted"));
+  view.getByText("read 3");
 });
 
 test("a new filter or project drops lines, paging and the live cursor at once", async () => {

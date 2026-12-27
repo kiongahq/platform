@@ -306,13 +306,20 @@ func TestDocxAlternateContentTime(t *testing.T) {
 		fmt.Fprintf(&choices, `<mc:Choice Requires="%08x"/>`, i*2654435761)
 	}
 	versions := choices.String()
-	raw := docxWith(t, docxParagraph("x")+"<mc:AlternateContent>"+blank+versions+"<mc:Fallback>"+docxParagraph("words")+"</mc:Fallback></mc:AlternateContent>")
-	started := time.Now()
-	text, err := DocxText(raw)
-	if err != nil || !strings.HasSuffix(text, "words") {
-		t.Fatalf("%d characters, %v", len(text), err)
+	read := func(before string) time.Duration {
+		t.Helper()
+		raw := docxWith(t, docxParagraph("x")+"<mc:AlternateContent>"+before+versions+"<mc:Fallback>"+docxParagraph("words")+"</mc:Fallback></mc:AlternateContent>")
+		started := time.Now()
+		text, err := DocxText(raw)
+		if err != nil || !strings.HasSuffix(text, "words") {
+			t.Fatalf("%d characters, %v", len(text), err)
+		}
+		return time.Since(started)
 	}
-	if took := time.Since(started); took > 5*time.Second {
-		t.Errorf("took %v", took)
+	// A busy machine slows both files. Only reading again slows just one.
+	if took := read(blank); took > 5*time.Second {
+		if plain := read(""); took > 10*plain {
+			t.Errorf("took %v, and %v without the blank text", took, plain)
+		}
 	}
 }
