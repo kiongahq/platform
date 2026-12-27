@@ -6,7 +6,7 @@ import { APIError, errorMessage } from "@/lib/api";
 import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
-import { DataState, Feedback, Modal, ResourceTable, useHeldFocus, type ViewProps } from "@/features/shared/View";
+import { DataState, Feedback, Modal, PageNotice, ResourceTable, useHeldFocus, type ViewProps } from "@/features/shared/View";
 import { definitionsApi, DEFINITIONS_PATH, runsApi, teamsApi, TEAMS_PATH } from "./api";
 import { PersonaEditor } from "./PersonaEditor";
 import { MemberDiscovery } from "./AgentCapabilities";
@@ -88,7 +88,7 @@ export function TeamsView({ identity, project, resource, onNavigate }: ViewProps
           </div>
         )}
       </div>
-      <Feedback message={notice} />
+      <PageNotice message={notice} onDismiss={() => setNotice("")} />
       <DataState loading={list.loading && !list.data} error={list.error} onRetry={list.reload}>
         {rows.length ? (
           <ResourceTable
@@ -446,7 +446,7 @@ export function TeamForm({
       </div>
       {!writable && <p className="feedback">You have read-only access to teams.</p>}
       <ErrorSummary errors={errors} idFor={fieldId} focusToken={attempt} />
-      <Feedback message={notice} />
+      <PageNotice message={notice} onDismiss={() => onNotice("")} />
       <div className="form-grid">
         <ProjectField id="team-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value, members: [] })} />
         <TextField id="team-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} onChange={(value) => change({ name: value })} />

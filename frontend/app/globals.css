@@ -116,6 +116,11 @@ tbody tr:hover { background: var(--color-accent-wash); } td .button-row { margin
 .status[data-state]::first-letter, .fact-state::first-letter, .facts dt::first-letter { text-transform: uppercase; }
 .status.success, .status.ready, .status.published, .status.succeeded { color: var(--color-success); } .status.error, .status.failed { color: var(--color-danger); } .status.warning, .status.pending, .status.draft { color: var(--color-warning); }
 .feedback, .view-feedback, .notice { padding: var(--space-3) var(--space-4); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-paper-2); margin-block: var(--space-4); }
+/* Above the table cells and the top bar, below the open menu of a phone. A dialog covers it. */
+.page-notice { position: fixed; z-index: 70; inset: auto var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom, 0px)); width: fit-content; max-width: min(560px, calc(100vw - 2 * var(--space-4))); margin: 0 auto; display: flex; align-items: center; gap: var(--space-4); box-shadow: var(--shadow-card); }
+.page-notice p { margin: 0; min-width: 0; overflow-wrap: anywhere; } .page-notice button { flex: none; }
+/* What the keyboard reaches, and the end of the page, stay clear of the notice. */
+html:has(.page-notice) { scroll-padding-bottom: 120px; } .app-main:has(.page-notice) { padding-bottom: 120px; }
 .feedback.error, .view-feedback.error, [role="alert"].error { color: var(--color-danger); border-color: var(--color-danger); background: var(--color-danger-wash); }
 .empty-state { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-8); color: var(--color-muted); border: 1px dashed var(--color-rule-2); border-radius: var(--radius-card); }
 .empty-state b, .empty-state h2, .empty-state h3 { color: var(--color-ink); margin: 0; }

@@ -13,6 +13,7 @@ import {
   DataState,
   Detail,
   Feedback,
+  PageNotice,
   Modal,
   ResourceTable,
   Status,
@@ -394,7 +395,8 @@ function Studio({
         onChange={setTab}
       />
       {blocker && <p role="note">{blocker}</p>}
-      <Feedback error={error} message={message} />
+      <Feedback error={error} />
+      <PageNotice message={message} onDismiss={() => setMessage("")} />
       {pendingDeploy && <Modal title={`Deploy version ${pendingDeploy.version}?`} onClose={() => setPendingDeploy(null)}>
         <p>Start this published version in the managed Kubernetes runtime.</p>
         <button onClick={() => setPendingDeploy(null)}>Cancel</button>

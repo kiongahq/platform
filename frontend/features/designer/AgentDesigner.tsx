@@ -12,7 +12,7 @@ import { request, APIError, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { items, hasService, type Entity } from "@/lib/types";
-import { DataState, Feedback, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
+import { DataState, Feedback, PageNotice, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import {
   activeEdge,
   behaviour,
@@ -668,7 +668,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         />
       </div>
       <div id="design-message">
-        <Feedback error={error} message={message} />
+        <Feedback error={error} />
+        <PageNotice message={message} onDismiss={() => setMessage("")} />
       </div>
       {conflict && (
         <div className="feedback error">

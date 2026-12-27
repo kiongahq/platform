@@ -10,7 +10,7 @@ import { Select } from "@/components/ui/Select";
 import { APIError, errorMessage } from "@/lib/api";
 import { eventLabel, statusText } from "@/lib/labels";
 import type { Identity } from "@/lib/types";
-import { DataState, Feedback, ResourceTable, Status } from "@/features/shared/View";
+import { DataState, Feedback, PageNotice, ResourceTable, Status } from "@/features/shared/View";
 import { approvalsApi, runsApi } from "./api";
 import { useTeamRun } from "./useTeamRun";
 import {
@@ -88,7 +88,8 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
               </div>
             )}
             {/* Keeps the last good data on screen while a refresh is failing. */}
-            <Feedback error={live.error} message={notice} />
+            <Feedback error={live.error} />
+            <PageNotice message={notice} onDismiss={() => setNotice("")} />
             <RunSummary run={run} workers={workers} />
             {ordinary && run.status === "succeeded" && workers.length === 1 && workers[0].id === run.coordinator_id &&
               <p className="team-banner">Only the coordinator ran. No team member received a task. Check that your model and runner support delegation.</p>}

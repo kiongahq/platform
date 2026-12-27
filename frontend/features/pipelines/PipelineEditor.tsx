@@ -13,6 +13,7 @@ import { useUnsaved } from "@/hooks/useUnsaved";
 import { items, hasService, type Entity } from "@/lib/types";
 import {
   Feedback,
+  PageNotice,
   useHeldFocus,
   usePlacedFeedback,
   DataState,
@@ -1055,7 +1056,8 @@ function FlowEditor({
               </li>
             ))}
           </ul>
-          <Feedback error={error} message={notice} />
+          <Feedback error={error} />
+          <PageNotice message={notice} onDismiss={() => setNotice("")} />
           {notes.at("save")}
           {resource && (
             <label>

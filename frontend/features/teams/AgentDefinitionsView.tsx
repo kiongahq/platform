@@ -4,7 +4,7 @@ import { request } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { useOnScreen } from "@/lib/lateFailure";
-import { DataState, Feedback, ResourceTable, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
+import { DataState, PageNotice, ResourceTable, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import { Icon } from "@/components/ui/Icon";
 import { definitionsApi, DEFINITIONS_PATH } from "./api";
 import { RevisionHistory } from "./RevisionHistory";
@@ -77,7 +77,7 @@ export function AgentDefinitionsView({ identity, project, resource, onNavigate, 
           </div>
         )}
       </div>
-      <Feedback message={notice} />
+      <PageNotice message={notice} onDismiss={() => setNotice("")} />
       <DataState loading={list.loading && !list.data} error={list.error} onRetry={list.reload}>
         {rows.length ? (
           <ResourceTable
@@ -295,7 +295,7 @@ export function DefinitionForm({
       </div>
       {!writable && <p className="feedback">You have read-only access to agents.</p>}
       <ErrorSummary errors={errors} idFor={fieldId} focusToken={attempt} />
-      <Feedback message={notice} />
+      <PageNotice message={notice} onDismiss={() => onNotice("")} />
       <div className="form-grid">
         <ProjectField personal created={created} id="definition-project_id" value={draft.project_id || ""} error={errors.project_id}
           disabled={disabled || (!!saved.id && !copying) || projectName !== null} onChange={chooseProject} />

@@ -60,6 +60,38 @@ export function Feedback({
     </p>
   ) : null;
 }
+/** What a whole page reports after an action, such as "Saved.". It floats at the foot
+ * of the window, so it is seen wherever the page is scrolled to, and it moves neither
+ * the page nor the focus. It stays until it is dismissed or replaced. */
+export function PageNotice({
+  message,
+  onDismiss,
+  ref,
+}: {
+  message?: string;
+  onDismiss: () => void;
+  ref?: Ref<any>;
+}) {
+  const from = useRef<Element | null>(null);
+  return message ? (
+    <div className="feedback page-notice" ref={ref}>
+      <p role="status">{message}</p>
+      <button
+        type="button"
+        onFocus={(event) => {
+          from.current = event.relatedTarget;
+        }}
+        onClick={() => {
+          // The button goes, so the keyboard returns to where it was.
+          if (from.current instanceof HTMLElement) from.current.focus({ preventScroll: true });
+          onDismiss();
+        }}
+      >
+        Dismiss
+      </button>
+    </div>
+  ) : null;
+}
 type Note = {
   place: string;
   error?: string;
@@ -70,12 +102,25 @@ type Note = {
   subject?: string;
 };
 /** One message where it belongs. It says so once the person can see it. */
-function Place({ note, onShown }: { note: Note; onShown: (note: Note) => void }) {
+function Place({
+  note,
+  onShown,
+  onDismiss,
+}: {
+  note: Note;
+  onShown: (note: Note) => void;
+  /** Given for a message about the whole page. An error keeps its place. */
+  onDismiss?: () => void;
+}) {
   const element = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (!element.current?.closest("[hidden]")) onShown(note);
   }, [note]);
-  return <Feedback error={note.error} message={note.message} details={note.details} ref={element} />;
+  return onDismiss && note.message ? (
+    <PageNotice message={note.message} onDismiss={onDismiss} ref={element} />
+  ) : (
+    <Feedback error={note.error} message={note.message} details={note.details} ref={element} />
+  );
 }
 /** Messages shown beside the action they are about. Each place on a page holds
  * its own, so one part never hides or clears what another part reported.
@@ -145,10 +190,11 @@ export function usePlacedFeedback(subject = "") {
     /** Without a place, clears every message. */
     clear: (...places: string[]) =>
       keep((note) => places.length > 0 && !places.includes(note.place)),
-    at(place: string) {
+    /** `onPage` floats a message, for a place that can be out of view. */
+    at(place: string, onPage = false) {
       const note = notes[place];
       return note && (note.subject === undefined || note.subject === subject) ? (
-        <Place note={note} onShown={shown} />
+        <Place note={note} onShown={shown} onDismiss={onPage ? () => withdraw(note) : undefined} />
       ) : null;
     },
   };
