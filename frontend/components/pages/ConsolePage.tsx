@@ -405,7 +405,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
             <Icon name="close" />
           </button>
           <nav className="sidebar-nav" aria-label="Platform">
-            {groups.map((group) => (
+            {groups.filter((group) => group.views.some(([id]) => allowed(id))).map((group) => (
               <section
                 className="nav-group"
                 key={group.label}

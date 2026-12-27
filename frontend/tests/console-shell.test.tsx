@@ -139,3 +139,10 @@ test("My access and Settings sit outside the scrolling menu groups", async () =>
   assert.equal(navigation(view).queryAllByRole("link", { name: /Settings|My access/ }).length, 0);
   assert.equal(view.container.querySelector("#page-title")!.textContent, "Settings");
 });
+
+test("a menu group with no pages for the account has no heading", async () => {
+  const view = shell("projects", { me: { ...ADMIN, roles: ["user"], services: ["projects"] } });
+  await waitFor(() => assert.ok(navigation(view).getByRole("link", { name: "Projects" })));
+  const headings = Array.from(view.container.querySelectorAll(".nav-group-label")).map((heading) => heading.textContent);
+  assert.deepEqual(headings, ["Build"]);
+});
