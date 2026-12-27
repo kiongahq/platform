@@ -207,10 +207,14 @@ func (p *Postgres) ResolveAPIToken(secret string) (api.APIToken, error) {
 	now := time.Now().UTC()
 	for _, token := range list[api.APIToken](p, "api_token") {
 		if strings.HasPrefix(secret, token.Prefix+"_") && token.RevokedAt == nil && now.Before(token.ExpiresAt) && tokenMatches(token, secret) {
-			token.LastUsedAt = &now
-			if payload, err := json.Marshal(token); err == nil {
-				_, _ = p.pool.Exec(context.Background(), `UPDATE platform_resources SET payload=$4,updated_at=now() WHERE tenant_id=$1 AND kind=$2 AND id=$3`, p.tenant, "api_token", token.ID, payload)
+			// Write only the last use, and only while the token is active: it
+			// may have been revoked since it was read.
+			tag, err := p.pool.Exec(context.Background(), `UPDATE platform_resources SET payload=jsonb_set(payload,'{last_used_at}',to_jsonb($3::text)),updated_at=now()
+ WHERE tenant_id=$1 AND kind='api_token' AND id=$2 AND payload->>'revoked_at' IS NULL`, p.tenant, token.ID, now.Format(time.RFC3339Nano))
+			if err == nil && tag.RowsAffected() == 0 {
+				return api.APIToken{}, ErrNotFound
 			}
+			token.LastUsedAt = &now
 			return token, nil
 		}
 	}
