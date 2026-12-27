@@ -181,6 +181,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     setSelected([]);
     setValidation(null);
     setConflict(null);
+    flow.current?.fit();
   }
   useEffect(() => {
     if (selection.current.resource !== resource || selection.current.project !== project)
@@ -190,6 +191,15 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       (item) =>
         item.id === selection.current.id && (!project || item.project_id === project),
     );
+    // A first save puts the new design in the address before the refreshed
+    // list arrives. Keep the saved graph on the canvas until the list has it.
+    if (
+      !next &&
+      draft.id &&
+      draft.id === selection.current.id &&
+      (!project || draft.project_id === project)
+    )
+      return;
     if (!dirty) {
       const value =
         (next as GraphDraft) ||
@@ -206,6 +216,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         },
       });
       setBaseline(JSON.stringify(graphPayload(value)));
+      if (value.id !== draft.id) flow.current?.fit();
     }
   }, [resource, project, designs.data, projects.data]);
   useEffect(() => {
@@ -534,7 +545,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               );
               if (template)
                 open(
-                  fromGraph(template.graph, draft.project_id, template.name),
+                  {
+                    ...fromGraph(template.graph, draft.project_id, template.name),
+                    output: template.output,
+                  },
                   true,
                 );
             }}
@@ -565,6 +579,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                       nodes: graphPayload(draft).nodes,
                       edges: draft.edges,
                       settings: draft.settings,
+                      output: draft.output,
                     },
                     null,
                     2,
@@ -615,9 +630,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             }
           }}
         />
-      </div>
-      <div id="design-message">
-        <Feedback error={error} message={message} />
       </div>
       {conflict && (
         <div className="feedback error">
@@ -676,10 +688,16 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             />
           </label>
         </div>
-        <p id="design-revision" role="status">
-          {draft.revision ? `Revision ${draft.revision}` : "New design"}
-          {dirty ? " — unsaved changes" : ""}
-        </p>
+        {/* One row that is always there, so a message never moves the canvas. */}
+        <div className="designer-status">
+          <p id="design-revision" role="status">
+            {draft.revision ? `Revision ${draft.revision}` : "New design"}
+            {dirty ? ", unsaved changes" : ""}
+          </p>
+          <div id="design-message">
+            <Feedback error={error} message={message} />
+          </div>
+        </div>
         <div
           className={`agent-graph-workspace${expanded ? " designer-expanded" : ""}`}
         >
@@ -704,12 +722,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                   >
                     Save graph
                   </button>
-                  <span role="status">{message}</span>
-                  {error && (
-                    <span role="alert" className="feedback error">
-                      {error}
-                    </span>
-                  )}
                 </>
               )}
               <button
@@ -776,6 +788,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                 />{" "}
                 Snap to grid
               </label>
+              {/* Last, so a message never moves the buttons before it. */}
+              {expanded && <span role="status">{message}</span>}
+              {expanded && error && (
+                <span role="alert" className="feedback error">
+                  {error}
+                </span>
+              )}
             </div>
           </div>
           <p className="graph-help">
@@ -1268,6 +1287,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           nodes: structuredClone(revision.nodes),
                           edges: structuredClone(revision.edges),
                           settings: revision.settings,
+                          output: revision.output,
                         });
                         setMessage(
                           `Revision ${revision.revision} restored. Save to create a new revision.`,
@@ -1293,6 +1313,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           onValidate={validate}
           onIssueNode={(id) => setSelected([id])}
           onSettingsChange={(settings) => update({ ...draft, settings })}
+          onOutputChange={(output) => update({ ...draft, output })}
+          nodeStatus={nodeStatus}
           onNodeStatus={(id, status, port) => {
             if (id) setNodeStatus(old => ({ ...old, [id]: { status, port } }));
             else if (status === "end") {

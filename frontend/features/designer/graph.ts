@@ -33,6 +33,8 @@ export type GraphDraft = {
   nodes: GraphNode[];
   edges: GraphEdge[];
   settings?: Entity;
+  /** What a finished reply must look like. Left out, any text is accepted. */
+  output?: { format: "json"; required_keys?: string[] };
   schema_version?: number;
   [key: string]: any;
 };
@@ -78,6 +80,7 @@ export function graphPayload(draft: GraphDraft) {
     })),
     edges: draft.edges,
     ...(draft.settings ? { settings: draft.settings } : {}),
+    ...(draft.output ? { output: draft.output } : {}),
   };
 }
 export function reachable(from: string, to: string, edges: GraphEdge[]) {
@@ -143,6 +146,7 @@ export function fromGraph(
     description: graph.description || "",
     schema_version: graph.schema_version,
     settings: graph.settings,
+    output: graph.output,
     nodes: (graph.nodes || []).map((node: Entity, i: number) => ({
       ...node,
       config: node.config || {},

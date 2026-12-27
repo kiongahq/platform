@@ -1,0 +1,96 @@
+import "./setup-dom";
+import { afterEach, test } from "node:test";
+import assert from "node:assert/strict";
+import React, { createRef } from "react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { AgentDesigner } from "../features/designer/AgentDesigner";
+import { GraphCanvas, type GraphCanvasHandle } from "../components/ui/GraphCanvas";
+
+// Give the canvas and its cards a size, and report sizes after the frame
+// callbacks of the same frame, in the order a browser does.
+const pane = { width: 600, height: 400 }, card = { width: 200, height: 100 };
+const isCard = (element: Element) => element.classList.contains("react-flow__node");
+const size = (axis: "width" | "height") => ({
+  configurable: true,
+  get(this: HTMLElement) { return (isCard(this) ? card : pane)[axis]; },
+});
+Object.defineProperties(window.HTMLElement.prototype, { offsetWidth: size("width"), offsetHeight: size("height") });
+class Observer {
+  constructor(private report: (entries: { target: Element; contentRect: typeof pane }[]) => void) {}
+  private targets: Element[] = [];
+  observe(target: Element) {
+    this.targets.push(target);
+    if (this.targets.length > 1) return;
+    setTimeout(() => {
+      const targets = this.targets;
+      this.targets = [];
+      act(() => this.report(targets.map((element) => ({ target: element, contentRect: isCard(element) ? card : pane }))));
+    }, 40);
+  }
+  unobserve() {}
+  disconnect() {}
+}
+Object.assign(globalThis, { ResizeObserver: Observer, FormData: window.FormData });
+Object.assign(window, { ResizeObserver: Observer, requestAnimationFrame: globalThis.requestAnimationFrame });
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+});
+
+const row = (prefix: string, step: number) => [0, 1, 2, 3].map((index) => ({
+  id: `${prefix}-${index}`, x: 40 + index * step, y: 100, content: <b>{index}</b>,
+}));
+function outside(container: HTMLElement, nodes: ReturnType<typeof row>) {
+  const style = container.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform;
+  const [, x, y, scale] = style.match(/translate\(([-\d.]+)px, ?([-\d.]+)px\) scale\(([\d.]+)\)/)!.map(Number);
+  return nodes.filter((node) => {
+    const left = x + node.x * scale, top = y + node.y * scale;
+    return left < 0 || top < 0 || left + card.width * scale > pane.width || top + card.height * scale > pane.height;
+  }).map((node) => node.id);
+}
+
+test("a graph opens with every node inside the canvas, and so does the next one", async () => {
+  const flow = createRef<GraphCanvasHandle>();
+  const canvas = (nodes: ReturnType<typeof row>) => <GraphCanvas ref={flow} label="Graph" nodes={nodes} edges={[]} />;
+  const first = row("first", 240), second = row("second", 400);
+  const view = render(canvas([]));
+  view.rerender(canvas(first));
+  await waitFor(() => assert.deepEqual(outside(view.container, first), []));
+  view.rerender(canvas(second));
+  act(() => flow.current!.fit());
+  await waitFor(() => assert.deepEqual(outside(view.container, second), []));
+});
+
+test("every starter opens with its whole graph in view, also when it reuses node IDs", async () => {
+  const starter = (id: string, step: number) => ({
+    id, name: id,
+    graph: { nodes: row("node", step).map(({ content, ...node }, index) => ({ ...node, name: node.id, kind: ["input", "prompt", "model", "output"][index], config: {} })), edges: [] },
+  });
+  const starters = [starter("narrow", 240), starter("wide", 420)];
+  globalThis.fetch = async (input) => {
+    const path = String(input);
+    if (path.endsWith("/templates")) return Response.json({ items: starters });
+    if (path.endsWith("/project-options")) return Response.json({ items: [{ id: "p1", name: "Project" }] });
+    if (path.endsWith("/components")) return Response.json({ components: [] });
+    return Response.json({ items: [] });
+  };
+  const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
+  const view = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="" onNavigate={() => {}} />);
+  await view.findByRole("option", { name: "narrow" });
+  window.confirm = () => true; // Discard the first starter for the second.
+  for (const [id, step] of [["narrow", 240], ["wide", 420]] as const) {
+    fireEvent.change(view.container.querySelector("#design-template")!, { target: { value: id } });
+    await waitFor(() => {
+      assert.equal(view.container.querySelectorAll(".react-flow__node").length, 4);
+      assert.deepEqual(outside(view.container, row("node", step)), []);
+    });
+  }
+});
+
+test("the minimap is drawn at the size of its frame", () => {
+  const view = render(<GraphCanvas label="Graph" nodes={row("map", 240)} edges={[]} />);
+  const frame = view.container.querySelector<HTMLElement>(".react-flow__minimap")!, drawing = frame.querySelector("svg")!;
+  assert.deepEqual([drawing.getAttribute("width"), drawing.getAttribute("height")], ["140", "90"]);
+  assert.deepEqual([frame.style.width, frame.style.height], ["140px", "90px"]);
+});

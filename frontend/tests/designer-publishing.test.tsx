@@ -1,0 +1,275 @@
+import "./setup-dom";
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import React, { useState } from "react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { AgentDesigner } from "../features/designer/AgentDesigner";
+import { DesignStudio } from "../features/designer/DesignStudio";
+import { fromGraph, graphPayload, type GraphDraft } from "../features/designer/graph";
+
+Object.assign(globalThis, { FormData: window.FormData });
+Object.assign(window.HTMLDialogElement.prototype, {
+  showModal(this: HTMLDialogElement) { this.open = true; },
+  close(this: HTMLDialogElement) { this.open = false; },
+});
+const originalFetch = globalThis.fetch;
+const design: GraphDraft = {
+  id: "d1", project_id: "p1", name: "Support", description: "", revision: 1,
+  nodes: [
+    { id: "input", kind: "input", name: "Question", x: 40, y: 100, config: {} },
+    { id: "chat", kind: "model", name: "Chat", x: 300, y: 100, config: {} },
+    { id: "output", kind: "output", name: "Reply", x: 600, y: 100, config: {} },
+  ],
+  edges: [{ from: "input", to: "chat" }, { from: "chat", to: "output" }],
+};
+type Reply = unknown | Promise<unknown>;
+let routes: Record<string, (init?: RequestInit) => Reply>;
+let calls: string[];
+beforeEach(() => {
+  calls = [];
+  routes = {};
+  globalThis.fetch = async (input, init) => {
+    const key = `${init?.method || "GET"} ${String(input).split("?")[0]}`;
+    calls.push(key);
+    const value = await (routes[key]?.(init) ?? { items: [] });
+    return value instanceof Response ? value : Response.json(value);
+  };
+});
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+});
+const base = "/api/v1/agent-designs/d1";
+function Studio({ initial = design }: { initial?: GraphDraft }) {
+  const [draft, setDraft] = useState(initial);
+  return (
+    <>
+      <button onClick={() => setDraft({ ...draft, revision: draft.revision + 1 })}>Save next revision</button>
+      <output data-testid="draft">{JSON.stringify(draft.output ?? null)}</output>
+      <DesignStudio draft={draft} dirty={false} writable validation={null} onValidate={async () => {}}
+        onIssueNode={() => {}} onSettingsChange={() => {}} onNodeStatus={() => {}}
+        onOutputChange={(output) => setDraft({ ...draft, output })} />
+    </>
+  );
+}
+type View = ReturnType<typeof render>;
+const tab = (view: View, name: string) => fireEvent.click(view.getByRole("tab", { name }));
+function send(view: View, text = "Hello") {
+  const input = view.getByRole("textbox", { name: "Message" });
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.submit(input.closest("form")!);
+}
+const finishedRun = (output: string, extra = {}) => {
+  routes[`POST ${base}/runs`] = () => ({ id: "r1", ...extra });
+  routes[`GET ${base}/runs/r1/events`] = () => ({ events: [{ type: "run.completed", seq: 1, output, duration_ms: 5 }], done: true });
+};
+
+test("a run that finishes leaves an open deployment confirmation open until it is answered", async () => {
+  let finish!: () => void;
+  const waiting = new Promise<void>((resolve) => { finish = resolve; });
+  finishedRun("Done");
+  const events = routes[`GET ${base}/runs/r1/events`];
+  routes[`GET ${base}/runs/r1/events`] = async () => { await waiting; return events(); };
+  routes[`GET ${base}/versions`] = () => ({ items: [{ id: "v1", version: 1, evaluation: { passed: true }, created_at: "2026-12-26T00:00:00Z" }] });
+  const view = render(<Studio />);
+  send(view);
+  await view.findByText("Working…");
+  tab(view, "Versions");
+  fireEvent.click(await view.findByRole("button", { name: "Deploy" }));
+  await view.findByRole("dialog", { name: "Deploy version 1?" });
+  await act(async () => finish());
+  await view.findByText("Succeeded in 5 ms.");
+  await waitFor(() => assert.ok(calls.filter((call) => call.endsWith("/evaluations")).length > 1));
+  assert.ok(view.getByRole("dialog", { name: "Deploy version 1?" }));
+  assert.ok(!calls.some((call) => call.endsWith("/deploy")));
+  fireEvent.click(view.getByRole("button", { name: "Confirm deployment" }));
+  await view.findByText(/Deployment requested/);
+  assert.ok(!view.queryByRole("dialog"));
+  assert.equal(calls.filter((call) => call === "POST /api/v1/agent-versions/v1/deploy").length, 1);
+});
+
+test("the deployment blocker shows before the design is saved", async () => {
+  routes["GET /api/v1/agent-designs/overview"] = () => ({ designs: 0, deployment_blocker: "Deployment requires a Kubernetes managed agent runtime." });
+  const view = render(<Studio initial={{ ...design, id: undefined, revision: 0 }} />);
+  assert.match((await view.findByRole("note")).textContent || "", /Kubernetes/);
+  assert.ok(!calls.some((call) => call.endsWith("/versions")));
+});
+
+test("publishing offers only evaluations of the saved design and says when nothing new was published", async () => {
+  const evaluation = { status: "completed", passed: true, pass_rate: 1, created_at: "2026-12-26T00:00:00Z" };
+  let evaluations: unknown[] = [{ ...evaluation, id: "age-old", covers_current: false }];
+  const versions = [{ id: "v1", version: 1, created_at: "2026-12-26T00:00:00Z" }];
+  const sent: any[] = [];
+  routes[`GET ${base}/evaluations`] = () => ({ items: evaluations });
+  routes[`GET ${base}/versions`] = () => ({ items: versions });
+  routes[`POST ${base}/publish`] = (init) => {
+    const body = JSON.parse(String(init?.body));
+    sent.push(body);
+    if (!body.evaluation_id) return versions[0];
+    versions.unshift({ id: "v2", version: 2, created_at: "2026-12-27T00:00:00Z", evaluation: { passed: true } } as any);
+    return versions[0];
+  };
+  const view = render(<Studio />);
+  tab(view, "Versions");
+  await view.findByText(/tested a different design/);
+  const choice = () => view.getByRole("combobox", { name: /^Passing evaluation/ }) as HTMLSelectElement;
+  assert.deepEqual([...choice().options].map((option) => option.value), [""]);
+  fireEvent.click(view.getByRole("button", { name: "Publish version" }));
+  await view.findByText("Nothing new to publish. This design is already version 1.");
+  assert.ok(!view.queryByText("Saved."));
+
+  evaluations = [{ ...evaluation, id: "age-new", covers_current: true }, ...evaluations];
+  fireEvent.click(view.getByRole("button", { name: "Save next revision" }));
+  await waitFor(() => assert.equal(choice().value, "age-new"));
+  assert.match(choice().selectedOptions[0].textContent || "", /^100% passed on /);
+  fireEvent.click(view.getByRole("button", { name: "Publish version" }));
+  await view.findByText("Published v2.");
+  assert.deepEqual(sent.map((body) => [body.revision, body.evaluation_id]), [[1, ""], [2, "age-new"]]);
+});
+
+test("versions show a readable date and a short hash", async () => {
+  const hash = "a1b2c3d4e5f6".padEnd(64, "0"), created = "2026-12-26T10:00:00Z";
+  routes[`GET ${base}/versions`] = () => ({ items: [{ id: "v1", version: 1, created_at: created, content_sha256: hash }] });
+  const view = render(<Studio />);
+  tab(view, "Versions");
+  const cells = within((await view.findByText("a1b2c3d4e5f6")).closest("tr")!).getAllByRole("cell").slice(0, -1).map((cell) => cell.textContent);
+  assert.ok(cells.includes(new Date(created).toLocaleString()));
+  assert.ok(!cells.includes(created) && !cells.includes(hash));
+});
+
+test("Run version selects the version and shows the graph that version runs", async () => {
+  routes[`GET ${base}/versions`] = () => ({ items: [{ id: "v1", version: 1, created_at: "2026-12-26T00:00:00Z" }] });
+  routes["GET /api/v1/agent-versions/v1"] = () => ({ graph: { nodes: [{ id: "input", kind: "input", name: "Old question", x: 0, y: 0 }], edges: [] } });
+  routes["POST /api/v1/agent-versions/v1/runs"] = () => ({ id: "r1" });
+  finishedRun("Done");
+  const view = render(<Studio />);
+  tab(view, "Versions");
+  fireEvent.click(await view.findByRole("button", { name: "Run version" }));
+  assert.equal((view.getByRole("combobox", { name: "Run target" }) as HTMLSelectElement).value, "v1");
+  send(view);
+  await view.findByText("Succeeded in 5 ms.");
+  assert.ok(calls.includes("POST /api/v1/agent-versions/v1/runs"));
+  assert.match(view.container.querySelector('[data-run-node="input"]')?.textContent || "", /Old question/);
+  assert.ok(!view.container.querySelector('[data-run-node="chat"]'));
+});
+
+test("a reply that breaks the required format is reported as an error, not as success", async () => {
+  const issue = "The agent replied, but the reply is not the required JSON object.";
+  finishedRun("Amina", { output_requirement: { format: "json" } });
+  routes[`GET ${base}/runs/r1`] = () => ({ id: "r1", status: "failed", error: issue });
+  const view = render(<Studio />);
+  send(view);
+  assert.equal((await view.findByRole("alert")).textContent, issue);
+  assert.ok(view.getByText("Amina"));
+  assert.ok(!view.queryByText(/Succeeded/));
+
+  routes[`GET ${base}/runs/r1`] = () => ({ id: "r1", status: "succeeded" });
+  await waitFor(() => assert.equal((view.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).disabled, false));
+  send(view);
+  await view.findByText("Succeeded in 5 ms.");
+  assert.ok(!view.queryByRole("alert"));
+
+  routes[`GET ${base}/runs/r1`] = () => new Response("{}", { status: 500 });
+  await waitFor(() => assert.equal((view.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).disabled, false));
+  send(view);
+  assert.match((await view.findByRole("alert")).textContent || "", /format check could not be read/);
+  assert.ok(!view.queryByText(/Succeeded/));
+});
+
+test("the required reply format is edited in settings and travels with the graph", () => {
+  const view = render(<Studio />);
+  tab(view, "Settings");
+  const rule = () => JSON.parse(view.getByTestId("draft").textContent!);
+  fireEvent.change(view.getByRole("combobox", { name: /Required reply format/ }), { target: { value: "json" } });
+  const keys = view.getByRole("textbox", { name: /Required JSON keys/ }) as HTMLInputElement;
+  // One key at a time: a comma must stay while the next name is typed.
+  for (const text of ["name", "name,", "name, action"]) {
+    fireEvent.change(keys, { target: { value: text } });
+    assert.equal(keys.value, text);
+  }
+  assert.deepEqual(rule(), { format: "json", required_keys: ["name", "action"] });
+  fireEvent.change(view.getByRole("combobox", { name: /Required reply format/ }), { target: { value: "" } });
+  assert.equal(rule(), null);
+
+  const output = { format: "json" as const, required_keys: ["name"] };
+  assert.deepEqual(graphPayload({ ...design, output }).output, output);
+  assert.ok(!("output" in graphPayload(design)));
+  assert.deepEqual(fromGraph({ nodes: [], edges: [], output }, "p1").output, output);
+});
+
+test("test case lists accept a second entry", async () => {
+  routes[`GET ${base}/fixtures`] = () => ({ revision: 1, cases: [{ id: "one", input: "Hi", expected: {} }] });
+  const view = render(<Studio />);
+  tab(view, "Tests");
+  const contains = await view.findByLabelText("Contains") as HTMLInputElement;
+  fireEvent.change(contains, { target: { value: "refund," } });
+  assert.equal(contains.value, "refund,");
+});
+
+test("a prompt that asks for JSON without a required format says replies are not checked", () => {
+  const nodes = [...design.nodes, { id: "prompt", kind: "prompt", name: "Prompt", x: 0, y: 0, config: { template: "Reply with only a JSON object." } }];
+  const view = render(<Studio initial={{ ...design, nodes }} />);
+  assert.ok(view.getByText(/replies are not checked/));
+  view.unmount();
+  assert.ok(!render(<Studio initial={{ ...design, nodes, output: { format: "json" } }} />).queryByText(/replies are not checked/));
+});
+
+test("a failed run shows one outcome and updates the counters", async () => {
+  let runs = 0, designs = 1;
+  routes["GET /api/v1/agent-designs/overview"] = () => ({ designs, runs });
+  finishedRun("");
+  routes[`GET ${base}/runs/r1/events`] = () => {
+    runs = 1;
+    return { events: [{ type: "run.failed", seq: 1, error: { message: "The agent designer runner is unavailable." } }], done: true };
+  };
+  const view = render(<Studio />);
+  const counter = (label: string) => within(view.container.querySelector<HTMLElement>("#design-kpis")!).getByText(label).nextElementSibling?.textContent;
+  await waitFor(() => assert.equal(counter("Runs"), "0"));
+  send(view);
+  assert.match((await view.findByRole("alert")).textContent || "", /runner is unavailable/);
+  assert.ok(!view.queryByText("Saved."));
+  await waitFor(() => assert.equal(counter("Runs"), "1"));
+  designs = 2;
+  fireEvent.click(view.getByRole("button", { name: "Save next revision" }));
+  await waitFor(() => assert.equal(counter("Designs"), "2"));
+});
+
+test("a playground run shows its own graph with live node states beside the conversation", async () => {
+  let ended = false;
+  routes["GET /api/v1/agent-designs"] = () => ({ items: [design] });
+  routes["GET /api/v1/agent-designs/components"] = () => ({ components: [] });
+  routes[`POST ${base}/runs`] = () => ({ id: "r1" });
+  routes[`GET ${base}/runs/r1/events`] = () => ended
+    ? { events: [{ type: "run.completed", seq: 3, output: "Hi" }], done: true }
+    : { events: [{ type: "node.completed", seq: 1, node_id: "input" }, { type: "node.started", seq: 2, node_id: "chat" }], done: false };
+  const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
+  const view = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="d1" onNavigate={() => {}} />);
+  await waitFor(() => assert.ok(view.container.querySelector('[data-design-node="chat"]')));
+  assert.ok(!view.container.querySelector("[data-run-node]"));
+  send(view);
+  const state = (id: string) => view.container.querySelector(`[data-run-node="${id}"] .execution-node-status`)?.textContent;
+  await waitFor(() => assert.equal(state("chat"), "running"));
+  assert.equal(state("input"), "succeeded");
+  const live = view.container.querySelector(".playground-live")!;
+  assert.ok(live.querySelector("#design-chat-log") && live.querySelector('[data-run-node="chat"]'));
+  ended = true;
+  await view.findByText("Succeeded.", {}, { timeout: 3000 });
+});
+
+test("the save message uses a row that is always there with room for one line", async () => {
+  routes["GET /api/v1/agent-designs"] = () => ({ items: [design] });
+  routes["GET /api/v1/agent-designs/components"] = () => ({ components: [] });
+  routes[`PUT ${base}`] = () => ({ ...design, revision: 2 });
+  const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
+  const view = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="d1" onNavigate={() => {}} />);
+  await waitFor(() => assert.equal(view.container.querySelector("#design-revision")?.textContent, "Revision 1"));
+  const row = view.container.querySelector("#design-revision")!.parentElement!;
+  assert.equal(row.className, "designer-status");
+  fireEvent.click(view.getByRole("button", { name: "Save revision" }));
+  assert.ok(row.contains(await view.findByText("Saved revision 2.")));
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  const height = Number(css.match(/\.designer-status \{[^}]*min-height: (\d+)px/)?.[1]);
+  // One line of 15px text at 1.55, 8px of padding above and below, two borders.
+  assert.ok(height >= 15 * 1.55 + 16 + 2, `the row is ${height}px`);
+});

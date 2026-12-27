@@ -44,6 +44,8 @@ export type CanvasEdge = {
   status?: string;
 };
 export type GraphCanvasHandle = { fit: () => void };
+// The minimap draws itself at this size. Setting it in CSS alone crops the drawing.
+const minimapSize = { width: 140, height: 90 };
 type FlowNode = Node<{
   content: ReactNode;
   inputs: boolean;
@@ -172,11 +174,20 @@ export const GraphCanvas = forwardRef<
       { x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y },
     );
   };
+  // Fit once every card has a size. React Flow's own first fit runs as soon as
+  // one card reports a size, which leaves the rest of the graph out of view.
+  const [ready, setReady] = useState(false);
+  const [fitRequest, setFitRequest] = useState(1);
+  const fitted = useRef(0);
+  const measured = nodes.length > 0 && nodes.every((node) => sizes[node.id]);
+  useEffect(() => {
+    if (!ready || !measured || fitted.current === fitRequest) return;
+    fitted.current = fitRequest;
+    void api.current?.fitView({ padding: 0.22, maxZoom: 1 });
+  }, [ready, measured, fitRequest]);
   useImperativeHandle(
     ref,
-    () => ({
-      fit: () => void api.current?.fitView({ padding: 0.22, maxZoom: 1 }),
-    }),
+    () => ({ fit: () => setFitRequest((request) => request + 1) }),
     [],
   );
   useEffect(() => {
@@ -223,8 +234,6 @@ export const GraphCanvas = forwardRef<
         deleteKeyCode={null}
         minZoom={0.2}
         maxZoom={2}
-        fitView
-        fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
         snapToGrid={snap}
         snapGrid={[20, 20]}
         nodeExtent={[
@@ -237,6 +246,7 @@ export const GraphCanvas = forwardRef<
         ]}
         onInit={(instance) => {
           api.current = instance;
+          setReady(true);
         }}
         onMoveEnd={(_, viewport) => onZoom?.(viewport.zoom)}
         onNodeClick={(_, node) => onSelect?.([node.id])}
@@ -297,6 +307,7 @@ export const GraphCanvas = forwardRef<
         />
         <Controls showInteractive={false} />
         <MiniMap
+          style={minimapSize}
           pannable
           zoomable
           nodeColor="var(--color-accent-wash)"

@@ -18,14 +18,8 @@ import {
 import { Speak } from "@/features/persona/Persona";
 import { PROFILES, type Voice } from "@/features/persona/profiles";
 import { AgentOperations } from "@/features/agents/AgentsView";
-import type { GraphDraft } from "./graph";
-export function validExtraction(output: string) {
-  try {
-    const data = JSON.parse(output);
-    return !!data && !Array.isArray(data) && ["name", "order_number", "action"].every(key =>
-      Object.hasOwn(data, key) && (data[key] === null || typeof data[key] === "string" || (key === "order_number" && typeof data[key] === "number")));
-  } catch { return false; }
-}
+import { RunGraph } from "./RunGraph";
+import type { GraphDraft, NodeActivity } from "./graph";
 
 export function DesignStudio({
   draft,
@@ -35,7 +29,9 @@ export function DesignStudio({
   onValidate,
   onIssueNode,
   onSettingsChange,
+  onOutputChange,
   onNodeStatus,
+  nodeStatus = {},
 }: {
   draft: GraphDraft;
   dirty: boolean;
@@ -44,13 +40,17 @@ export function DesignStudio({
   onValidate: () => Promise<unknown>;
   onIssueNode: (id: string) => void;
   onSettingsChange: (settings: Entity) => void;
+  onOutputChange: (output: GraphDraft["output"]) => void;
   onNodeStatus: (id: string, status: string, port?: string) => void;
+  nodeStatus?: NodeActivity;
 }) {
   const [tab, setTab] = useState("playground"),
     [voice, setVoice] = useState<Voice>("steady"),
     [error, setError] = useState(""),
     [message, setMessage] = useState(""),
     [run, setRun] = useState<Entity | null>(null),
+    [runGraph, setRunGraph] = useState<Pick<GraphDraft, "nodes" | "edges"> | null>(null),
+    [target, setTarget] = useState(""),
     [events, setEvents] = useState<Entity[]>([]),
     [turns, setTurns] = useState<Array<{ role: string; text: string }>>([]),
     [delta, setDelta] = useState(""),
@@ -75,8 +75,15 @@ export function DesignStudio({
     `/api/v1/agent-designs/overview${draft.project_id ? `?project_id=${encodeURIComponent(draft.project_id)}` : ""}`,
   );
   const [pendingDeploy, setPendingDeploy] = useState<Entity | null>(null);
-  const blocker = versions.data?.deployment_blocker;
-  const expectsExtraction = useRef(false);
+  // The overview needs no saved design, so the blocker shows from the start.
+  const blocker = overview.data?.deployment_blocker ?? versions.data?.deployment_blocker;
+  const usable = items(evaluations.data).filter(
+      (item) => item.passed && item.status === "completed",
+    ),
+    covering = usable.filter((item) => item.covers_current);
+  const promptAsksForJSON = !draft.output && draft.nodes.some(
+    (node) => node.kind === "prompt" && /only a JSON object/i.test(String(node.config?.template)),
+  );
   const ready = !!draft.id && !dirty,
     abort = useRef<AbortController | null>(null),
     lastInput = useRef("");
@@ -87,6 +94,8 @@ export function DesignStudio({
     setTurns([]);
     setPendingDeploy(null);
     setRun(null);
+    setRunGraph(null);
+    setTarget("");
     setHistory([]);
     setSession("");
     setEvaluation(null);
@@ -98,6 +107,15 @@ export function DesignStudio({
     setError("");
     setMessage("");
   }, [draft.id]);
+  // A save adds to the counters and can change which evaluations still apply.
+  const counted = useRef(`${draft.id}:${draft.revision}`);
+  useEffect(() => {
+    const key = `${draft.id}:${draft.revision}`;
+    if (counted.current === key) return;
+    counted.current = key;
+    overview.reload();
+    evaluations.reload();
+  }, [draft.id, draft.revision]);
   useEffect(() => {
     if (fixtures.data) setCaseDraft(structuredClone(fixtures.data));
   }, [fixtures.data]);
@@ -107,16 +125,37 @@ export function DesignStudio({
     abort.current = controller;
     let after = -1,
       finished = false,
+      succeeded = "",
       source: EventSource | null = null,
       timer: ReturnType<typeof setTimeout> | undefined;
-    const done = () => {
+    const done = async () => {
       if (finished || controller.signal.aborted) return;
       finished = true;
       onNodeStatus("", "end");
       source?.close();
       clearTimeout(timer);
+      // The gateway checks a required reply format once the reply is complete,
+      // so only the finished run says whether it passed.
+      if (succeeded && run.output_requirement) {
+        try {
+          const checked = await request<Entity>(
+            `${path}/runs/${encodeURIComponent(run.id)}`,
+            { signal: controller.signal },
+          );
+          if (checked.status === "succeeded") setMessage(succeeded);
+          else {
+            setMessage("");
+            setError(checked.error || "The reply does not match the required format.");
+          }
+        } catch (e) {
+          if (controller.signal.aborted) return;
+          setMessage("");
+          setError(`The reply arrived, but its format check could not be read. ${errorMessage(e)}`);
+        }
+      }
       setRun(null);
       evaluations.reload();
+      overview.reload();
     };
     const handle = (event: Entity) => {
       if (controller.signal.aborted) return;
@@ -143,10 +182,8 @@ export function DesignStudio({
       }
       if (["run.completed", "run.failed", "run.cancelled"].includes(event.type)) onNodeStatus("", "end");
       if (event.type === "run.completed") {
-        setMessage(expectsExtraction.current && !validExtraction(event.output || "")
-          ? "Run completed with a format warning. Expected a JSON object containing name, order_number and action."
-          : `Succeeded${event.duration_ms !== undefined ? ` in ${event.duration_ms} ms` : ""}.`,
-        );
+        succeeded = `Succeeded${event.duration_ms !== undefined ? ` in ${event.duration_ms} ms` : ""}.`;
+        setMessage(run.output_requirement ? "Reply received. Checking its format…" : succeeded);
         const output = event.output || "";
         setDelta("");
         setTurns((old) => [
@@ -176,7 +213,7 @@ export function DesignStudio({
         });
         for (const event of result.events || []) handle(event);
         if (result.done) {
-          done();
+          void done();
           return;
         }
       } catch (e) {
@@ -201,7 +238,7 @@ export function DesignStudio({
           /* malformed delta */
         }
       });
-      source.addEventListener("end", done);
+      source.addEventListener("end", () => void done());
       source.onerror = () => {
         source?.close();
         void poll();
@@ -228,6 +265,7 @@ export function DesignStudio({
           setEvaluation(value);
           if (value.status === "completed") {
             evaluations.reload();
+            overview.reload();
             setMessage(
               `Evaluation completed: ${value.passed ? "passed" : "failed"} quality gate.`,
             );
@@ -257,10 +295,22 @@ export function DesignStudio({
     const sessionID = session || `play-${crypto.randomUUID()}`;
     setSession(sessionID);
     lastInput.current = values.input;
+    setError("");
+    setMessage("");
     setEvents([]);
     onNodeStatus("", "");
     setDelta("");
     const { version_id, ...body } = values;
+    setTarget(version_id || "");
+    // A version can hold a different graph than the canvas. Show the one that runs.
+    setRunGraph(
+      version_id
+        ? await request<Entity>(`/api/v1/agent-versions/${version_id}`).then(
+            (version) => version.graph,
+            () => null,
+          )
+        : { nodes: draft.nodes, edges: draft.edges },
+    );
     const value = await request<Entity>(
       version_id ? `/api/v1/agent-versions/${version_id}/runs` : `${path}/runs`,
       {
@@ -275,8 +325,6 @@ export function DesignStudio({
       },
     );
     setTurns((old) => [...old, { role: "You", text: values.input }]);
-    expectsExtraction.current = !version_id && draft.nodes.some(node =>
-      node.kind === "prompt" && String(node.config?.template).includes("Reply with only a JSON object with keys name, order_number and action"));
     setRun(value);
   }
   const tabs = [
@@ -343,6 +391,7 @@ export function DesignStudio({
       <Feedback error={error} message={message} />
       {pendingDeploy && <Modal title={`Deploy version ${pendingDeploy.version}?`} onClose={() => setPendingDeploy(null)}>
         <p>Start this published version in the managed Kubernetes runtime.</p>
+        {pendingDeploy.output && <p>The required reply format is checked in the designer and in evaluations. The deployed agent does not check it.</p>}
         <button onClick={() => setPendingDeploy(null)}>Cancel</button>
         <button disabled={!writable || !!blocker} onClick={() => {
           setPendingDeploy(null);
@@ -352,6 +401,8 @@ export function DesignStudio({
             });
             setMessage("Deployment requested. Follow its status in Agents.");
             agents.reload();
+            versions.reload();
+            overview.reload();
           });
         }}>Confirm deployment</button>
       </Modal>}
@@ -368,6 +419,14 @@ export function DesignStudio({
       >
         {tab === "playground" && (
           <>
+            {promptAsksForJSON && (
+              <p className="feedback">
+                This prompt asks for JSON, but no reply format is set, so
+                replies are not checked. Set one in Settings.
+              </p>
+            )}
+            <div className={runGraph ? "playground-live" : undefined}>
+            <div>
             {turns.some(turn => turn.role === "Agent" && turn.text) && (
               <label className="field">
                 Playback voice
@@ -409,6 +468,7 @@ export function DesignStudio({
               )}
             </div>
             <ActionForm
+              done=""
               fields={
                 [
                   {
@@ -428,7 +488,7 @@ export function DesignStudio({
                         label: `Published version ${v.version}`,
                       })),
                     ],
-                    value: "",
+                    value: target,
                   },
                   {
                     name: "stop_after",
@@ -536,6 +596,9 @@ export function DesignStudio({
                 </section>
               );
             })}
+            </div>
+            {runGraph && <RunGraph graph={runGraph} activity={nodeStatus} />}
+            </div>
             <h3>Run trace</h3>
             <ResourceTable
               rows={events}
@@ -697,6 +760,7 @@ export function DesignStudio({
                 })) as Field[]
               }
               submit="Run evaluation"
+              done="Evaluation started."
               onSubmit={async (values) => {
                 const item = await request<Entity>(`${path}/evaluations`, {
                   method: "POST",
@@ -921,27 +985,41 @@ export function DesignStudio({
                     type: "select",
                     options: [
                       { value: "", label: "No evaluation" },
-                      ...items(evaluations.data)
-                        .filter((e) => e.passed && e.status === "completed")
-                        .map((e) => ({ value: e.id, label: e.id })),
+                      ...covering.map((e) => ({
+                        value: e.id,
+                        label: `${percent(e.pass_rate)} passed on ${new Date(e.created_at).toLocaleString()}`,
+                      })),
                     ],
-                    value: "",
+                    value: covering[0]?.id || "",
+                    help: covering.length
+                      ? "This evaluation tested exactly the saved design."
+                      : usable.length
+                        ? "Your passing evaluations tested a different design. Evaluate the saved revision before you publish it for deployment."
+                        : "Deployment needs a passing evaluation. Run one in Evaluations, then publish with it.",
                   },
                 ].map((field) => ({
                   ...field,
                   disabled: !ready || !writable,
                 })) as Field[]
               }
+              key={covering[0]?.id || "none"}
               submit="Publish version"
+              done=""
               onSubmit={async (body) => {
                 setError("");
                 setMessage("");
+                const known = items(versions.data);
                 const published = await request<Entity>(`${path}/publish`, {
                   method: "POST",
                   body: { ...body, revision: draft.revision },
                 });
                 versions.reload();
-                setMessage(`Published v${published.version}.`);
+                overview.reload();
+                setMessage(
+                  known.some((item) => item.id === published.id)
+                    ? `Nothing new to publish. This design is already version ${published.version}.`
+                    : `Published v${published.version}.`,
+                );
               }}
             />
             <label className="field"><span><input type="checkbox" checked={requireEvaluation} onChange={event => setRequireEvaluation(event.target.checked)} /> Require a passing evaluation to deploy</span></label>
@@ -965,9 +1043,11 @@ export function DesignStudio({
                     <button
                       disabled={!writable || !ready}
                       onClick={() => {
+                        setError("");
+                        setTarget(item.id);
                         setTab("playground");
                         setMessage(
-                          `Choose published version ${item.version} in the run target.`,
+                          `Published version ${item.version} is selected. Enter a message to run it.`,
                         );
                       }}
                     >
@@ -975,7 +1055,7 @@ export function DesignStudio({
                     </button>
                     <button disabled={!writable || !!blocker || (requireEvaluation && !item.evaluation?.passed)}
                       onClick={() => setPendingDeploy(item)}>Deploy</button>
-                    {requireEvaluation && !item.evaluation?.passed && <small>Publish with a passing evaluation to deploy with this gate.</small>}
+                    {requireEvaluation && !item.evaluation?.passed && <small>Not deployable without a passing evaluation. Evaluate this design, then publish it again with the result.</small>}
                     <Detail value={item} />
                   </>
                 )}
@@ -1049,6 +1129,40 @@ export function DesignStudio({
                 <small>Zero uses the runtime default.</small>
               </label>
             ))}
+            <label className="field">
+              Required reply format
+              <Select
+                value={draft.output?.format || ""}
+                disabled={!writable}
+                onChange={(event) =>
+                  onOutputChange(
+                    event.target.value === "json"
+                      ? { format: "json", required_keys: [] }
+                      : undefined,
+                  )
+                }
+              >
+                <option value="">Any text</option>
+                <option value="json">JSON object</option>
+              </Select>
+              <small>
+                Runs and evaluations fail when the reply does not match.
+                Deployed agents do not check it.
+              </small>
+            </label>
+            {draft.output && (
+              <label className="field">
+                Required JSON keys
+                <ListInput
+                  value={draft.output.required_keys || []}
+                  disabled={!writable}
+                  onChange={(required_keys) =>
+                    onOutputChange({ format: "json", required_keys })
+                  }
+                />
+                <small>Separate names with commas. A null value counts as present.</small>
+              </label>
+            )}
           </div>
         )}
       </div>
@@ -1059,6 +1173,39 @@ function percent(value: any) {
   return typeof value === "number"
     ? `${Math.round(value * 1000) / 10}%`
     : "Unavailable";
+}
+const entries = (text: string) =>
+  text
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+/** Comma separated names. Keeps what is typed, so a comma can start the next one. */
+function ListInput({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string[];
+  disabled: boolean;
+  onChange: (value: string[]) => void;
+}) {
+  const [text, setText] = useState(value.join(", "));
+  const current = value.join(",");
+  useEffect(() => {
+    setText((typed) =>
+      entries(typed).join(",") === current ? typed : current.replaceAll(",", ", "),
+    );
+  }, [current]);
+  return (
+    <input
+      value={text}
+      disabled={disabled}
+      onChange={(event) => {
+        setText(event.target.value);
+        onChange(entries(event.target.value));
+      }}
+    />
+  );
 }
 function CaseEditor({
   item,
@@ -1071,12 +1218,7 @@ function CaseEditor({
   onChange: (value: Entity) => void;
   onRemove: () => void;
 }) {
-  const expected = item.expected || {},
-    csv = (value: string) =>
-      value
-        .split(",")
-        .map((v) => v.trim())
-        .filter(Boolean);
+  const expected = item.expected || {};
   return (
     <fieldset className="test-case">
       <legend>{item.id || "Test case"}</legend>
@@ -1091,10 +1233,10 @@ function CaseEditor({
         </label>
         <label className="field">
           Tags
-          <input
-            value={(item.tags || []).join(", ")}
+          <ListInput
+            value={item.tags || []}
             disabled={!writable}
-            onChange={(e) => onChange({ ...item, tags: csv(e.target.value) })}
+            onChange={(tags) => onChange({ ...item, tags })}
           />
         </label>
         <label className="field field-wide">
@@ -1112,14 +1254,11 @@ function CaseEditor({
         ].map(([key, label]) => (
           <label className="field" key={key}>
             {label}
-            <input
-              value={(expected[key] || []).join(", ")}
+            <ListInput
+              value={expected[key] || []}
               disabled={!writable}
-              onChange={(e) =>
-                onChange({
-                  ...item,
-                  expected: { ...expected, [key]: csv(e.target.value) },
-                })
+              onChange={(list) =>
+                onChange({ ...item, expected: { ...expected, [key]: list } })
               }
             />
           </label>
