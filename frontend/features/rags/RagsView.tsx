@@ -263,7 +263,7 @@ function Answer({result, bases, mode}: {result: Result; bases: Base[]; mode: Set
     {result.system && <div><h4>System</h4><pre>{result.system}</pre></div>}
     {result.user && <div><h4>User</h4><pre>{result.user}</pre></div>}
     {result.answer && <div><h4>Answer</h4><p className="rag-answer">{result.answer}</p>
-      <p className="team-muted">{mode === "model" ? "The answer is one quote from one passage. Ask each part of a longer question on its own." : "The answer quotes the closest line of each passage. Check that it covers every part of your question."}</p></div>}
+      <p className="team-muted">{mode === "model" ? "The answer is one quote from one passage. Ask each part of a longer question on its own." : "The answer quotes the closest sentence or line of each passage, or the whole passage when none is closer. Check that it covers every part of your question."}</p></div>}
     {result.citations?.map((c,i) => quotes.has(i+1) && <button key={i} type="button" aria-controls={prefix+i} onClick={() => {
       const target = document.getElementById(prefix+i) as HTMLDetailsElement | null;
       if (target) { target.open = true; target.querySelector("summary")?.focus(); }

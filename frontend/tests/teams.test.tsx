@@ -652,8 +652,8 @@ test("the transcript labels gateway tool failures as errors", async () => {
       ok(node);
       return node as HTMLElement;
     });
-    assert.match(call.textContent || "", /Error/);
-    assert.doesNotMatch(call.textContent || "", /Result|secrets hidden/);
+    within(call).getByText("Error");
+    assert.doesNotMatch(call.textContent || "", /Result|redacted|secrets hidden/);
   }
   assert.match(view.container.querySelector('[data-tool-call="denied"]')?.textContent || "", /access_denied/);
   assert.match(view.container.querySelector('[data-tool-call="search"]')?.textContent || "", /search_failed/);
@@ -810,22 +810,34 @@ test("a closed run says why it takes no messages", async () => {
   const { messagesClosed } = await import("../features/teams/runState");
   const run = (status: string, more = {}) => ({ id: "atr-1", team_id: "atm-1", status, ...more }) as any;
   const failed = [{ ...fixer, status: "failed", last_error_resumable: true }] as any;
-  assert.equal(messagesClosed(run("running"), []), "");
+  assert.equal(messagesClosed(run("running"), [coordinator, ...failed] as any), "");
+  const done = { ...coordinator, status: "completed" } as any;
+  assert.match(messagesClosed(run("running"), [done, ...failed]), /^No agent can take a message now\. Resume the failed workers first\.$/);
+  assert.match(messagesClosed(run("running"), [done, { ...fixer, status: "cancelled" }] as any), /^No agent can take a message now\.$/);
   assert.match(messagesClosed(run("cancelling"), []), /being cancelled/);
   assert.match(messagesClosed(run("cancelled"), []), /has ended/);
   assert.match(messagesClosed(run("failed"), failed), /Resume its failed workers first/);
   assert.match(messagesClosed(run("failed", { error: "budget_exceeded" }), failed), /has ended/, "a spent budget cannot be resumed");
+  const swarm = { created_at: "2026-12-27T10:00:00Z", snapshot: { team: { orchestration: "swarm", limits: { max_seconds: 600 } } } };
+  const early = Date.parse("2026-12-27T10:09:59Z"), late = Date.parse("2026-12-27T10:10:00Z"), settled = { ...swarm, settled_at: "2026-12-27T10:05:00Z" };
+  assert.match(messagesClosed(run("failed", swarm), failed, early), /You can resume it once they have stopped/);
+  assert.match(messagesClosed(run("failed", settled), failed, early), /Resume its failed workers first/);
+  for (const more of [swarm, settled]) assert.match(messagesClosed(run("failed", more), failed, late), /has ended/, "the gateway resumes no run after its time");
+  assert.equal(canResume(run("failed", settled), failed, early), true);
+  assert.equal(canResume(run("failed", settled), failed, late), false);
 });
 test("a message that was not sent stays readable when the run ends", async () => {
   const state = liveRun();
   const view = openRun();
   await view.findByRole("option", { name: /bug-fixer/ });
   fireEvent.change(view.getByLabelText("Message"), { target: { value: "Check logout" } });
+  view.getByLabelText("Message").focus();
   state.run = { ...state.run, status: "succeeded" };
   window.dispatchEvent(new window.Event("kionga:refresh"));
   await view.findByText(/has ended and takes no messages/);
   const box = view.getByLabelText("Message") as HTMLTextAreaElement;
   assert.equal(box.value, "Check logout");
+  assert.ok(document.activeElement === box, "the person keeps their place");
   assert.equal(box.readOnly, true);
   assert.equal(box.disabled, false, "the text can still be selected and copied");
   assert.equal((view.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled, true);
@@ -837,6 +849,7 @@ test("a tool result says that secrets are hidden only when some are", async () =
   assert.equal(resultLabel({ header: "Bearer [REDACTED]" }, false), "Result (secrets hidden)");
   assert.equal(resultLabel("token=[REDACTED]", true), "Error (secrets hidden)");
   assert.equal(resultLabel(undefined, false), "Result");
+  assert.equal(resultLabel("[REDACTED_BY_USER] [REDACTED", false), "Result", "only the gateway's own mark counts");
 });
 test("cancel asks first, posts a JSON body, then shows cancelling with no second cancel", async () => {
   const state = liveRun();

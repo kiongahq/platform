@@ -429,7 +429,7 @@ function SendMessage({ run, workers, writable, onSent }: { run: TeamRun; workers
       }}
     >
       <h2>Send a message</h2>
-      {!open && <p className="team-muted">{closed || "No worker can receive a message."}</p>}
+      {closed && <p className="team-muted">{closed}</p>}
       <div className="field">
         <label htmlFor="team-message-to">To</label>
         <Select id="team-message-to" value={target} disabled={!open || busy} onChange={(event) => setTo(event.target.value)}>

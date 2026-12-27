@@ -14,9 +14,14 @@ const MAX_EVENTS = 2000;
 export const isTerminalRun = (run?: Pick<TeamRun, "status"> | null) =>
   !!run && TERMINAL_RUN.has(run.status);
 export const canCancel = (run?: TeamRun | null) => run?.status === "running";
+/** The gateway resumes no run that spent its budget or its time. */
+function spent(run: TeamRun, now: number) {
+  const end = Date.parse(run.created_at || "") + (run.snapshot?.team?.limits?.max_seconds ?? NaN) * 1000;
+  return run.error === "budget_exceeded" || now >= end;
+}
 /** A failed swarm first stops its workers. A partial resume can leave cancelled members to requeue. */
-export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[]) {
-  if (!run || run.error === "budget_exceeded") return false;
+export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[], now = Date.now()) {
+  if (!run || spent(run, now)) return false;
   const swarm = run.snapshot?.team?.orchestration === "swarm";
   if (run.status === "failed") return !swarm || !!run.settled_at;
   return run.status === "running" && workers.some((worker) =>
@@ -25,15 +30,19 @@ export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[]
   );
 }
 /** Why an ordinary run takes no messages, or nothing while it can take them. */
-export function messagesClosed(run: TeamRun, workers: TeamWorker[]) {
+export function messagesClosed(run: TeamRun, workers: TeamWorker[], now = Date.now()) {
+  const resumable = canResume(run, workers, now);
   if (run.status === "cancelling") return "This run is being cancelled. It takes no more messages.";
-  if (run.status === "failed" && canResume(run, workers)) return "This run failed and takes no messages. Resume its failed workers first.";
+  if (run.status === "failed" && resumable) return "This run failed and takes no messages. Resume its failed workers first.";
+  if (run.status === "failed" && !run.settled_at && !spent(run, now)) return "This run failed and is stopping its workers. You can resume it once they have stopped.";
   if (isTerminalRun(run)) return "This run has ended and takes no messages. Start a new run to continue.";
-  return canMessage(run) ? "" : "This run takes no messages now.";
+  if (!canMessage(run)) return "This run takes no messages now.";
+  if (messageTargets(workers).length) return "";
+  return resumable ? "No agent can take a message now. Resume the failed workers first." : "No agent can take a message now.";
 }
 /** The gateway masks secrets before it stores a call. Say so only where something was masked. */
 export const resultLabel = (result: unknown, failed: boolean) =>
-  `${failed ? "Error" : "Result"}${String(typeof result === "string" ? result : JSON.stringify(result) ?? "").includes("[REDACTED") ? " (secrets hidden)" : ""}`;
+  `${failed ? "Error" : "Result"}${String(typeof result === "string" ? result : JSON.stringify(result) ?? "").includes("[REDACTED]") ? " (secrets hidden)" : ""}`;
 export const canMessage = (run?: TeamRun | null) => run?.status === "running";
 /** Mirrors the gateway: a completed worker can be messaged (it resumes); failed, cancelled and a completed coordinator cannot. */
 export const messageTargets = (workers: TeamWorker[]) =>
