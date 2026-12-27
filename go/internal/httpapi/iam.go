@@ -101,19 +101,24 @@ func (s *Server) iamCatalog(w http.ResponseWriter, _ *http.Request) {
 
 // principalForSubject reconstructs another subject's principal from their
 // access profile. Roles that come only from an identity provider's token
-// are not visible here; the bootstrap local administrator is.
-func (s *Server) principalForSubject(subject string) (auth.Principal, string) {
-	if access, err := s.store.AccessFor(subject); err == nil {
-		return auth.Principal{Subject: subject, Email: access.Email, Roles: []string{access.Role}, Services: access.Services, ProjectIDs: access.ProjectIDs, Disabled: access.Disabled, Provisioned: true}, "profile"
+// are not visible here; the bootstrap local administrator is. A profile that
+// could not be read is an error, never "no profile".
+func (s *Server) principalForSubject(subject string) (auth.Principal, string, error) {
+	access, err := s.store.AccessFor(subject)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return auth.Principal{}, "", err
+	}
+	if err == nil {
+		return auth.Principal{Subject: subject, Email: access.Email, Roles: []string{access.Role}, Services: access.Services, ProjectIDs: access.ProjectIDs, Disabled: access.Disabled, Provisioned: true}, "profile", nil
 	}
 	if localAccountsEnabled() && subject == bootstrapUsername() {
 		role := os.Getenv("KIONGA_LOCAL_ROLE")
 		if role == "" {
 			role = auth.RoleAdmin
 		}
-		return auth.Principal{Subject: subject, Roles: []string{role}}, "bootstrap"
+		return auth.Principal{Subject: subject, Roles: []string{role}}, "bootstrap", nil
 	}
-	return auth.Principal{Subject: subject, Roles: []string{auth.RoleUser}}, "unprovisioned"
+	return auth.Principal{Subject: subject, Roles: []string{auth.RoleUser}}, "unprovisioned", nil
 }
 
 func bootstrapUsername() string {
@@ -137,7 +142,11 @@ func (s *Server) subjectAuthorizer(w http.ResponseWriter, r *http.Request, base 
 		writeDenied(w, decision)
 		return nil, "", false
 	}
-	value, source := s.principalForSubject(target)
+	value, source, err := s.principalForSubject(target)
+	if err != nil {
+		writeUnavailable(w, "reading an access profile", err)
+		return nil, "", false
+	}
 	return newAuthorizer(s.store, value, base), source, true
 }
 
@@ -310,7 +319,12 @@ func (s *Server) iamSaveGroup(w http.ResponseWriter, r *http.Request) {
 	// Adding a member hands them every policy attached to the group, so the
 	// actor must already hold what those policies grant.
 	if !create {
-		if escalations, decision := s.escalations(caller, s.groupPolicies(id)); len(escalations) > 0 {
+		attached, err := s.groupPolicies(id)
+		if err != nil {
+			writeUnavailable(w, "reading a group's policies", err)
+			return
+		}
+		if escalations, decision := s.escalations(caller, attached); len(escalations) > 0 {
 			writeEscalation(w, escalations, decision)
 			return
 		}
@@ -335,14 +349,23 @@ func (s *Server) iamDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) groupPolicies(groupID string) []policy.Policy {
-	out := []policy.Policy{}
-	for _, attachment := range store.AttachmentsFor(s.store, store.PrincipalGroup, groupID) {
-		if p, err := store.GetDoc[policy.Policy](s.store, store.PolicyKind, attachment.PolicyID); err == nil {
-			out = append(out, p)
-		}
+func (s *Server) groupPolicies(groupID string) ([]policy.Policy, error) {
+	attachments, err := store.AttachmentsFor(s.store, store.PrincipalGroup, groupID)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := []policy.Policy{}
+	for _, attachment := range attachments {
+		p, err := store.GetDoc[policy.Policy](s.store, store.PolicyKind, attachment.PolicyID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // ---- policies -------------------------------------------------------------------
@@ -426,7 +449,12 @@ func (s *Server) iamSavePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	// Editing an attached policy changes what its principals hold, so it is
 	// held to the same anti-escalation rule as attaching it.
-	if len(store.AttachmentsForPolicy(s.store, id)) > 0 {
+	attachments, err := store.AttachmentsForPolicy(s.store, id)
+	if err != nil {
+		writeUnavailable(w, "reading a policy's attachments", err)
+		return
+	}
+	if len(attachments) > 0 {
 		if escalations, decision := s.escalations(caller, []policy.Policy{p}); len(escalations) > 0 {
 			writeEscalation(w, escalations, decision)
 			return
@@ -521,7 +549,10 @@ func (s *Server) iamAttach(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.PrincipalType {
 	case store.PrincipalUser:
-		if _, err := s.store.AccessFor(req.PrincipalID); err != nil {
+		if _, err := s.store.AccessFor(req.PrincipalID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeUnavailable(w, "reading an access profile", err)
+			return
+		} else if err != nil {
 			issues = append(issues, policy.Issue{Field: "principal_id", Message: "no provisioned user has this subject; provision the user first"})
 		}
 	case store.PrincipalGroup:
@@ -646,7 +677,11 @@ func (s *Server) wouldRemoveLastAdmin(r *http.Request, target string) (bool, err
 	if caller.Subject != target && slices.Contains(caller.Roles, auth.RoleAdmin) && !caller.Disabled {
 		return false, nil
 	}
-	for _, access := range s.store.UserAccess() {
+	profiles, err := s.store.UserAccess()
+	if err != nil {
+		return false, err
+	}
+	for _, access := range profiles {
 		if access.Subject != target && access.Role == auth.RoleAdmin && !access.Disabled {
 			return false, nil
 		}

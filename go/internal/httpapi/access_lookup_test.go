@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -24,6 +25,8 @@ type lookupStore struct {
 	err    error
 	// only limits err to one subject's profile.
 	only string
+	// listErr fails every list that has to report a failed read.
+	listErr error
 	// beforeCreate runs after a token request was checked, before it is stored.
 	beforeCreate func()
 }
@@ -45,6 +48,41 @@ func (s *lookupStore) AccessFor(subject string) (api.UserAccess, error) {
 		return api.UserAccess{}, s.err
 	}
 	return s.Repository.AccessFor(subject)
+}
+
+func (s *lookupStore) UserAccess() ([]api.UserAccess, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.Repository.UserAccess()
+}
+
+func (s *lookupStore) AccessRequests() ([]api.AccessRequest, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.Repository.AccessRequests()
+}
+
+func (s *lookupStore) AccessRequestsFor(subject string) ([]api.AccessRequest, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.Repository.AccessRequestsFor(subject)
+}
+
+func (s *lookupStore) APITokensFor(subject string) ([]api.APIToken, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.Repository.APITokensFor(subject)
+}
+
+func (s *lookupStore) ReadDocuments(kind string) ([]json.RawMessage, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.Repository.ReadDocuments(kind)
 }
 
 var errLookup = errors.New("connection refused")
@@ -134,7 +172,7 @@ func TestTokenNotCreatedForAnOwnerWithdrawnMeanwhile(t *testing.T) {
 			if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "nxs_") {
 				t.Errorf("create token = %d, want 403 without a secret: %s", response.Code, response.Body.String())
 			}
-			if tokens := f.repository.APITokensFor("owner"); len(tokens) != 0 {
+			if tokens, _ := f.repository.APITokensFor("owner"); len(tokens) != 0 {
 				t.Errorf("a token was stored for a withdrawn owner: %+v", tokens)
 			}
 		})
@@ -257,5 +295,195 @@ func TestLastAdministratorCheckFailsClosed(t *testing.T) {
 			t.Errorf("%s = %d, want 409: %s", name, response.Code, response.Body.String())
 		}
 		stillAdmin(name)
+	}
+}
+
+func TestLastAdministratorCheckNeedsTheProfileList(t *testing.T) {
+	f, lookup := newLookupFixture(t)
+	f.profile("one", auth.RoleAdmin, false)
+	f.profile("two", auth.RoleAdmin, false)
+	server := &Server{store: lookup}
+	request := newTestRequest(http.MethodDelete, "/api/v1/admin/users/one", nil)
+	request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "operator", Roles: []string{auth.RoleOperator}}))
+	lookup.listErr = errLookup
+	if _, err := server.wouldRemoveLastAdmin(request, "one"); !errors.Is(err, errLookup) {
+		t.Errorf("unreadable profiles: %v, want the error", err)
+	}
+	lookup.listErr = nil
+	if last, err := server.wouldRemoveLastAdmin(request, "one"); err != nil || last {
+		t.Errorf("with a second administrator: %v %v, want false", last, err)
+	}
+}
+
+// A key whose owner has no profile is checked against the token list. When
+// that cannot be read the key may still be good.
+func TestUnreadableTokenListIsNotARevokedToken(t *testing.T) {
+	f, lookup := newLookupFixture(t)
+	created, err := f.repository.CreateAPIToken("directory-admin", api.CreateAPITokenRequest{Name: "automation", Services: []string{"projects"}, ExpiresInDays: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]func() *httptest.ResponseRecorder{
+		"a request with the key": func() *httptest.ResponseRecorder {
+			return f.call(created.Secret, http.MethodGet, "/api/v1/projects", "")
+		},
+		"the key list": func() *httptest.ResponseRecorder {
+			return f.signedIn("directory-admin", auth.RoleAdmin, http.MethodGet, "/api/v1/settings/tokens", "")
+		},
+	}
+	for name, call := range calls {
+		lookup.listErr = errLookup
+		expectUnavailable(t, name, call())
+		lookup.listErr = nil
+		if response := call(); response.Code != http.StatusOK {
+			t.Errorf("%s = %d once the tokens can be read, want 200: %s", name, response.Code, response.Body.String())
+		}
+	}
+}
+
+// A storage failure while a key or a profile is saved is not a mistake in the
+// request, and its cause stays in the log.
+func TestStorageFailureIsNotAValidationError(t *testing.T) {
+	response := httptest.NewRecorder()
+	writeMutation(response, struct{}{}, errors.Join(store.ErrUnavailable, errLookup), http.StatusOK)
+	expectUnavailable(t, "a failed write", response)
+}
+
+// Published articles are open to everyone, whatever happens to the profile of
+// the person or key that reads them. Everything else about the blog is not.
+func TestPublicArticlesDoNotNeedAProfile(t *testing.T) {
+	t.Setenv("KIONGA_BLOG_AUTHORING_ENABLED", "true")
+	t.Setenv("KIONGA_BLOG_MEDIA_DIR", t.TempDir())
+	f, lookup := newLookupFixture(t)
+	f.setRole(auth.RoleUser)
+	secret := f.createToken()
+	lookup.err, lookup.listErr = errLookup, errLookup
+	for name, call := range map[string]func(method, path string) *httptest.ResponseRecorder{
+		"token": func(method, path string) *httptest.ResponseRecorder { return f.call(secret, method, path, "{}") },
+		"session": func(method, path string) *httptest.ResponseRecorder {
+			return f.signedIn("owner", auth.RoleAdmin, method, path, "{}")
+		},
+	} {
+		for _, path := range []string{"/api/v1/blogs", "/api/v1/blogs/mounting-s3-as-a-filesystem-in-jupyter"} {
+			if response := call(http.MethodGet, path); response.Code != http.StatusOK {
+				t.Errorf("%s: GET %s = %d, want 200: %s", name, path, response.Code, response.Body.String())
+			}
+			expectUnavailable(t, name+": POST "+path, call(http.MethodPost, path))
+		}
+		for _, path := range []string{"/api/v1/editorial/posts", "/api/v1/projects", "/api/v1/blogsfoo", "/api/v1/me"} {
+			expectUnavailable(t, name+": GET "+path, call(http.MethodGet, path))
+		}
+	}
+}
+
+// Open sign-up writes a profile, so it must never run on a missing answer.
+func TestSignupStopsWhenEarlierDecisionsAreUnreadable(t *testing.T) {
+	subject := newcomer("github").Subject
+	t.Run("suspended profile", func(t *testing.T) {
+		data := store.New()
+		if _, err := data.UpsertUserAccess(subject, api.UpsertUserAccessRequest{Role: auth.RoleUser, Disabled: true}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		// As when the database fails: the profile and every list.
+		unreadable := &lookupStore{Repository: data, err: errLookup, listErr: errLookup}
+		if outcome, err := mustPolicy(t, "open", "").SignUp(unreadable, newcomer("github")); !errors.Is(err, errLookup) || outcome != SignupSkipped {
+			t.Errorf("sign-up = %s, %v; want skipped with the error", outcome, err)
+		}
+		if access, err := data.AccessFor(subject); err != nil || !access.Disabled {
+			t.Errorf("sign-up restored a suspended account: %+v %v", access, err)
+		}
+	})
+	t.Run("rejected request", func(t *testing.T) {
+		data := store.New()
+		request, err := data.CreateAccessRequest(subject, "new@example.com", api.CreateAccessRequest{Reason: "Signed up with github", RequestedServices: []string{"projects"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := data.ReviewAccessRequest(request.ID, api.ReviewAccessRequest{Status: "rejected"}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		if outcome, err := mustPolicy(t, "open", "").SignUp(&lookupStore{Repository: data, listErr: errLookup}, newcomer("github")); !errors.Is(err, errLookup) || outcome != SignupSkipped {
+			t.Errorf("sign-up = %s, %v; want skipped with the error", outcome, err)
+		}
+		if _, err := data.AccessFor(subject); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("sign-up let a rejected person in: %v", err)
+		}
+	})
+}
+
+// A policy that denies must not disappear because it could not be read, and
+// the caller is told to try again rather than that they have no access.
+func TestUnreadablePoliciesRefuseTheRequest(t *testing.T) {
+	f, lookup := newLookupFixture(t)
+	f.profile("root", auth.RoleAdmin, false)
+	lookup.listErr = errLookup
+	expectUnavailable(t, "granting access", f.signedIn("root", auth.RoleAdmin, http.MethodPut, "/api/v1/admin/users/someone", `{"email":"someone@example.com","role":"viewer"}`))
+	if _, err := f.repository.AccessFor("someone"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("access was granted without the caller's policies: %v", err)
+	}
+	lookup.listErr = nil
+	if response := f.signedIn("root", auth.RoleAdmin, http.MethodPut, "/api/v1/admin/users/someone", `{"email":"someone@example.com","role":"viewer"}`); response.Code != http.StatusOK {
+		t.Errorf("granting access = %d, want 200: %s", response.Code, response.Body.String())
+	}
+}
+
+type tagStore struct{ store.Repository }
+
+func (tagStore) Project(string) (api.Project, error) { return api.Project{}, errLookup }
+
+func TestUnreadableProjectTagsAllowNothing(t *testing.T) {
+	caller := auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}}
+	resource := policy.PipelineResource("prj-demo", "flow")
+	if !newAuthorizer(store.New(), caller, policy.Context{}).allowed(policy.PipelineRun, resource) {
+		t.Fatal("an administrator may run a pipeline")
+	}
+	if newAuthorizer(tagStore{store.New()}, caller, policy.Context{}).allowed(policy.PipelineRun, resource) {
+		t.Fatal("allowed without the tags a deny may depend on")
+	}
+}
+
+// Administration that depends on another person's profile answers 503, not
+// "this person has no profile".
+func TestAdministrationWithAnUnreadableProfile(t *testing.T) {
+	t.Setenv("OIDC_ISSUER", "")
+	f, lookup := newLookupFixture(t)
+	f.profile("someone", auth.RoleViewer, false)
+	if _, err := store.CreatePolicy(f.repository, policy.Policy{ID: "read-demo", Name: "Read demo", Statements: []policy.Statement{{Effect: policy.Allow, Actions: []string{policy.PipelineRead}, Resources: []string{"*"}}}}, "root"); err != nil {
+		t.Fatal(err)
+	}
+	lookup.err, lookup.only = errLookup, "someone"
+	for _, call := range []struct{ method, path, body string }{
+		{http.MethodPut, "/api/v1/admin/users/someone/local-password", `{"password":"a long enough password"}`},
+		{http.MethodPost, "/api/v1/admin/iam/attachments", `{"policy_id":"read-demo","principal_type":"user","principal_id":"someone"}`},
+		{http.MethodGet, "/api/v1/iam/explain?principal=someone&action=" + policy.PipelineRead + "&resource=" + policy.PipelineResource("prj-demo", "flow"), ""},
+		{http.MethodGet, "/api/v1/iam/effective?principal=someone", ""},
+	} {
+		expectUnavailable(t, call.method+" "+call.path, f.signedIn("root", auth.RoleAdmin, call.method, call.path, call.body))
+	}
+}
+
+func TestReviewNeedsTheAccessRequests(t *testing.T) {
+	data := store.New()
+	request, err := data.CreateAccessRequest("someone", "someone@example.com", api.CreateAccessRequest{Reason: "I need to see the project", RequestedServices: []string{"projects"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{store: &lookupStore{Repository: data, listErr: errLookup}}
+	review := newTestRequest(http.MethodPatch, "/api/v1/admin/access-requests/"+request.ID, strings.NewReader(`{"status":"approved"}`))
+	review.SetPathValue("id", request.ID)
+	response := httptest.NewRecorder()
+	server.reviewAccessRequest(response, review.WithContext(auth.WithPrincipal(review.Context(), auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}})))
+	expectUnavailable(t, "review", response)
+	if requests, _ := data.AccessRequests(); len(requests) != 1 || requests[0].Status != "pending" {
+		t.Errorf("the request was reviewed without the caller's permission check: %+v", requests)
+	}
+}
+
+// The policies a new member would receive must be known before the member is
+// added.
+func TestGroupPoliciesMustBeReadable(t *testing.T) {
+	server := &Server{store: &lookupStore{Repository: store.New(), listErr: errLookup}}
+	if _, err := server.groupPolicies("team"); !errors.Is(err, errLookup) {
+		t.Errorf("group policies: %v, want the error", err)
 	}
 }

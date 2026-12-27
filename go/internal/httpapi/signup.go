@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -108,14 +109,20 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 			return SignupSkipped, nil
 		}
 	}
-	for _, existing := range repository.UserAccess() {
-		if existing.Subject == principal.Subject {
-			return SignupSkipped, nil
-		}
+	// Only a certain "no profile" goes on: open sign-up writes a profile, and
+	// would restore a suspended account whose profile could not be read.
+	if _, err := repository.AccessFor(principal.Subject); err == nil {
+		return SignupSkipped, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return SignupSkipped, err
 	}
 	// Any earlier request, pending or rejected, means the person already
 	// signed up once; a rejection is not undone by signing in again.
-	if len(repository.AccessRequestsFor(principal.Subject)) > 0 {
+	requests, err := repository.AccessRequestsFor(principal.Subject)
+	if err != nil {
+		return SignupSkipped, err
+	}
+	if len(requests) > 0 {
 		return SignupSkipped, nil
 	}
 	if !p.allowedEmail(principal) {

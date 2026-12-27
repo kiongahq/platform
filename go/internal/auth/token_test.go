@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -97,6 +99,25 @@ func TestTokenIsLimitedToOwnerRoles(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// Only a key that is certainly unknown is an invalid key. When the keys cannot
+// be read the caller is asked to try again, without the cause.
+func TestAPITokenMiddlewareTellsAFailedLookupFromAnInvalidToken(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want int
+	}{{store.ErrNotFound, http.StatusUnauthorized}, {errors.New("dial db.internal: connection refused"), http.StatusServiceUnavailable}} {
+		handler := APITokenMiddleware(func(string) (api.APIToken, error) { return api.APIToken{}, test.err },
+			http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the request went through") }))
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+		request.Header.Set("Authorization", "Bearer nxs_test_secret")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != test.want || strings.Contains(response.Body.String(), "db.internal") {
+			t.Errorf("%v: %d %s, want %d without the cause", test.err, response.Code, response.Body.String(), test.want)
 		}
 	}
 }

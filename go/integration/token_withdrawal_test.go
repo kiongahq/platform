@@ -182,7 +182,10 @@ func (r *tokenRace) wait(done <-chan error) error {
 // so a list that is empty by mistake never passes a check on its tokens.
 func (r *tokenRace) tokens(want int) []api.APIToken {
 	r.t.Helper()
-	tokens := r.db.APITokensFor("owner")
+	tokens, err := r.db.APITokensFor("owner")
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	if len(tokens) != want {
 		r.t.Fatalf("the owner has %d tokens, want %d: %+v", len(tokens), want, tokens)
 	}

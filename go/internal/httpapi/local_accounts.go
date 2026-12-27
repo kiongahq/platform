@@ -64,7 +64,10 @@ func (s *Server) setLocalPassword(w http.ResponseWriter, r *http.Request) {
 		writeDenied(w, decision)
 		return
 	}
-	if _, err := s.store.AccessFor(subject); err != nil {
+	if _, err := s.store.AccessFor(subject); err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeUnavailable(w, "reading an access profile", err)
+		return
+	} else if err != nil {
 		writeError(w, http.StatusNotFound, "not_provisioned", "Provision this user's access before issuing a password.")
 		return
 	}

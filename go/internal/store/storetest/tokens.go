@@ -43,7 +43,11 @@ func TokenRevocation(t *testing.T, repo store.Repository, suffix string) {
 				t.Errorf("token of %s still resolves after access was withdrawn", subject)
 			}
 		}
-		for _, token := range repo.APITokensFor(subject) {
+		listed, err := repo.APITokensFor(subject)
+		if err != nil || len(listed) != len(tokens[subject]) {
+			t.Fatalf("tokens of %s = %d (%v), want %d", subject, len(listed), err, len(tokens[subject]))
+		}
+		for _, token := range listed {
 			if token.RevokedAt == nil {
 				t.Errorf("token %s of %s was not marked revoked", token.ID, subject)
 			}

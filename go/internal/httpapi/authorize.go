@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -38,8 +39,9 @@ type authorizer struct {
 	bindings  []policy.Binding
 	base      policy.Context
 	tags      map[string]map[string]string
-	// unavailable is set when the caller's profile could not be read. Policy
-	// conditions depend on it, so nothing is allowed.
+	// unavailable is set when something a decision depends on could not be
+	// read: the caller's profile, groups, attached policies or a resource's
+	// tags. A deny may be among them, so nothing is allowed.
 	unavailable bool
 }
 
@@ -61,15 +63,26 @@ func newAuthorizer(repository store.Repository, value auth.Principal, base polic
 	a := &authorizer{store: repository, principal: value, base: base, groups: []string{}, tags: map[string]map[string]string{}}
 	a.bindings = baselineBindings(repository, value)
 	if value.Subject != "" && !slices.Contains(value.Roles, auth.RoleService) {
-		groups, attached := store.AttachedBindings(repository, value.Subject)
+		groups, attached, err := store.AttachedBindings(repository, value.Subject)
 		a.groups, a.bindings = groups, append(a.bindings, attached...)
+		a.markUnavailable("the caller's policies", err)
 	}
 	if a.base.ResourceProfile == "" && value.Provisioned && !privileged(value) {
 		access, err := repository.AccessFor(value.Subject)
 		a.base.ResourceProfile = access.Compute.Profile
-		a.unavailable = err != nil && !errors.Is(err, store.ErrNotFound)
+		a.markUnavailable("the caller's access profile", err)
 	}
 	return a
+}
+
+// markUnavailable records a failed read. A record that is certainly missing is
+// not a failure.
+func (a *authorizer) markUnavailable(what string, err error) {
+	if err == nil || errors.Is(err, store.ErrNotFound) {
+		return
+	}
+	log.Printf("access: reading %s failed, refusing the request: %q", what, err.Error())
+	a.unavailable = true
 }
 
 // projectScope returns the projects a principal is limited to, or nil when
@@ -136,11 +149,11 @@ func (a *authorizer) check(action, resource string, options ...contextOption) po
 	if a.principal.Disabled {
 		return policy.Decision{Action: action, Resource: resource, DecidedBy: "account-suspended", Reason: "This account is suspended.", MatchedStatements: []policy.StatementRef{}, EvaluatedPolicies: []policy.PolicyRef{}}
 	}
-	if a.unavailable {
-		return policy.Decision{Action: action, Resource: resource, DecidedBy: "access-unavailable", Reason: "Your access could not be checked. Try again.", MatchedStatements: []policy.StatementRef{}, EvaluatedPolicies: []policy.PolicyRef{}}
-	}
 	ctx := a.base
 	ctx.ResourceTags = a.resourceTags(resource)
+	if a.unavailable {
+		return policy.Decision{Action: action, Resource: resource, DecidedBy: decidedUnavailable, Reason: "Your access could not be checked. Try again.", MatchedStatements: []policy.StatementRef{}, EvaluatedPolicies: []policy.PolicyRef{}}
+	}
 	for _, option := range options {
 		option(&ctx)
 	}
@@ -166,9 +179,11 @@ func (a *authorizer) resourceTags(resource string) map[string]string {
 		return tags
 	}
 	tags := map[string]string{}
-	if project, err := a.store.Project(id); err == nil {
+	project, err := a.store.Project(id)
+	if err == nil {
 		tags = projectTags(project)
 	}
+	a.markUnavailable("a project's tags", err)
 	a.tags[id] = tags
 	return tags
 }
@@ -214,9 +229,18 @@ func (a *authorizer) gate(r *http.Request, action, resource string, options ...c
 	return a.check(action, resource, options...)
 }
 
+// decidedUnavailable marks a decision that could not be made.
+const decidedUnavailable = "access-unavailable"
+
 // writeDenied answers 403 with the decision that denied, so clients can
-// show which statement (or the default) was responsible.
+// show which statement (or the default) was responsible. A decision that
+// could not be made is 503: the same request may succeed later.
 func writeDenied(w http.ResponseWriter, decision policy.Decision) {
+	if decision.DecidedBy == decidedUnavailable {
+		w.Header().Set("Cache-Control", "no-store")
+		writeError(w, http.StatusServiceUnavailable, "unavailable", decision.Reason)
+		return
+	}
 	writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "message": decision.Reason, "decision": decision})
 }
 

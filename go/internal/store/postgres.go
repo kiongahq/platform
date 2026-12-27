@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,19 +106,19 @@ func (p *Postgres) Models() []api.Model           { return list[api.Model](p, "m
 func (p *Postgres) Agents() []api.Agent           { return list[api.Agent](p, "agent") }
 func (p *Postgres) Tools() []api.Tool             { return list[api.Tool](p, "tool") }
 func (p *Postgres) Connections() []api.Connection { return list[api.Connection](p, "connection") }
-func (p *Postgres) UserAccess() []api.UserAccess  { return list[api.UserAccess](p, "user_access") }
-func (p *Postgres) AccessRequests() []api.AccessRequest {
-	return list[api.AccessRequest](p, "access_request")
+func (p *Postgres) UserAccess() ([]api.UserAccess, error) {
+	return readList[api.UserAccess](p, "user_access")
+}
+func (p *Postgres) AccessRequests() ([]api.AccessRequest, error) {
+	return readList[api.AccessRequest](p, "access_request")
 }
 
-func (p *Postgres) APITokensFor(subject string) []api.APIToken {
-	result := make([]api.APIToken, 0)
-	for _, token := range list[api.APIToken](p, "api_token") {
-		if token.Subject == subject {
-			result = append(result, token)
-		}
+func (p *Postgres) APITokensFor(subject string) ([]api.APIToken, error) {
+	tokens, err := readList[api.APIToken](p, "api_token")
+	if err != nil {
+		return nil, err
 	}
-	return result
+	return slices.DeleteFunc(tokens, func(token api.APIToken) bool { return token.Subject != subject }), nil
 }
 
 func (p *Postgres) BlogPosts() []api.BlogPost { return list[api.BlogPost](p, "blog_post") }
@@ -223,7 +224,8 @@ func (p *Postgres) CreateAPIToken(subject string, req api.CreateAPITokenRequest)
 //
 // Read committed, whatever the server's default is: each statement of change
 // must see what the previous holder of the lock committed.
-func (p *Postgres) changeAccess(subject string, change func(context.Context, pgx.Tx) error) error {
+func (p *Postgres) changeAccess(subject string, change func(context.Context, pgx.Tx) error) (err error) {
+	defer func() { err = unavailable(err) }()
 	ctx := context.Background()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -253,20 +255,26 @@ func (p *Postgres) accessForTx(ctx context.Context, tx pgx.Tx, subject string) (
 }
 
 func (p *Postgres) RevokeAPIToken(subject, tokenID string) error {
-	token, err := get[api.APIToken](p, "api_token", tokenID)
-	if err != nil || token.Subject != subject {
-		return ErrNotFound
-	}
-	if token.RevokedAt == nil {
-		now := time.Now().UTC()
-		token.RevokedAt = &now
-	}
-	return p.write("api_token", token.ID, token, "api_token.revoked", subject, nil)
+	_, err := mutate(p, "api_token", tokenID, func(token *api.APIToken) error {
+		if token.Subject != subject {
+			return ErrNotFound
+		}
+		if token.RevokedAt == nil {
+			now := time.Now().UTC()
+			token.RevokedAt = &now
+		}
+		return nil
+	}, "api_token.revoked", subject, nil)
+	return unavailable(err)
 }
 
 func (p *Postgres) ResolveAPIToken(secret string) (api.APIToken, error) {
+	tokens, err := readList[api.APIToken](p, "api_token")
+	if err != nil {
+		return api.APIToken{}, err
+	}
 	now := time.Now().UTC()
-	for _, token := range list[api.APIToken](p, "api_token") {
+	for _, token := range tokens {
 		if strings.HasPrefix(secret, token.Prefix+"_") && token.RevokedAt == nil && now.Before(token.ExpiresAt) && tokenMatches(token, secret) {
 			// Write only the last use, and only while the token is active: it
 			// may have been revoked since it was read.
@@ -282,14 +290,12 @@ func (p *Postgres) ResolveAPIToken(secret string) (api.APIToken, error) {
 	return api.APIToken{}, ErrNotFound
 }
 
-func (p *Postgres) AccessRequestsFor(subject string) []api.AccessRequest {
-	result := make([]api.AccessRequest, 0)
-	for _, request := range p.AccessRequests() {
-		if request.Subject == subject {
-			result = append(result, request)
-		}
+func (p *Postgres) AccessRequestsFor(subject string) ([]api.AccessRequest, error) {
+	requests, err := p.AccessRequests()
+	if err != nil {
+		return nil, err
 	}
-	return result
+	return slices.DeleteFunc(requests, func(request api.AccessRequest) bool { return request.Subject != subject }), nil
 }
 
 func (p *Postgres) CreateAccessRequest(subject, email string, req api.CreateAccessRequest) (api.AccessRequest, error) {
@@ -297,7 +303,11 @@ func (p *Postgres) CreateAccessRequest(subject, email string, req api.CreateAcce
 	if err != nil {
 		return api.AccessRequest{}, err
 	}
-	for _, existing := range p.AccessRequestsFor(subject) {
+	requests, err := p.AccessRequestsFor(subject)
+	if err != nil {
+		return api.AccessRequest{}, err
+	}
+	for _, existing := range requests {
 		if existing.Status == "pending" {
 			return api.AccessRequest{}, errors.New("a pending access request already exists")
 		}
@@ -877,24 +887,30 @@ func (p *Postgres) MarkFailed(ctx context.Context, sequence int64, publishErr er
 	return err
 }
 
+// list returns the records of a kind for display. A failed read looks like an
+// empty list, so nothing that decides access may use it: see readList.
 func list[T any](p *Postgres, kind string) []T {
-	rows, err := p.pool.Query(context.Background(), `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
+	values, err := readList[T](p, kind)
 	if err != nil {
 		return []T{}
 	}
-	defer rows.Close()
-	result := make([]T, 0)
-	for rows.Next() {
-		var raw []byte
-		if rows.Scan(&raw) != nil {
-			continue
-		}
-		value, decodeErr := decodeStoredValue[T](raw)
-		if decodeErr == nil {
+	return values
+}
+
+// readList returns the records of a kind, or ErrUnavailable when they could not
+// all be read. A record that does not decode is left out.
+func readList[T any](p *Postgres, kind string) ([]T, error) {
+	raws, err := p.ReadDocuments(kind)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]T, 0, len(raws))
+	for _, raw := range raws {
+		if value, err := decodeStoredValue[T](raw); err == nil {
 			result = append(result, value)
 		}
 	}
-	return result
+	return result, nil
 }
 
 func get[T any](p *Postgres, kind, resourceID string) (T, error) {

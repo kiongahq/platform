@@ -23,6 +23,19 @@ var ErrConflict = errors.New("resource already exists")
 // after the request for it was checked.
 var ErrAccessWithdrawn = errors.New("your access was removed or suspended")
 
+// ErrUnavailable reports that stored records could not be read or written. It
+// says nothing about whether a record exists. The wrapped cause is for logs.
+var ErrUnavailable = errors.New("storage is unavailable")
+
+// unavailable marks a storage failure. A missing record and a refused change
+// are answers, not failures, and keep their own error.
+func unavailable(err error) error {
+	if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrAccessWithdrawn) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnavailable, err)
+}
+
 type state struct {
 	HubAccounts    map[string]HubAccount    `json:"hub_accounts,omitempty"`
 	UserAccess     []api.UserAccess         `json:"user_access"`
@@ -45,10 +58,10 @@ type state struct {
 	Documents map[string]map[string]storedDocument `json:"documents,omitempty"`
 }
 
-func (s *Store) UserAccess() []api.UserAccess {
+func (s *Store) UserAccess() ([]api.UserAccess, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return clone(s.data.UserAccess)
+	return clone(s.data.UserAccess), nil
 }
 
 func (s *Store) AccessFor(subject string) (api.UserAccess, error) {

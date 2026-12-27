@@ -26,13 +26,13 @@ func validateAccessRequest(req api.CreateAccessRequest) (api.CreateAccessRequest
 	return req, nil
 }
 
-func (s *Store) AccessRequests() []api.AccessRequest {
+func (s *Store) AccessRequests() ([]api.AccessRequest, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return clone(s.data.AccessRequests)
+	return clone(s.data.AccessRequests), nil
 }
 
-func (s *Store) AccessRequestsFor(subject string) []api.AccessRequest {
+func (s *Store) AccessRequestsFor(subject string) ([]api.AccessRequest, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]api.AccessRequest, 0)
@@ -41,7 +41,7 @@ func (s *Store) AccessRequestsFor(subject string) []api.AccessRequest {
 			result = append(result, request)
 		}
 	}
-	return result
+	return result, nil
 }
 
 func (s *Store) CreateAccessRequest(subject, email string, req api.CreateAccessRequest) (api.AccessRequest, error) {

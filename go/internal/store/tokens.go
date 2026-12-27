@@ -71,7 +71,7 @@ func tokenMatches(stored api.APIToken, secret string) bool {
 	return subtle.ConstantTimeCompare([]byte(stored.SecretHash), []byte(hex.EncodeToString(sum[:]))) == 1
 }
 
-func (s *Store) APITokensFor(subject string) []api.APIToken {
+func (s *Store) APITokensFor(subject string) ([]api.APIToken, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]api.APIToken, 0)
@@ -80,7 +80,7 @@ func (s *Store) APITokensFor(subject string) []api.APIToken {
 			result = append(result, token)
 		}
 	}
-	return result
+	return result, nil
 }
 
 func (s *Store) CreateAPIToken(subject string, req api.CreateAPITokenRequest) (api.CreatedAPIToken, error) {

@@ -14,17 +14,21 @@ type Repository interface {
 	SignInState
 	HubAccount(string) (HubAccount, error)
 	SaveHubAccount(string, HubAccount) error
-	UserAccess() []api.UserAccess
+	// The lists of profiles, requests and tokens return an error when they
+	// could not be read. An empty list means there are none.
+	UserAccess() ([]api.UserAccess, error)
 	AccessFor(string) (api.UserAccess, error)
 	UpsertUserAccess(string, api.UpsertUserAccessRequest, string) (api.UserAccess, error)
 	DeleteUserAccess(string, string) error
-	AccessRequests() []api.AccessRequest
-	AccessRequestsFor(string) []api.AccessRequest
+	AccessRequests() ([]api.AccessRequest, error)
+	AccessRequestsFor(string) ([]api.AccessRequest, error)
 	CreateAccessRequest(string, string, api.CreateAccessRequest) (api.AccessRequest, error)
 	ReviewAccessRequest(string, api.ReviewAccessRequest, string) (api.AccessRequest, error)
-	APITokensFor(string) []api.APIToken
+	APITokensFor(string) ([]api.APIToken, error)
 	CreateAPIToken(string, api.CreateAPITokenRequest) (api.CreatedAPIToken, error)
 	RevokeAPIToken(string, string) error
+	// ResolveAPIToken returns ErrNotFound only for a key that is unknown,
+	// revoked or expired.
 	ResolveAPIToken(string) (api.APIToken, error)
 	BlogPosts() []api.BlogPost
 	BlogPost(string) (api.BlogPost, error)

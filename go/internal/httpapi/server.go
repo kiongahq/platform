@@ -182,8 +182,14 @@ func NewWithTeamDrain(data store.Repository, static fs.FS, drain <-chan struct{}
 			// Removing a profile revokes its owner's tokens in the same change,
 			// so a token that is still active never had an owner profile to lose.
 			// One that is not was read just before the removal.
-			if value.Credential == "api_token" && !server.tokenActive(value) {
-				return nil, nil, nil, false, false, auth.ErrTokenWithdrawn
+			if value.Credential == "api_token" {
+				active, err := server.tokenActive(value)
+				if err != nil {
+					return nil, nil, nil, false, false, err
+				}
+				if !active {
+					return nil, nil, nil, false, false, auth.ErrTokenWithdrawn
+				}
 			}
 			return nil, nil, nil, false, false, nil
 		}
@@ -219,7 +225,12 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	// The latest access request lets the console tell someone who signed up
 	// that their account is waiting for approval (or was declined).
 	var accessRequest any
-	if requests := s.store.AccessRequestsFor(principal.Subject); len(requests) > 0 && principal.Subject != "" {
+	requests, err := s.store.AccessRequestsFor(principal.Subject)
+	if err != nil {
+		writeUnavailable(w, "reading the caller's access requests", err)
+		return
+	}
+	if len(requests) > 0 && principal.Subject != "" {
 		latest := requests[0]
 		for _, request := range requests[1:] {
 			if request.CreatedAt.After(latest.CreatedAt) {
@@ -249,7 +260,12 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) userAccess(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.UserAccess()})
+	items, err := s.store.UserAccess()
+	if err != nil {
+		writeUnavailable(w, "listing access profiles", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (s *Server) resourceProfiles(w http.ResponseWriter, _ *http.Request) {
@@ -302,7 +318,11 @@ func (s *Server) deleteUserAccess(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) myAccessRequests(w http.ResponseWriter, r *http.Request) {
-	items := s.store.AccessRequestsFor(principal(r).Subject)
+	items, err := s.store.AccessRequestsFor(principal(r).Subject)
+	if err != nil {
+		writeUnavailable(w, "listing the caller's access requests", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
@@ -318,7 +338,11 @@ func (s *Server) createAccessRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) accessRequests(w http.ResponseWriter, _ *http.Request) {
-	items := s.store.AccessRequests()
+	items, err := s.store.AccessRequests()
+	if err != nil {
+		writeUnavailable(w, "listing access requests", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
@@ -328,7 +352,13 @@ func (s *Server) reviewAccessRequest(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	for _, pending := range s.store.AccessRequests() {
+	// An unread list would skip the check below.
+	requests, err := s.store.AccessRequests()
+	if err != nil {
+		writeUnavailable(w, "listing access requests", err)
+		return
+	}
+	for _, pending := range requests {
 		if pending.ID == r.PathValue("id") {
 			if decision := s.authorize(r, policy.UserManage, policy.UserResource(pending.Subject)); !decision.Allowed {
 				writeDenied(w, decision)
@@ -341,7 +371,11 @@ func (s *Server) reviewAccessRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiTokens(w http.ResponseWriter, r *http.Request) {
-	items := s.store.APITokensFor(principal(r).Subject)
+	items, err := s.store.APITokensFor(principal(r).Subject)
+	if err != nil {
+		writeUnavailable(w, "listing API tokens", err)
+		return
+	}
 	for i := range items {
 		items[i].SecretHash = ""
 	}
@@ -378,14 +412,19 @@ func (s *Server) revokeAPIToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // tokenActive looks the verified token up by its record. Resolving the secret
-// again would write its last use on every check.
-func (s *Server) tokenActive(p auth.Principal) bool {
-	for _, token := range s.store.APITokensFor(p.Subject) {
+// again would write its last use on every check. An error means the tokens
+// could not be read, which says nothing about this one.
+func (s *Server) tokenActive(p auth.Principal) (bool, error) {
+	tokens, err := s.store.APITokensFor(p.Subject)
+	if err != nil {
+		return false, err
+	}
+	for _, token := range tokens {
 		if token.ID == p.TokenID {
-			return token.RevokedAt == nil && time.Now().Before(token.ExpiresAt)
+			return token.RevokedAt == nil && time.Now().Before(token.ExpiresAt), nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func tokenScopesAllowed(repository store.Repository, value auth.Principal, services, projectIDs []string) bool {
@@ -976,7 +1015,11 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 			restricted := slices.Contains(principal(r).Roles, auth.RoleUser)
 			var assigned []string
 			if restricted {
-				access, _ := s.store.AccessFor(principal(r).Subject)
+				access, err := s.store.AccessFor(principal(r).Subject)
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					writeUnavailable(w, "reading the caller's access profile", err)
+					return
+				}
 				assigned = access.Storage.Buckets
 			}
 			filtered := make([]map[string]any, 0)
@@ -2047,6 +2090,10 @@ func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
 func writeMutation[T any](w http.ResponseWriter, value T, err error, success int) {
 	if err == nil {
 		writeJSON(w, success, value)
+		return
+	}
+	if errors.Is(err, store.ErrUnavailable) {
+		writeUnavailable(w, "changing a record", err)
 		return
 	}
 	status, code := http.StatusUnprocessableEntity, "validation_error"
