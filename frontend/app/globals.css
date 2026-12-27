@@ -270,16 +270,11 @@ label:has(> input[type="checkbox"]) > input, label:has(> input[type="radio"]) > 
   #agent-designer .graph-palette { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-2); }
   #agent-designer .graph-palette .field { grid-column: 1 / -1; }
   #agent-designer .graph-palette button { font-size: 13px; padding: var(--space-2); }
-  .table-wrap table th:first-child, .table-wrap table td:first-child, .table-scroll table th:first-child, .table-scroll table td:first-child { position: sticky; left: 0; background: var(--color-paper); z-index: 1; max-width: 140px; overflow-wrap: anywhere; }
 }
 
 @media (min-width: 961px) {
   .app-shell:not(.studio-shell) .sidebar-nav { min-height: 0; overflow-y: auto; flex: 1; }
   .app-shell:not(.studio-shell) .workspace-links { flex-shrink: 0; }
-}
-@media (max-width: 640px) {
-  .table-wrap td:last-child:has(button), .table-scroll td:last-child:has(button) { position: sticky; right: 0; background: var(--color-paper); z-index: 1; }
-  .table-wrap td:last-child .button-row, .table-scroll td:last-child .button-row { max-width: 140px; }
 }
 
 button, .button, .button-link { white-space: nowrap; }
@@ -288,14 +283,24 @@ button, .button, .button-link { white-space: nowrap; }
   #agent-designer .graph-palette { display: block; }
   #agent-designer .component-picker { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   #agent-designer .component-picker .field { grid-column: 1 / -1; }
-  .table-wrap table th:first-child, .table-wrap table td:first-child, .table-scroll table th:first-child, .table-scroll table td:first-child { min-width: 140px; }
-  .table-wrap td:last-child:has(button), .table-scroll td:last-child:has(button) { min-width: 144px; }
-  .table-wrap td:last-child .button-row, .table-scroll td:last-child .button-row { min-width: 120px; max-width: 160px; }
 }
 
 .graph-minimap rect { fill: var(--color-rule-2); stroke: var(--color-muted); }
 .graph-minimap rect.selected { fill: var(--color-accent); }
-@media (max-width: 640px) { th.actions-column { position: sticky; right: 0; z-index: 2; min-width: 144px; } }
+/* Facts fit two to a line on a phone. The overview uses the same row for buttons, which need the width. */
+@media (max-width: 640px) { dl.stat-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-3) var(--space-4); overflow-wrap: anywhere; } }
+/* On a phone a record is a card with one labelled line per column, so no value hides behind another
+   column. The markup states the table roles, because display: block removes them. */
+@media (max-width: 640px) {
+  .record-table, .record-table > tbody, .record-table > tbody > tr, .record-table > tbody > tr > td { display: block; }
+  .record-table > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .record-table > tbody > tr { padding-block: var(--space-3); border-bottom: 1px solid var(--color-rule); }
+  .record-table > tbody > tr > td { position: relative; min-height: 28px; padding: var(--space-1) 0 var(--space-1) 112px; border: 0; overflow-wrap: anywhere; }
+  .record-table > tbody > tr > td::before { content: attr(data-label); content: attr(data-label) / ""; position: absolute; left: 0; top: 6px; width: 100px; color: var(--color-muted); font-size: 12px; }
+  .record-table > tbody > tr > td.record-actions { padding: var(--space-2) 0 0; }
+  .record-table > tbody > tr > td.empty-state { padding: var(--space-4) 0; }
+  .record-table > tbody > tr > td.record-actions::before, .record-table > tbody > tr > td.empty-state::before { content: none; }
+}
 
 /* Public technical workbench: characters carry the flow; sample outputs derive from user inputs. */
 
@@ -579,12 +584,7 @@ button, .button, .button-link { white-space: nowrap; }
 .team-send .button-row { margin-top: 0; }
 .team-event-log { margin-top: var(--space-5); }
 @media (max-width: 960px) { .team-run-grid { grid-template-columns: minmax(0, 1fr); } }
-.team-worker-compact { display: none; }
-#team-workers td:nth-child(6) .team-text { display: block; min-width: 200px; }
-@media (max-width: 640px) {
-  #team-workers th:nth-child(n+3):nth-child(-n+6), #team-workers td:nth-child(n+3):nth-child(-n+6) { display: none; }
-  #team-workers .team-worker-compact { display: grid; gap: var(--space-1); margin-top: var(--space-1); }
-}
+@media (min-width: 641px) { #team-workers td:nth-child(6) .team-text { display: block; min-width: 200px; } }
 @media (max-width: 640px) { .team-git-row { grid-template-columns: minmax(0, 1fr); } .team-git-row > button { margin-top: 0; justify-self: start; } }
 .team-setup-notes h3 { margin: 0 0 var(--space-1); font-size: 14px; font-weight: 500; }
 .team-setup-notes ul { margin: 0; padding-left: var(--space-5); color: var(--color-muted); font-size: 14px; }

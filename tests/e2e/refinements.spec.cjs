@@ -117,3 +117,48 @@ test('access guidance explains actual precedence, group membership and condition
  const guide=page.locator('.access-guide');await expect(guide).toContainText('explicit deny wins');await expect(guide).toContainText('not nested groups');await expect(guide).toContainText('default deny');await expect(guide).toContainText('No matching allow');
  const report=await new AxeBuilder({page}).include('.access-guide').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();expect(report.violations).toEqual([]);
 });
+
+test('on a phone every table value is readable without scrolling sideways', async ({page}) => {
+  const long = 'unbroken-' + 'x'.repeat(90);
+  const worker = {id: 'atw-long', role: 'worker', agent: long, status: 'failed', turns: 3, usage: {total_tokens: 2511}, active_millis: 4000, last_error: 'check_failed', last_error_message: long};
+  await signIn(page, ADMIN);
+  // Filled records, so an empty table can never pass this test.
+  await page.route('**/api/v1/projects', route => json(route, {items: [{id: 'prj-long', name: long, template: 'blank-python', framework: 'python', namespace: long, status: 'ready'}]}));
+  await page.route('**/api/v1/catalog*', route => json(route, {items: [{name: long, kind: 'model', version: 'v1', metadata: {owner: long}}]}));
+  await page.route('**/api/v1/team-runs/atr-long**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/workers')) return json(route, {items: [worker]});
+    if (path.includes('/workers/')) return json(route, {...worker, transcript: []});
+    if (path.endsWith('/events/stream')) return route.fulfill({status: 200, contentType: 'text/event-stream', body: 'event: end\ndata: {}\n\n'});
+    if (path.endsWith('/events')) return json(route, {events: [], done: true});
+    return json(route, {id: 'atr-long', team_id: 'atm-long', status: 'failed', subject: 'ada', resume_count: 0});
+  });
+  for (const width of [375, 320]) {
+    await page.setViewportSize({width, height: 812});
+    for (const [path, name] of [['projects', 'Projects'], ['catalog', 'Catalog'], ['team-runs?resource=atr-long', 'Workers']]) {
+      await page.goto(`/console/${path}`);
+      const table = page.getByRole('table').filter({hasText: long}).first();
+      await expect(table, `${name} at ${width}`).toBeVisible();
+      const report = await table.evaluate(node => {
+        const problems = [];
+        let labelled = 0;
+        for (const cell of node.querySelectorAll('tbody td')) {
+          const box = cell.getBoundingClientRect(), text = cell.innerText.slice(0, 30);
+          if (!box.width || !box.height) problems.push(`hidden: ${cell.dataset.label}`);
+          if (box.left < 0 || box.right > innerWidth || cell.scrollWidth > cell.clientWidth + 1) problems.push(`outside: ${cell.dataset.label} ${text}`);
+          for (const other of cell.parentElement.children) {
+            const next = other.getBoundingClientRect();
+            if (other !== cell && box.left < next.right - 1 && next.left < box.right - 1 && box.top < next.bottom - 1 && next.top < box.bottom - 1) problems.push(`covered: ${text}`);
+          }
+          if (cell.matches('.record-actions')) continue;
+          if (cell.dataset.label && getComputedStyle(cell, '::before').content.includes(cell.dataset.label)) labelled++;
+          else problems.push(`no label: ${text}`);
+        }
+        if (document.documentElement.scrollWidth > innerWidth + 1) problems.push('the page scrolls sideways');
+        return {problems, labelled};
+      });
+      expect(report.problems, `${name} at ${width}`).toEqual([]);
+      expect(report.labelled, `${name} at ${width}`).toBeGreaterThan(1);
+    }
+  }
+});

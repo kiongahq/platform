@@ -189,16 +189,6 @@ function RunSummary({ run, workers }: { run: TeamRun; workers: TeamWorker[] }) {
     </dl>
   );
 }
-/** At phone width the metric columns collapse into this line, so nothing needs sideways scrolling. */
-function WorkerCompact({ worker }: { worker: TeamWorker }) {
-  const issue = workerIssue(worker);
-  return (
-    <small className="team-worker-compact">
-      Turns {worker.turns ?? NOT_REPORTED}, tokens {tokens(worker.usage)?.toLocaleString("en") ?? NOT_REPORTED}, time {activeTime(worker) ?? NOT_REPORTED}
-      {issue && <span className="team-text">{issue}</span>}
-    </small>
-  );
-}
 function WorkerTable({ workers, selected, onSelect }: { workers: TeamWorker[]; selected?: string; onSelect: (id: string) => void }) {
   return (
     <div id="team-workers">
@@ -206,7 +196,7 @@ function WorkerTable({ workers, selected, onSelect }: { workers: TeamWorker[]; s
         rows={workers}
         columns={[
           { key: "agent", label: "Worker", render: (row) => <><span className="team-mono">{row.agent}</span>{row.role === "coordinator" && <small>Coordinator</small>}</> },
-          { key: "status", label: "Status", render: (row) => <><Status value={row.status} />{row.status === "waiting_retry" && row.next_attempt_at && <small>Next attempt {formatTime(row.next_attempt_at)}</small>}<WorkerCompact worker={row as TeamWorker} /></> },
+          { key: "status", label: "Status", render: (row) => <><Status value={row.status} />{row.status === "waiting_retry" && row.next_attempt_at && <small>Next attempt {formatTime(row.next_attempt_at)}</small>}</> },
           { key: "turns", label: "Turns", render: (row) => row.turns ?? NOT_REPORTED },
           { key: "tokens", label: "Tokens", render: (row) => tokens(row.usage)?.toLocaleString("en") ?? NOT_REPORTED },
           { key: "time", label: "Time", render: (row) => activeTime(row as TeamWorker) ?? NOT_REPORTED },
