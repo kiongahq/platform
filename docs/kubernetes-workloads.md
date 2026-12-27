@@ -239,6 +239,14 @@ operator publishes it, the gateway falls back to the agent's Service.
 
 ## Model deployment
 
+Registering, downloading and serving a model are three separate steps.
+Registering saves a record: the name, the version and the address of the
+weights. For a Hugging Face model the version is the exact commit. Registering
+downloads no weights and starts no model server. The weights of a Hugging Face
+model are downloaded only when you run the generated code in a workspace, and
+Kionga does not record that download. A version takes requests only when its
+deployment status is `serving`.
+
 `POST /api/v1/models/{id}/deploy` applies one `KiongaModelDeployment` per
 model name and project with `modelName`, `version`, `canaryWeight` and, for a
 canary, `canaryVersion`. The stable version is `serving` once `Ready=True`

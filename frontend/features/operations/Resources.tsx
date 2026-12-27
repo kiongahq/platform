@@ -5,6 +5,7 @@ import type { List, TeamRun } from "@/features/teams/types";
 import {CodeBlock} from "@/components/ui/CodeBlock";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api";
+import { shortRevision, valueLabel } from "@/lib/labels";
 import {
   can,
   date,
@@ -422,6 +423,25 @@ export function ModelPredictForm({ model, onResult }: { model: RecordData; onRes
   );
 }
 
+const isHubModel = (model: RecordData) => !!model.artifact_uri?.startsWith("hf://");
+/** Registering, downloading and serving are separate steps. Say how far this version got. */
+export function modelReadiness(model: RecordData): RecordData {
+  const serving: Record<string, string> = {
+    serving: "Reported ready. Requests go to its endpoint.",
+    pending: "Starting. Not ready for requests.",
+    deploying: "Starting. Not ready for requests.",
+    failed: "Not ready. The last deployment failed.",
+    not_deployed: "Not deployed. No model server runs for this version.",
+  };
+  return {
+    registration: "Saved. Kionga holds the name, version and address.",
+    weights: isHubModel(model)
+      ? "On Hugging Face. Registering did not download them."
+      : "Expected at the registered address. Registering did not check them.",
+    serving: serving[model.deployment_status] || valueLabel(model.deployment_status),
+  };
+}
+
 export function Models({ identity, project, resource, onNavigate }: OperationsProps) {
   const query = useResource("/api/v1/models"),
     projects = useResource("/api/v1/project-options");
@@ -450,7 +470,11 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
   }
   return (
     <>
-      <p>Registered model versions, quality gates and serving deployments.</p>
+      <p>
+        Registered model versions, quality gates and serving deployments.
+        Registering saves a record. It downloads no weights and starts no model
+        server.
+      </p>
       {action.feedback}
       <section className="panel">
         <h2>Registry</h2>
@@ -464,13 +488,14 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                 render: (row) => (
                   <button
                     className="text-button"
+                    title={`${row.name} v${row.version}`}
                     onClick={() => { setSelected(row); onNavigate("models", row.id); }}
                   >
-                    {row.name} v{row.version}
+                    {row.name} v{shortRevision(row.version)}
                   </button>
                 ),
               },
-              { key: "stage", label: "Stage" },
+              { key: "stage", label: "Stage", render: (row) => valueLabel(row.stage) },
               {
                 key: "gate_status",
                 label: "Quality gate",
@@ -494,6 +519,11 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                     )}
                   </>
                 ),
+              },
+              {
+                key: "artifact_uri",
+                label: "Weights",
+                render: (row) => isHubModel(row) ? "On Hugging Face, not downloaded by Kionga" : "At the registered address",
               },
               {
                 key: "metrics",
@@ -647,17 +677,27 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
         <Modal
           title={
             selected.hubImport
-              ? "Register Hub model"
-              : `${selected.name} v${selected.version}`
+              ? `Register ${selected.id}`
+              : `${selected.name} v${shortRevision(selected.version)}`
           }
           onClose={() => { setSelected(null); if (!selected.hubImport) onNavigate("models", ""); }}
         >
           {selected.hubImport ? (
+            <>
+            <p>
+              This saves the name, exact commit, task and license of{" "}
+              <strong>{selected.id}</strong> in a project. It downloads no
+              weights and starts no model server.
+            </p>
+            <p>
+              Next, you get code that downloads the weights into a workspace.
+              A Hugging Face model cannot be deployed from this page.
+            </p>
             <Form
               initial={{ project_id: project, revision: "main" }}
               fields={[
                 projectField(items(projects.data)),
-                { name: "revision", label: "Revision", required: true },
+                { name: "revision", label: "Revision", required: true, help: "A branch, tag or commit. Kionga saves the exact commit it points to now." },
               ]}
               submit="Register model"
               onSubmit={async (value) => {
@@ -671,13 +711,19 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                 query.reload();
               }}
             />
+            </>
           ) : (
-            <Facts value={selected} />
+            <>
+              <h3>What is ready</h3>
+              <Facts value={modelReadiness(selected)} />
+              <h3>Model record</h3>
+              <Facts value={selected} />
+            </>
           )}
         </Modal>
       )}
       {deploying && (
-        <Modal title={`Deploy ${deploying.name} v${deploying.version}`} onClose={() => setDeploying(null)}>
+        <Modal title={`Deploy ${deploying.name} v${shortRevision(deploying.version)}`} onClose={() => setDeploying(null)}>
           {canSplit ? (
             <p>
               Once this version is ready, a canary weight from 1 to 99 sends that
@@ -721,7 +767,8 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
       {notebook && (
         <Modal title="Download model weights" onClose={() => setNotebook("")}>
           <p>
-            The pinned model revision downloads without executing repository
+            Kionga does not download weights itself. Run this code in a workspace
+            to download the pinned revision there. It does not execute repository
             code. Connect private accounts through Settings.
           </p>
           <CodeBlock language="python">{notebook}</CodeBlock>

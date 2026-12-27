@@ -5,7 +5,7 @@ import React from "react";
 import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
 import { applicationFormValues, applicationRequest } from "../features/operations/Applications";
-import { functionTriggerOptions } from "../features/operations/Resources";
+import { functionTriggerOptions, modelReadiness } from "../features/operations/Resources";
 import { ownerLabel } from "../features/operations/Pipelines";
 import type { Identity } from "../lib/types";
 const identity: Identity = {
@@ -989,6 +989,48 @@ test("agent log source uses authorized project runs and shows metadata only", as
   await view.findByText("step.started");
   assert.equal(view.queryByText("private input"), null);
   assert.equal(calls.some(c=>c.path.includes("/a/events")),false);
+});
+
+const HUB_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+test("the register dialog names the model and says that nothing is downloaded or served", async () => {
+  setup({
+    "/api/v1/models": { items: [] },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+  });
+  const search = globalThis.fetch;
+  globalThis.fetch = async (input, options) => String(input).includes("huggingface")
+    ? new Response(JSON.stringify({ items: [{ id: "org/tiny-model", tags: [] }] }), { status: 200, headers: { "Content-Type": "application/json" } })
+    : search(input, options);
+  const view = app("models");
+  fireEvent.click(view.getByRole("button", { name: "Search models" }));
+  fireEvent.click(await view.findByRole("button", { name: "Register in project" }));
+  const dialog = view.getByRole("dialog", { name: "Register org/tiny-model" });
+  assert.match(dialog.textContent!, /downloads no weights and starts no model server/);
+  assert.match(dialog.textContent!, /saves the exact commit/i);
+});
+
+test("the registry shortens a commit and separates registration, weights and serving", async () => {
+  setup({
+    "/api/v1/models": { items: [
+      { id: "hub", project_id: "p1", name: "org/tiny-model", version: HUB_COMMIT, stage: "candidate", artifact_uri: `hf://org/tiny-model@${HUB_COMMIT}`, gate_status: "needs_evaluation", deployment_status: "not_deployed" },
+      { id: "own", project_id: "p1", name: "churn", version: "3", stage: "production", artifact_uri: "s3://models/churn", gate_status: "passed", deployment_status: "serving" },
+    ] },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+  });
+  const view = app("models");
+  const name = await view.findByRole("button", { name: "org/tiny-model v0123456789ab" });
+  assert.equal(name.title, `org/tiny-model v${HUB_COMMIT}`);
+  const row = name.closest("tr")!.textContent!;
+  assert.match(row, /On Hugging Face, not downloaded by Kionga/);
+  assert.match(row, /not deployed/);
+  assert.match(row, /needs evaluation/);
+  fireEvent.click(name);
+  const text = view.getByRole("dialog", { name: "org/tiny-model v0123456789ab" }).textContent!;
+  assert.match(text, /Registering did not download them/);
+  assert.match(text, /No model server runs for this version/);
+  assert.ok(text.includes(HUB_COMMIT), "the full commit stays available");
+  assert.match(modelReadiness({ artifact_uri: "s3://models/churn", deployment_status: "serving" }).serving, /Reported ready/);
+  assert.equal(modelReadiness({ deployment_status: "rolled_back" }).serving, "Rolled back");
 });
 
 test("the project record uses plain labels and shows the owner by name", async () => {
