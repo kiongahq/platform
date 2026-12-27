@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/platform"
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
@@ -202,10 +203,15 @@ func filterAgents(items []api.Agent, allowed map[string]bool) []api.Agent {
 	return result
 }
 
+// scopedCatalog is the part of a catalog source that one person may discover.
 type scopedCatalog struct {
-	repository store.Repository
+	repository platform.CatalogSource
 	allowed    map[string]bool
 	authz      *authorizer
+}
+
+func scopeCatalog(repository store.Repository, source platform.CatalogSource, a *authorizer) scopedCatalog {
+	return scopedCatalog{source, allowedProjectIDs(repository, a.principal), a}
 }
 
 func (s scopedCatalog) Models() []api.Model {

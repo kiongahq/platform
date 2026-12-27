@@ -39,6 +39,12 @@ type authorizer struct {
 	bindings  []policy.Binding
 	base      policy.Context
 	tags      map[string]map[string]string
+	// viewer is set when the decisions are not for the person themself but for
+	// an answer to viewer, as they really are now. Decisions by the tags of a
+	// project tell that it exists, so the tags of one that viewer cannot open
+	// are left out, and tagsLeftOut says so.
+	viewer      *authorizer
+	tagsLeftOut bool
 	// unavailable is set when something a decision depends on could not be
 	// read: the caller's profile, groups, attached policies or a resource's
 	// tags. A deny may be among them, so nothing is allowed.
@@ -180,8 +186,19 @@ func (a *authorizer) resourceTags(resource string) map[string]string {
 		tags = projectTags(project)
 	}
 	a.markUnavailable("a project's tags", err)
+	// viewer is asked first, so that a missing project takes the same reads.
+	if a.viewer != nil && (!a.viewer.opensProject(id) || err != nil) {
+		tags, a.tagsLeftOut = map[string]string{}, true
+	}
 	a.tags[id] = tags
 	return tags
+}
+
+// opensProject reports whether this person may open the page of a project,
+// if there is one with this ID.
+func (a *authorizer) opensProject(id string) bool {
+	resource := policy.ProjectResource(id)
+	return auth.Allowed(a.principal, http.MethodGet, "/api/v1/projects/"+id) && a.allowed(policy.ProjectRead, resource)
 }
 
 // taggedProjectID returns the project whose tags count for resource: its own,
@@ -302,7 +319,7 @@ func (a *authorizer) visibleProjects(items []api.Project) []api.Project {
 		// The list already holds each project: derive its tags here rather
 		// than one store lookup per project (an N+1 that made listing
 		// hundreds of projects take seconds under load).
-		if _, cached := a.tags[item.ID]; !cached {
+		if _, cached := a.tags[item.ID]; !cached && a.viewer == nil {
 			a.tags[item.ID] = projectTags(item)
 		}
 		if a.allowed(policy.ProjectRead, policy.ProjectResource(item.ID)) {

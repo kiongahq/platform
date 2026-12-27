@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/platform"
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
@@ -296,17 +297,19 @@ func listsEveryStore(caller *authorizer) bool {
 func (q accessQuestion) storageRoutes(page, registered string) []accessRoute {
 	caller := q.caller
 	routes := []accessRoute{q.route("Storage page", http.MethodGet, page, q.bucketLimit())}
+	// Read before the stores, whether or not there is one for this bucket.
+	reads := caller.allowed(policy.StorageList, q.resource)
+	reachable, assigned := allowedProjectIDs(q.s.store, caller.principal), allowedProjectIDs(q.s.store, q.a.principal)
 	for _, item := range store.ListDocs[api.StorageConnection](q.s.store, store.StorageConnectionKind) {
-		resource := policy.BucketResource(item.Bucket)
-		if resource != q.resource {
+		if policy.BucketResource(item.Bucket) != q.resource {
 			continue
 		}
 		path := "/api/v1/registered-storage/" + item.ID + registered
-		visible := q.callerReads(path, policy.StorageList, resource) && q.s.storageConnectionAllowed(caller.principal, item)
+		visible := reads && auth.Allowed(caller.principal, http.MethodGet, path) && storeOpenTo(reachable, item)
 		if !listsEveryStore(caller) && !visible {
 			continue
 		}
-		limit := accessLimit{Name: "Projects of the store", Passed: q.s.storageConnectionAllowed(q.a.principal, item), Reason: "The store is open to one of this person's projects."}
+		limit := accessLimit{Name: "Projects of the store", Passed: storeOpenTo(assigned, item), Reason: "The store is open to one of this person's projects."}
 		if !limit.Passed {
 			limit.Reason = "The store is not open to any of this person's projects."
 		}
@@ -353,13 +356,17 @@ func (q accessQuestion) workspaceRoutes() []accessRoute {
 // the person may deploy it, and to someone who can look up the stored function
 // now.
 func (q accessQuestion) functionQuota() accessLimit {
+	// Everything is read whether or not there is such a function, so that a
+	// hidden one does not take longer than a missing one.
+	reads := q.callerReads("/api/v1/functions", policy.FunctionRead, q.resource)
+	reachable := projectAllowed(q.s.store, q.caller.principal, q.project())
+	assigned := projectAllowed(q.s.store, q.a.principal, q.project())
+	quota := quotaLimit("Function quota", enforceFunctionQuota(q.s.store, q.a.principal))
 	existing, err := q.s.store.Function(q.name())
-	stored := policy.FunctionResource(existing.ProjectID, existing.Name)
-	if err == nil && stored == q.resource && q.decision.Allowed && projectAllowed(q.s.store, q.a.principal, existing.ProjectID) &&
-		q.callerReads("/api/v1/functions", policy.FunctionRead, stored) && projectAllowed(q.s.store, q.caller.principal, existing.ProjectID) {
+	if err == nil && policy.FunctionResource(existing.ProjectID, existing.Name) == q.resource && q.decision.Allowed && assigned && reads && reachable {
 		return accessLimit{Name: "Function quota", Passed: true, Reason: "Replacing a function takes no new capacity."}
 	}
-	return quotaLimit("Function quota", enforceFunctionQuota(q.s.store, q.a.principal))
+	return quota
 }
 
 // agentCapacity asks for the smallest agent there is: when that is refused,
@@ -374,31 +381,18 @@ func (q accessQuestion) agentCapacity() accessLimit {
 	return quotaLimit("Agent capacity", err)
 }
 
-// hideUnseenTags makes the policies of a answer without the tags of the
-// project in resource, unless caller can open that project now. A condition
-// on tags would tell that the project exists, and what its tags are. The note
-// it returns is the same for a project that does not exist.
-func hideUnseenTags(caller, a *authorizer, resource string) string {
-	id := taggedProjectID(resource)
-	if id == "" {
-		return ""
-	}
-	project, err := a.store.Project(id)
-	a.markUnavailable("a project's tags", err)
-	stored := policy.ProjectResource(project.ID)
-	if err == nil && auth.Allowed(caller.principal, http.MethodGet, "/api/v1/projects/"+id) && caller.allowed(policy.ProjectRead, stored) {
-		return ""
-	}
-	a.tags[id] = map[string]string{}
+// tagsNote says that tags were left out where a policy goes by them. It is the
+// same for a project that does not exist.
+func (a *authorizer) tagsNote() string {
 	conditional := func(statement policy.Statement) bool {
 		return statement.Conditions != nil && len(statement.Conditions.ResourceTags) > 0
 	}
-	if !slices.ContainsFunc(a.bindings, func(binding policy.Binding) bool {
+	if !a.tagsLeftOut || !slices.ContainsFunc(a.bindings, func(binding policy.Binding) bool {
 		return slices.ContainsFunc(binding.Policy.Statements, conditional)
 	}) {
 		return ""
 	}
-	return "You cannot see a project with this ID now, so conditions on its tags count as not met. The real answer can differ."
+	return "You cannot open a project that this answer depends on now, or there is none with this ID, so conditions on its tags count as not met. The real answer can differ."
 }
 
 // callerReads reports whether the caller can read the resource on the route at
@@ -420,15 +414,18 @@ func (q accessQuestion) catalogLimits() []accessLimit {
 		limit.Reason = "The catalog leaves out models and agents of projects that are not assigned."
 		return []accessLimit{limit}
 	}
-	contains := func(a *authorizer) bool {
-		return slices.ContainsFunc(q.s.catalogItems(a), func(item api.CatalogItem) bool {
+	contains := func(source platform.CatalogSource) bool {
+		return slices.ContainsFunc(platform.Catalog(source), func(item api.CatalogItem) bool {
 			return policy.CatalogResource(item.Kind, item.Name) == q.resource
 		})
 	}
-	if !q.callerReads("/api/v1/catalog", policy.CatalogRead, q.resource) || !contains(q.caller) {
+	// The person's catalog is made from what the caller sees: an item of the
+	// same name in a project that the caller cannot see is not mentioned.
+	seen := scopeCatalog(q.s.store, q.s.store, q.caller)
+	if !q.callerReads("/api/v1/catalog", policy.CatalogRead, q.resource) || !contains(seen) {
 		return []accessLimit{{Name: limit.Name, Reason: "The item is not in the catalog you can see now, so the simulator does not say whether it exists."}}
 	}
-	if limit.Passed = contains(q.a); !limit.Passed {
+	if limit.Passed = contains(scopeCatalog(q.s.store, seen, q.a)); !limit.Passed {
 		limit.Reason = "This person's catalog leaves the item out: its project is not assigned, or they may not read what it stands for."
 	}
 	return []accessLimit{limit}

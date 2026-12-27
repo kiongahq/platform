@@ -908,7 +908,7 @@ func (s *Server) components(w http.ResponseWriter, _ *http.Request) {
 
 // catalogItems is the catalog within a person's projects, before catalog:Read.
 func (s *Server) catalogItems(a *authorizer) []api.CatalogItem {
-	return platform.Catalog(scopedCatalog{s.store, allowedProjectIDs(s.store, a.principal), a})
+	return platform.Catalog(scopeCatalog(s.store, s.store, a))
 }
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {

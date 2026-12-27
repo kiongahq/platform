@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -875,6 +876,185 @@ func TestSimulatorNamesStoresOnlyToWhoCanListThem(t *testing.T) {
 		answer := s.answerAccess(caller, caller, policy.StorageRead, about, caller.check(policy.StorageRead, about))
 		if told := strings.Contains(mustJSON(t, answer), "Lake"); told != test.told || (answer.Note == "") != test.told {
 			t.Errorf("%s: told of the store is %v, want %v: %+v", name, told, test.told, answer)
+		}
+	}
+}
+
+// taggedProject adds a project of owner with one model and one agent.
+func (f *limitsFixture) taggedProject(owner, model, agent string) string {
+	f.t.Helper()
+	project, err := f.repo.CreateProject(api.CreateProjectRequest{Name: "Tagged", Template: "none", OwnerSubject: owner}, "root")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.repo.RegisterModel(api.RegisterModelRequest{ProjectID: project.ID, Name: model, Version: "1", ArtifactURI: "models:/" + model + "/1"}, "root"); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.repo.DeployAgent(api.DeployAgentRequest{ProjectID: project.ID, OwnerSubject: "root", Name: agent, Version: "1", Image: "ghcr.io/acme/a:1", GraphModule: "app.graph:graph"}, "root"); err != nil {
+		f.t.Fatal(err)
+	}
+	return project.ID
+}
+
+// The catalog is made with the policies on models and agents, and these can go
+// by the tags of projects that the question does not name. Somebody who sees a
+// model but cannot open its project does not learn the tags from that.
+func TestSimulatorDoesNotTellTagsThroughTheCatalog(t *testing.T) {
+	const person = limitsPerson
+	for _, opens := range []bool{false, true} {
+		for kind, name := range map[string]string{"model": "forecast", "agent": "planner"} {
+			t.Run(kind+", the project can be opened: "+strconv.FormatBool(opens), func(t *testing.T) {
+				said := func(owner string) (accessAnswer, string) {
+					f := newLimitsFixture(t)
+					project := f.taggedProject(owner, "forecast", "planner")
+					if _, err := f.repo.UpsertUserAccess(person, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{project}}, "root"); err != nil {
+						t.Fatal(err)
+					}
+					statements := []policy.Statement{{Sid: "Tagged", Effect: policy.Deny, Actions: []string{policy.ModelRead, policy.AgentRead}, Resources: []string{"*"},
+						Conditions: &policy.Conditions{IPCIDR: []string{"10.0.0.0/8"}, ResourceTags: map[string]string{"owner": "boss"}}}}
+					if !opens {
+						statements = append(statements, policy.Statement{Sid: "Closed", Effect: policy.Deny, Actions: []string{policy.ProjectRead}, Resources: []string{"*"}})
+					}
+					f.attachAll(person, statements)
+					if body := f.call(person, auth.RoleUser, http.MethodGet, "/api/v1/catalog", "").Body.String(); !strings.Contains(body, `"`+name+`"`) {
+						t.Fatalf("the person's own catalog has no %s: %s", name, body)
+					}
+					if code := f.call(person, auth.RoleUser, http.MethodGet, "/api/v1/projects/"+project, "").Code; (code == http.StatusOK) != opens {
+						t.Fatalf("the project's own page = %d", code)
+					}
+					answer, decision := f.explainUnder(url.Values{"ip": {"10.0.0.1"}}, person, auth.RoleUser, person, policy.CatalogRead, policy.CatalogResource(kind, name))
+					return answer, mustJSON(t, []any{answer, decision})
+				}
+				answer, tagged := said("boss")
+				if _, other := said("somebody"); (tagged != other) != opens {
+					t.Errorf("told apart is %v, want %v:\n%s\n%s", tagged != other, opens, tagged, other)
+				}
+				if strings.Contains(answer.Note, "conditions on its tags") == opens {
+					t.Errorf("the note: %q", answer.Note)
+				}
+			})
+		}
+	}
+}
+
+// A model of the same name in a project that the person asking cannot see is
+// not counted for the person asked about.
+func TestSimulatorDoesNotCountAHiddenItemOfTheSameName(t *testing.T) {
+	said := func(model string) string {
+		f := newLimitsFixture(t)
+		project := f.taggedProject("root", model, "planner")
+		for subject, id := range map[string]string{limitsPerson: project, "helpdesk": "prj-demo"} {
+			if _, err := f.repo.UpsertUserAccess(subject, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{id}}, "root"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.attach("helpdesk", policy.Allow, policy.PolicyRead)
+		answer, _ := f.explain("helpdesk", auth.RoleUser, limitsPerson, policy.CatalogRead, policy.CatalogResource("model", "churn"))
+		return mustJSON(t, answer)
+	}
+	if same, other := said("churn"), said("forecast"); same != other {
+		t.Errorf("the answer tells of a hidden model:\n%s\n%s", same, other)
+	}
+}
+
+// readsStore writes down what is read, without the names.
+type readsStore struct {
+	*store.Store
+	mu    sync.Mutex
+	reads []string
+}
+
+func (s *readsStore) read(what string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads = append(s.reads, what)
+}
+
+func (s *readsStore) taken() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reads := s.reads
+	s.reads = nil
+	return reads
+}
+
+func (s *readsStore) Project(id string) (api.Project, error) {
+	s.read("project")
+	return s.Store.Project(id)
+}
+func (s *readsStore) Projects() []api.Project { s.read("projects"); return s.Store.Projects() }
+func (s *readsStore) Function(name string) (api.Function, error) {
+	s.read("function")
+	return s.Store.Function(name)
+}
+func (s *readsStore) Functions() []api.Function { s.read("functions"); return s.Store.Functions() }
+func (s *readsStore) Models() []api.Model       { s.read("models"); return s.Store.Models() }
+func (s *readsStore) Agents() []api.Agent       { s.read("agents"); return s.Store.Agents() }
+func (s *readsStore) Runs() []api.PipelineRun   { s.read("runs"); return s.Store.Runs() }
+func (s *readsStore) AccessFor(subject string) (api.UserAccess, error) {
+	s.read("access")
+	return s.Store.AccessFor(subject)
+}
+func (s *readsStore) GetDocument(kind, id string) (json.RawMessage, error) {
+	s.read("one " + kind)
+	return s.Store.GetDocument(kind, id)
+}
+func (s *readsStore) ListDocuments(kind string) []json.RawMessage {
+	s.read("all " + kind)
+	return s.Store.ListDocuments(kind)
+}
+func (s *readsStore) ReadDocuments(kind string) ([]json.RawMessage, error) {
+	s.read("all " + kind)
+	return s.Store.ReadDocuments(kind)
+}
+
+// Something hidden takes the same reads as something that does not exist, so
+// the time of an answer does not tell them apart by a round trip to the
+// database. A question of another kind does not read a project at all.
+func TestSimulatorReadsTheSameForHiddenAndMissing(t *testing.T) {
+	f := newLimitsFixture(t)
+	reads := &readsStore{Store: f.repo}
+	static, _ := fs.Sub(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}}, ".")
+	f.handler = New(reads, static)
+	hidden := f.taggedProject("root", "forecast", "planner")
+	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: hidden, Name: "elsewhere", Image: "ghcr.io/acme/e:1"}, "root", "root"); err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range []string{limitsPerson, "helpdesk"} {
+		if _, err := f.repo.UpsertUserAccess(subject, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"}, Compute: api.ComputeGrant{Profile: "custom", MaxFunctions: 1}}, "root"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.attachAll("helpdesk", []policy.Statement{
+		{Sid: "Ask", Effect: policy.Allow, Actions: []string{policy.PolicyRead}, Resources: []string{"*"}},
+		{Sid: "Hide", Effect: policy.Deny, Actions: []string{policy.FunctionRead, policy.StorageList, policy.CatalogRead}, Resources: []string{"*"}},
+	})
+	for name, test := range map[string]struct{ action, hidden, missing string }{
+		"a function":                     {policy.FunctionDeploy, policy.FunctionResource("prj-demo", "score"), policy.FunctionResource("prj-demo", "zzzz")},
+		"a function of a hidden project": {policy.FunctionDeploy, policy.FunctionResource(hidden, "elsewhere"), policy.FunctionResource("prj-zzzz", "elsewhere")},
+		"a function of another project":  {policy.FunctionDeploy, policy.FunctionResource("prj-demo", "elsewhere"), policy.FunctionResource("prj-demo", "zzzz")},
+		"a project":                      {policy.PipelineRun, policy.PipelineResource(hidden, "flow"), policy.PipelineResource("prj-zzzz", "flow")},
+		"a store":                        {policy.StorageRead, policy.BucketResource("finance-private"), policy.BucketResource("zzzz")},
+		"a catalog item":                 {policy.CatalogRead, policy.CatalogResource("model", "churn"), policy.CatalogResource("model", "zzzz")},
+		"a model of a hidden project":    {policy.CatalogRead, policy.CatalogResource("model", "forecast"), policy.CatalogResource("model", "zzzz")},
+		"another kind":                   {policy.FunctionDeploy, policy.ModelResource(hidden, "score"), policy.ModelResource("prj-zzzz", "score")},
+	} {
+		for _, caller := range []string{"helpdesk", limitsPerson} {
+			if caller == limitsPerson && (name == "a function" || name == "a store" || name == "a catalog item") {
+				continue // not hidden from them
+			}
+			taken := func(resource string) []string {
+				reads.taken()
+				f.explain(caller, auth.RoleUser, limitsPerson, test.action, resource)
+				return reads.taken()
+			}
+			known, unknown := taken(test.hidden), taken(test.missing)
+			if !slices.Equal(known, unknown) || len(known) == 0 {
+				t.Errorf("%s asks about %s: the hidden one reads\n%v\nand the missing one\n%v", caller, name, known, unknown)
+			}
+			if slices.Contains(known, "project") == (name == "another kind") && !strings.HasPrefix(test.hidden, "kionga:catalog") && !strings.HasPrefix(test.hidden, "kionga:storage") {
+				t.Errorf("%s asks about %s: reads %v", caller, name, known)
+			}
 		}
 	}
 }

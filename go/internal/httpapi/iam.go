@@ -132,14 +132,16 @@ func bootstrapUsername() string {
 
 // subjectAuthorizer resolves the principal an IAM read asks about. Callers
 // may always ask about themselves; asking about anyone else needs
-// policy:Read on that user.
+// policy:Read on that user. The caller is the viewer of the result.
 func (s *Server) subjectAuthorizer(w http.ResponseWriter, r *http.Request, base policy.Context) (*authorizer, string, bool) {
-	caller := principal(r)
+	caller, viewer := principal(r), s.authorizerFor(r)
 	target := store.CanonicalSubject(r.URL.Query().Get("principal"))
 	if target == "" || target == caller.Subject {
-		return newAuthorizer(s.store, caller, base), "session", true
+		a := newAuthorizer(s.store, caller, base)
+		a.viewer = viewer
+		return a, "session", true
 	}
-	if decision := s.authorizerFor(r).check(policy.PolicyRead, policy.UserResource(target)); !decision.Allowed {
+	if decision := viewer.check(policy.PolicyRead, policy.UserResource(target)); !decision.Allowed {
 		decision.Reason = "Only administrators can explain another principal's access. " + decision.Reason
 		writeDenied(w, decision)
 		return nil, "", false
@@ -149,7 +151,9 @@ func (s *Server) subjectAuthorizer(w http.ResponseWriter, r *http.Request, base 
 		writeUnavailable(w, "reading an access profile", err)
 		return nil, "", false
 	}
-	return newAuthorizer(s.store, value, base), source, true
+	a := newAuthorizer(s.store, value, base)
+	a.viewer = viewer
+	return a, source, true
 }
 
 func principalSummary(a *authorizer, source string) map[string]any {
@@ -206,11 +210,13 @@ func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	caller := s.authorizerFor(r)
-	note := hideUnseenTags(caller, a, resource)
+	if !policy.AsksAbout(action, resource) {
+		// No route asks this, so nothing is read for it, tags included.
+		a.tags[taggedProjectID(resource)] = map[string]string{}
+	}
 	decision := a.check(action, resource)
-	answer := s.answerAccess(caller, a, action, resource, decision)
-	answer.Note = strings.TrimSpace(answer.Note + " " + note)
+	answer := s.answerAccess(a.viewer, a, action, resource, decision)
+	answer.Note = strings.TrimSpace(answer.Note + " " + a.tagsNote())
 	writeJSON(w, http.StatusOK, map[string]any{"principal": principalSummary(a, source), "decision": decision, "access": answer})
 }
 

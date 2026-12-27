@@ -96,7 +96,8 @@ A resource of another kind than the action uses, such as `function:Deploy` on
 A policy can have a condition on the tags of a project (`resource_tags`). The
 simulator uses the tags only for someone who can open that project now. For
 anyone else the condition counts as not met, both in `decision` and in `access`,
-and `note` says that the real answer can differ.
+and `note` says that the real answer can differ. This includes the projects of
+the models and agents in the catalog.
 
 A resource is read as the routes read it. `kionga:user/%20ada%20` and
 `kionga:user/%61da` are both `kionga:user/ada`, and `decision` names that one.
