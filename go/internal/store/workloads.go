@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -303,7 +304,8 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 		return api.GitRepository{}, errors.New("repository URL must not contain spaces or backslashes")
 	}
 	var host, path string
-	if address, ssh := strings.CutPrefix(raw, "git@"); ssh {
+	address, ssh := strings.CutPrefix(raw, "git@")
+	if ssh {
 		address, inBrackets := strings.CutPrefix(address, "[")
 		if inBrackets {
 			host, path, _ = strings.Cut(address, "]:")
@@ -317,6 +319,12 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 		parsed, err := url.Parse(raw)
 		if err == nil {
 			host = gitHost(parsed.Hostname(), strings.HasPrefix(parsed.Host, "["))
+			// url.Parse accepts any digits as a port.
+			if port := parsed.Port(); port != "" {
+				if number, bad := strconv.ParseUint(port, 10, 16); bad != nil || number == 0 {
+					host = ""
+				}
+			}
 		}
 		if err != nil || parsed.Scheme != "https" || host == "" {
 			return api.GitRepository{}, errors.New("repository URL must be a full HTTPS address, " + gitAddressExample + ", or the git@host:path SSH form")
@@ -328,6 +336,10 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 			return api.GitRepository{}, errors.New("repository URL must not contain ? or #, use the address of the repository itself, " + gitAddressExample)
 		}
 		path = parsed.Path
+	}
+	if _, known := gitHosts[host]; ssh && !known {
+		// On a server of one's own, git@host:./name.git is a path from the home folder.
+		path = strings.TrimPrefix(path, "./")
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	for _, part := range parts {

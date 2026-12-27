@@ -11,14 +11,15 @@ import {
 /** Account credentials stay server-side; imports use the normal, authorized project APIs. */
 /** What is the same in every address of one repository on GitHub: the gateway
  * also accepts the SSH form, www., a dot after the host, the default port,
- * escaped letters and more than one slash before the owner. */
-function repositoryKey(address: string) {
+ * escaped letters in HTTPS addresses and more than one slash before the owner.
+ * An address that cannot be read has no key and is no repository's address. */
+export function repositoryKey(address: string) {
   try {
-    const url = new URL(
-      address.trim().replace(/^git@([^:/]+):\/*/, "https://$1/"),
-    );
+    const ssh = /^git@([^:/]+):(.*)$/.exec(address.trim());
+    const url = new URL(ssh ? `https://${ssh[1]}/` : address.trim());
     const host = url.host.replace(/^www\./, "").replace(/\.(?=:|$)/, "");
-    const path = decodeURIComponent(url.pathname)
+    // SSH sends the path as it is written, so %6D is no letter there.
+    const path = (ssh ? ssh[2] : decodeURIComponent(url.pathname))
       .replace(/^\/+|\/+$/g, "")
       .replace(/\.git$/i, "");
     return `${host}/${path}`.toLowerCase();
@@ -71,10 +72,9 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
       for (const repository of repositories.data?.items || []) {
         if (!selected.includes(repository.id)) continue;
         try {
+          const key = repositoryKey(repository.html_url);
           const project = items(existing).find(
-            (item) =>
-              repositoryKey(item.repository?.url || "") ===
-              repositoryKey(repository.html_url),
+            (item) => key && repositoryKey(item.repository?.url || "") === key,
           );
           if (project)
             await request(

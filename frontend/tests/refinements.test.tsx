@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {render,cleanup,waitFor,fireEvent} from '@testing-library/react';
 import {Table,Facts} from '../features/operations/shared';
 import {FileTree} from '../components/ui/FileTree';
-import {GitHubConnection} from '../components/console/GitHubConnection';
+import {GitHubConnection,repositoryKey} from '../components/console/GitHubConnection';
 afterEach(()=>{cleanup();mock.restoreAll();});
 test('catalog versions with the same names remain distinct across table updates',()=>{
  const errors=mock.method(console,'error',()=>{});
@@ -32,6 +32,24 @@ test('produced files form nested expandable directories rather than flat paths',
  assert.equal(view.container.querySelectorAll('details').length,3);
  assert.equal(view.container.querySelector('summary')?.textContent,'src');
  assert.equal(view.container.querySelector('details details summary')?.textContent,'app');
+});
+test('addresses of one GitHub repository have one key, and an address that cannot be read has none',()=>{
+ const key=repositoryKey('https://github.com/org/model');
+ assert.equal(key,'github.com/org/model');
+ for(const same of ['https://github.com/org/%6Dodel','https://www.github.com:443//Org/model.git/','git@github.com:org/model.git','git@GitHub.com.:/org/model'])assert.equal(repositoryKey(same),key,same);
+ // SSH sends the path as it is written. This names another repository.
+ for(const other of ['git@github.com:org/%6Dodel.git','https://github.com:8443/org/model','https://gitlab.com/org/model'])assert.ok(repositoryKey(other)&&repositoryKey(other)!==key,other);
+ for(const unreadable of ['','https://github.com/org/%zz','https://github.com:65536/org/model','org/model'])assert.equal(repositoryKey(unreadable),'',unreadable);
+});
+test('an address that cannot be read matches no project',async()=>{
+ const posts:string[]=[];
+ globalThis.fetch=async(input,options)=>{const path=String(input);if(options?.method&&options.method!=='GET')posts.push(options.method+' '+path);
+ const result=path==='/api/v1/settings/github'?{connected:true,configured:true,username:'alice'}:path==='/api/v1/settings/github/repositories'?{items:[{id:1,full_name:'org/odd',html_url:'https://github.com/org/%zz',default_branch:'main'}]}:path==='/api/v1/projects'?[{id:'prj-none'},{id:'prj-broken',repository:{url:'https://github.com/other/%zz'}}]:{};
+ return new Response(JSON.stringify(result),{status:200});};
+ const view=render(<GitHubConnection canImport/>);
+ fireEvent.click(await view.findByRole('checkbox'));
+ fireEvent.click(view.getByRole('button',{name:'Sync 1 selected'}));
+ await waitFor(()=>assert.deepEqual(posts,['POST /api/v1/projects']));
 });
 test('GitHub synchronization imports selected repositories through authorized project endpoints',async()=>{
  const calls:{path:string;method:string;body:any}[]=[];
