@@ -1201,6 +1201,50 @@ func TestSimulatorQuotasTellNothingAboutHiddenProjects(t *testing.T) {
 	}
 }
 
+// Somebody who opens every project there is gets the same answer after a project
+// is created that they cannot open.
+func TestSimulatorDoesNotTellOfANewHiddenProject(t *testing.T) {
+	for name, test := range map[string]struct {
+		caller, role string
+		prepare      func(f *limitsFixture)
+		partial      bool
+	}{
+		"a person with every project": {"helpdesk", auth.RoleUser, func(f *limitsFixture) {
+			projects := []string{}
+			for _, project := range f.repo.Projects() {
+				projects = append(projects, project.ID)
+			}
+			if _, err := f.repo.UpsertUserAccess("helpdesk", api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: projects}, "root"); err != nil {
+				t.Fatal(err)
+			}
+			f.attach("helpdesk", policy.Allow, policy.PolicyRead)
+		}, true},
+		"an administrator":               {"root", auth.RoleAdmin, func(*limitsFixture) {}, false},
+		"an administrator with a policy": {"root", auth.RoleAdmin, func(f *limitsFixture) { f.attach("root", policy.Deny, policy.StorageRead) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLimitsFixture(t)
+			if _, err := f.repo.UpsertUserAccess(limitsPerson, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"},
+				Compute: api.ComputeGrant{Profile: "custom", VCPUs: 1, MemoryGB: 1, MaxVMs: 1, MaxRuns: 2, MaxProjects: 1, MaxFunctions: 1}}, "root"); err != nil {
+				t.Fatal(err)
+			}
+			test.prepare(f)
+			ask := func() string {
+				answer, _ := f.explain(test.caller, test.role, limitsPerson, policy.ProjectCreate, policy.ProjectResource("*"))
+				return mustJSON(t, answer)
+			}
+			before := ask()
+			f.taggedProject("mallory", "forecast", "planner")
+			if after := ask(); after != before {
+				t.Errorf("a new hidden project changes the answer:\n%s\n%s", before, after)
+			}
+			if strings.Contains(before, "counts only the projects that you can open") != test.partial {
+				t.Errorf("the note on what is counted: %s", before)
+			}
+		})
+	}
+}
+
 type brokenAgentStore struct{ *store.Store }
 
 func (s brokenAgentStore) Agents() []api.Agent {

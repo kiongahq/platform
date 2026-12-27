@@ -79,7 +79,7 @@ type accessQuestion struct {
 type countedFor struct {
 	store.Repository
 	opens  func(project string) bool
-	partly bool // caller cannot open every project, whoever these belong to
+	partly bool // caller is not somebody who opens every project, whether or not one is left out now
 }
 
 func newCountedFor(repository store.Repository, caller *authorizer) countedFor {
@@ -96,8 +96,17 @@ func newCountedFor(repository store.Repository, caller *authorizer) countedFor {
 		}
 		return opens
 	}}
-	counted.partly = len(counted.Projects()) < len(repository.Projects())
+	counted.partly = !caller.opensEveryProject()
 	return counted
+}
+
+// opensEveryProject reports whether a is sure to open every project there will
+// ever be. It never looks at the projects: that somebody opens all but one of
+// them now would tell that this one exists.
+func (a *authorizer) opensEveryProject() bool {
+	attached := slices.ContainsFunc(a.bindings, func(b policy.Binding) bool { return !strings.HasPrefix(b.Source, "role:") })
+	return privileged(a.principal) && a.principal.WorkspaceProjectID == "" && !attached &&
+		!a.unavailable && auth.Allowed(a.principal, http.MethodGet, "/api/v1/projects/any")
 }
 
 func within[T any](items []T, opens func(string) bool, project func(T) string) []T {
