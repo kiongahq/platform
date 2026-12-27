@@ -41,9 +41,10 @@ const userFields: Field[] = [
     type: "multiselect",
     options: services.map(option),
   },
-  { name: "project_ids", label: "Assigned project IDs" },
+  { name: "project_ids", label: "Assigned projects", type: "multiselect" },
   { name: "storage_gb", label: "Storage GB", type: "number", min: 0 },
-  { name: "buckets", label: "Granted buckets" },
+  { name: "buckets", label: "Granted buckets", type: "multiselect" },
+  { name: "other_buckets", label: "Other buckets" },
   { name: "vcpus", label: "vCPU", type: "number", min: 0 },
   { name: "memory_gb", label: "Memory GB", type: "number", min: 0 },
   { name: "gpus", label: "GPUs", type: "number", min: 0 },
@@ -68,7 +69,39 @@ const userFields: Field[] = [
 export function Access({ identity }: OperationsProps) {
   const users = useResource("/api/v1/admin/users"),
     requests = useResource("/api/v1/admin/access-requests"),
-    profiles = useResource("/api/v1/admin/resource-profiles");
+    profiles = useResource("/api/v1/admin/resource-profiles"),
+    projects = useResource("/api/v1/project-options"),
+    buckets = useResource("/api/v1/storage/buckets");
+  const listedBuckets: string[] = (buckets.data?.buckets || []).map(
+    (item: RecordData) => item.name,
+  );
+  /** Fills in what the pickers offer. Values already assigned stay offered. */
+  function pickers(field: Field, assigned: string[]): Field[] {
+    if (field.name === "services" && profiles.data?.default_services?.length)
+      return [{
+        ...field,
+        help: "Nothing is ticked for you. Assign only what this person needs.",
+        suggestion: { label: "Tick the usual services for a new account", values: profiles.data.default_services },
+      }];
+    if (field.name === "project_ids") {
+      const known = items(projects.data);
+      return [{
+        ...field,
+        options: [
+          ...known.map((item) => ({ value: item.id, label: `${item.name} (${item.id})` })),
+          ...assigned.filter((id) => !known.some((item) => item.id === id)).map(option),
+        ],
+        help: projects.error || (known.length ? undefined : "There are no projects yet."),
+      }];
+    }
+    if (field.name === "buckets")
+      return listedBuckets.length ? [{ ...field, options: listedBuckets.map(option) }] : [];
+    if (field.name === "other_buckets")
+      return [listedBuckets.length
+        ? { ...field, help: "Buckets that are not in the list. Separate names with commas." }
+        : { ...field, label: "Granted buckets", help: "No buckets can be listed now, so type their names. Separate names with commas." }];
+    return [field];
+  }
   const [tab, setTab] = useState("users"),
     [edit, setEdit] = useState<RecordData | null>(null),
     [profile, setProfile] = useState("custom"),
@@ -277,6 +310,8 @@ export function Access({ identity }: OperationsProps) {
                 ))}
             </Select>
           </label>
+          {/* The form keeps its first values, so it waits for the bucket list. */}
+          <State loading={buckets.loading && !buckets.data}>
           {(() => {
             const preset = items(profiles.data).find(
               (row) => row.name === profile,
@@ -290,8 +325,9 @@ export function Access({ identity }: OperationsProps) {
               email: edit.email || "",
               role: edit.role || "user",
               services: edit.services || [],
-              project_ids: (edit.project_ids || []).join(", "),
-              buckets: (edit.storage?.buckets || []).join(", "),
+              project_ids: edit.project_ids || [],
+              buckets: (edit.storage?.buckets || []).filter((name: string) => listedBuckets.includes(name)),
+              other_buckets: (edit.storage?.buckets || []).filter((name: string) => !listedBuckets.includes(name)).join(", "),
               storage_gb:
                 profile === "custom"
                   ? edit.storage?.size_gb || 0
@@ -315,6 +351,7 @@ export function Access({ identity }: OperationsProps) {
                       field.name !== "local_password" ||
                       (identity.local_accounts ?? identity.mode === "local"),
                   )
+                  .flatMap((field) => pickers(field, edit.project_ids || []))
                   .map((field) => ({
                     ...field,
                     readOnly:
@@ -343,10 +380,10 @@ export function Access({ identity }: OperationsProps) {
                     email: value.email,
                     role: value.role,
                     services: value.services,
-                    project_ids: csv(value.project_ids),
+                    project_ids: value.project_ids,
                     storage: {
                       size_gb: value.storage_gb,
-                      buckets: csv(value.buckets),
+                      buckets: [...new Set([...value.buckets, ...csv(value.other_buckets)])],
                     },
                     compute: {
                       profile,
@@ -391,6 +428,7 @@ export function Access({ identity }: OperationsProps) {
               />
             );
           })()}
+          </State>
         </Modal>
       )}
       {reject && (

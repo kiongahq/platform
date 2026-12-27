@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,5 +90,14 @@ func TestWorkspaceThatIsNotSetUpNamesTheNextStep(t *testing.T) {
 				t.Errorf("%s for %s: %v", kind, role, err)
 			}
 		}
+	}
+}
+
+func TestResourceProfilesOfferTheSignupServices(t *testing.T) {
+	got := decodeInto[struct {
+		Services []string `json:"default_services"`
+	}](t, call(t, asAdmin((&Server{store: store.New()}).resourceProfiles), http.MethodGet, "/api/v1/admin/resource-profiles", ""))
+	if !slices.Equal(got.Services, DefaultSignupServices) || slices.Contains(got.Services, "platform") {
+		t.Fatalf("suggested services: %v", got.Services)
 	}
 }

@@ -246,7 +246,7 @@ func (s *Server) userAccess(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) resourceProfiles(w http.ResponseWriter, _ *http.Request) {
 	profiles := store.ResourceProfiles()
-	writeJSON(w, http.StatusOK, map[string]any{"items": profiles, "total": len(profiles)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": profiles, "total": len(profiles), "default_services": DefaultSignupServices})
 }
 
 func (s *Server) upsertUserAccess(w http.ResponseWriter, r *http.Request) {

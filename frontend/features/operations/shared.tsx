@@ -291,6 +291,8 @@ export type Field = {
   min?: number;
   max?: number;
   readOnly?: boolean;
+  /** For multiselect: values that one click adds to the selection. */
+  suggestion?: { label: string; values: string[] };
   placeholder?: string;
   rows?: number;
 };
@@ -391,6 +393,22 @@ export function Form({
           ) : field.type === "multiselect" ? (
             <fieldset key={field.name} className="field full">
               <legend>{field.label}</legend>
+              {field.suggestion && (
+                <button
+                  type="button"
+                  disabled={field.readOnly}
+                  onClick={() =>
+                    update(field.name, [
+                      ...new Set([
+                        ...(values[field.name] || []),
+                        ...field.suggestion!.values,
+                      ]),
+                    ])
+                  }
+                >
+                  {field.suggestion.label}
+                </button>
+              )}
               <div className="checkbox-list">
                 {field.options?.map((option) => (
                   <label key={option.value}>
