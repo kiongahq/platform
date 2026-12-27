@@ -601,6 +601,8 @@ button, .button, .button-link { white-space: nowrap; }
 .rag-view summary { cursor: pointer; color: var(--color-accent); }
 .rag-view progress { width: 100%; accent-color: var(--color-accent); }
 .rag-source { display: grid; gap: var(--space-2); border-top: 1px solid var(--color-rule); padding-top: var(--space-3); }
+.rag-base { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 44px; }
+.rag-base .rag-option { flex: 1; min-width: 0; margin: 0; }
 .rag-option, .rag-inline { display: flex; align-items: center; gap: var(--space-2); }
 .rag-option input { width: auto; min-height: auto; }
 .rag-inline { align-items: end; flex-wrap: wrap; }

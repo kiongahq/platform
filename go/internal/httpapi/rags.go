@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -41,6 +42,7 @@ type ragIndex struct {
 	Source   rag.Source  `json:"source"`
 	Chunks   []rag.Chunk `json:"chunks"`
 	Failure  string      `json:"failure"`
+	Note     string      `json:"note,omitempty"`
 }
 type ragSummary struct {
 	ragConfig
@@ -64,7 +66,7 @@ func init() {
 		{"GET", "/{id}", "Inspect settings, sources and index status", (*Server).ragRequest},
 		{"PUT", "/{id}", "Replace RAG configuration at the supplied revision and reindex", (*Server).ragRequest},
 		{"DELETE", "/{id}", "Delete this RAG and its local sources and vectors", (*Server).ragRequest},
-		{"POST", "/{id}/sources", "Add and index a text or Markdown source", (*Server).ragRequest},
+		{"POST", "/{id}/sources", "Add and index a text, Markdown, CSV or Word source", (*Server).ragRequest},
 		{"PUT", "/{id}/sources/{source}", "Replace a source at the supplied revision", (*Server).ragRequest},
 		{"PUT", "/{id}/sources/{source}/selection", "Include or exclude a source from retrieval", (*Server).ragRequest},
 		{"DELETE", "/{id}/sources/{source}", "Remove a source and its indexed passages", (*Server).ragRequest},
@@ -89,11 +91,15 @@ func init() {
 }
 
 func ragDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 600<<10))
+	return ragDecodeUpTo(w, r, dst, 600)
+}
+
+func ragDecodeUpTo(w http.ResponseWriter, r *http.Request, dst any, kib int64) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, kib<<10))
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if err != nil || requireJSON(r) != nil || !utf8.Valid(raw) || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) || d.Decode(dst) != nil || d.Decode(new(any)) != io.EOF {
-		writeError(w, 400, "invalid_request", "Use one UTF-8 JSON object with supported fields, up to 600 KiB.")
+		writeError(w, 400, "invalid_request", fmt.Sprintf("Use one UTF-8 JSON object with supported fields, up to %d KiB.", kib))
 		return false
 	}
 	return true
@@ -165,7 +171,7 @@ func (d ragDocument) RAGManifest() any {
 }
 
 func (d ragDocument) summary(bases []knowledgeBase) ragSummary {
-	v := ragSummary{ragConfig: d.ragConfig, ID: d.ID, Status: "empty", Message: "Add a text or Markdown source to start.", Sources: []map[string]any{}}
+	v := ragSummary{ragConfig: d.ragConfig, ID: d.ID, Status: "empty", Message: "Add a text, Markdown, CSV or Word source to start.", Sources: []map[string]any{}}
 	for _, b := range bases {
 		if b.Backend != "local" {
 			v.Status = "configured"
@@ -193,7 +199,7 @@ func (d ragDocument) summary(bases []knowledgeBase) ragSummary {
 			v.Message = "Local index ready."
 		}
 		v.Chunks += max(x.Count, len(x.Chunks))
-		v.Sources = append(v.Sources, map[string]any{"enabled": !x.Excluded, "id": x.Source.ID, "knowledge_base_id": x.Source.KnowledgeBaseID, "name": x.Source.Name, "revision": x.Source.Revision, "status": state, "message": x.Failure, "chunks": max(x.Count, len(x.Chunks))})
+		v.Sources = append(v.Sources, map[string]any{"enabled": !x.Excluded, "id": x.Source.ID, "knowledge_base_id": x.Source.KnowledgeBaseID, "name": x.Source.Name, "revision": x.Source.Revision, "status": state, "message": x.Failure, "note": x.Note, "chunks": max(x.Count, len(x.Chunks))})
 	}
 	if (v.Status == "ready" || v.Status == "configured") && d.Settings.Mode == "model" {
 		if ragModelAvailable() {

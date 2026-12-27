@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { request, errorMessage } from "@/lib/api";
@@ -7,7 +7,8 @@ import { DataState, Feedback, type ViewProps } from "@/features/shared/View";
 import { ProjectField } from "@/features/teams/shared";
 import { Icon } from "@/components/ui/Icon";
 import { SourcePanel } from "./SourcePanel";
-import type { Base, Config, Library, Rag, Settings, Result } from "./types";
+import { Select } from "@/components/ui/Select";
+import { chunkCount, type Base, type Config, type Library, type Rag, type Settings, type Result } from "./types";
 
 const path = "/api/v1/rags";
 const route = (id: string) => path + "/" + encodeURIComponent(id);
@@ -63,10 +64,10 @@ function LibraryView({project, identity, resource, projectOptions}: ViewProps) {
     {active && !loading && !available && <p role="alert">This RAG is unavailable in the selected project. Check the link and your access.</p>}
     {!items.length && <div className="empty-state">
       <h2>Start with a knowledge base</h2>
-      <p>{writable ? "Create a local base, add a text or Markdown source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
+      <p>{writable ? "Create a local base, add a text, Markdown, CSV or Word source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
     </div>}
     {items.map(r => <section key={r.id} className="panel toolbar">
-      <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {r.chunks} local {r.chunks === 1 ? "chunk" : "chunks"} · {r.status}</p></div>
+      <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {chunkCount(r.chunks, "local ")} · {r.status}</p></div>
       <button aria-label={"Open " + r.name} onClick={() => open(r.id)}>Open</button>
     </section>)}
   </div>;
@@ -130,7 +131,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
     <div className="toolbar">
       <button disabled={!!busy} onClick={() => { if (!dirty || window.confirm("Discard unsaved changes?")) open(""); }}>All RAGs</button>
       <h2>{saved?.name || "New RAG"}</h2>
-      {saved && <span className="team-muted">Revision {saved.revision} · {saved.status} · {saved.chunks} local chunks</span>}
+      {saved && <span className="team-muted">Revision {saved.revision} · {saved.status} · {chunkCount(saved.chunks, "local ")}</span>}
     </div>
     {!writable && <p>Read-only access</p>}
     <Feedback error={error || (changed ? "The saved revision changed. Discard edits and review the latest settings." : "")} message={busy}/>
@@ -146,7 +147,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
             <label className="field">RAG name<input required maxLength={80} value={config.name} onChange={e => change({name: e.target.value})}/></label>
           </div>
           <p className="team-muted">Choose up to eight bases. Local sources belong only to this RAG. External bases search pre-indexed content with configured embeddings.</p>
-          {bases.map(b => <div key={b.id} className="toolbar">
+          {bases.map(b => <div key={b.id} className="rag-base">
             <label className="rag-option"><input type="checkbox" checked={ids.includes(b.id)}
               disabled={ids.includes(b.id) ? saved?.sources?.some(s => s.knowledge_base_id === b.id) : ids.length >= 8 || (b.backend !== "local" && !library.embedding_available)}
               onChange={e => change({knowledge_base_ids: e.target.checked ? [...ids, b.id] : ids.filter(id => id !== b.id)})}/>
@@ -191,11 +192,17 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
               {result && <Answer result={result} bases={bases}/>}
             </>}
           </section>
-          {writable && <button className="danger" disabled={locked || dirty} onClick={() => {
-            if (window.confirm("Delete this RAG, its uploaded sources and local index? Shared bases and external data remain.")) void run("Deleting RAG…", async () => {
-              await request(route(saved.id), {method: "DELETE"}); open("");
-            });
-          }}>Delete RAG</button>}
+          {writable && <section className="panel" aria-label="Delete this RAG">
+            <h3>Delete this RAG</h3>
+            <p className="team-muted">Removes its settings, uploaded sources and local index. Shared bases and external data remain.</p>
+            <div className="button-row">
+              <button className="danger" disabled={locked || dirty} onClick={() => {
+                if (window.confirm("Delete this RAG, its uploaded sources and local index? Shared bases and external data remain.")) void run("Deleting RAG…", async () => {
+                  await request(route(saved.id), {method: "DELETE"}); open("");
+                });
+              }}>Delete RAG</button>
+            </div>
+          </section>}
         </> : <section className="panel action-form">
           <h3>From source to answer</h3>
           <ol><li>Name your RAG and select or create a base.</li><li>Save it, then add a local source or use an existing external index.</li><li>Preview the prompt and ask a question to inspect the cited passages.</li></ol>
@@ -221,10 +228,10 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
       {numeric("min_score", "Minimum score (0–1)", 0, 1, 0.01)}
     </div>
     <label className="field">Answer mode
-      <select value={s.mode} onChange={e => tune({mode: e.target.value as Settings["mode"]})}>
+      <Select value={s.mode} onChange={e => tune({mode: e.target.value as Settings["mode"]})}>
         <option value="extractive">Extractive · local</option>
         <option disabled={!model} value="model">Model · {model ? "configured" : "unavailable"}</option>
-      </select>
+      </Select>
     </label>
     {s.mode === "model" ? <>
       <p className="team-muted">{model ? "Prompts and retrieved passages go to the configured generation provider. Verify answers against the cited sources." : "Generation unavailable. Ask an operator to enable KIONGA_RAG_MODEL_ENABLED and configure the gateway model, or choose Extractive."}</p>
@@ -246,31 +253,27 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
 }
 
 function Answer({result, bases}: {result: Result; bases: Base[]}) {
-  const prefix = useId();
-  const quotes = new Map<number,string>();
-  for (const part of result.answer?.split(/\n\n(?=[^\n])/g) || []) {
-    const match = part.match(/^([\s\S]+) \[(\d+)\]$/);
-    if (match) quotes.set(Number(match[2]), match[1]);
+  function highlight(text: string, quote?: {start: number; end: number}) {
+    if (!quote) return text;
+    const letters = Array.from(text);
+    const part = (start: number, end?: number) => letters.slice(start, end).join("");
+    return <>{part(0, quote.start)}<mark>{part(quote.start, quote.end)}</mark>{part(quote.end)}</>;
   }
-  function highlight(text:string, n:number) {
-    const quote = quotes.get(n);
-    if (!quote || !text.includes(quote)) return text;
-    const start = text.indexOf(quote);
-    return <>{text.slice(0,start)}<mark>{quote}</mark>{text.slice(start+quote.length)}</>;
-  }
+  // The gateway returns the passages that passed the minimum score even when
+  // the model finds no answer in them.
+  const passages = result.citations || [];
+  const unanswered = result.status === "no_evidence";
   return <div className="action-form" aria-live="polite">
-    {result.status === "no_evidence" && <p>No matching evidence. Try a different question or check your sources and minimum score.</p>}
+    {unanswered && <p>{passages.length ? "The sources found do not answer this question. Try a different question or add a source that covers it."
+      : "No passage reached the minimum score. Try a different question or check your sources and minimum score."}</p>}
     {result.system && <div><h4>System</h4><pre>{result.system}</pre></div>}
     {result.user && <div><h4>User</h4><pre>{result.user}</pre></div>}
     {result.answer && <div><h4>Answer</h4><p className="rag-answer">{result.answer}</p></div>}
-    {result.citations?.map((c,i) => quotes.has(i+1) && <button key={i} type="button" aria-controls={prefix+i} onClick={() => {
-      const target = document.getElementById(prefix+i) as HTMLDetailsElement | null;
-      if (target) { target.open = true; target.querySelector("summary")?.focus(); }
-    }}>Show evidence [{i+1}]</button>)}
-    {result.citations?.map((c, i) => <details id={prefix+i} key={i}>
+    {!!passages.length && <h4>{unanswered ? "Closest passages" : result.status === "preview" ? "Passages in the prompt" : "Evidence"}</h4>}
+    {passages.map((c, i) => <details key={i}>
       <summary>[{i + 1}] {c.source_name || c.source_id} · {c.score.toFixed(3)}</summary>
       <p className="team-muted">{bases.find(b => b.id === c.knowledge_base_id)?.name || c.knowledge_base_id} · {c.source_id}{c.revision ? " · revision " + c.revision + " · chunk " + c.chunk : " · external point"}</p>
-      <blockquote>{highlight(c.text,i+1)}</blockquote>
+      <blockquote>{highlight(c.text, c.quote)}</blockquote>
     </details>)}
   </div>;
 }
