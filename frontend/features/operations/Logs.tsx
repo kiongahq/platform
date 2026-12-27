@@ -92,6 +92,14 @@ export function Logs({
     void load(false, controller.signal);
     return () => controller.abort();
   }, [key, revision]);
+  // On the Logs page the Refresh button in the header reloads the lines. The
+  // logs of one run stand in a dialog over the header and have their own button.
+  useEffect(() => {
+    if (run) return;
+    const refresh = () => setRevision((value) => value + 1);
+    window.addEventListener("kionga:refresh", refresh);
+    return () => window.removeEventListener("kionga:refresh", refresh);
+  }, [run]);
   useEffect(() => {
     if (!live) return;
     const stream = new EventSource(
@@ -199,9 +207,11 @@ export function Logs({
           />
           Live tail
         </label>
-        <button onClick={() => setRevision((value) => value + 1)}>
-          Refresh
-        </button>
+        {run && (
+          <button onClick={() => setRevision((value) => value + 1)}>
+            Refresh logs
+          </button>
+        )}
       </div>
       <State
         error={error}

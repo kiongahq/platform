@@ -65,6 +65,28 @@ test("the tabs on Logs and Access show the selected one and follow the arrow key
   }
 });
 
+test("the Refresh button in the header reloads the lines on Logs, which has none of its own", async () => {
+  let message = "first line";
+  answer = (path) => path.startsWith("/api/v1/logs")
+    ? { items: [{ sequence: 1, ts: "2026-12-27T08:00:00Z", severity: "info", source: "runner", message }] }
+    : { items: [] };
+  const view = page("logs");
+  await view.findByText("first line");
+  message = "second line";
+  fireEvent(window, new window.Event("kionga:refresh"));
+  await view.findByText("second line");
+  assert.equal(view.queryByRole("button", { name: /Refresh/ })?.textContent, undefined);
+});
+
+test("run logs inside a dialog, which covers the header, name what their button reloads", async () => {
+  ready();
+  const view = render(<Logs run="r1" />);
+  const button = await view.findByRole("button", { name: "Refresh logs" });
+  const before = asked.length;
+  fireEvent.click(button);
+  await waitFor(() => assert.ok(asked.length > before));
+});
+
 const CONSOLE = join(import.meta.dirname, "../app/(app)/console");
 test("the browser tab of every console page has the name the menu uses", async () => {
   const menu = [...groups.flatMap((group) => group.views), ...accountViews];
