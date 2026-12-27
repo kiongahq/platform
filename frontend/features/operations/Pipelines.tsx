@@ -800,6 +800,7 @@ function RunConfiguration({
             Flow definition
             <Select
               value={values.definition_id}
+              disabled={!!initial.rerun_from}
               onChange={(event) =>
                 setValues({ ...values, definition_id: event.target.value })
               }
@@ -816,7 +817,7 @@ function RunConfiguration({
         {initial.rerun_from && (
           <p>
             Reuse succeeded nodes from {initial.rerun_from}; run failed and
-            downstream nodes again.
+            downstream nodes again. A rerun keeps its flow.
           </p>
         )}
         {!values.definition_id ? (

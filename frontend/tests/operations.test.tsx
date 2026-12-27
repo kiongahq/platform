@@ -1037,6 +1037,34 @@ test("run dialog shows Unknown for runs recorded without an owner or trigger", a
   assert.equal(fact(dialog, "trigger"), "Unknown");
 });
 
+test("a rerun from failure keeps its flow", async () => {
+  // Without the flow, the form drops every override, including the run to reuse.
+  const failed = { ...baseRun, status: "failed", definition_id: "f1", steps: [{ name: "extract", status: "failed" }] };
+  setup(
+    {
+      "/api/v1/pipelines/runs": [failed],
+      "/api/v1/pipelines/runs/run-1": failed,
+      "/api/v1/pipelines/runs/run-1/logs": { items: [] },
+      "/api/v1/pipelines/definitions": { items: [{ id: "f1", name: "Own flow", project_id: "p1", jobs: [{ name: "extract" }] }] },
+      "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+      "POST /api/v1/pipelines/preflight": { allowed: true, checks: [] },
+    },
+    "http://localhost/console/pipelines",
+  );
+  const view = app("pipelines", { resource: "run-1" });
+  fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Rerun from failure" })));
+  const form = await waitFor(() => view.getByRole("dialog", { name: "Run pipeline" }));
+  const flow = [...form.querySelectorAll("label")].find((label) => label.textContent!.includes("Flow definition"))!;
+  assert.equal(flow.querySelector<HTMLSelectElement | HTMLButtonElement>("select, button")!.disabled, true);
+  assert.match(form.textContent!, /A rerun keeps its flow/);
+  fireEvent.change(view.getByLabelText("Run name"), { target: { value: "again" } });
+  fireEvent.click(view.getByRole("button", { name: "Check run" }));
+  await waitFor(() => assert.ok(calls.some((call) => call.path === "/api/v1/pipelines/preflight")));
+  const sent = calls.find((call) => call.path === "/api/v1/pipelines/preflight")!.body;
+  assert.equal(sent.definition_id, "f1");
+  assert.equal(sent.overrides.rerun_from_run_id, "run-1");
+});
+
 test("run history labels the trigger and shows Unknown for old runs", async () => {
   setup(
     {
