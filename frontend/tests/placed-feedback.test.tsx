@@ -875,6 +875,69 @@ test("a refused save of test cases is reported after the person went to another 
   await view.findByText(LATE + "Too many test cases");
 });
 
+/** Reviews a case of evaluation e1, and opens e2 before the answer arrives. */
+async function reviewAndLeave() {
+  const review = held();
+  const row = (id: string) => ({ id, status: "completed", completed: 1, case_count: 1, cases: [{ id: "case-1", passed: true }] });
+  const { view, shown } = designs({
+    "GET /api/v1/agent-designs/d1/evaluations": { items: [row("e1"), row("e2")] },
+    "GET /api/v1/agent-evaluations/e1": row("e1"),
+    "GET /api/v1/agent-evaluations/e2": row("e2"),
+    "POST /api/v1/agent-evaluations/e1/cases/case-1/review": review.answer,
+  });
+  await shown("d1");
+  window.prompt = () => "";
+  fireEvent.click(view.getByRole("tab", { name: "Evaluations" }));
+  const views = await view.findAllByRole("button", { name: "View" });
+  fireEvent.click(views[0]);
+  fireEvent.change(await view.findByLabelText("Review case case-1"), { target: { value: "accepted" } });
+  await waitFor(() => assert.equal(review.asked.length, 1));
+  fireEvent.click(views[1]);
+  await view.findByRole("heading", { name: "Evaluation e2" });
+  return { view, answer: async (value: unknown) => { review.asked[0](value); await settle(); }, row };
+}
+test("a late review of one evaluation does not replace the one that is open", async () => {
+  const { view, answer, row } = await reviewAndLeave();
+  await answer(row("e1"));
+  assert.equal(view.queryAllByRole("heading", { name: "Evaluation e2" }).length, 1);
+});
+test("a refused review is not shown at the same case of another evaluation", async () => {
+  const { view, answer } = await reviewAndLeave();
+  await answer(refused("The review is closed", 409));
+  assert.deepEqual(alerts(view), [LATE + "The review is closedDismiss"]);
+});
+
+test("the result of saving one design is not shown on the next", async () => {
+  const { view, shown, choose } = designs({ "PUT /api/v1/agent-designs/d1": { ...DESIGNS[0], revision: 2 } });
+  await shown("d1");
+  fireEvent.click(view.getByRole("button", { name: "Save revision" }));
+  await view.findByText("Saved revision 2.");
+  await choose("d2");
+  assert.equal(view.queryAllByText("Saved revision 2.").length, 0);
+});
+
+test("a new design stays on screen while the list does not know it yet", async () => {
+  const design = { project_id: "p1", name: "Fresh", description: "", revision: 1, nodes: [], edges: [] };
+  const list = held();
+  let first = true;
+  gateway({
+    "GET /api/v1/agent-designs": () => (first ? ((first = false), { items: [] }) : list.answer()),
+    "GET /api/v1/agent-designs/components": { components: [] },
+    "POST /api/v1/agent-designs": (body: any) => ({ ...design, ...body, id: "n1", revision: 1 }),
+  });
+  const at = (resource: string) => <AgentDesigner view="agent-designer" identity={admin} project="p1" resource={resource} onNavigate={() => {}} />;
+  const view = render(at(""));
+  const name = () => view.getByLabelText("Name") as HTMLInputElement;
+  await waitFor(() => name());
+  fireEvent.change(name(), { target: { value: "Fresh" } });
+  fireEvent.click(view.getByRole("button", { name: "Save revision" }));
+  await view.findByText("Saved revision 1.");
+  view.rerender(at("n1"));
+  await settle();
+  assert.equal(name().value, "Fresh");
+  assert.equal(view.queryAllByText("Saved revision 1.").length, 1);
+});
+
 /** A page whose form sends its request through the page's own action. */
 function FormOverAction({ task, open = true }: { task: () => Promise<unknown>; open?: boolean }) {
   const action = useAction();

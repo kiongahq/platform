@@ -141,6 +141,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   // Grows whenever another design, or another revision of it, comes on screen. An
   // answer to a question asked before that is not about what the page shows now.
   const generation = useRef(0);
+  // The list as it was when a save finished. It does not know that save yet.
+  const listed = useRef(designs.data),
+    outdated = useRef<unknown>(null);
+  listed.current = designs.data;
   useEffect(
     () => () => {
       generation.current++;
@@ -179,8 +183,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     generation.current++;
     notes.clear();
     setError("");
+    setMessage("");
     setValidation(null);
     setConflict(null);
+    setSelected([]);
+    setConnecting(null);
+    setContext(null);
+    setNodeStatus({});
   }
   function open(next: GraphDraft, changed = false) {
     if (dirty && !window.confirm("Discard unsaved changes?")) return;
@@ -201,7 +210,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (next.id) url.searchParams.set("resource",next.id);
     else url.searchParams.delete("resource");
     historyReplace(url);
-    setSelected([]);
   }
   useEffect(() => {
     if (selection.current.resource !== resource || selection.current.project !== project)
@@ -217,6 +225,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         blankGraph(project || items(projects.data)[0]?.id || "");
       // A refresh that brings the same revision leaves the page as it is.
       const shown = current.current;
+      if (designs.data === outdated.current && selection.current.id === shown.id)
+        return;
       if (
         value.id !== shown.id ||
         value.revision !== shown.revision ||
@@ -360,6 +370,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       });
       setBaseline(JSON.stringify(graphPayload(saved)));
       selection.current = {resource,project,id:saved.id!};
+      outdated.current = listed.current;
       designs.reload();
       const url = new URL(location.href);
       url.searchParams.set("resource", saved.id!);

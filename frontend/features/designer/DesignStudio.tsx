@@ -255,7 +255,7 @@ function Studio({
         signal: controller.signal,
       })
         .then((value) => {
-          setEvaluation(value);
+          changeEvaluation(value);
           if (value.status === "completed") {
             evaluations.reload();
             setMessage(
@@ -272,6 +272,10 @@ function Studio({
       clearInterval(timer);
     };
   }, [evaluation?.id, evaluation?.status]);
+  /** A later state of the open evaluation. It never replaces another one. */
+  function changeEvaluation(value: Entity) {
+    setEvaluation((open) => (open?.id === value.id ? value : open));
+  }
   async function execute(at: string, task: () => Promise<any>) {
     setError("");
     setMessage("");
@@ -722,6 +726,7 @@ function Studio({
               }
               submit="Run evaluation"
               onSubmit={async (values) => {
+                const asked = ++lastRead.current;
                 const item = await request<Entity>(`${path}/evaluations`, {
                   method: "POST",
                   body: {
@@ -730,7 +735,8 @@ function Studio({
                     revision: draft.revision,
                   },
                 });
-                setEvaluation(item);
+                // Another evaluation may have been opened in the meantime.
+                if (lastRead.current === asked) setEvaluation(item);
                 evaluations.reload();
               }}
             />
@@ -870,73 +876,12 @@ function Studio({
               </section>
             )}
             {evaluation && (
-              <section>
-                <h3>Evaluation {evaluation.id}</h3>
-                <p>
-                  {evaluation.status} / {evaluation.completed} of{" "}
-                  {evaluation.case_count} cases /{" "}
-                  {percent(evaluation.pass_rate)} passed
-                </p>
-                <Detail value={evaluation.slices} />
-                <ResourceTable
-                  rows={evaluation.cases || []}
-                  columns={[
-                    { key: "id", label: "Case" },
-                    { key: "input", label: "Input" },
-                    { key: "output", label: "Output" },
-                    {
-                      key: "passed",
-                      label: "Result",
-                      render: (item) => (
-                        <Status value={item.passed ? "Passed" : "Failed"} />
-                      ),
-                    },
-                    {
-                      key: "failures",
-                      label: "Failures",
-                      render: (item) => (item.failures || []).join(", "),
-                    },
-                    {
-                      key: "judge",
-                      label: "Judge",
-                      render: (item) => JSON.stringify(item.judge || {}),
-                    },
-                  ]}
-                  actions={(item) => (
-                    <>
-                      <Detail value={item} />
-                      {writable && (
-                        <Select
-                          aria-label={`Review case ${item.id}`}
-                          value=""
-                          onChange={(event) => {
-                            const status = event.target.value;
-                            if (!status) return;
-                            const note = window.prompt(
-                              "Review note (optional)",
-                            );
-                            if (note === null) return;
-                            void execute("case:" + item.id, async () =>
-                              setEvaluation(
-                                await request<Entity>(
-                                  `/api/v1/agent-evaluations/${evaluation.id}/cases/${item.id}/review`,
-                                  { method: "POST", body: { status, note } },
-                                ),
-                              ),
-                            );
-                          }}
-                        >
-                          <option value="">Review</option>
-                          <option value="accepted">Accept</option>
-                          <option value="needs_changes">Needs changes</option>
-                          <option value="rejected">Reject</option>
-                        </Select>
-                      )}
-                      {notes.at("case:" + item.id)}
-                    </>
-                  )}
-                />
-              </section>
+              <EvaluationDetail
+                key={evaluation.id}
+                evaluation={evaluation}
+                writable={writable}
+                onReviewed={changeEvaluation}
+              />
             )}
           </>
         )}
@@ -1223,5 +1168,82 @@ function CaseEditor({
         Remove case
       </button>
     </fieldset>
+  );
+}
+/** One evaluation with the reviews of its cases. Cases of two evaluations can have
+ * the same id, so what a review reports belongs to this evaluation alone. */
+function EvaluationDetail({ evaluation, writable, onReviewed }: {
+  evaluation: Entity;
+  writable: boolean;
+  onReviewed: (value: Entity) => void;
+}) {
+  const notes = usePlacedFeedback();
+  async function review(id: string, status: string) {
+    const note = window.prompt("Review note (optional)");
+    if (note === null) return;
+    notes.clear();
+    try {
+      onReviewed(
+        await request<Entity>(
+          `/api/v1/agent-evaluations/${evaluation.id}/cases/${id}/review`,
+          { method: "POST", body: { status, note } },
+        ),
+      );
+    } catch (failure) {
+      notes.fail(id, failure);
+    }
+  }
+  return (
+    <section>
+      <h3>Evaluation {evaluation.id}</h3>
+      <p>
+        {evaluation.status} / {evaluation.completed} of {evaluation.case_count} cases /{" "}
+        {percent(evaluation.pass_rate)} passed
+      </p>
+      <Detail value={evaluation.slices} />
+      <ResourceTable
+        rows={evaluation.cases || []}
+        columns={[
+          { key: "id", label: "Case" },
+          { key: "input", label: "Input" },
+          { key: "output", label: "Output" },
+          {
+            key: "passed",
+            label: "Result",
+            render: (item) => <Status value={item.passed ? "Passed" : "Failed"} />,
+          },
+          {
+            key: "failures",
+            label: "Failures",
+            render: (item) => (item.failures || []).join(", "),
+          },
+          {
+            key: "judge",
+            label: "Judge",
+            render: (item) => JSON.stringify(item.judge || {}),
+          },
+        ]}
+        actions={(item) => (
+          <>
+            <Detail value={item} />
+            {writable && (
+              <Select
+                aria-label={`Review case ${item.id}`}
+                value=""
+                onChange={(event) => {
+                  if (event.target.value) void review(item.id, event.target.value);
+                }}
+              >
+                <option value="">Review</option>
+                <option value="accepted">Accept</option>
+                <option value="needs_changes">Needs changes</option>
+                <option value="rejected">Reject</option>
+              </Select>
+            )}
+            {notes.at(item.id)}
+          </>
+        )}
+      />
+    </section>
   );
 }
