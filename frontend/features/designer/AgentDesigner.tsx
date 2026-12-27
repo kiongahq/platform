@@ -15,6 +15,7 @@ import { items, hasService, type Entity } from "@/lib/types";
 import { DataState, Feedback, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import {
   activeEdge,
+  behaviour,
   type NodeActivity,
   blankGraph as starterGraph,
   connectionIssue,
@@ -93,7 +94,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     [error, setError] = useState(""),
     [message, setMessage] = useState(""),
     [saving, setSaving] = useState(false),
-    [validation, setValidation] = useState<Entity | null>(null),
+    // The answer of the last check, with the graph that was checked.
+    [validation, setValidation] = useState<{ of: string; result: Entity } | null>(null),
     [conflict, setConflict] = useState<Entity | null>(null);
   // Messages of the canvas and the validation panel. Saving and opening a design
   // report beside their own buttons, at the top.
@@ -389,7 +391,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     }
   }
   async function validate() {
-    const started = generation.current;
+    const started = generation.current,
+      checked = behaviour(draft);
     notes.clear("validate");
     try {
       const result = await request<Entity>(
@@ -407,13 +410,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         },
       );
       if (generation.current !== started) return;
-      setValidation(result);
+      setValidation({ of: checked, result });
       return result;
     } catch (e) {
       if (generation.current !== started) return;
       notes.fail("validate", errorMessage(e));
       if (e instanceof APIError && e.body.issues)
-        setValidation({ runnable: false, issues: e.body.issues });
+        setValidation({ of: checked, result: { runnable: false, issues: e.body.issues } });
     }
   }
   const selectedNode = draft.nodes.find((n) => n.id === selected[0]);
@@ -649,9 +652,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               setError("Graph imports can be at most 2 MiB.");
               return;
             }
+            const before = current.current;
             try {
+              const text = await upload.text();
+              if (current.current !== before)
+                throw new Error("The design changed while the file was read. Import it again.");
               open(
-                fromGraph(JSON.parse(await upload.text()), draft.project_id),
+                fromGraph(JSON.parse(text), draft.project_id),
                 true,
               );
             } catch (e) {
@@ -850,7 +857,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     />
                   </label>
                   <DataState
-                    loading={registry.loading}
+                    loading={registry.loading && !registry.data}
                     error={registry.error}
                     onRetry={registry.reload}
                   >
@@ -1340,7 +1347,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           draft={draft}
           dirty={dirty}
           writable={writable}
-          validation={validation}
+          validation={validation?.result || null}
+          validationOutdated={!!validation && validation.of !== behaviour(draft)}
           onValidate={validate}
           validateNote={notes.at("validate")}
           onIssueNode={(id) => setSelected([id])}

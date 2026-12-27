@@ -80,6 +80,11 @@ export function graphPayload(draft: GraphDraft) {
     ...(draft.settings ? { settings: draft.settings } : {}),
   };
 }
+/** What a check of the graph depends on. Moving a node on the canvas changes nothing. */
+export function behaviour(draft: GraphDraft) {
+  const { project_id, nodes, edges, settings } = graphPayload(draft);
+  return JSON.stringify([project_id, nodes.map(({ x, y, ...node }) => node), edges, settings]);
+}
 export function reachable(from: string, to: string, edges: GraphEdge[]) {
   const seen = new Set<string>(),
     pending = [from];

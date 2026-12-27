@@ -16,7 +16,9 @@ import {
   Modal,
   ResourceTable,
   Status,
+  useHeldFocus,
   usePlacedFeedback,
+  useRowKeys,
   type Field,
 } from "@/features/shared/View";
 import { Speak } from "@/features/persona/Persona";
@@ -36,6 +38,9 @@ type StudioProps = {
   dirty: boolean;
   writable: boolean;
   validation: Entity | null;
+  /** The graph was edited after that check. */
+  /** The design changed after this validation. */
+  validationOutdated?: boolean;
   validateNote?: ReactNode;
   onValidate: () => Promise<unknown>;
   onIssueNode: (id: string) => void;
@@ -73,6 +78,7 @@ function Studio({
   dirty,
   writable,
   validation,
+  validationOutdated,
   validateNote,
   onValidate,
   onIssueNode,
@@ -97,7 +103,9 @@ function Studio({
     [last, setLast] = useState<{ input: string; output: string } | null>(null),
     [history, setHistory] = useState<Entity[]>([]),
     [session, setSession] = useState(""),
+    // The test cases on screen. `edited` says that they hold unsaved changes.
     [caseDraft, setCaseDraft] = useState<Entity | null>(null),
+    [savingCases, setSavingCases] = useState(false),
     [evaluation, setEvaluation] = useState<Entity | null>(null),
     [compare, setCompare] = useState<string[]>([]),
     [comparison, setComparison] = useState<Entity[] | null>(null),
@@ -108,7 +116,12 @@ function Studio({
   const notes = usePlacedFeedback(),
     onScreen = useOnScreen(),
     lastRead = useRef(0);
-  const casesPanel = useRef<HTMLDivElement>(null);
+  useHeldFocus(savingCases);
+  const casesPanel = useRef<HTMLDivElement>(null),
+    caseRows = useRowKeys(caseDraft?.cases?.length || 0);
+  /** An edit of the test cases. They stay as they are until saved or discarded. */
+  const editCases = (cases: Entity[]) =>
+    setCaseDraft({ ...caseDraft, cases, edited: true });
   const path = draft.id
     ? `/api/v1/agent-designs/${encodeURIComponent(draft.id)}`
     : null;
@@ -128,8 +141,18 @@ function Studio({
   useEffect(() => {
     onNodeStatus("", "");
   }, []);
+  function showCases(saved: Entity) {
+    caseRows.reset();
+    setCaseDraft(structuredClone(saved));
+  }
   useEffect(() => {
-    if (fixtures.data) setCaseDraft(structuredClone(fixtures.data));
+    // A reload replaces neither unsaved edits nor cases that are on screen already.
+    if (
+      fixtures.data &&
+      !caseDraft?.edited &&
+      (!caseDraft || caseDraft.revision !== fixtures.data.revision)
+    )
+      showCases(fixtures.data);
   }, [fixtures.data]);
   useEffect(() => {
     if (!run || !path) return;
@@ -499,25 +522,21 @@ function Studio({
             {notes.at("run")}
             {last && (
               <button
-                disabled={!ready || !writable}
+                disabled={!ready || !writable || !caseDraft}
                 onClick={() => {
-                  const current = caseDraft || { revision: 0, cases: [] };
-                  setCaseDraft({
-                    ...current,
-                    cases: [
-                      ...(current.cases || []),
-                      {
-                        id: `case-${crypto.randomUUID().slice(0, 8)}`,
-                        input: last.input,
-                        expected: {
-                          contains: last.output
-                            .split(/\s+/)
-                            .filter((v) => v.length > 4)
-                            .slice(0, 3),
-                        },
+                  editCases([
+                    ...(caseDraft?.cases || []),
+                    {
+                      id: `case-${crypto.randomUUID().slice(0, 8)}`,
+                      input: last.input,
+                      expected: {
+                        contains: last.output
+                          .split(/\s+/)
+                          .filter((v) => v.length > 4)
+                          .slice(0, 3),
                       },
-                    ],
-                  });
+                    },
+                  ]);
                   setTab("tests");
                 }}
               >
@@ -584,6 +603,11 @@ function Studio({
             {validateNote}
             {validation ? (
               <>
+                {validationOutdated && (
+                  <p className="feedback" role="status">
+                    You changed the design after this check. Validate it again.
+                  </p>
+                )}
                 <p role="status">
                   {validation.runnable ? "Runnable" : "Not runnable"}
                 </p>
@@ -613,7 +637,7 @@ function Studio({
         )}
         {tab === "tests" && (
           <div ref={casesPanel}><DataState
-            loading={fixtures.loading}
+            loading={fixtures.loading && !fixtures.data}
             error={fixtures.error}
             onRetry={fixtures.reload}
           >
@@ -623,61 +647,61 @@ function Studio({
             </p>
             {(caseDraft?.cases || []).map((item: Entity, index: number) => (
               <CaseEditor
-                key={index}
+                key={caseRows.at(index)}
                 item={item}
                 writable={writable}
                 onChange={(value) =>
-                  setCaseDraft({
-                    ...caseDraft,
-                    cases: caseDraft!.cases.map((old: Entity, i: number) =>
+                  editCases(
+                    caseDraft!.cases.map((old: Entity, i: number) =>
                       i === index ? value : old,
                     ),
-                  })
+                  )
                 }
-                onRemove={() =>
-                  setCaseDraft({
-                    ...caseDraft,
-                    cases: caseDraft!.cases.filter(
+                onRemove={() => {
+                  caseRows.remove(index);
+                  editCases(
+                    caseDraft!.cases.filter(
                       (_: Entity, i: number) => i !== index,
                     ),
-                  })
-                }
+                  );
+                }}
               />
             ))}
             <div className="button-row">
               <button
                 disabled={!ready || !writable}
                 onClick={() =>
-                  setCaseDraft({
-                    ...caseDraft,
-                    cases: [
-                      ...(caseDraft?.cases || []),
-                      {
-                        id: `case-${crypto.randomUUID().slice(0, 8)}`,
-                        input: "",
-                        expected: { contains: [] },
-                      },
-                    ],
-                  })
+                  editCases([
+                    ...(caseDraft?.cases || []),
+                    {
+                      id: `case-${crypto.randomUUID().slice(0, 8)}`,
+                      input: "",
+                      expected: { contains: [] },
+                    },
+                  ])
                 }
               >
                 Add test case
               </button>
               <button
                 className="primary"
-                disabled={!ready || !writable}
+                disabled={!ready || !writable || !caseDraft || savingCases}
                 onClick={() =>
                   void execute("cases", async () => {
                     const invalid = [...(casesPanel.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea") || [])].find(control => !control.reportValidity());
                     if (invalid) throw new Error("Correct the invalid test case fields before saving.");
+                    setSavingCases(true);
                     const saved = await request<Entity>(`${path}/fixtures`, {
                       method: "PUT",
                       body: {
                         revision: caseDraft?.revision || 0,
                         cases: caseDraft?.cases || [],
                       },
-                    });
-                    setCaseDraft(saved);
+                    }).finally(() => setSavingCases(false));
+                    // What was edited while the request ran is not saved yet.
+                    setCaseDraft((now) =>
+                      now === caseDraft ? saved : { ...now, revision: saved.revision },
+                    );
                     notes.say("cases", "Test cases saved.");
                     fixtures.reload();
                   })
@@ -685,6 +709,17 @@ function Studio({
               >
                 Save test cases
               </button>
+              {caseDraft?.edited && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    showCases(fixtures.data || { cases: [] });
+                    fixtures.reload();
+                  }}
+                >
+                  Discard case changes
+                </button>
+              )}
             </div>
           </DataState>{notes.at("cases")}</div>
         )}
@@ -741,7 +776,7 @@ function Studio({
               }}
             />
             <DataState
-              loading={evaluations.loading}
+              loading={evaluations.loading && !evaluations.data}
               error={evaluations.error}
               onRetry={evaluations.reload}
             >
@@ -922,7 +957,7 @@ function Studio({
             />
             <label className="field"><span><input type="checkbox" checked={requireEvaluation} onChange={event => setRequireEvaluation(event.target.checked)} /> Require a passing evaluation to deploy</span></label>
             <DataState
-              loading={versions.loading}
+              loading={versions.loading && !versions.data}
               error={versions.error}
               onRetry={versions.reload}
             >
@@ -987,6 +1022,7 @@ function Studio({
             </label>
             {opsAgent ? (
               <AgentOperations
+                key={opsAgent}
                 agent={
                   items(agents.data).find((a) => a.id === opsAgent) || {
                     id: opsAgent,
