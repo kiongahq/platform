@@ -432,6 +432,10 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			healthy++
 		}
 	}
+	// A connection that passed its check starts nothing until it is activated.
+	if pipelineStatus == "healthy" && !s.prefectConfigured() && !kubernetesExecutorEnabled() {
+		pipelineStatus = "inactive"
+	}
 	if len(runs) > 5 {
 		runs = runs[:5]
 	}

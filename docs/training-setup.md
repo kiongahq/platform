@@ -39,6 +39,8 @@ only shows that Prefect answers. Runs start on the active engine, so without thi
 step the run check still refuses. A gateway that was started with
 `PREFECT_API_URL` already has one.
 
+Until then the Overview says that the connection is not in use.
+
 A failed check is shown as an error with its reason: no server has that name,
 nothing accepts connections at that address, the certificate is not trusted, or
 the service did not answer in time. The gateway log has the original error.

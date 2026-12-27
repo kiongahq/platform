@@ -1097,3 +1097,12 @@ test("agent log source uses authorized project runs and shows metadata only", as
   assert.equal(view.queryByText("private input"), null);
   assert.equal(calls.some(c=>c.path.includes("/a/events")),false);
 });
+
+const manager = { ...identity, permissions: { connections_write: true } };
+
+test("a connected engine that is not in use says to activate it", async () => {
+  setup({ "/api/v1/dashboard?project_id=p1": { projects: 1, pipeline_status: "inactive" } });
+  const view = app("overview", { identity: { ...manager, services: ["overview", "platform"] } });
+  await view.findByText(/passed its check but is not in use/);
+  assert.equal(view.queryByText(/has not been verified/), null);
+});
