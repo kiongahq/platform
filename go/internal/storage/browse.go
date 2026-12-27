@@ -203,21 +203,30 @@ const maxStoreError = 8 << 10
 // errorCode reads the code from a store's error document. Anything that is not
 // one whole document proves nothing, so it gives no code.
 func errorCode(raw []byte) string {
-	var body struct {
-		XMLName xml.Name `xml:"Error"`
-		Code    string   `xml:"Code"`
-	}
+	code, found := "", false
 	decoder := xml.NewDecoder(bytes.NewReader(raw))
-	if decoder.Decode(&body) != nil {
-		return ""
-	}
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
-			return body.Code
+			return code
 		}
-		if text, ok := token.(xml.CharData); err != nil || !ok || len(bytes.TrimSpace(text)) > 0 {
+		if err != nil {
 			return ""
+		}
+		switch item := token.(type) {
+		case xml.StartElement:
+			var body struct {
+				XMLName xml.Name `xml:"Error"`
+				Code    string   `xml:"Code"`
+			}
+			if found || decoder.DecodeElement(&body, &item) != nil {
+				return ""
+			}
+			code, found = body.Code, true
+		case xml.CharData:
+			if len(bytes.TrimSpace(item)) > 0 {
+				return ""
+			}
 		}
 	}
 }
