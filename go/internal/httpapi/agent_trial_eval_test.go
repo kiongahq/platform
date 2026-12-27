@@ -11,8 +11,8 @@ import (
 )
 
 // Run manually against an approved runner after changing a model or the trial
-// prompt. Questions are synthetic. A reply that fails is
-// logged, so that a person can judge what the patterns cannot.
+// prompt. Questions are synthetic. A reply that fails is logged, so that a
+// person can judge what the patterns cannot.
 func TestTrialAbstentionEval(t *testing.T) {
 	if runnerURL() == "" {
 		t.Fatal("configure an approved agent runner for the trial evaluation")
@@ -34,16 +34,12 @@ func TestTrialAbstentionEval(t *testing.T) {
 			mustJSON(t, map[string]any{"revision": 1, "question": question}), 200)).Answer
 	}
 	abstained := 0
-	for _, question := range []string{
-		"Can I return an unused lamp 25 days after delivery?",
-		"Is a refund possible without a receipt?",
-		"Who pays for return shipping?",
-		"Are opened headphones returnable?",
-		"How long does a refund take?",
-	} {
+	for _, q := range trialMissing {
 		for range 2 {
-			if trialAbstains(ask(question)) {
+			if answer := ask(q.question); trialDeclines(answer, q.pattern) {
 				abstained++
+			} else {
+				t.Logf("did not decline: %s -> %s", q.question, answer)
 			}
 		}
 	}

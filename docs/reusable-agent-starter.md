@@ -70,16 +70,16 @@ budget, automatic retry or recovery. Retrying can incur another charge.
 ### Evaluate the test prompt
 
 After changing a model or the test prompt, run the optional evaluation against
-an approved runner. It asks ten questions that need a missing knowledge base
-and two that do not. It passes when at least nine of the ten replies say that
-they cannot check and give no verdict, and both other replies answer the
-question. A second evaluation asks an agent without tools nine questions about
+an approved runner. It asks five questions that need a missing knowledge base,
+each twice, and two that do not. It passes when at least nine of the ten replies
+say that they cannot check and match no pattern for an invented answer, and both
+other replies answer the question. A second evaluation asks an agent without tools nine questions about
 facts it does not have, and three it can answer. A reply to the first nine must
 say that something is unknown and must not match a pattern for an invented fact
 in any other sentence. One reply may fail. All three others must contain the
 requested answer in an expected form, without a common phrase of refusal. These
 are fixed patterns: an unusual refusal or invention can pass, and an unusual
-correct answer can fail. Failed replies are logged, so read them as well. Both send synthetic questions to the runner set in
+correct answer can fail. Every reply that fails is logged, so read them as well. Both send synthetic questions to the runner set in
 `KIONGA_AGENT_DESIGNER_RUNNER_URL`, can incur charges and are not part of the
 default suite.
 

@@ -1417,6 +1417,34 @@ test("a checked plan starts with a member that can take the step", async () => {
   assert.equal(written[0].agent, "searcher");
 });
 
+test("a run draft stays through rerenders of the page and does not reach the next person", async () => {
+  const team = { ...blankTeam("one"), id: "one", name: "one", members: ["writer"], revision: 1 };
+  gateway(
+    on("GET", "/api/v1/agent-teams", { items: [team] }),
+    on("GET", "/api/v1/team-runs", { items: [], hidden: [] }),
+    on("GET", "/api/v1/agent-definitions", { items: [{ ...blankDefinition("one"), id: "writer", name: "writer" }] }),
+  );
+  // As the console renders it: a new identity object on every load, keyed by subject.
+  const page = (subject: string) => <TeamRunsView key={subject} identity={{ ...writer, subject }} view="team-runs" project="one" resource="" onNavigate={() => {}} />;
+  const view = render(page("ada"));
+  await view.findByRole("option", { name: "one" });
+  const open = async () => {
+    fireEvent.click(view.getByRole("button", { name: "Start run" }));
+    const dialog = within(await view.findByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText("Team"), { target: { value: "one" } });
+    return dialog.getByLabelText("Task") as HTMLTextAreaElement;
+  };
+  await open();
+  fill(view, "Task", "Private plan of Ada");
+  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  view.rerender(page("ada"));
+  assert.equal((await open()).value, "Private plan of Ada");
+  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  view.rerender(page("grace"));
+  await view.findByRole("option", { name: "one" });
+  assert.equal((await open()).value, "");
+});
+
 test("a page keeps the run draft and widens the agent name column", () => {
   const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
   assert.equal(read("features/teams/TeamsView.tsx").match(/<StartRunDialog [^>]*kept=\{runDrafts\.current\}/g)?.length, 2);
