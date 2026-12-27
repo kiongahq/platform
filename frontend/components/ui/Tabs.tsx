@@ -3,7 +3,9 @@ import { useRef, type KeyboardEvent, type ReactNode } from "react";
 
 const tabId = (panel: string, value: string) => `${panel}-tab-${value}`;
 /** A row of tabs. Only the selected tab is in the Tab order. Left, Right, Home and
- * End move between tabs and select them. `panel` is the id of the `TabPanel`. */
+ * End move between tabs and select them. `panel` is the id of the `TabPanel`.
+ * `onChange` may check something first and refuse. The keys go on from the tab that
+ * has focus, which can then differ from the selected one. */
 export function Tabs({ label, panel, tabs, value, onChange }: {
   label: string;
   panel: string;
@@ -13,7 +15,8 @@ export function Tabs({ label, panel, tabs, value, onChange }: {
 }) {
   const list = useRef<HTMLDivElement>(null);
   function move(event: KeyboardEvent) {
-    const at = tabs.findIndex(([id]) => id === value), last = tabs.length - 1;
+    const all = [...(list.current?.querySelectorAll<HTMLElement>("[role=tab]") || [])];
+    const at = all.indexOf(event.target as HTMLElement), last = tabs.length - 1;
     const to = {
       ArrowRight: at === last ? 0 : at + 1,
       ArrowLeft: at <= 0 ? last : at - 1,
@@ -23,7 +26,7 @@ export function Tabs({ label, panel, tabs, value, onChange }: {
     if (to === undefined || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     onChange(tabs[to][0]);
-    list.current?.querySelectorAll<HTMLElement>("[role=tab]")[to]?.focus();
+    all[to]?.focus();
   }
   return (
     <div className="tabs" role="tablist" aria-label={label} ref={list} onKeyDown={move}>

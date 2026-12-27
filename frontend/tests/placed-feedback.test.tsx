@@ -687,6 +687,79 @@ const PROJECT = { "GET /api/v1/project-options": { items: [{ id: "p1", name: "Pr
 /** Answers a check of a flow the way the gateway does, in the text it was given. */
 const checked = (body: any) => ({ valid: true, issues: [], layers: [], request: body.request || flow("x", "x"), yaml: body.yaml ?? `name: ${body.request.name}` });
 
+test("YAML that is already open for one flow is never saved into another", async () => {
+  const saved: any[] = [];
+  const { view, mode, show } = await editor({
+    ...PROJECT,
+    "GET /api/v1/pipelines/definitions/a/yaml": { yaml: "name: flow-a" },
+    "POST /api/v1/pipelines/validate": checked,
+    "PUT /api/v1/pipelines/definitions/b/yaml": (body: any) => { saved.push(body); return { id: "b", revision: 3 }; },
+  });
+  fireEvent.click(view.getByRole("button", { name: "View saved YAML" }));
+  await waitFor(() => assert.equal(mode(), "YAML"));
+  await show("b");
+  fireEvent.click(view.getByRole("button", { name: "Save flow" }));
+  await waitFor(() => assert.equal(saved.length, 1));
+  assert.equal(saved[0].yaml, "name: flow-b");
+});
+
+test("a flow opens in the form, whatever the flow before it was shown in", async () => {
+  const { view, mode, show } = await editor({ "GET /api/v1/pipelines/definitions/a/yaml": { yaml: "name: flow-a" } });
+  fireEvent.click(view.getByRole("button", { name: "View saved YAML" }));
+  await waitFor(() => assert.equal(mode(), "YAML"));
+  await show("b");
+  assert.equal(mode(), "Form");
+});
+
+test("a revision message typed for one flow is not offered for the next", async () => {
+  const { view, show } = await editor();
+  const message = () => view.getByLabelText("Revision message") as HTMLInputElement;
+  fireEvent.change(message(), { target: { value: "Fix flow A" } });
+  await show("b");
+  assert.equal(message().value, "");
+});
+
+test("a new flow keeps its editor and its message when the save gives it an id", async () => {
+  gateway({
+    ...PROJECT,
+    "GET /api/v1/pipelines/definitions/n1": { ...flow("n1", "new-flow"), revision: 1 },
+    "POST /api/v1/pipelines/validate": checked,
+    "POST /api/v1/pipelines/definitions/yaml": { id: "n1", revision: 1 },
+  });
+  const at = (resource: string) => <PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource={resource} onNavigate={() => {}} />;
+  const view = render(at(""));
+  await view.findByRole("option", { name: "Project" });
+  fireEvent.click(view.getByRole("button", { name: "Save flow" }));
+  await view.findByText("Saved as revision 1.");
+  view.rerender(at("n1"));
+  await waitFor(() => assert.equal((view.getByLabelText("Name") as HTMLInputElement).value, "new-flow"));
+  assert.equal(view.queryAllByText("Saved as revision 1.").length, 1);
+  view.rerender(at(""));
+  await settle();
+  assert.equal(view.queryAllByText("Saved as revision 1.").length, 0, "the next new flow starts empty");
+});
+
+test("the Form and YAML tabs follow the arrow keys and keep one tab in the Tab order", async () => {
+  const { view, mode } = await editor({ "POST /api/v1/pipelines/validate": checked });
+  const inOrder = () => view.getAllByRole("tab").filter((tab) => tab.tabIndex === 0).map((tab) => tab.textContent);
+  assert.deepEqual(inOrder(), ["Form"]);
+  view.getByRole("tab", { name: "Form" }).focus();
+  for (const [key, name] of [["ArrowRight", "YAML"], ["ArrowRight", "Form"], ["End", "YAML"], ["Home", "Form"]]) {
+    fireEvent.keyDown(document.activeElement!, { key });
+    await waitFor(() => assert.equal(mode(), name));
+    assert.equal(document.activeElement?.textContent, name);
+    assert.deepEqual(inOrder(), [name]);
+  }
+  const panel = view.getByRole("tabpanel");
+  assert.equal(view.getByRole("tab", { selected: true }).getAttribute("aria-controls"), panel.id);
+  // Each switch waits for a check. The last key counts, not the last answer.
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+  await settle();
+  assert.equal(mode(), "Form");
+  assert.equal(document.activeElement?.textContent, "Form");
+});
+
 for (const [name, view, list, open, path] of [
   ["prediction", "models", "GET /api/v1/models", "Test", "POST /api/v1/models/a/predict"],
   ["function result", "functions", "GET /api/v1/functions", "Invoke", "POST /api/v1/functions/a/invoke"],

@@ -1,10 +1,11 @@
 "use client";
-import { reportLateFailure } from "@/lib/lateFailure";
+import { useOnScreen } from "@/lib/lateFailure";
 import { ExecutionGraph } from "@/features/operations/ExecutionGraph";
 import { DownloadButton } from "@/components/ui/DownloadButton";
 import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { CodeBlock } from "@/components/ui/CodeBlock";
+import { TabPanel, Tabs } from "@/components/ui/Tabs";
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { request, errorMessage, APIError } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
@@ -173,12 +174,29 @@ function DefinitionGraph({
   );
 }
 
-export function PipelineEditor({
+/** Every flow gets an editor of its own, so nothing typed, loaded or reported for
+ * one flow can reach another. A new flow keeps its editor when a save gives it an id. */
+export function PipelineEditor(props: ViewProps) {
+  const [editor, setEditor] = useState({ resource: props.resource, created: "", key: 0 });
+  if (editor.resource !== props.resource) {
+    const sameFlow = !editor.resource && props.resource === editor.created;
+    setEditor({ resource: props.resource, created: "", key: editor.key + (sameFlow ? 0 : 1) });
+  }
+  return (
+    <FlowEditor
+      key={editor.key}
+      {...props}
+      onCreated={(created) => setEditor((old) => ({ ...old, created }))}
+    />
+  );
+}
+function FlowEditor({
   identity,
   project,
   resource,
   onNavigate,
-}: ViewProps) {
+  onCreated,
+}: ViewProps & { onCreated: (id: string) => void }) {
   const definitionQuery = useQuery<Definition>(
       resource
         ? `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}`
@@ -195,9 +213,8 @@ export function PipelineEditor({
     );
   const [dirty, setDirty] = useState(false);
   // Schedules and revisions stand far below Save, so each reports beside itself.
-  // The place names the flow, so a late answer never shows beside another one.
-  const notes = usePlacedFeedback();
-  const here = (place: string) => `${resource}/${place}`;
+  const notes = usePlacedFeedback(),
+    onScreen = useOnScreen();
   useUnsaved(dirty);
   const [definition, setDefinition] = useState<Definition>(() =>
       defaultDefinition(project),
@@ -214,22 +231,12 @@ export function PipelineEditor({
     [validation, setValidation] = useState<Validation | null>(null),
     [selectedNode, setSelectedNode] = useState<Job | null>(null),
     [diff, setDiff] = useState<{
-      definition: string;
       revision: number;
       parts: ReturnType<typeof pipelineLineDiff>;
     } | null>(null);
   useHeldFocus(busy);
-  // Grows when another flow comes on screen or the page closes. An answer to a
-  // question asked before that must not touch the flow on screen now.
-  const generation = useRef(0),
-    comparing = useRef(0);
-  useEffect(
-    () => () => {
-      generation.current++;
-      sequence.current++;
-    },
-    [resource],
-  );
+  const comparing = useRef(0),
+    switching = useRef(0);
   /** A comparison is with the current revision, so a new revision ends it. */
   function dropComparison() {
     comparing.current++;
@@ -262,18 +269,10 @@ export function PipelineEditor({
   }, []);
   useEffect(() => {
     // Empty after a save or a restore: the same flow is read again.
-    const another = () => {
-      if (!loaded.current) return;
-      setNotice("");
-      setError("");
-      dropComparison();
-    };
     if (resource && definitionQuery.data && loaded.current !== resource) {
-      another();
       loaded.current = resource;
       adopt(definitionQuery.data);
-    } else if (!resource && loaded.current !== "new") {
-      another();
+    } else if (!resource && !loaded.current) {
       loaded.current = "new";
       adopt(defaultDefinition(project || items(projects.data)[0]?.id || ""));
     }
@@ -358,10 +357,11 @@ export function PipelineEditor({
     }));
   }
   async function switchMode(next: "form" | "yaml") {
+    // The switch waits for a check. Only the tab that was chosen last counts.
+    const chosen = ++switching.current;
     if (next === mode) return;
-    const started = generation.current;
     const result = await validate();
-    if (!result || generation.current !== started) return;
+    if (!result || switching.current !== chosen) return;
     if (next === "yaml") {
       if (!result.yaml) {
         setError("Fix the form before opening YAML.");
@@ -383,10 +383,10 @@ export function PipelineEditor({
   }
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    const started = generation.current;
     setBusy(true);
     setNotice("");
     setError("");
+    notes.clear("save");
     try {
       const result = await validate();
       if (!result?.valid)
@@ -401,7 +401,8 @@ export function PipelineEditor({
           body: { yaml: mode === "yaml" ? yaml : result.yaml, message },
         },
       );
-      if (generation.current !== started) return;
+      // The address belongs to whatever is on screen by now.
+      if (!onScreen.current) return;
       dropComparison();
       setNotice(`Saved as revision ${saved.revision || 1}.`);
       loaded.current = "";
@@ -409,16 +410,13 @@ export function PipelineEditor({
       revisions.reload();
       setDirty(false);
       if (!resource) {
+        onCreated(saved.id);
         const url = new URL(location.href);
         url.searchParams.set("resource", saved.id);
         history.replaceState(null, "", url);
       }
     } catch (failure) {
-      if (generation.current !== started) {
-        reportLateFailure(failure);
-        return;
-      }
-      setError(errorMessage(failure));
+      notes.fail("save", failure);
       if (failure instanceof APIError && Array.isArray(failure.body.details))
         setValidation((current) => ({
           ...(current || { request: definition, yaml: "", layers: [] }),
@@ -462,32 +460,21 @@ export function PipelineEditor({
         <form
           id="pipeline-definition-form"
           onSubmit={save}
-          onInput={() => setDirty(true)}
+          onInput={() => {
+            setDirty(true);
+            // It described the flow as it was sent.
+            notes.clear("save");
+          }}
           onChange={() => setDirty(true)}
         >
           <div className="toolbar">
-            <div className="tabs" role="tablist" aria-label="Definition editor">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === "form"}
-                aria-controls="definition-form-panel"
-                id="definition-tab-form"
-                onClick={() => void switchMode("form")}
-              >
-                Form
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === "yaml"}
-                aria-controls="definition-yaml-panel"
-                id="definition-tab-yaml"
-                onClick={() => void switchMode("yaml")}
-              >
-                YAML
-              </button>
-            </div>
+            <Tabs
+              label="Definition editor"
+              panel="definition-panel"
+              tabs={[["form", "Form"], ["yaml", "YAML"]]}
+              value={mode}
+              onChange={(next) => void switchMode(next as typeof mode)}
+            />
             <span id="pipeline-preview-status" role="status">
               {validation
                 ? validation.valid
@@ -506,12 +493,8 @@ export function PipelineEditor({
               Download YAML
             </DownloadButton>
           </div>
-          <div
-            id="definition-form-panel"
-            role="tabpanel"
-            aria-labelledby="definition-tab-form"
-            hidden={mode !== "form"}
-          >
+          <TabPanel id="definition-panel" value={mode}>
+          <div hidden={mode !== "form"}>
             <fieldset
               disabled={!writable || busy || mode === "yaml"}
               className="panel"
@@ -981,12 +964,7 @@ export function PipelineEditor({
               ))}
             </fieldset>
           </div>
-          <div
-            id="definition-yaml-panel"
-            role="tabpanel"
-            aria-labelledby="definition-tab-yaml"
-            hidden={mode !== "yaml"}
-          >
+          <div id="definition-yaml-panel" hidden={mode !== "yaml"}>
             <div className="field">
               <span className="field-caption">Definition YAML</span>
               <CodeEditor
@@ -1002,6 +980,7 @@ export function PipelineEditor({
               />
             </div>
           </div>
+          </TabPanel>
           <ul id="definition-issues" className="issue-list" role="list">
             {validation?.issues?.map((issue, index) => (
               <li key={index}>
@@ -1038,6 +1017,7 @@ export function PipelineEditor({
             ))}
           </ul>
           <Feedback error={error} message={notice} />
+          {notes.at("save")}
           {resource && (
             <label>
               Revision message
@@ -1124,7 +1104,7 @@ export function PipelineEditor({
               <h2>Active schedules</h2>
               {schedules.length ? (
                 schedules.map((schedule) => {
-                  const place = here(`schedule:${schedule.index}`);
+                  const place = `schedule:${schedule.index}`;
                   return <Fragment key={schedule.index}>
                   <div className="toolbar">
                     <span className="status">
@@ -1149,7 +1129,6 @@ export function PipelineEditor({
                     <button
                       disabled={!writable || busy}
                       onClick={async () => {
-                        const started = generation.current;
                         setBusy(true);
                         notes.clear();
                         try {
@@ -1157,7 +1136,6 @@ export function PipelineEditor({
                             `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/triggers/${schedule.index}/${schedule.paused ? "resume" : "pause"}`,
                             { method: "POST", body: {} },
                           );
-                          if (generation.current !== started) return;
                           loaded.current = "";
                           definitionQuery.reload();
                           notes.say(
@@ -1167,9 +1145,7 @@ export function PipelineEditor({
                               : "Schedule paused.",
                           );
                         } catch (failure) {
-                          if (generation.current !== started)
-                            reportLateFailure(failure);
-                          else notes.fail(place, errorMessage(failure));
+                          notes.fail(place, failure);
                         } finally {
                           setBusy(false);
                         }
@@ -1210,11 +1186,9 @@ export function PipelineEditor({
                       <>
                         <button
                           onClick={async () => {
-                            const started = generation.current,
-                              order = ++comparing.current;
+                            const order = ++comparing.current;
                             const outdated = () =>
-                              generation.current !== started ||
-                              comparing.current !== order;
+                              !onScreen.current || comparing.current !== order;
                             notes.clear();
                             try {
                               const [old, current] = await Promise.all([
@@ -1227,13 +1201,12 @@ export function PipelineEditor({
                               ]);
                               if (outdated()) return;
                               setDiff({
-                                definition: resource,
                                 revision: revision.revision,
                                 parts: pipelineLineDiff(old.yaml, current.yaml),
                               });
                             } catch (failure) {
                               if (outdated()) return;
-                              notes.fail(here(`revision:${revision.revision}`), errorMessage(failure));
+                              notes.fail(`revision:${revision.revision}`, failure);
                             }
                           }}
                         >
@@ -1248,7 +1221,6 @@ export function PipelineEditor({
                               )
                             )
                               return;
-                            const started = generation.current;
                             setBusy(true);
                             notes.clear();
                             try {
@@ -1256,19 +1228,16 @@ export function PipelineEditor({
                                 `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/revisions/${revision.revision}/rollback`,
                                 { method: "POST", body: {} },
                               );
-                              if (generation.current !== started) return;
                               dropComparison();
                               loaded.current = "";
                               definitionQuery.reload();
                               revisions.reload();
                               notes.say(
-                                here(`revision:${revision.revision}`),
+                                `revision:${revision.revision}`,
                                 `Restored revision ${revision.revision}.`,
                               );
                             } catch (failure) {
-                              if (generation.current !== started)
-                                reportLateFailure(failure);
-                              else notes.fail(here(`revision:${revision.revision}`), errorMessage(failure));
+                              notes.fail(`revision:${revision.revision}`, failure);
                             } finally {
                               setBusy(false);
                             }
@@ -1276,7 +1245,7 @@ export function PipelineEditor({
                         >
                           Roll back
                         </button>
-                        {notes.at(here(`revision:${revision.revision}`))}
+                        {notes.at(`revision:${revision.revision}`)}
                       </>
                     ) : (
                       <span>Current revision</span>
@@ -1284,7 +1253,7 @@ export function PipelineEditor({
                   }
                 />
               </DataState>
-              {diff?.definition === resource && (
+              {diff && (
                 <div role="region" aria-label="Line differences">
                   <h3>Revision {diff.revision} to current</h3>
                   <CodeBlock
@@ -1305,18 +1274,15 @@ export function PipelineEditor({
               )}
               <button
                 onClick={async () => {
-                  const started = generation.current;
                   notes.clear();
                   try {
                     const saved = await request<Entity>(
                       `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
                     );
-                    if (generation.current !== started) return;
                     setYaml(saved.yaml);
                     setMode("yaml");
                   } catch (failure) {
-                    if (generation.current !== started) return;
-                    notes.fail(here("yaml"), errorMessage(failure));
+                    if (onScreen.current) notes.fail("yaml", failure);
                   }
                 }}
               >
@@ -1330,15 +1296,15 @@ export function PipelineEditor({
                       `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
                     );
                     await navigator.clipboard.writeText(saved.yaml);
-                    notes.say(here("yaml"), "YAML copied.");
+                    notes.say("yaml", "YAML copied.");
                   } catch (failure) {
-                    notes.fail(here("yaml"), errorMessage(failure));
+                    if (onScreen.current) notes.fail("yaml", failure);
                   }
                 }}
               >
                 Copy saved YAML
               </button>
-              {notes.at(here("yaml"))}
+              {notes.at("yaml")}
             </section>
           </>
         )}
