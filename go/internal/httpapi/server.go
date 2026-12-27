@@ -1063,7 +1063,6 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 	value := a.principal
 	allowed := allowedProjectIDs(s.store, value)
 	runs := a.visibleRuns(filterRuns(s.store.Runs(), allowed))
-	latestRun := ""
 	active := 0
 	for _, run := range runs {
 		if run.Status == "running" || run.Status == "queued" {
@@ -1073,11 +1072,7 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 	if !auth.Allowed(value, http.MethodGet, "/api/v1/pipelines/runs") {
 		runs = runs[:min(len(runs), dashboardRuns)]
 	}
-	for _, run := range runs {
-		if run.UpdatedAt.Format(time.RFC3339Nano) > latestRun {
-			latestRun = run.UpdatedAt.Format(time.RFC3339Nano)
-		}
-	}
+	latestRun := latestTime(runs, func(run api.PipelineRun) time.Time { return run.UpdatedAt })
 	var agents []api.Agent
 	if auth.Allowed(value, http.MethodGet, "/api/v1/agents") {
 		agents = a.visibleAgents(filterAgents(s.store.Agents(), allowed))
@@ -1091,12 +1086,7 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 		visibleAgents[agent.ID] = true
 	}
 	sessions := slices.DeleteFunc(s.store.AgentSessions(""), func(session api.AgentSession) bool { return !visibleAgents[session.AgentID] })
-	latestSession := ""
-	for _, session := range sessions {
-		if session.UpdatedAt.Format(time.RFC3339Nano) > latestSession {
-			latestSession = session.UpdatedAt.Format(time.RFC3339Nano)
-		}
-	}
+	latestSession := latestTime(sessions, func(session api.AgentSession) time.Time { return session.UpdatedAt })
 	realtimeEvents := 0.0
 	if auth.Allowed(value, http.MethodGet, "/api/v1/realtime") {
 		s.realtimeMu.RLock()
@@ -1130,6 +1120,15 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 		"features":        features,
 		"realtime_events": realtimeEvents,
 	}
+}
+
+// latestTime formats the newest time, or returns "" for no items. Compare the
+// times themselves: as text, "…:05.6Z" sorts after the later "…:05.61Z".
+func latestTime[T any](items []T, at func(T) time.Time) string {
+	if len(items) == 0 {
+		return ""
+	}
+	return at(slices.MaxFunc(items, func(a, b T) int { return at(a).Compare(at(b)) })).Format(time.RFC3339Nano)
 }
 
 // realtimeStats exposes the live stream-processing statistics reported by the

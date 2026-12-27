@@ -334,6 +334,21 @@ func TestLogFilterWithoutProjectsMatchesNothing(t *testing.T) {
 	})
 }
 
+// Text drops trailing zeros, so the earlier of these two sorts last as text.
+func TestLatestTimeComparesTimesNotText(t *testing.T) {
+	early := time.Date(2026, 12, 27, 1, 2, 3, 617_120_000, time.UTC)
+	late := early.Add(9 * time.Microsecond)
+	same := func(at time.Time) time.Time { return at }
+	for _, times := range [][]time.Time{{early, late}, {late, early}} {
+		if got := latestTime(times, same); got != late.Format(time.RFC3339Nano) {
+			t.Errorf("%v: %s", times, got)
+		}
+	}
+	if got := latestTime(nil, same); got != "" {
+		t.Error(got)
+	}
+}
+
 // A policy alone does not give access to a service, so losing the service must
 // clear its counts. Without pipelines, runs cover only what the dashboard shows.
 func TestDigestFollowsServices(t *testing.T) {
@@ -351,6 +366,7 @@ func TestDigestFollowsServices(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	time.Sleep(time.Millisecond) // some clocks tick in microseconds, and the times must differ
 	oldest, err := f.repo.UpdateRunStep(f.run1, api.UpdateRunStepRequest{Step: "prepare", Status: "running"}, "system")
 	if err != nil {
 		t.Fatal(err)
