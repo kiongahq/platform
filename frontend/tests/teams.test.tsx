@@ -872,6 +872,54 @@ test("a run that ended is noticed without the stream, and its last state is aske
     assert.equal(view.queryAllByText("busy").length, 0);
   } finally { cleanup(); globalThis.setTimeout = realTimeout; globalThis.setInterval = realInterval; }
 });
+test("the last state is still asked for when a newer read fails in place of the one that was waiting", async () => {
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((work: () => void, ms = 0) => realTimeout(work, ms === 2000 ? 30 : ms)) as typeof setTimeout;
+  try {
+    const state = liveRun();
+    const view = openRun();
+    await rowLoaded(view, "bug-fixer");
+    const source = await stream(), answer = globalThis.fetch;
+    let reads = 0, release = () => {};
+    globalThis.fetch = (async (input: any, init: any) => {
+      if (String(input) !== RUN) return answer(input, init);
+      reads++;
+      if (reads === 1) await new Promise<void>((done) => { release = done; });
+      return reads === 2 ? json({ message: "busy" }, 503) : answer(input, init);
+    }) as typeof fetch;
+    state.run = { ...state.run, status: "succeeded" };
+    source.emit("end", { status: "succeeded" });
+    await waitFor(() => assert.equal(reads, 1));
+    window.dispatchEvent(new window.Event("kionga:refresh"));
+    await waitFor(() => assert.equal(view.queryAllByText("busy").length, 1));
+    release();
+    await waitFor(() => assert.match(statusOf(view) || "", /succeeded/i));
+    assert.equal(view.queryAllByText("busy").length, 0);
+  } finally { cleanup(); globalThis.setTimeout = realTimeout; }
+});
+test("no stream is opened when the end was found while the first page was on its way", async () => {
+  const realInterval = globalThis.setInterval;
+  globalThis.setInterval = ((work: () => void, ms = 0) => realInterval(work, ms === 10000 ? 60 : ms)) as typeof setInterval;
+  try {
+    liveRun({ events: [{ seq: 1, type: "run.started", ts: "2026-12-27T08:00:00Z" }] });
+    const answer = globalThis.fetch;
+    let pages = 0, release = () => {};
+    globalThis.fetch = (async (input: any, init: any) => {
+      if (!/events\?after=/.test(String(input))) return answer(input, init);
+      if (++pages > 1) return json({ events: [], done: true });
+      await new Promise<void>((done) => { release = done; });
+      return json({ events: [], done: false });
+    }) as typeof fetch;
+    FakeEventSource.last = null;
+    const view = openRun();
+    const connection = () => view.container.querySelector("#team-run-connection")?.textContent || "";
+    await waitFor(() => assert.match(connection(), /finished/));
+    release();
+    await new Promise((done) => setTimeout(done, 40));
+    ok(!FakeEventSource.last, "the run is over");
+    assert.match(connection(), /finished/);
+  } finally { cleanup(); globalThis.setInterval = realInterval; }
+});
 test("a person cannot message failed or cancelled workers, or any worker of a finished run", async () => {
   liveRun({ workers: [coordinator, { ...fixer, status: "failed" }, { ...fixer, id: "atw-x", agent: "reviewer", status: "cancelled" }, { ...fixer, id: "atw-d", agent: "writer", status: "completed" }] });
   const running = openRun();

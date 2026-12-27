@@ -32,11 +32,13 @@ export function useTeamRun(id: string, pollMs = 2000) {
     [connection, setConnection] = useState<RunConnection>("connecting");
   const after = useRef(-1),
     latestRefresh = useRef(0),
+    newestRefresh = useRef<Promise<boolean>>(Promise.resolve(true)),
     alive = useRef(true),
     catchUp = useRef<() => Promise<unknown>>(() => Promise.resolve());
   /** Takes everything about the run off the screen. */
   const withdraw = useCallback((message: string) => {
     latestRefresh.current++;
+    newestRefresh.current = Promise.resolve(true);
     after.current = -1;
     setPlanMode("unknown");
     setEvents([]);
@@ -47,16 +49,17 @@ export function useTeamRun(id: string, pollMs = 2000) {
     setError(message);
     setLoading(false);
   }, []);
-  /** Returns false when the run could not be read, but may be later. */
-  const refresh = useCallback(async () => {
+  /** Resolves to false when the run could not be read, but may be later. */
+  const refresh = useCallback(() => (newestRefresh.current = (async () => {
     const ticket = ++latestRefresh.current;
     const [runResult, workersResult, approvalsResult] = await Promise.allSettled([
       runsApi.get(id),
       runsApi.workers(id),
       approvalsApi.pending(id),
     ]);
-    // An older, slower response never overwrites a newer one.
-    if (!alive.current || ticket !== latestRefresh.current) return true;
+    if (!alive.current) return true;
+    // An older, slower response never overwrites a newer one, whose result counts.
+    if (ticket !== latestRefresh.current) return newestRefresh.current;
     const failed = [runResult, workersResult].flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
     // Access can end while a run is open, also when the run itself is over.
     const refusal = failed.find(isRefusal);
@@ -76,7 +79,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
     setError(failed.length ? errorMessage(failed[0]) : "");
     setLoading(false);
     return !failed.length;
-  }, [id, withdraw]);
+  })()), [id, withdraw]);
   useEffect(() => {
     alive.current = true;
     after.current = -1;
@@ -127,7 +130,8 @@ export function useTeamRun(id: string, pollMs = 2000) {
       after.current = lastSeq(incoming, after.current);
       setEvents((old) => mergeEvents(old, incoming));
       clearTimeout(debounce);
-      debounce = setTimeout(() => void refresh(), REFRESH_DEBOUNCE_MS);
+      // After the end, whoever asked for these events also reads the run.
+      if (!stopped) debounce = setTimeout(() => void refresh(), REFRESH_DEBOUNCE_MS);
     };
     const finish = () => {
       if (stopped) return;
@@ -166,7 +170,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
       try {
         if (await readPages()) return finish();
       } catch (failure) {
-        if (controller.signal.aborted) return;
+        if (stopped) return;
         setError(errorMessage(failure));
       }
       if (!stopped) pollTimer = setTimeout(poll, pollMs);
@@ -219,10 +223,11 @@ export function useTeamRun(id: string, pollMs = 2000) {
       try {
         if (await readPages()) return finish();
       } catch (failure) {
-        if (controller.signal.aborted) return;
+        if (stopped) return;
         setError(errorMessage(failure));
       }
-      if (!controller.signal.aborted) connect();
+      // A safety read can have found the end of the log meanwhile.
+      if (!stopped) connect();
     };
     // A proxy can hold a stream open and deliver nothing, so the log is also read directly.
     // It can also be the one to learn that the log is complete.

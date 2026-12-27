@@ -242,3 +242,82 @@ test("Refresh logs drops lines that the live tail brought once they may not be r
     assert.deepEqual(shown(), []);
   } finally { (globalThis as any).EventSource = before; }
 });
+
+/** The logs of a run, whose answers the test gives in the order it wants. */
+async function heldLogs() {
+  const asked: { url: string; give: (answer: any) => Promise<void> }[] = [];
+  globalThis.fetch = (input) => new Promise((done) => asked.push({
+    url: String(input),
+    give: async (answer) => {
+      done(new Response(JSON.stringify(answer.__status ? answer.body : answer), { status: answer.__status || 200 }));
+      await settle();
+    },
+  }));
+  const at = (refresh: number) => <Logs run="r1" refresh={refresh} />;
+  const view = render(at(1));
+  let round = 1;
+  await waitFor(() => assert.equal(asked.length, 1));
+  const shown = () => view.queryAllByText(/^line-/).map((cell) => cell.textContent);
+  return { view, asked, shown, again: () => view.rerender(at(++round)) };
+}
+
+test("a slow answer to an older question never brings withdrawn lines back", async () => {
+  const { view, asked, shown, again } = await heldLogs();
+  again();
+  assert.equal(asked.length, 2);
+  await asked[1].give({ items: [] });
+  await asked[0].give({ items: [line(2), line(1)] });
+  assert.deepEqual(shown(), [], "the first load is older than the refresh");
+  assert.equal(view.queryAllByText("Loading…").length, 0);
+  again();
+  fireEvent.click(view.getByRole("button", { name: "Refresh logs" }));
+  assert.equal(asked.length, 4);
+  await asked[3].give({ items: [line(3)] });
+  await asked[2].give({ items: [line(3), line(2)] });
+  assert.deepEqual(shown(), ["line-3"], "the refresh is older than the load");
+  again();
+  fireEvent.click(view.getByRole("button", { name: "Refresh logs" }));
+  await asked[5].give(refused("You may not read these logs", 403));
+  await asked[4].give({ items: [line(3), line(2)] });
+  assert.deepEqual(shown(), [], "a refusal is an answer too");
+  view.getByText("You may not read these logs");
+});
+
+test("earlier lines are asked for again when the lines were read again meanwhile", async () => {
+  const { view, asked, shown, again } = await heldLogs();
+  await asked[0].give({ items: [line(12), line(11)], next_before: 11 });
+  fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+  assert.match(asked[1].url, /before=11(&|$)/);
+  again();
+  await asked[2].give({ items: [line(30)], next_before: 30 });
+  await asked[1].give({ items: [line(10), line(9)] });
+  assert.deepEqual(shown(), ["line-30"], "lines from before the last answer are not added to it");
+  assert.match(asked[3].url, /before=30(&|$)/);
+  await asked[3].give({ items: [line(29)], next_before: 0 });
+  assert.deepEqual(shown(), ["line-29", "line-30"]);
+  assert.equal(view.queryAllByRole("button", { name: "Load earlier lines" }).length, 0);
+});
+
+test("earlier lines do not appear after all lines were withdrawn", async () => {
+  const { view, asked, shown, again } = await heldLogs();
+  await asked[0].give({ items: [line(12)], next_before: 12 });
+  fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+  again();
+  await asked[2].give({ items: [] });
+  await asked[1].give({ items: [line(10)] });
+  assert.deepEqual(shown(), []);
+  assert.equal(asked.length, 3, "nothing is left to ask for");
+});
+
+test("lines stay on screen with the error when loading them again fails for a while", async () => {
+  const { view, asked, shown } = await heldLogs();
+  await asked[0].give({ items: [line(1)] });
+  fireEvent.click(view.getByRole("button", { name: "Refresh logs" }));
+  await asked[1].give(refused("Bad gateway", 502));
+  view.getByText("Bad gateway");
+  assert.deepEqual(shown(), ["line-1"]);
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await asked[2].give({ items: [line(2), line(1)] });
+  assert.deepEqual(shown(), ["line-1", "line-2"]);
+  assert.equal(view.queryAllByText("Bad gateway").length, 0);
+});

@@ -130,12 +130,16 @@ export function State({
   children: ReactNode;
   retry?: () => void;
 }) {
+  // An error with an answer means that only reading it again failed.
   if (error)
     return (
-      <div className="feedback error" role="alert">
-        <p>{error}</p>
-        {retry && <button onClick={retry}>Retry</button>}
-      </div>
+      <>
+        <div className="feedback error" role="alert">
+          <p>{error}</p>
+          {retry && <button onClick={retry}>Retry</button>}
+        </div>
+        {data !== undefined && !empty && children}
+      </>
     );
   if (loading && data === undefined)
     return (

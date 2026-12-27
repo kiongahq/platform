@@ -40,8 +40,14 @@ export function Logs({
     shown = useRef(key);
   shown.current = key;
   const { lines, before } = page.of === key ? page : { lines: [], before: 0 };
-  const newest = useRef(0),
-    loads = useRef(0);
+  const newest = useRef(0);
+  // Every read of the newest lines says what this person may read at its moment.
+  // An answer to an older question than the one on screen would bring back lines
+  // that were withdrawn since.
+  const asked = useRef(0),
+    answered = useRef(0),
+    first = useRef(before);
+  first.current = before;
   function params(extra: RecordData = {}) {
     const { window: time, ...values } = filters;
     const query = new URLSearchParams(
@@ -60,17 +66,23 @@ export function Logs({
     return query;
   }
   async function load(earlier = false, signal?: AbortSignal) {
-    const outdated = () => signal?.aborted || shown.current !== key;
-    if (!earlier) loads.current++;
+    const gone = () => signal?.aborted || shown.current !== key,
+      turn = ++asked.current,
+      outdated = () => gone() || turn < answered.current;
     const seen = new Set(lines.map((line) => line.sequence));
     setLoading(true);
     setError("");
     try {
       const answer = await request<RecordData>(
-        `/api/v1/logs?${params({ order: "desc", limit: 200, ...(earlier ? { before } : {}) })}`,
+        `/api/v1/logs?${params({ order: "desc", limit: 200, ...(earlier ? { before: first.current } : {}) })}`,
         { signal },
       );
-      if (outdated()) return;
+      if (outdated()) {
+        // The lines were read again meanwhile, so the earlier ones are too.
+        if (earlier && !gone() && first.current > 0) await load(true, signal);
+        return;
+      }
+      if (!earlier) answered.current = turn;
       const next = [...(answer.items || [])].reverse(),
         last = next.at(-1)?.sequence || 0;
       setPage((old) => {
@@ -87,10 +99,13 @@ export function Logs({
       newest.current = Math.max(newest.current, last);
     } catch (error) {
       if (outdated()) return;
-      if (isRefusal(error)) setPage({ of: key, lines: [], before: 0 });
+      if (isRefusal(error)) {
+        answered.current = turn;
+        setPage({ of: key, lines: [], before: 0 });
+      }
       setError((error as Error).message);
     } finally {
-      if (!outdated()) setLoading(false);
+      if (!gone()) setLoading(false);
     }
   }
   useEffect(() => {
@@ -128,12 +143,12 @@ export function Logs({
       return;
     }
     const controller = new AbortController(),
-      asked = loads.current;
-    // A list that was loaded since is newer than this answer.
-    const outdated = () => controller.signal.aborted || shown.current !== key || loads.current !== asked;
+      turn = ++asked.current;
+    const outdated = () => controller.signal.aborted || shown.current !== key || turn < answered.current;
     request<RecordData>(`/api/v1/logs?${params({ order: "desc", limit: 200 })}`, { signal: controller.signal })
       .then((answer) => {
         if (outdated()) return;
+        answered.current = turn;
         setError("");
         const next: RecordData[] = [...(answer.items || [])].reverse();
         newest.current = Math.max(newest.current, next.at(-1)?.sequence || 0);
@@ -151,6 +166,7 @@ export function Logs({
       })
       .catch((failure) => {
         if (outdated() || !isRefusal(failure)) return;
+        answered.current = turn;
         setPage({ of: key, lines: [], before: 0 });
         setError((failure as Error).message);
       });
@@ -286,6 +302,7 @@ export function Logs({
       </div>
       <State
         error={error}
+        data={lines.length ? lines : undefined}
         loading={loading && !lines.length}
         retry={() => setRevision((value) => value + 1)}
       >
