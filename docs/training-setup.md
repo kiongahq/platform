@@ -110,7 +110,16 @@ Each copy also has the annotation `kionga.dev/command-sequence`, and the worker
 ignores a command with a lower number. The platform's database gives each command
 its number when the change is saved, so you can run gateways of two releases
 during an upgrade. Commands from before the upgrade have no number. They count as
-older than all others, and `kionga.dev/command-time` orders them. If you go back to an older backup of it, the worker may ignore changes
+older than all others, and `kionga.dev/command-time` orders them.
+
+Upgrade the integration worker together with the gateway. A worker of an earlier
+release does not know these numbers, so it refuses a numbered command and stops
+with `unsupported lifecycle kind "connection_command"`. The command is not lost: a
+worker of this release takes it over. Until one runs, the other commands of the
+stopped worker wait too. Every five minutes the new worker deletes copies that an
+earlier one wrote after a newer change.
+
+If you go back to an older backup of the database, the worker may ignore changes
 until the numbers catch up, and it logs each one. Delete the copy, then save the
 connection again.
 

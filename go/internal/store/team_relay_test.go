@@ -102,6 +102,7 @@ func (p *commandProbe) PendingOutbox(context.Context, int) ([]OutboxEvent, error
 	return []OutboxEvent{
 		{Sequence: 7, Topic: "kionga.connection.commands", Payload: json.RawMessage(`{"id":"conn-1"}`)},
 		{Sequence: 8, Topic: "kionga.audit.operations", Payload: json.RawMessage(`{"id":"evt-1"}`)},
+		{Sequence: 9, Topic: "kionga.connection.commands", Payload: json.RawMessage(`{"id":"conn-1","kind":"connection_command","sequence":9}`)},
 	}, nil
 }
 func (p *commandProbe) PublishConfirmed(_ context.Context, _ string, payload json.RawMessage) error {
@@ -117,7 +118,7 @@ func TestOutboxSendsCommandsAsTheyWereSaved(t *testing.T) {
 	if err := (&OutboxWorker{repository: p, publisher: p}).Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{`{"id":"conn-1"}`, `{"id":"evt-1"}`}; !slices.Equal(p.sent, want) {
+	if want := []string{`{"id":"conn-1"}`, `{"id":"evt-1"}`, `{"id":"conn-1","kind":"connection_command","sequence":9}`}; !slices.Equal(p.sent, want) {
 		t.Fatalf("published %q, want %q", p.sent, want)
 	}
 }

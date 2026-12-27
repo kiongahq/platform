@@ -4,9 +4,13 @@
 -- commands, and a newer command without a number would count as an old one.
 -- A command that was saved before this trigger has no number, whichever gateway
 -- sends it, and is older than every command that has one.
+-- A numbered command also has a kind of its own. A worker of an earlier release
+-- knows neither the number nor a removal: it would write a removed connection
+-- back and report success. It refuses this kind, so the command waits for a
+-- worker that can order it.
 CREATE OR REPLACE FUNCTION outbox_number_command() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    NEW.payload := jsonb_set(NEW.payload, '{sequence}', to_jsonb(NEW.sequence));
+    NEW.payload := NEW.payload || jsonb_build_object('sequence', NEW.sequence, 'kind', 'connection_command');
     RETURN NEW;
 END
 $$;

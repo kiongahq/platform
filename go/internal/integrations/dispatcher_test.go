@@ -488,6 +488,82 @@ func TestDispatcherJudgesAConflictingConnectionCommandAgain(t *testing.T) {
 	}
 }
 
+// During an upgrade a worker of the earlier release can finish an update after a
+// new worker handled the removal. It names the copy after the connection, and no
+// command follows that would delete it.
+func TestDispatcherRemovesWhatAnEarlierWorkerWroteLate(t *testing.T) {
+	ctx, cluster := context.Background(), newConnectionCluster()
+	earlier := func(name, tenant, id string) {
+		t.Helper()
+		object := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kionga.dev/v1alpha1", "kind": "KiongaConnection",
+			"metadata": map[string]any{"name": name, "namespace": "shared", "labels": map[string]any{"kionga.dev/tenant": tenant, "kionga.dev/resource-id": id}},
+			"spec":     map[string]any{"type": "prefect", "endpoint": "http://old:4200/api", "secretRef": map[string]any{"name": "env:OLD_KEY"}}}}
+		if _, err := cluster.resources.Create(ctx, object, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func() []string {
+		t.Helper()
+		list, err := cluster.resources.List(ctx, metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := []string{}
+		for _, item := range list.Items {
+			found = append(found, item.GetName())
+		}
+		slices.Sort(found)
+		return found
+	}
+	// conn-1 is removed. conn-2 has a copy without a number, so nothing says
+	// which of its copies is older. conn-3 has only the earlier copy.
+	var removal, unnumbered LifecycleCommand
+	for value, command := range map[*LifecycleCommand]KafkaRecord{&removal: connectionCommand(12, "connection.removed", "http://engine:4200/api"), &unnumbered: connectionCommand(0, "connection.updated", "http://engine:4200/api")} {
+		if err := json.Unmarshal(command.Value, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removal.Kind, unnumbered.ID = "connection_command", "conn-2"
+	for _, command := range []LifecycleCommand{removal, unnumbered} {
+		value, _ := json.Marshal(command)
+		if err := cluster.dispatcher.Dispatch(ctx, KafkaRecord{Topic: "kionga.connection.commands", Value: value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark, second := connectionObjectName("team-a", "conn-1"), connectionObjectName("team-a", "conn-2")
+	earlier("engine", "team-a", "conn-1")
+	earlier("second", "team-a", "conn-2")
+	earlier("third", "team-a", "conn-3")
+	earlier("other-tenant", "team-b", "conn-1")
+	for range 2 {
+		if err := cluster.dispatcher.RemoveLateCopies(ctx); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{mark, second, "other-tenant", "second", "third"}
+		slices.Sort(want)
+		if got := names(); !slices.Equal(got, want) {
+			t.Fatalf("copies %q, want %q", got, want)
+		}
+	}
+	// The same after an update: the numbered copy is the newer one.
+	cluster.send(t, 13, "connection.updated", "http://engine:4200/api") // late, for a removed connection
+	if object, err := cluster.resources.Get(ctx, mark, metav1.GetOptions{}); err != nil || object.GetAnnotations()["kionga.dev/removed"] != "true" {
+		t.Fatalf("the mark of the removal: %v, %v", object, err)
+	}
+	unnumbered.Sequence, unnumbered.Kind = 14, "connection_command"
+	value, _ := json.Marshal(unnumbered)
+	if err := cluster.dispatcher.Dispatch(ctx, KafkaRecord{Topic: "kionga.connection.commands", Value: value}); err != nil {
+		t.Fatal(err)
+	}
+	earlier("second", "team-a", "conn-2")
+	if err := cluster.dispatcher.RemoveLateCopies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); slices.Contains(got, "second") || !slices.Contains(got, second) {
+		t.Fatalf("copies %q after a numbered update", got)
+	}
+}
+
 // Nothing but its labels says whose an object is, also at the name that the
 // worker calculated. Only somebody who writes to the cluster can put one there.
 func TestDispatcherKeepsForeignObjectsAtACalculatedName(t *testing.T) {

@@ -113,7 +113,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, record KafkaRecord) error {
 	case "tool":
 		plural, kind = "kiongatools", "KiongaTool"
 		spec = map[string]any{"version": resource["version"], "description": resource["description"], "tags": resource["tags"], "inputSchema": resource["input_schema"]}
-	case "connection":
+	case "connection", "connection_command":
+		// The database gives a numbered command the second kind (migration 009),
+		// which workers of earlier releases refuse.
 		return d.dispatchConnection(ctx, command, resource)
 	case "user_access":
 		plural, kind = "kiongaworkspaces", "KiongaWorkspace"
@@ -257,6 +259,50 @@ func connectionObjectName(tenant, id string) string {
 	return fmt.Sprintf("connection.%x", sha256.Sum256([]byte(tenant+"\x00"+id)))[:len("connection.")+32]
 }
 
+// RemoveLateCopies deletes what a worker of an earlier release wrote after this
+// one handled a newer command. Such a worker names a copy after the connection
+// and reads commands without a number only, which are older than every numbered
+// one. So a copy with another name is older than the numbered copy of the same
+// connection, also when that one is the mark of a removal. No command follows a
+// removal, so nothing else would delete it.
+func (d *Dispatcher) RemoveLateCopies(ctx context.Context) error {
+	resources := d.client.Resource(schema.GroupVersionResource{Group: "kionga.dev", Version: "v1alpha1", Resource: "kiongaconnections"}).Namespace(d.namespace)
+	copies, err := resources.List(ctx, metav1.ListOptions{LabelSelector: tenantLabel + "," + resourceIDLabel})
+	if err != nil {
+		return err
+	}
+	calculated := func(item unstructured.Unstructured) string {
+		return connectionObjectName(item.GetLabels()[tenantLabel], item.GetLabels()[resourceIDLabel])
+	}
+	numbered := map[string]bool{}
+	for _, item := range copies.Items {
+		sequence, _ := strconv.ParseInt(item.GetAnnotations()[commandSequenceNote], 10, 64)
+		if sequence > 0 && item.GetName() == calculated(item) {
+			numbered[item.GetName()] = true
+		}
+	}
+	for _, item := range copies.Items {
+		if item.GetName() == calculated(item) || !numbered[calculated(item)] {
+			continue
+		}
+		log.Printf("deleting the copy %q of connection %s: a worker of an earlier release wrote it after a newer change", item.GetName(), item.GetLabels()[resourceIDLabel])
+		if err := deleteCopy(ctx, resources, item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteCopy deletes a copy as it was read. One that has changed since is an error.
+func deleteCopy(ctx context.Context, resources dynamic.ResourceInterface, item unstructured.Unstructured) error {
+	uid, version := item.GetUID(), item.GetResourceVersion()
+	err := resources.Delete(ctx, item.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // deleteConnectionCopies deletes the copies of the command's connection, except
 // the one named keep. Earlier releases named a copy after the connection, so a
 // renamed connection has several, and another connection may use such a name by
@@ -276,9 +322,7 @@ func deleteConnectionCopies(ctx context.Context, resources dynamic.ResourceInter
 		if !labelled || tenant != command.Tenant || item.GetName() == keep {
 			continue
 		}
-		uid, version := item.GetUID(), item.GetResourceVersion()
-		err := resources.Delete(ctx, item.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
-		if err != nil && !apierrors.IsNotFound(err) {
+		if err := deleteCopy(ctx, resources, item); err != nil {
 			return err
 		}
 	}

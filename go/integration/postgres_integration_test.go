@@ -184,6 +184,7 @@ func TestPostgresNumbersConnectionCommands(t *testing.T) {
 	for _, event := range events {
 		var payload struct {
 			ID       string `json:"id"`
+			Kind     string `json:"kind"`
 			Sequence *int64 `json:"sequence"`
 		}
 		if err := json.Unmarshal(event.Payload, &payload); err != nil || payload.ID == "" {
@@ -191,7 +192,7 @@ func TestPostgresNumbersConnectionCommands(t *testing.T) {
 		}
 		if event.Topic != "kionga.connection.commands" {
 			others++
-			if payload.Sequence != nil {
+			if payload.Sequence != nil || payload.Kind == "connection_command" {
 				t.Fatalf("%s was numbered: %s", event.Topic, event.Payload)
 			}
 			continue
@@ -199,6 +200,10 @@ func TestPostgresNumbersConnectionCommands(t *testing.T) {
 		commands++
 		if payload.Sequence == nil || *payload.Sequence != event.Sequence || event.Sequence <= last {
 			t.Fatalf("command %d after %d: %s", event.Sequence, last, event.Payload)
+		}
+		// Workers of earlier releases refuse every kind they do not know.
+		if payload.Kind != "connection_command" {
+			t.Fatalf("a worker of an earlier release would take %s", event.Payload)
 		}
 		last = event.Sequence
 	}
