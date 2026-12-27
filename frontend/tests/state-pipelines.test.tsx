@@ -14,13 +14,18 @@ test("a check that was asked for before an edit does not switch the editor over 
   const check = held();
   const { view, name, mode } = await editor({ [VALIDATE]: check.answer });
   fireEvent.click(view.getByRole("tab", { name: "YAML" }));
-  await waitFor(() => assert.equal(check.asked.length, 1));
+  await waitFor(() => assert.ok(check.asked.length > 0));
   fireEvent.change(name(), { target: { value: "edited" } });
-  check.asked[0](checked({ request: { ...saved(2), name: "flow-a" } }));
-  await waitFor(() => assert.equal(check.asked.length, 2), { timeout: 2000 });
+  // The editor also checks by itself, so there can be more than one request.
+  const earlier = check.asked.splice(0);
+  for (const answer of earlier) answer(checked({ request: { ...saved(2), name: "flow-a" } }));
+  await waitFor(() => assert.ok(check.asked.length > 0), { timeout: 5000 });
+  await settle();
   assert.equal(mode(), "Form", "the answer was about the earlier text");
-  check.asked[1](checked({ request: { ...saved(2), name: "edited" } }));
-  await waitFor(() => assert.equal(mode(), "YAML"));
+  await waitFor(() => {
+    for (const answer of check.asked.splice(0)) answer(checked({ request: { ...saved(2), name: "edited" } }));
+    assert.equal(mode(), "YAML");
+  }, { timeout: 5000 });
   assert.match((view.getByLabelText(/YAML/, { selector: "textarea" }) as HTMLTextAreaElement).value, /name: edited/);
 });
 

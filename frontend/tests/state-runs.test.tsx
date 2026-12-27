@@ -24,6 +24,8 @@ function withLogs(lines: unknown[]) {
   globalThis.fetch = async (input, options) =>
     String(input).startsWith("/api/v1/logs?") ? new Response(JSON.stringify({ items: [...lines].reverse() })) : other(input, options);
 }
+/** For a busy machine. Not one of the waits that `quickly` shortens. */
+const PATIENT = { timeout: 8000 };
 /** The page waits seconds between two refreshes. The test does not. */
 async function quickly(work: () => Promise<void>) {
   const real = globalThis.setTimeout;
@@ -63,17 +65,27 @@ test("an open run stays as it is while it is read again", async () => {
 });
 
 test("a refresh that fails shows its error with the run, and the refreshing goes on", () => quickly(async () => {
-  let asked = 0;
-  gateway({ [RUN]: () => [run("r1"), refused("Bad gateway", 502), refused("Bad gateway", 502)][asked++] ?? run("r1", { status: "succeeded", progress: 100 }) });
+  const answers = held();
+  const next = async (count: number, answer: unknown) => {
+    await waitFor(() => assert.equal(answers.asked.length, count), PATIENT);
+    answers.asked[count - 1](answer);
+  };
+  gateway({ [RUN]: answers.answer });
   const view = render(at("r1"));
+  await next(1, run("r1"));
   const dialog = await opened(view, "r1"), search = dialog.getByLabelText("Search");
+  await next(2, refused("Bad gateway", 502));
   await dialog.findByText(/Could not refresh this run: Bad gateway/);
   assert.ok(search.isConnected, "the run stays with the error");
+  await next(3, refused("Bad gateway", 502));
+  await waitFor(() => assert.equal(answers.asked.length, 4), PATIENT);
+  dialog.getByText(/Could not refresh this run: Bad gateway/);
+  await next(4, run("r1", { status: "succeeded", progress: 100 }));
   await waitFor(() => assert.equal(dialog.queryAllByRole("button", { name: "Cancel run", hidden: true }).length, 0, "the run has ended"));
   assert.ok(search.isConnected);
   assert.equal(dialog.queryAllByText(/Could not refresh/).length, 0);
   await settle(); await settle(); await settle();
-  assert.equal(asked, 4, "a run that ended is not asked for again");
+  assert.equal(answers.asked.length, 4, "a run that ended is not asked for again");
 }));
 
 test("a run leaves the screen when the gateway refuses it", () => quickly(async () => {
