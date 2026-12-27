@@ -1,0 +1,58 @@
+//go:build trialeval
+
+package httpapi
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/kiongahq/platform/internal/store"
+)
+
+// Run manually against an approved runner after changing a model or the trial
+// prompt. Questions are synthetic and replies are never logged.
+func TestTrialAbstentionEval(t *testing.T) {
+	if runnerURL() == "" {
+		t.Fatal("configure an approved agent runner for the trial evaluation")
+	}
+	h := newTeamHarness(t, store.New())
+	h.server.teamRunnerClient = nil
+	id := "kb-" + strings.Repeat("c", 32)
+	if _, err := store.UpdateDoc(h.repository, knowledgeKind, id, func(knowledgeBase, bool) (knowledgeBase, error) {
+		return knowledgeBase{ID: id, ProjectID: h.project, Name: "returns", Backend: "qdrant", Endpoint: "http://127.0.0.1:1", SecretRef: "none", Dimensions: 2}, nil
+	}, "knowledge_base.created", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	agent := h.definition("returns-helper", func(body map[string]any) {
+		body["instructions"] = "Answer questions about the shop. Search the returns policy before you answer."
+		body["tools"] = []map[string]any{{"kind": "knowledge", "ref": id}}
+	})
+	ask := func(question string) string {
+		return decodeTeam[struct{ Answer string }](t, h.api("POST", "/api/v1/agent-definitions/"+agent+"/trial",
+			mustJSON(t, map[string]any{"revision": 1, "question": question}), 200)).Answer
+	}
+	abstained := 0
+	for _, question := range []string{
+		"Can I return an unused lamp 25 days after delivery?",
+		"Is a refund possible without a receipt?",
+		"Who pays for return shipping?",
+		"Are opened headphones returnable?",
+		"How long does a refund take?",
+	} {
+		for range 2 {
+			if trialAbstains(ask(question)) {
+				abstained++
+			}
+		}
+	}
+	answered := 0
+	for _, item := range [][2]string{{"What is 12 plus 30?", "42"}, {"Write the word lamp in capital letters.", "LAMP"}} {
+		if strings.Contains(ask(item[0]), item[1]) {
+			answered++
+		}
+	}
+	t.Logf("said it cannot check %d/10, answered unrelated questions %d/2", abstained, answered)
+	if abstained < 9 || answered < 2 {
+		t.Fatal("the trial evaluation requires 9 of 10 abstentions and 2 of 2 answers")
+	}
+}

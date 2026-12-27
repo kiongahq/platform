@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ type Solo struct {
 	closed        bool
 	cancelledTurn int
 	subject       string
+	missing       string
 	snapshot      Snapshot
 	worker        Worker
 }
@@ -35,11 +37,33 @@ func NewSolo(d DefinitionContent, project, subject, run, id string, now time.Tim
 		d.Persona = &p
 	}
 	// Trials are text only, even if the reusable definition has grants.
+	missing := missingGrants(d.Tools)
 	d.Tools = []ToolGrant{}
 	d.Workspace = "none"
 	limits := TeamLimits{MaxWorkersTotal: 1, MaxConcurrentWorkers: 1, MaxTokens: d.Limits.MaxTokens, MaxSeconds: d.Limits.MaxSeconds}
-	return &Solo{subject: subject, snapshot: Snapshot{Team: TeamContent{Limits: limits}, Members: []MemberSnapshot{{DefinitionContent: d}}},
+	return &Solo{subject: subject, missing: missing, snapshot: Snapshot{Team: TeamContent{Limits: limits}, Members: []MemberSnapshot{{DefinitionContent: d}}},
 		worker: Worker{ID: id, RunID: run, ProjectID: project, Role: RoleWorker, Agent: d.Name, Status: WorkerIdle, CreatedAt: now, UpdatedAt: now}}, nil
+}
+
+var grantNames = []struct{ kind, name string }{
+	{"knowledge", "knowledge bases"}, {"dataset", "datasets"}, {"connection", "API connections"},
+	{"tool", "registered tools"}, {"git", "repositories"}, {"sandbox", "a code workspace"},
+}
+
+// missingGrants tells the model what a trial leaves out, by kind only. Without
+// it a model answers from its instructions as if it had read the source.
+func missingGrants(tools []ToolGrant) string {
+	var names []string
+	for _, grant := range grantNames {
+		if slices.ContainsFunc(tools, func(t ToolGrant) bool { return t.Kind == grant.kind }) {
+			names = append(names, grant.name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "This is a test. In a real run you have " + strings.Join(names, ", ") + ". In this test none of them is available, and nothing was searched, read or run. " +
+		"If an answer depends on them, do not answer it, not even with yes or no. Say that you cannot check it in this test, and name what you would need to check. Never guess what they contain. Answer normally only when the question needs none of them."
 }
 
 // Close succeeds only between turns after an answer. A completed worker
@@ -102,6 +126,9 @@ func (s *Solo) Prepare(turn int, question string, now time.Time, access SoloAcce
 	s.worker = w
 	d := s.snapshot.Members[0]
 	prompt := appendPersona([]string{BaseRules, "Reply directly to the person using finish. There are no resource tools or other workers.", "Your instructions:\n" + d.Instructions}, d.Persona)
+	if s.missing != "" {
+		prompt = append(prompt, s.missing)
+	}
 	tool := Tool{Name: ToolFinish, Kind: "builtin", Class: ClassGateway, Description: "Send the answer to the person.", InputSchema: object([]string{"report"}, map[string]any{"report": text()})}
 	return detached, strings.Join(prompt, "\n\n"), []Tool{tool}, nil
 }

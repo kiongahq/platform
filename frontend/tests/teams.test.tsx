@@ -1770,3 +1770,32 @@ test("the transcript shows the fields of a finish call and leaves other calls as
   assert.match(shown("extra"), /Arguments[^]*kept/);
   assert.match(shown("tool"), /Arguments[^]*file text/);
 });
+
+test("a test answer says which knowledge and tools it did not use", async () => {
+  const saved = (id: string, tools: any[]) => ({ ...validDefinition(), id, project_id: "p1", revision: 1, tools });
+  const knowledge = { kind: "knowledge", ref: "kb-1" };
+  const open = async (tools: any[], delegation: any = { status: "configured" }) => {
+    cleanup();
+    gateway(...resources, on("GET", "/api/v1/agent-definitions/adf-1", saved("adf-1", tools)),
+      on("GET", "/api/v1/team-runs/capabilities", { trials: { status: "configured" }, delegation, checked_plans: { status: "configured" } }),
+      on("POST", "/api/v1/agent-definitions/adf-1/trial", { answer: "Not allowed", model: "fixture" }));
+    const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="adf-1" onNavigate={() => {}} />);
+    const form = within(await view.findByRole("form", { name: "Test agent" }));
+    await waitFor(() => ok(calls.some(call => call.path === "/api/v1/team-runs/capabilities")));
+    fireEvent.change(form.getByLabelText("Test question"), { target: { value: "Can I return a lamp?" } });
+    const before = form.queryByText(/does not use its/)?.textContent || "";
+    fireEvent.click(form.getByRole("button", { name: "Ask agent" }));
+    return { before, after: (await form.findByRole("status")).textContent || "" };
+  };
+  let text = await open([knowledge]);
+  assert.match(text.before, /^This test does not use its knowledge base\..*Use a team run to test with it\.$/);
+  assert.match(text.after, /Answered without its knowledge base\. Use a team run to test with it\./);
+  text = await open([knowledge, { kind: "dataset", ref: "ds-1" }, { kind: "dataset", ref: "ds-2" }, { kind: "git", repository: "https://github.com/o/r" }, { kind: "connection", ref: "api-1" }, { kind: "tool", ref: "lookup" }]);
+  assert.match(text.after, /without its knowledge base, 2 datasets, repository, API connection and registered tool\. Use a team run to test with them\./);
+  text = await open([knowledge], { status: "unavailable", reason: "finish_only" });
+  assert.match(text.after, /Answered without its knowledge base\./);
+  assert.doesNotMatch(text.before + text.after, /team run/, "never offer a run that cannot start");
+  text = await open([]);
+  assert.equal(text.before, "");
+  assert.equal(text.after, "fixtureNot allowed");
+});

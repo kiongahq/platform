@@ -41,6 +41,12 @@ receives the saved instructions, persona and framed question. Save edits
 first. A trial accepts text or one finish call. For tools, workspaces or
 multi-turn work, add the agent to a project team.
 
+A test uses no tools or knowledge. If the saved agent has any, the page says
+which kinds were not used, before you ask and again with the answer. The model
+is told the same thing for the test only, and is asked to say that it cannot
+check instead of guessing. A model can still ignore that, so rely on the note
+on the page. The saved instructions and real runs do not change.
+
 ## Single-question trials
 
 Send `POST /api/v1/agent-definitions/{id}/trial` with
@@ -55,6 +61,20 @@ or durable run. Provider retention policies still apply. The gateway
 checks the saved revision again before releasing a reply and enforces
 single-turn time and reported usage limits. There is no shared session
 budget, automatic retry or recovery. Retrying can incur another charge.
+
+### Evaluate the test prompt
+
+After changing a model or the test prompt, run the optional evaluation against
+an approved runner. It asks ten questions that need a missing knowledge base
+and two that do not. It passes when at least nine of the ten replies say that
+they cannot check and give no verdict, and both other replies answer the
+question. It sends synthetic questions to the runner set in
+`KIONGA_AGENT_DESIGNER_RUNNER_URL`, can incur charges and is not part of the
+default suite.
+
+```sh
+go test -C go -tags trialeval -count=1 ./internal/httpapi -run '^TestTrialAbstentionEval$'
+```
 
 ## Delegate a project knowledge search
 

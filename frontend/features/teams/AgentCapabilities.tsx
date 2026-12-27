@@ -17,6 +17,23 @@ const approval: Partial<Record<ToolGrant["kind"], string>> = {
   git: "Git pushes",
 };
 
+const resources: Record<ToolGrant["kind"], [string, string]> = {
+  knowledge: ["knowledge base", "knowledge bases"],
+  dataset: ["dataset", "datasets"],
+  sandbox: ["code workspace", "code workspace"],
+  git: ["repository", "repositories"],
+  connection: ["API connection", "API connections"],
+  tool: ["registered tool", "registered tools"],
+};
+/** What a test question leaves out, for example "knowledge base and 2 datasets". Empty without grants. */
+export function untested(tools: ToolGrant[]) {
+  const names = (Object.keys(resources) as ToolGrant["kind"][]).flatMap(kind => {
+    const count = tools.filter(tool => tool.kind === kind).length;
+    return count ? [count === 1 || kind === "sandbox" ? resources[kind][0] : count + " " + resources[kind][1]] : [];
+  });
+  return names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names.at(-1) : names.join("");
+}
+
 export function AuthoritySummary({ tools, names = {} }: { tools: ToolGrant[]; names?: Record<string, string> }) {
   const kinds = new Set(tools.map(tool => tool.kind));
   const all = Object.keys(abilities) as ToolGrant["kind"][];

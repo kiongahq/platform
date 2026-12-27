@@ -21,8 +21,8 @@ import {
 import { AgentStarter, starterFields } from "./AgentStarter";
 import { PersonaEditor } from "./PersonaEditor";
 import { Portrait } from "../persona/Persona";
-import { AuthoritySummary } from "./AgentCapabilities";
-import { blocked, useCapabilities } from "./capabilities";
+import { AuthoritySummary, untested } from "./AgentCapabilities";
+import { blocked, delegationBlocked, useCapabilities } from "./capabilities";
 import { ToolPicker } from "./ToolPicker";
 import type { AgentDefinition, List } from "./types";
 import {
@@ -394,13 +394,17 @@ export function DefinitionForm({
         />
       )}
     </form>
-    {saved.id && writable && !copying && <AgentTrial key={saved.id + ":" + saved.revision} id={saved.id} revision={saved.revision} />}
+    {saved.id && writable && !copying && <AgentTrial key={saved.id + ":" + saved.revision} id={saved.id} revision={saved.revision} missing={untested(saved.tools || [])} />}
     </>
   );
 }
 
-function AgentTrial({id, revision}: {id:string; revision?:number}) {
-  const unavailable = blocked(useCapabilities()?.trials);
+function AgentTrial({id, revision, missing}: {id:string; revision?:number; missing:string}) {
+  const capabilities = useCapabilities();
+  const unavailable = blocked(capabilities?.trials);
+  // Offer a team run only where one can start.
+  const them = / and |^\d/.test(missing) ? "them" : "it";
+  const next = delegationBlocked(capabilities) ? "" : ` Use a team run to test with ${them}.`;
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -424,11 +428,12 @@ function AgentTrial({id, revision}: {id:string; revision?:number}) {
     <h2>Test agent</h2>
     <small>Saved version {revision}. Each question starts a fresh conversation without tools or workspace access. Leave out secrets.</small>
     <label htmlFor="trial-question">Test question</label>
-    <textarea id="trial-question" required maxLength={32000} value={question} disabled={busy}
+    <textarea id="trial-question" required maxLength={32000} value={question} disabled={busy} aria-describedby={missing ? "trial-missing" : undefined}
       onChange={event => {setQuestion(event.target.value); setReply(undefined); setError("");}} />
+    {missing && <p id="trial-missing">This test does not use its {missing}. The answer cannot be checked against {them}.{next}</p>}
     {unavailable && <p className="team-banner" id="trial-unavailable">{unavailable}</p>}
     <button type="submit" aria-describedby={unavailable ? "trial-unavailable" : undefined} disabled={busy || !!unavailable || !question.trim()}>{busy ? "Waiting for agent…" : "Ask agent"}</button>
     {error && <p role="alert">{error}</p>}
-    {reply && <div role="status"><strong>{reply.model}</strong><p style={{whiteSpace:"pre-wrap"}}>{reply.answer}</p></div>}
+    {reply && <div role="status"><strong>{reply.model}</strong>{missing && <p className="team-banner">Answered without its {missing}.{next}</p>}<p style={{whiteSpace:"pre-wrap"}}>{reply.answer}</p></div>}
   </form>;
 }
