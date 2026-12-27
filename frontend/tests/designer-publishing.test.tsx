@@ -401,3 +401,45 @@ test("an evaluation that starts late does not open in the design opened meanwhil
   await evaluation.answer({ id: "e1", status: "running", cases: [] });
   assert.equal(view.queryAllByText(/e1/).length, 0, "the evaluation of the first design opened in the second");
 });
+
+test("a validation answers only for the design it was asked about", async () => {
+  routes["GET /api/v1/agent-designs"] = () => ({ items: [design, { ...design, id: "d2", name: "Sales" }] });
+  routes["GET /api/v1/agent-designs/components"] = () => ({ components: [] });
+  const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
+  const view = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="d1" onNavigate={() => {}} />);
+  const list = view.container.querySelector<HTMLSelectElement>("#design-list")!;
+  const shown = (id: string) => waitFor(() => assert.equal(list.value, id));
+  const choose = async (id: string) => {
+    fireEvent.change(list, { target: { value: id } });
+    await shown(id);
+  };
+  const ask = async () => {
+    calls = [];
+    const answer = late(`POST ${base}/validate`);
+    fireEvent.click(view.getByRole("button", { name: "Validate graph" }));
+    await answer.asked();
+    return answer;
+  };
+  const finding = { runnable: false, issues: [{ severity: "error", code: "x", message: "Chat has no model." }] };
+  await shown("d1");
+  tab(view, "Validation");
+
+  const success = await ask();
+  await choose("d2");
+  await success.answer(finding);
+  assert.equal(view.queryAllByText(/Chat has no model/).length, 0, "the findings of the first design appeared in the second");
+
+  await choose("d1");
+  const refusal = await ask();
+  await choose("d2");
+  await refusal.answer(Response.json({ error: "validation_error", message: "The first design is invalid.", issues: finding.issues }, { status: 422 }));
+  assert.equal(view.queryAllByText(/Chat has no model|The first design is invalid/).length, 0, "the refusal of the first design appeared in the second");
+
+  // Reading the same revision again does not lose the answer.
+  await choose("d1");
+  const refreshed = await ask();
+  await act(async () => { window.dispatchEvent(new window.Event("kionga:refresh")); });
+  await waitFor(() => assert.equal(calls.includes("GET /api/v1/agent-designs"), true));
+  await refreshed.answer(finding);
+  await view.findAllByText(/Chat has no model/);
+});

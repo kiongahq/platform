@@ -140,7 +140,15 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       setPaletteOpen(!window.matchMedia("(max-width: 640px)").matches);
   }, []);
   const [nodeStatus, setNodeStatus] = useState<NodeActivity>({});
+  // Grows whenever another design, or another revision of it, comes on screen. An
+  // answer to a question asked before that is not about what the page shows now.
   const generation = useRef(0);
+  useEffect(
+    () => () => {
+      generation.current++;
+    },
+    [],
+  );
   // History changes from inside the designer can precede a new resource prop.
   // saved: the person saved it here, so it stays open also outside the page filter.
   const selection = useRef({resource, project, id: resource, saved: false});
@@ -177,9 +185,16 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   };
   const update = (next: GraphDraft, record = true) =>
     dispatch({ type: "change", draft: next, record });
+  /** Drops what the page says about the design that leaves the screen. */
+  function leave() {
+    generation.current++;
+    setError("");
+    setValidation(null);
+    setConflict(null);
+  }
   function open(next: GraphDraft, changed = false) {
     if (dirty && !window.confirm("Discard unsaved changes?")) return;
-    generation.current++;
+    leave();
     dispatch({
       type: "open",
       draft: {
@@ -197,8 +212,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     else url.searchParams.delete("resource");
     historyReplace(url);
     setSelected([]);
-    setValidation(null);
-    setConflict(null);
     flow.current?.fit();
   }
   useEffect(() => {
@@ -222,7 +235,14 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       const value =
         (next as GraphDraft) ||
         blankGraph(project || onlyProject);
-      generation.current++;
+      // A refresh that brings the same revision leaves the page as it is.
+      const shown = current.current;
+      if (
+        value.id !== shown.id ||
+        value.revision !== shown.revision ||
+        value.project_id !== shown.project_id
+      )
+        leave();
       dispatch({
         type: "open",
         draft: {
@@ -236,8 +256,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       setBaseline(JSON.stringify(graphPayload(value)));
       if (value.id !== draft.id) {
         setSelected([]);
-        setValidation(null);
-        setConflict(null);
         flow.current?.fit();
       }
     }
@@ -393,6 +411,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     }
   }
   async function validate() {
+    const started = generation.current;
     setError("");
     const graph = checkedGraph(draft);
     try {
@@ -410,10 +429,12 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           },
         },
       );
+      if (generation.current !== started) return;
       setValidation(result);
       setValidated(graph);
       return result;
     } catch (e) {
+      if (generation.current !== started) return;
       setError(errorMessage(e));
       if (e instanceof APIError && e.body.issues) {
         setValidation({ runnable: false, issues: e.body.issues });
