@@ -99,24 +99,48 @@ func (s *Service) Members() []api.EditorialMember {
 	return members
 }
 
-func (s *Service) activeAdmins() []string {
+// activeAdmins returns an error when the members could not be read: that is
+// not the same as having no admin.
+func (s *Service) activeAdmins() ([]string, error) {
+	members, err := store.ReadDocs[api.EditorialMember](s.Docs, MemberKind)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
-	for _, member := range s.Members() {
+	for _, member := range members {
 		if member.Role == api.EditorialAdmin && !member.Disabled {
 			out = append(out, member.Subject)
 		}
 	}
-	return out
+	return out, nil
+}
+
+// keepsAdmin refuses a change that takes the admin role from subject when
+// nobody else has it, or when that could not be checked.
+func (s *Service) keepsAdmin(subject string) error {
+	admins, err := s.activeAdmins()
+	if err != nil {
+		return err
+	}
+	if len(admins) == 1 && admins[0] == subject {
+		return ErrLastAdmin
+	}
+	return nil
 }
 
 // BootstrapAvailable reports whether the first editorial admin may be granted.
-func (s *Service) BootstrapAvailable() bool { return len(s.activeAdmins()) == 0 }
+func (s *Service) BootstrapAvailable() bool {
+	admins, err := s.activeAdmins()
+	return err == nil && len(admins) == 0
+}
 
 // Bootstrap grants the first editorial_admin. The caller (handler) has
 // already checked that the requester is the local bootstrap admin or an ML
 // admin. A create-only claim document serializes concurrent attempts.
 func (s *Service) Bootstrap(member api.EditorialMember, actor string) (api.EditorialMember, error) {
-	if !s.BootstrapAvailable() {
+	if admins, err := s.activeAdmins(); err != nil {
+		return api.EditorialMember{}, err
+	} else if len(admins) > 0 {
 		return api.EditorialMember{}, ErrBootstrapClosed
 	}
 	now := s.now()
@@ -160,8 +184,10 @@ func (s *Service) PutMember(admin api.EditorialMember, target api.EditorialMembe
 	if target.DisplayName == "" {
 		target.DisplayName = target.Subject
 	}
-	if admins := s.activeAdmins(); slices.Contains(admins, target.Subject) && len(admins) == 1 && (target.Role != api.EditorialAdmin || target.Disabled) {
-		return target, ErrLastAdmin
+	if target.Role != api.EditorialAdmin || target.Disabled {
+		if err := s.keepsAdmin(target.Subject); err != nil {
+			return target, err
+		}
 	}
 	now := s.now()
 	return store.UpdateDoc(s.Docs, MemberKind, target.Subject, func(current api.EditorialMember, exists bool) (api.EditorialMember, error) {
@@ -179,8 +205,8 @@ func (s *Service) DeleteMember(admin api.EditorialMember, subject string) error 
 	if !AtLeast(admin.Role, api.EditorialAdmin) || admin.Disabled {
 		return ErrForbidden
 	}
-	if admins := s.activeAdmins(); slices.Contains(admins, subject) && len(admins) == 1 {
-		return ErrLastAdmin
+	if err := s.keepsAdmin(subject); err != nil {
+		return err
 	}
 	return s.Docs.DeleteDocument(MemberKind, subject, "editorial.member.removed", admin.Subject)
 }

@@ -3,6 +3,7 @@ package editorial
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -306,5 +307,52 @@ func TestMigrationPreservesSlugsAndIsIdempotent(t *testing.T) {
 	}
 	if len(s.Revisions("blog-1")) != 1 {
 		t.Fatal("migration revision missing")
+	}
+}
+
+// unreadable fails every list that has to report a failed read.
+type unreadable struct{ store.Documents }
+
+func (unreadable) ReadDocuments(string) ([]json.RawMessage, error) {
+	return nil, store.ErrUnavailable
+}
+
+// Without the members nobody can tell whether another admin is left.
+func TestLastAdminGuardFailsClosed(t *testing.T) {
+	s, _ := newService(t)
+	admin, err := s.Bootstrap(api.EditorialMember{Subject: "ada"}, "ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readable := s.Docs
+	s.Docs = unreadable{readable}
+	if s.BootstrapAvailable() {
+		t.Error("the first admin may be granted without knowing whether there is one")
+	}
+	for name, change := range map[string]func() error{
+		"bootstrap": func() error { _, err := s.Bootstrap(api.EditorialMember{Subject: "eve"}, "eve"); return err },
+		"demote": func() error {
+			_, err := s.PutMember(admin, api.EditorialMember{Subject: "ada", Role: api.EditorialAuthor})
+			return err
+		},
+		"disable": func() error {
+			_, err := s.PutMember(admin, api.EditorialMember{Subject: "ada", Role: api.EditorialAdmin, Disabled: true})
+			return err
+		},
+		"remove": func() error { return s.DeleteMember(admin, "ada") },
+	} {
+		if err := change(); !errors.Is(err, store.ErrUnavailable) {
+			t.Errorf("%s: %v, want ErrUnavailable", name, err)
+		}
+		if member, err := s.Member("ada"); err != nil || member.Role != api.EditorialAdmin || member.Disabled {
+			t.Fatalf("%s took the last admin away: %+v %v", name, member, err)
+		}
+	}
+	s.Docs = readable
+	if _, err := s.PutMember(admin, api.EditorialMember{Subject: "bo", Role: api.EditorialAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteMember(admin, "ada"); err != nil {
+		t.Errorf("removing one of two admins: %v", err)
 	}
 }
