@@ -243,7 +243,7 @@ test("the tool picker offers only this project's real resources and saves the do
   fill(view, "Repository URL", "https://github.com/o/r");
   fill(view, "Credential connection", "api-1");
   const access = view.getByRole("region", { name: "Requested access" }).textContent || "";
-  assert.match(access, /Repository https:\/\/github.com\/o\/r · Connection api-1/);
+  assert.match(access, /Repository https:\/\/github.com\/o\/r · Connection CRM/);
   assert.match(access, /approval.*Git pushes/);
   fill(view, "Name", "bug-fixer");
   fill(view, "When to use", "Fixes bugs");
@@ -1189,7 +1189,7 @@ test("starter tool choices retain explicit approval and clear across projects", 
   assert.match(summary, /Search selected knowledge bases/);
   assert.match(summary, /approval.*API calls/);
   assert.match(summary, /Run code/);
-  assert.match(summary, /Runbooks \(/);
+  assert.match(summary, /Selected: Runbooks, CRM\./);
   view.getByText(/Large tool results/);
   fireEvent.click(view.getByRole("button", { name: /Writing coach/ }));
   assert.deepEqual([...view.container.querySelectorAll<HTMLInputElement>(":required")].filter(field => !field.value).map(field => field.id), [], "a goal fills every required field");
@@ -1798,4 +1798,23 @@ test("a test answer says which knowledge and tools it did not use", async () => 
   text = await open([]);
   assert.equal(text.before, "");
   assert.equal(text.after, "fixtureNot allowed");
+});
+
+test("requested access names resources and shortens only the IDs it cannot name", async () => {
+  const known = "kb-" + "a".repeat(64), gone = "kb-65612454a5fa" + "b".repeat(49) + "819";
+  gateway(on("GET", "/api/v1/knowledge-bases?for=agents", { items: [{ id: known, name: "Returns · Retail", project_id: "p1" }, { id: gone, name: "Hidden name", project_id: "p2" }] }), ...resources,
+    on("GET", "/api/v1/agent-definitions/adf-1", { ...validDefinition(), id: "adf-1", project_id: "p1", revision: 1, tools: [
+      { kind: "knowledge", ref: known }, { kind: "knowledge", ref: gone }, { kind: "git", repository: "https://github.com/o/r", connection: "api-1" },
+    ] }));
+  const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="adf-1" onNavigate={() => {}} />);
+  const access = within(await view.findByRole("region", { name: "Requested access" }));
+  await access.findByText("Returns · Retail");
+  assert.equal(access.getByText("kb-65612454a5fa…819").title, gone);
+  await access.findByText("CRM");
+  const text = view.getByRole("region", { name: "Requested access" }).textContent || "";
+  assert.match(text, /Selected: Returns · Retail, kb-65612454a5fa…819\./);
+  assert.match(text, /Not requested: list and read selected datasets, run code and edit sandbox files, call selected APIs, call registered functions\./);
+  assert.doesNotMatch(text, /[ab]{20}|Hidden name|Excluded/);
+  const choice = await view.findByRole("checkbox", { name: /Returns · Retail/ });
+  assert.doesNotMatch(choice.closest("label")!.textContent || "", /a{20}/);
 });

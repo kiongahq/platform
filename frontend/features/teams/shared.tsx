@@ -11,6 +11,9 @@ export const formatTime = (value?: string) => {
   const parsed = value ? new Date(value) : null;
   return parsed && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleString() : "Not reported";
 };
+/** Generated IDs can hold a 64-character hash. The full ID stays in the title. */
+export const ShortId = ({ id }: { id: string }) =>
+  id.length > 24 ? <span className="team-mono" title={id}>{id.slice(0, 15)}…{id.slice(-3)}</span> : <span className="team-mono">{id}</span>;
 export const NOT_REPORTED = "Not reported";
 export const searchParam = (key: string) =>
   new URLSearchParams(window.location.search).get(key) || "";

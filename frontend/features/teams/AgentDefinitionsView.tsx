@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
@@ -201,7 +201,8 @@ export function DefinitionForm({
       document.getElementById("definition-name")?.focus();
     }
   }, [simple]);
-  const [chosenNames, setChosenNames] = useState<Record<string, string>>({});
+  const [resourceNames, setResourceNames] = useState<Record<string, string>>({});
+  const addNames = useCallback((names: Record<string, string>) => setResourceNames((old) => ({ ...old, ...names })), []);
   const [pickTools, setPickTools] = useState(false);
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
@@ -209,7 +210,6 @@ export function DefinitionForm({
   const limit = (key: keyof AgentDefinition["limits"], value: string) =>
     setDraft((old) => ({ ...old, limits: { ...old.limits, [key]: value === "" ? Number.NaN : Number(value) } }));
   function chooseProject(value: string) {
-    setChosenNames({});
     setErrors({});
     change({project_id:value, tools:[], workspace:"none"});
   }
@@ -340,12 +340,12 @@ export function DefinitionForm({
           {!personal && <button type="button" aria-expanded={pickTools} disabled={disabled} onClick={() => setPickTools(value => !value)}>
             {pickTools ? "Hide tool choices" : "Choose tools (optional)"}
           </button>}
-          {!personal && pickTools && <ToolPicker simple onLabel={(key, name) => setChosenNames(old => ({ ...old, [key]: name }))} project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
+          {!personal && pickTools && <ToolPicker simple onNames={addNames} project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled}
             onChange={tools => change({ tools, workspace: tools.some(tool => tool.kind === "sandbox") ? "sandbox" : "none" })} />}
           {draft.tools.length > 0 && <p>Large tool results can exhaust the 16,000 token budget. Review limits in Advanced.</p>}
           {(draft.tools.length > 0 || draft.description.trim()) && <>
             <p>A goal never adds access. {personal ? "Personal agents have none. Select a project to choose tools." : "Only the tools you choose are requested."}</p>
-            <AuthoritySummary tools={draft.tools} names={chosenNames} />
+            <AuthoritySummary tools={draft.tools} names={resourceNames} />
           </>}
           </>
         ) : <>
@@ -356,9 +356,9 @@ export function DefinitionForm({
         <SelectField id="definition-model" label="Model" value={draft.model} error={errors.model} disabled={disabled} options={MODEL_OPTIONS} onChange={(value) => change({ model: value })} />
         {!personal && <>
         <SelectField id="definition-workspace" label="Workspace" value={draft.workspace} error={errors.workspace} disabled={disabled} help="Code sandbox and git access need the sandbox workspace." options={[{ value: "none", label: "None" }, { value: "sandbox", label: "Sandbox" }]} onChange={(value) => change({ workspace: value as AgentDefinition["workspace"] })} />
-        <ToolPicker project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled} onChange={(tools) => change({ tools })} />
+        <ToolPicker onNames={addNames} project={draft.project_id || ""} identity={identity} tools={draft.tools} errors={errors} disabled={disabled} onChange={(tools) => change({ tools })} />
         </>}
-        <AuthoritySummary tools={draft.tools} />
+        <AuthoritySummary tools={draft.tools} names={resourceNames} />
         <fieldset className="field-wide team-limits">
           <legend>Limits for each worker</legend>
           {starter && <p>Starter limits assume text replies. If you add tools, review the turn and token limits. Each turn can resend earlier messages and tool results.</p>}
