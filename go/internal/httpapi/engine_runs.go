@@ -96,8 +96,9 @@ func (e *engineWatch) run(ctx context.Context, every time.Duration) {
 	}
 }
 
-// tick checks a bounded number of unfinished runs once. Its deadline covers
-// everything it does, the store included.
+// tick checks a bounded number of unfinished runs once. Its deadline covers the
+// calls to the engine and to PostgreSQL. The file store writes nothing after the
+// deadline, but waiting for its lock is not bounded.
 func (e *engineWatch) tick(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, e.budget)
 	defer cancel()

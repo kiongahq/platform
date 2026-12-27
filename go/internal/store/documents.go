@@ -38,7 +38,8 @@ type DocumentUpdater interface {
 }
 
 // ContextDocumentUpdater is DocumentUpdater for work that must end by a
-// deadline: nothing is written once ctx has ended.
+// deadline: nothing is written once ctx has ended. The file store can still wait
+// for its lock longer than that.
 type ContextDocumentUpdater interface {
 	UpdateDocumentContext(ctx context.Context, kind, id string, fn func(current json.RawMessage) (any, error), action, actor string) (json.RawMessage, error)
 }
@@ -74,7 +75,7 @@ func UpdateDoc[T any](docs DocumentUpdater, kind, id string, fn func(current T, 
 	return updateDoc(docs.UpdateDocument, kind, id, fn, action, actor)
 }
 
-// UpdateDocContext is UpdateDoc bounded by ctx.
+// UpdateDocContext is UpdateDoc for a ContextDocumentUpdater.
 func UpdateDocContext[T any](ctx context.Context, docs ContextDocumentUpdater, kind, id string, fn func(current T, exists bool) (T, error), action, actor string) (T, error) {
 	return updateDoc(func(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
 		return docs.UpdateDocumentContext(ctx, kind, id, fn, action, actor)

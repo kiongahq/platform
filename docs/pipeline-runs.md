@@ -71,8 +71,9 @@ It compares, in this order:
 4. Without a time, a report that moves a step backwards, or repeats what is recorded, is
    older.
 
-After the gateway closed a step without a result, only a result or a new attempt replaces
-what it wrote.
+After the gateway closed a step without a result, a result or a new attempt replaces what
+it wrote. For a step that had never reported, its first start does too: the step did run,
+so it shows as running until its result arrives. The run keeps its status.
 
 The built-in training pipeline sends neither an attempt nor a time, so only the last rule
 applies to it.

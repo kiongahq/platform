@@ -50,7 +50,8 @@ type Repository interface {
 	Tools() []api.Tool
 	ServiceHealth(context.Context, bool) ([]ServiceHealth, error)
 	Connections() []api.Connection
-	// ConnectionsContext is Connections with a deadline and the read error.
+	// ConnectionsContext is Connections with the read error. It fails once ctx
+	// has ended; the file store can still wait for its lock longer than that.
 	ConnectionsContext(context.Context) ([]api.Connection, error)
 	Audit() []api.AuditEvent
 	Run(string) (api.PipelineRun, error)
