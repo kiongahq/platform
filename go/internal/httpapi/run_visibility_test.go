@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -159,15 +160,64 @@ func TestLogsAndStepAnswersHideWhatTheRunPageHides(t *testing.T) {
 	}
 }
 
-// countedLogs counts the log queries behind one answer.
-type countedLogs struct {
+// tracedStore records the store calls behind one answer. before, when set, runs
+// ahead of each log call.
+type tracedStore struct {
 	*store.Store
-	queries int
+	mu     sync.Mutex
+	calls  []string
+	after  []int64 // where each LogOwners call started
+	before func(call string)
+	runErr error
 }
 
-func (c *countedLogs) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
-	c.queries++
-	return c.Store.QueryLogs(filter)
+func (c *tracedStore) note(call string) {
+	c.mu.Lock()
+	c.calls = append(c.calls, call)
+	before := c.before
+	c.mu.Unlock()
+	if before != nil {
+		before(call)
+	}
+}
+
+// trace returns the calls since the last one, and how many read the log.
+func (c *tracedStore) trace() (string, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	calls := strings.Join(c.calls, " ")
+	c.calls = nil
+	return calls, strings.Count(calls, "log:")
+}
+
+func (c *tracedStore) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, int64, error) {
+	c.mu.Lock()
+	c.after = append(c.after, filter.After)
+	c.mu.Unlock()
+	c.note("log:owners")
+	return c.Store.LogOwners(ctx, filter)
+}
+
+func (c *tracedStore) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
+	return c.QueryLogsContext(context.Background(), filter)
+}
+
+func (c *tracedStore) QueryLogsContext(ctx context.Context, filter api.LogFilter) ([]api.LogEntry, error) {
+	c.note("log:query")
+	return c.Store.QueryLogsContext(ctx, filter)
+}
+
+func (c *tracedStore) Run(id string) (api.PipelineRun, error) {
+	c.note("run")
+	if c.runErr != nil {
+		return api.PipelineRun{}, c.runErr
+	}
+	return c.Store.Run(id)
+}
+
+func (c *tracedStore) Runs() []api.PipelineRun {
+	c.note("runs")
+	return c.Store.Runs()
 }
 
 // A search must not tell whether a hidden line matches, by its cursor, its size
@@ -177,7 +227,7 @@ func TestLogPagesDoNotRevealHiddenLines(t *testing.T) {
 		for _, saved := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s saved=%v", action, saved), func(t *testing.T) {
 				f := newIAMFixture(t)
-				counted := &countedLogs{Store: f.repo}
+				counted := &tracedStore{Store: f.repo}
 				f.handler = New(counted, nil)
 				f.provision("eve", "engineer", []string{f.p1})
 				request := api.SubmitPipelineRequest{ProjectID: f.p1, Name: "hidden-flow"}
@@ -206,20 +256,24 @@ func TestLogPagesDoNotRevealHiddenLines(t *testing.T) {
 					t.Fatal(err)
 				}
 				denyOn(t, f, "hide-it", action, "kionga:project/"+f.p1+"/pipeline/"+pipeline, "eve")
+				work := "" // the store calls behind the last answer
 				ask := func(query string) string {
 					t.Helper()
-					counted.queries = 0
-					body := f.as("eve", []string{auth.RoleEngineer}, http.MethodGet, "/api/v1/logs?"+query, "").Body.String()
-					if counted.queries > 1 {
-						t.Errorf("%s took %d store queries", query, counted.queries)
+					counted.trace()
+					response := f.as("eve", []string{auth.RoleEngineer}, http.MethodGet, "/api/v1/logs?"+query, "")
+					calls, logCalls := counted.trace()
+					if response.Code == http.StatusOK && logCalls != 2 {
+						t.Errorf("%s: store calls %q", query, calls)
 					}
-					return body
+					work = calls
+					return response.Body.String()
 				}
 				for _, scope := range []string{"run_id=" + run, "pipeline_id=" + pipeline, "project_id=" + f.p1, ""} {
 					for _, page := range []string{"", "&limit=1", "&limit=200", "&limit=1000", "&limit=1&order=desc", "&limit=5000"} {
-						matching, other := ask(scope+page+"&q=customer-name"), ask(scope+page+"&q=absent")
-						if matching != other {
-							t.Errorf("%s%s: a hidden match shows:\n%.300s\n%.300s", scope, page, matching, other)
+						matching := ask(scope + page + "&q=customer-name")
+						matchingWork := work
+						if other := ask(scope + page + "&q=absent"); matching != other || matchingWork != work {
+							t.Errorf("%s%s: a hidden match shows:\n%.300s\n%.300s\n%s\n%s", scope, page, matching, other, matchingWork, work)
 						}
 					}
 				}
@@ -260,61 +314,4 @@ func TestLogPagesDoNotRevealHiddenLines(t *testing.T) {
 			})
 		}
 	}
-}
-
-// A stream remembers what is hidden. A run or a policy that appears later is
-// noticed, and the readable lines behind it still arrive.
-func TestLogReaderNoticesNewHiddenRuns(t *testing.T) {
-	f := newIAMFixture(t)
-	f.provision("eve", "engineer", []string{f.p1})
-	counted := &countedLogs{Store: f.repo}
-	server := &Server{store: counted}
-	request := newTestRequest(http.MethodGet, "/api/v1/logs/stream", nil)
-	request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "eve", Roles: []string{auth.RoleEngineer}}))
-	reader := server.logReaderFor(request, counted)
-	filter := api.LogFilter{ProjectIDs: []string{f.p1}, Limit: 2}
-	expect := func(what string, queries int, want ...string) {
-		t.Helper()
-		counted.queries = 0
-		entries, err := reader.page(filter)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for _, entry := range entries {
-			got = append(got, entry.Message)
-			filter.After = entry.Sequence
-		}
-		if strings.Join(got, ",") != strings.Join(want, ",") || counted.queries > queries {
-			t.Fatalf("%s: %v after %d queries, want %v", what, got, counted.queries, want)
-		}
-	}
-	write := func(run, message string, times int) {
-		t.Helper()
-		for range times {
-			if err := f.repo.AppendLogs([]api.LogEntry{{ProjectID: f.p1, RunID: run, Source: "runner", Message: message}}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	hiddenRun := func() string {
-		t.Helper()
-		run, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, Name: "hidden-flow"}, "admin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return run.ID
-	}
-	write(f.run1, "one", 1)
-	expect("before any policy", 1, "one")
-	denyOn(t, f, "hide-it", "logs:Read", "kionga:project/"+f.p1+"/pipeline/hidden-flow", "eve")
-	for range 3 {
-		write(hiddenRun(), "secret", 300)
-	}
-	write(f.run1, "two", 1)
-	expect("after a new policy", 2, "two")
-	write(hiddenRun(), "secret", 300)
-	write(f.run1, "three", 3)
-	expect("after a new hidden run", 2, "three", "three")
-	expect("the next page", 1, "three")
 }

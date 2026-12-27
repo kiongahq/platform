@@ -148,9 +148,21 @@ project label at invoke time and refuses it.
 Logs follow the run page. A log query and the live log stream return a run's
 entries only to someone who has both `pipeline:Read` and `logs:Read` on its
 pipeline. Hidden entries are left out before a page is cut, so its size and
-cursor do not tell whether a search matched one. The answer to a step report, cancel, retry or submission leaves out
-the run's logs without `logs:Read`, and everything but the run's identity and
-status without `pipeline:Read`.
+cursor do not tell whether a search matched one, and neither does the number of
+queries behind it. An entry that names neither a pipeline nor a run that still
+exists is shown to people whose access comes from their role alone, within their
+projects.
+Anyone with a policy attached, directly or through a group, does not see it,
+because the gateway cannot tell which pipeline the policy should be checked
+against.
+
+An open log stream applies the current policies to every page. After a denial
+is removed, it sends the lines written from then on. Lines written while the
+denial applied appear when the page is loaded again.
+
+The answer to a step report, cancel, retry or submission leaves out the run's
+logs without `logs:Read`, and everything but the run's identity and status
+without `pipeline:Read`.
 
 Bucket names apply across connections and must be plain S3 bucket names.
 A value with a slash, uppercase letters or `..` is rejected before any

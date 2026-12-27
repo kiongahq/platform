@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -19,9 +17,17 @@ import (
 // Repository interface stays focused on resources.
 type LogStore interface {
 	AppendLogs(entries []api.LogEntry) error
-	// AppendLogsContext is AppendLogs bounded by ctx.
+	// AppendLogsContext is AppendLogs that writes nothing once ctx has ended.
+	// The file store can still wait for its lock longer than that.
 	AppendLogsContext(ctx context.Context, entries []api.LogEntry) error
 	QueryLogs(filter api.LogFilter) ([]api.LogEntry, error)
+	QueryLogsContext(ctx context.Context, filter api.LogFilter) ([]api.LogEntry, error)
+	// LogOwners returns each owner that has an entry in the filter's window,
+	// and the highest sequence there, 0 when it is empty. Projects, pipeline,
+	// run and cursors make the window. What a search looks for (text, node,
+	// source, severity, time, page size) is ignored, so the answer says nothing
+	// about which entries a search matches.
+	LogOwners(ctx context.Context, filter api.LogFilter) (owners []api.LogOwner, last int64, err error)
 	// PurgeLogs deletes entries older than before and returns the count.
 	PurgeLogs(before time.Time) (int64, error)
 }
@@ -40,16 +46,34 @@ func normalizeFilter(filter api.LogFilter) api.LogFilter {
 	return filter
 }
 
-func matchesFilter(entry api.LogEntry, filter api.LogFilter) bool {
+// inWindow applies the part of a filter that LogOwners uses too. logWindow is
+// the same for PostgreSQL.
+func inWindow(entry api.LogEntry, filter api.LogFilter) bool {
 	switch {
 	case filter.After > 0 && entry.Sequence <= filter.After:
 	case filter.Before > 0 && entry.Sequence >= filter.Before:
 	case len(filter.ProjectIDs) > 0 && !contains(filter.ProjectIDs, entry.ProjectID):
 	case filter.RunID != "" && entry.RunID != filter.RunID:
-	case filter.Node != "" && entry.Node != filter.Node:
-	case entry.PipelineID != "" && filter.HiddenPipelines[entry.ProjectID+"/"+entry.PipelineID]:
-	case entry.PipelineID == "" && filter.HiddenRuns[entry.RunID]:
 	case filter.PipelineID != "" && entry.PipelineID != filter.PipelineID:
+	default:
+		return true
+	}
+	return false
+}
+
+func allowedEntry(entry api.LogEntry, allowed *api.LogAllowance) bool {
+	if allowed == nil {
+		return true
+	}
+	_, ok := allowed.Owners[entry.Owner()]
+	return ok && entry.Sequence <= allowed.Last
+}
+
+func matchesFilter(entry api.LogEntry, filter api.LogFilter) bool {
+	switch {
+	case !inWindow(entry, filter):
+	case !allowedEntry(entry, filter.Allowed):
+	case filter.Node != "" && entry.Node != filter.Node:
 	case len(filter.Sources) > 0 && !contains(filter.Sources, entry.Source):
 	case len(filter.Severities) > 0 && !contains(filter.Severities, entry.Severity):
 	case filter.Since != nil && entry.Timestamp.Before(*filter.Since):
@@ -106,11 +130,41 @@ func (s *Store) AppendLogsContext(ctx context.Context, entries []api.LogEntry) e
 	return nil
 }
 
+func (s *Store) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, int64, error) {
+	logs := s.logs()
+	logs.mu.RLock()
+	defer logs.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	var owners []api.LogOwner
+	var last int64
+	seen := map[api.LogOwner]bool{}
+	for _, entry := range logs.entries {
+		if !inWindow(entry, filter) {
+			continue
+		}
+		last = max(last, entry.Sequence)
+		if owner := entry.Owner(); !seen[owner] {
+			seen[owner] = true
+			owners = append(owners, owner)
+		}
+	}
+	return owners, last, nil
+}
+
 func (s *Store) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
+	return s.QueryLogsContext(context.Background(), filter)
+}
+
+func (s *Store) QueryLogsContext(ctx context.Context, filter api.LogFilter) ([]api.LogEntry, error) {
 	filter = normalizeFilter(filter)
 	logs := s.logs()
 	logs.mu.RLock()
 	defer logs.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out := []api.LogEntry{}
 	if filter.Descending {
 		for i := len(logs.entries) - 1; i >= 0 && len(out) < filter.Limit; i-- {
@@ -171,37 +225,94 @@ func (p *Postgres) AppendLogsContext(ctx context.Context, entries []api.LogEntry
 	return err
 }
 
-func (p *Postgres) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
-	filter = normalizeFilter(filter)
-	where := []string{"tenant_id=$1"}
-	args := []any{p.tenant}
-	add := func(clause string, value any) {
-		args = append(args, value)
-		where = append(where, fmt.Sprintf(clause, len(args)))
-	}
+// logConditions collects the WHERE clause of a log query and its arguments.
+type logConditions struct {
+	where []string
+	args  []any
+}
+
+// add appends a condition that uses value once, as %d.
+func (c *logConditions) add(clause string, value any) {
+	c.args = append(c.args, value)
+	c.where = append(c.where, fmt.Sprintf(clause, len(c.args)))
+}
+
+func (c *logConditions) sql() string { return strings.Join(c.where, " AND ") }
+
+// logWindow is inWindow for PostgreSQL.
+func (p *Postgres) logWindow(filter api.LogFilter) *logConditions {
+	c := &logConditions{}
+	c.add("tenant_id = $%d", p.tenant)
 	if filter.After > 0 {
-		add("sequence > $%d", filter.After)
+		c.add("sequence > $%d", filter.After)
 	}
 	if filter.Before > 0 {
-		add("sequence < $%d", filter.Before)
+		c.add("sequence < $%d", filter.Before)
 	}
 	if len(filter.ProjectIDs) > 0 {
-		add("project_id = ANY($%d)", filter.ProjectIDs)
+		c.add("project_id = ANY($%d)", filter.ProjectIDs)
 	}
 	if filter.RunID != "" {
-		add("run_id = $%d", filter.RunID)
-	}
-	if filter.Node != "" {
-		add("node = $%d", filter.Node)
+		c.add("run_id = $%d", filter.RunID)
 	}
 	if filter.PipelineID != "" {
-		add("pipeline_id = $%d", filter.PipelineID)
+		c.add("pipeline_id = $%d", filter.PipelineID)
 	}
-	if len(filter.HiddenPipelines) > 0 {
-		add("NOT (project_id || '/' || pipeline_id = ANY($%d))", slices.Collect(maps.Keys(filter.HiddenPipelines)))
+	return c
+}
+
+// allow is allowedEntry for PostgreSQL. The owners travel as columns, so that no
+// separator inside an ID can make two of them look alike.
+func (c *logConditions) allow(allowed *api.LogAllowance) {
+	if allowed == nil {
+		return
 	}
-	if len(filter.HiddenRuns) > 0 {
-		add("NOT (pipeline_id = '' AND run_id = ANY($%d))", slices.Collect(maps.Keys(filter.HiddenRuns)))
+	c.add("sequence <= $%d", allowed.Last)
+	projects, pipelines, runs := []string{}, []string{}, []string{}
+	for owner := range allowed.Owners {
+		projects, pipelines, runs = append(projects, owner.ProjectID), append(pipelines, owner.PipelineID), append(runs, owner.RunID)
+	}
+	n := len(c.args)
+	c.args = append(c.args, projects, pipelines, runs)
+	c.where = append(c.where, fmt.Sprintf("(project_id, pipeline_id, "+logOwnerRun+") IN (SELECT * FROM unnest($%d::text[], $%d::text[], $%d::text[]))", n+1, n+2, n+3))
+}
+
+// logOwnerRun is api.LogOwner.RunID in SQL.
+const logOwnerRun = `CASE WHEN pipeline_id = '' THEN run_id ELSE '' END`
+
+// LogOwners reads the owners and the highest sequence in one statement, so both
+// come from the same snapshot.
+func (p *Postgres) LogOwners(ctx context.Context, filter api.LogFilter) ([]api.LogOwner, int64, error) {
+	window := p.logWindow(filter)
+	rows, err := p.pool.Query(ctx, `SELECT project_id, pipeline_id, `+logOwnerRun+`, max(sequence) FROM log_entries WHERE `+window.sql()+` GROUP BY 1, 2, 3`, window.args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var owners []api.LogOwner
+	var last int64
+	for rows.Next() {
+		var owner api.LogOwner
+		var newest int64
+		if err := rows.Scan(&owner.ProjectID, &owner.PipelineID, &owner.RunID, &newest); err != nil {
+			return nil, 0, err
+		}
+		owners, last = append(owners, owner), max(last, newest)
+	}
+	return owners, last, rows.Err()
+}
+
+func (p *Postgres) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
+	return p.QueryLogsContext(context.Background(), filter)
+}
+
+func (p *Postgres) QueryLogsContext(ctx context.Context, filter api.LogFilter) ([]api.LogEntry, error) {
+	filter = normalizeFilter(filter)
+	query := p.logWindow(filter)
+	query.allow(filter.Allowed)
+	add := query.add
+	if filter.Node != "" {
+		add("node = $%d", filter.Node)
 	}
 	if len(filter.Sources) > 0 {
 		add("source = ANY($%d)", filter.Sources)
@@ -222,8 +333,8 @@ func (p *Postgres) QueryLogs(filter api.LogFilter) ([]api.LogEntry, error) {
 	if filter.Descending {
 		order = "DESC"
 	}
-	args = append(args, filter.Limit)
-	rows, err := p.pool.Query(context.Background(), `SELECT sequence,ts,project_id,pipeline_id,run_id,node,attempt,workload_kind,workload_id,source,severity,message,context FROM log_entries WHERE `+strings.Join(where, " AND ")+` ORDER BY sequence `+order+fmt.Sprintf(" LIMIT $%d", len(args)), args...)
+	args := append(query.args, filter.Limit)
+	rows, err := p.pool.Query(ctx, `SELECT sequence,ts,project_id,pipeline_id,run_id,node,attempt,workload_kind,workload_id,source,severity,message,context FROM log_entries WHERE `+query.sql()+` ORDER BY sequence `+order+fmt.Sprintf(" LIMIT $%d", len(args)), args...)
 	if err != nil {
 		return nil, err
 	}

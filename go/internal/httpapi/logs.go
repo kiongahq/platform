@@ -234,7 +234,7 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 	if filter.Limit <= 0 || filter.Limit > store.MaxLogQuery {
 		filter.Limit = store.DefaultLogQuery
 	}
-	entries, err := s.logReaderFor(r, logs).page(filter)
+	entries, _, err := s.logPage(r, logs, filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
@@ -251,10 +251,12 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-// streamLogs tails matching entries over SSE. The cursor is the last
-// sequence sent, so a slow client never loses entries: each tick sends at
-// most one bounded page and resumes from where it stopped (backpressure by
-// pull). Clients reconnect with Last-Event-ID.
+// streamLogs tails matching entries over SSE. Each tick sends at most one
+// bounded page and resumes from where it stopped, so a slow client never loses
+// entries (backpressure by pull). The event id is the last sequence sent, and
+// clients reconnect with it as Last-Event-ID. The position kept here can be
+// further along, past entries that were searched and not sent. It never leaves
+// this process, because it would tell the client that such entries exist.
 func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	logs := s.logStore()
 	flusher, ok := w.(http.Flusher)
@@ -271,7 +273,6 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		filter.After = last
 	}
 	filter.Limit, filter.Descending = store.DefaultLogQuery, false
-	reader := s.logReaderFor(r, logs)
 	if controller := http.NewResponseController(w); controller != nil {
 		_ = controller.SetWriteDeadline(time.Time{})
 	}
@@ -282,16 +283,16 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	heartbeat := time.Now()
 	for {
-		entries, err := reader.page(filter)
+		entries, next, err := s.logPage(r, logs, filter)
 		if err != nil {
 			fmt.Fprintf(w, "event: error\ndata: %q\n\n", "log query failed")
 			flusher.Flush()
 			return
 		}
+		filter.After = next
 		if len(entries) > 0 {
-			filter.After = entries[len(entries)-1].Sequence
 			payload, _ := json.Marshal(entries)
-			fmt.Fprintf(w, "id: %d\nevent: logs\ndata: %s\n\n", filter.After, payload) // #nosec G705 -- JSON-encoded server-sent event
+			fmt.Fprintf(w, "id: %d\nevent: logs\ndata: %s\n\n", entries[len(entries)-1].Sequence, payload) // #nosec G705 -- JSON-encoded server-sent event
 			flusher.Flush()
 			heartbeat = time.Now()
 			if len(entries) == filter.Limit {
