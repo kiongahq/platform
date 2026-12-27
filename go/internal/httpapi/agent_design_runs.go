@@ -287,12 +287,17 @@ func (s *Server) startDesignRun(r *http.Request, design agentDesign, graph agent
 	runner.track(run.ID, cancel)
 	go func() {
 		defer runner.untrack(run.ID, cancel)
-		s.executeDesignRun(ctx, run, graph, flows, req.History, token)
+		_, _ = s.executeDesignRun(ctx, run, graph, flows, req.History, token) // it logs its error
 	}()
 	return run, 202, nil
 }
 
-// runSync records and executes a run on the calling goroutine (evaluations).
+// errEndNotStored reports a run that ended here while its record still says
+// that it is running.
+var errEndNotStored = errors.New("the end of the run could not be stored")
+
+// runSync records and executes a run on the calling goroutine (evaluations). A
+// run comes with an error when its record does not show how it ended.
 func (s *Server) runSync(parent context.Context, caller runCaller, design agentDesign, graph agentgraph.Graph, revision int, req runRequest, mode, versionID, evaluationID string) (designRun, error) {
 	run, token, flows, _, err := s.prepareDesignRun(caller, design, graph, revision, req, mode, versionID, evaluationID)
 	if err != nil {
@@ -301,7 +306,7 @@ func (s *Server) runSync(parent context.Context, caller runCaller, design agentD
 	ctx, cancel := context.WithTimeout(parent, time.Duration(graph.Settings.TimeoutSeconds)*time.Second+10*time.Second)
 	runner.track(run.ID, cancel)
 	defer runner.untrack(run.ID, cancel)
-	return s.executeDesignRun(ctx, run, graph, flows, req.History, token), nil
+	return s.executeDesignRun(ctx, run, graph, flows, req.History, token)
 }
 
 func (s *Server) prepareDesignRun(caller runCaller, design agentDesign, graph agentgraph.Graph, revision int, req runRequest, mode, versionID, evaluationID string) (designRun, string, map[string]agentgraph.Graph, int, error) {
@@ -438,12 +443,14 @@ type runEventHead struct {
 }
 
 // executeDesignRun streams the runner's NDJSON events into the run record.
-// It returns the final run so evaluations can score it synchronously.
-func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agentgraph.Graph, flows map[string]agentgraph.Graph, history []designTurn, token string) designRun {
+// It returns the final run so evaluations can score it synchronously, and
+// errEndNotStored when the record could not be given that end.
+func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agentgraph.Graph, flows map[string]agentgraph.Graph, history []designTurn, token string) (designRun, error) {
 	started := time.Now()
-	var mu, flushMu sync.Mutex
+	var mu sync.Mutex
+	flushing := make(chan struct{}, 1) // held by the write under way
 	var pending runEvents
-	final := run
+	final, stored := run, false
 	lastSeq, lastStored := -1, -1
 	finish := func(status, output, message string, usage designRunUsage) {
 		final.Status, final.Output, final.Error, final.Usage = status, output, message, usage
@@ -452,8 +459,12 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 	flush := func(ctx context.Context, done bool) (again bool) {
 		ctx, stop := context.WithTimeout(ctx, runWriteTime)
 		defer stop()
-		flushMu.Lock()
-		defer flushMu.Unlock()
+		select {
+		case flushing <- struct{}{}:
+			defer func() { <-flushing }()
+		case <-ctx.Done():
+			return true
+		}
 		mu.Lock()
 		taken := pending.take()
 		snapshot := final
@@ -493,7 +504,7 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 		defer mu.Unlock()
 		switch {
 		case err == nil && done:
-			final = updated
+			final, stored = updated, true
 		case err != nil && !errors.Is(err, store.ErrSkipWrite) && !errors.Is(err, store.ErrNotFound):
 			pending.putBack(taken) // the next flush tries again
 			return true
@@ -585,12 +596,14 @@ func (s *Server) executeDesignRun(ctx context.Context, run designRun, graph agen
 	// also when the run itself was cancelled.
 	saving, stop := context.WithTimeout(context.WithoutCancel(ctx), runSaveTime)
 	defer stop()
-	if !tryAgain(saving, func() bool { return flush(saving, true) }) {
-		log.Printf("agent designer run %s: its end could not be stored", run.ID)
-	}
+	tryAgain(saving, func() bool { return flush(saving, true) })
 	mu.Lock()
 	defer mu.Unlock()
-	return final
+	if !stored { // no time left, or the run was deleted
+		log.Printf("agent designer run %s: its end could not be stored", run.ID)
+		return final, errEndNotStored
+	}
+	return final, nil
 }
 
 // tryAgain calls try, with growing pauses, until it needs no other try. It

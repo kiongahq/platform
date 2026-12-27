@@ -268,6 +268,8 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 			if errors.As(err, &startErr) {
 				message = startErr.message
 			}
+			// A run that started keeps its link and its cost.
+			result.RunID, result.Usage = run.ID, run.Usage
 			result.Status, result.Failures = "failed", []string{"run_failed: " + message}
 		} else {
 			result.RunID, result.Status, result.Output, result.DurationMS, result.Usage = run.ID, run.Status, truncateRunes(run.Output, 4000), run.DurationMS, run.Usage

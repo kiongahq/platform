@@ -119,7 +119,7 @@ test, evaluate and publish agent graphs inside the Kionga console.
   and cancellation. Tools and API calls run only when you allow side effects.
 - **Evaluate.** Save runs as regression test cases, evaluate a revision or a
   published version against a quality gate, and compare two evaluations case by
-  case.
+  case. A case fails when the end of its run could not be stored, whatever the reply was.
 - **Publish and deploy.** Publishing creates an immutable version identified by a
   behavior hash; publishing unchanged behavior returns the existing version, and
   an evaluation can be attached as the quality gate. Versions run from the
