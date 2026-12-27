@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/kiongahq/platform/pkg/api"
 )
 
@@ -206,6 +207,19 @@ func (p *Postgres) AppendLogs(entries []api.LogEntry) error {
 	return p.AppendLogsContext(context.Background(), entries)
 }
 
+// lockLogAppends makes the appends of one tenant take turns. PostgreSQL hands out
+// a sequence number before the transaction that uses it commits. Without the
+// lock a reader could see 102, move its cursor there, and never return the 101
+// that commits later. With it, numbers become visible in order.
+//
+// The other advisory locks use 32-bit hashes, or a pair of them. The 64-bit hash
+// keeps this one from meeting them by chance.
+//
+// A gateway from before this lock does not take it. While one still runs during
+// a rolling upgrade, a line it writes can be missed by an open reader, as before.
+// Nothing blocks or fails, and the line shows when the page is loaded again.
+const lockLogAppends = `SELECT pg_advisory_xact_lock(hashtextextended($1::text || '/logs', 0))`
+
 func (p *Postgres) AppendLogsContext(ctx context.Context, entries []api.LogEntry) error {
 	if len(entries) == 0 {
 		return nil
@@ -221,8 +235,12 @@ func (p *Postgres) AppendLogsContext(ctx context.Context, entries []api.LogEntry
 		values = append(values, fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)", base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11, base+12, base+13))
 		args = append(args, p.tenant, entry.Timestamp, entry.ProjectID, entry.PipelineID, entry.RunID, entry.Node, entry.Attempt, entry.WorkloadKind, entry.WorkloadID, entry.Source, entry.Severity, entry.Message, contextJSON)
 	}
-	_, err := p.pool.Exec(ctx, `INSERT INTO log_entries (tenant_id,ts,project_id,pipeline_id,run_id,node,attempt,workload_kind,workload_id,source,severity,message,context) VALUES `+strings.Join(values, ","), args...)
-	return err
+	// A batch is one transaction that the server runs without waiting for this
+	// process in between, so a gateway that stalls does not keep the lock.
+	batch := &pgx.Batch{}
+	batch.Queue(lockLogAppends, p.tenant)
+	batch.Queue(`INSERT INTO log_entries (tenant_id,ts,project_id,pipeline_id,run_id,node,attempt,workload_kind,workload_id,source,severity,message,context) VALUES `+strings.Join(values, ","), args...)
+	return p.pool.SendBatch(ctx, batch).Close()
 }
 
 // logConditions collects the WHERE clause of a log query and its arguments.
