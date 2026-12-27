@@ -195,11 +195,15 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 			filter.ProjectIDs = append(filter.ProjectIDs, id)
 		}
 		if len(filter.ProjectIDs) == 0 {
-			filter.ProjectIDs = []string{"\x00none"}
+			filter.ProjectIDs = []string{noProject}
 		}
 	}
 	return filter, 0, ""
 }
+
+// noProject matches no log entry. An empty list would mean every project. A
+// project ID has no spaces, and PostgreSQL refuses text with a NUL byte.
+const noProject = "no project"
 
 // visibleLogs keeps entries the caller may read under policy (logs:Read on
 // the entry's pipeline). Assignment-based project scoping already narrowed
@@ -268,7 +272,7 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 // pull). Clients reconnect with Last-Event-ID.
 func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	logs := s.logStore()
-	flusher, ok := w.(http.Flusher)
+	_, ok := w.(http.Flusher)
 	if logs == nil || !ok {
 		writeError(w, http.StatusNotImplemented, "streaming_unavailable", "Log streaming is not available.")
 		return
@@ -282,9 +286,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		filter.After = last
 	}
 	filter.Limit, filter.Descending = 200, false
-	if controller := http.NewResponseController(w); controller != nil {
-		_ = controller.SetWriteDeadline(time.Time{})
-	}
+	send := streamSender(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -292,16 +294,25 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	heartbeat := time.Now()
 	for {
+		// The filter holds the reader's projects, so build that part again.
+		live, ok := s.liveRequest(r)
+		if !ok {
+			return
+		}
+		current, status, _ := s.logFilterFor(live)
+		if status != 0 {
+			return
+		}
+		filter.ProjectIDs = current.ProjectIDs
 		entries, err := logs.QueryLogs(filter)
 		if err != nil {
-			fmt.Fprintf(w, "event: error\ndata: %q\n\n", "log query failed")
-			flusher.Flush()
+			send(fmt.Sprintf("event: error\ndata: %q\n\n", "log query failed"))
 			return
 		}
 		if len(entries) > 0 {
 			filter.After = entries[len(entries)-1].Sequence
 			page := len(entries)
-			entries = s.visibleLogs(r, entries)
+			entries = s.visibleLogs(live, entries)
 			if len(entries) == 0 {
 				if page == filter.Limit {
 					continue
@@ -309,15 +320,17 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 				goto wait
 			}
 			payload, _ := json.Marshal(entries)
-			fmt.Fprintf(w, "id: %d\nevent: logs\ndata: %s\n\n", filter.After, payload) // #nosec G705 -- JSON-encoded server-sent event
-			flusher.Flush()
+			if !send(fmt.Sprintf("id: %d\nevent: logs\ndata: %s\n\n", filter.After, payload)) {
+				return
+			}
 			heartbeat = time.Now()
 			if page == filter.Limit {
 				continue // more are waiting; send the next page immediately
 			}
 		} else if time.Since(heartbeat) > 15*time.Second {
-			fmt.Fprint(w, ": keep-alive\n\n")
-			flusher.Flush()
+			if !send(": keep-alive\n\n") {
+				return
+			}
 			heartbeat = time.Now()
 		}
 	wait:

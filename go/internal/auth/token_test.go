@@ -16,11 +16,11 @@ func TestAPITokenMiddlewareCreatesScopedPrincipal(t *testing.T) {
 		if secret != "nxs_test_secret" {
 			return api.APIToken{}, errors.New("invalid")
 		}
-		return api.APIToken{Subject: "user-1", Services: []string{"projects"}, ProjectIDs: []string{"prj-one"}, ExpiresAt: time.Now().Add(time.Hour)}, nil
+		return api.APIToken{ID: "tok-1", Subject: "user-1", Services: []string{"projects"}, ProjectIDs: []string{"prj-one"}, ExpiresAt: time.Now().Add(time.Hour)}, nil
 	}
 	handler := APITokenMiddleware(resolver, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal, ok := PrincipalFrom(r.Context())
-		if !ok || principal.Credential != "api_token" || principal.Subject != "user-1" {
+		if !ok || principal.Credential != "api_token" || principal.TokenID != "tok-1" || principal.Subject != "user-1" {
 			t.Fatalf("unexpected principal: %+v", principal)
 		}
 		w.WriteHeader(http.StatusOK)

@@ -54,6 +54,27 @@ removed through access management. Simulating another user's identity uses its
 provisioned profile; identity-provider-only roles may be absent from that preview,
 so compare the actual user's effective-policy view when investigating a decision.
 
+Responses that stay open apply changes too. Event streams for team runs,
+designer runs, logs, application logs and the activity digest check the caller
+again at least about every two seconds, and the digest every three. A stream
+ends when
+the account is suspended, its profile or service is removed, its API token is
+revoked or expires, or its workspace credential is disabled or replaced. A
+stream of one project's run, logs or application also ends when that project is
+removed, and an application's stream ends if its name is given to another
+application. The digest and an unfiltered log stream cover every assigned
+project, so they drop a removed project and stay open.
+
+What was sent since the last check, or was already being written, can still
+arrive. A workspace credential can take one second longer to notice. If a write
+stays blocked for ten seconds because the reader is not reading, the stream
+ends. A quiet stream, or one whose data still fits in network buffers, stays
+open. A stream also ends if current access cannot be read. Signing out does not
+close a stream that is already open.
+
+An API token never gains access from its owner's profile. Reading a team run
+that searched a RAG needs a token with the services for both.
+
 ## Retrieval-augmented assistants
 
 [Manage RAG permissions](rags.md#prompt-roles-and-safeguards) for

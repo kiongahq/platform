@@ -51,6 +51,8 @@ type Principal struct {
 	Disabled           bool
 	Provisioned        bool
 	Credential         string
+	// TokenID is the verified API token's record, set only for that credential.
+	TokenID string
 }
 
 type contextKey struct{}

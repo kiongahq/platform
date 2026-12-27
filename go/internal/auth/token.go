@@ -26,7 +26,7 @@ func APITokenMiddleware(resolve APITokenResolver, next http.Handler) http.Handle
 		}
 		principal := Principal{
 			Subject: token.Subject, Roles: []string{RoleUser}, Services: token.Services,
-			ProjectIDs: token.ProjectIDs, Provisioned: true, Credential: "api_token",
+			ProjectIDs: token.ProjectIDs, Provisioned: true, Credential: "api_token", TokenID: token.ID,
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), principal)))
 	})

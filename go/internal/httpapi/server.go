@@ -389,6 +389,9 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "kionga-gateway", "version": "0.1.0"})
 }
 
+// dashboardRuns is how many runs the overview shows.
+const dashboardRuns = 5
+
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	// The dashboard summarises other endpoints, so it applies their rules on
 	// top of the assignment and workspace scope it always had (the policy
@@ -431,10 +434,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			healthy++
 		}
 	}
-	if len(runs) > 5 {
-		runs = runs[:5]
-	}
-	runs = s.ownerLabelsFor(r).present(runs)
+	runs = s.ownerLabelsFor(r).present(runs[:min(len(runs), dashboardRuns)])
 	writeJSON(w, http.StatusOK, api.Dashboard{
 		PipelineStatus: pipelineStatus, MissingConnections: missing, Projects: len(projects), ActiveRuns: active, Healthy: healthy, Total: len(components),
 		RecentRuns: runs, OnboardingPct: readinessFor(s.store).Percent,
@@ -1035,32 +1035,35 @@ func (s *Server) prompts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "items": payload.Data})
 }
 
+// digestInterval is how often an open activity stream sends. Tests shorten it.
+var digestInterval = 3 * time.Second
+
 // events streams a live state digest as Server-Sent Events so the console
 // updates without polling storms. The digest carries enough for the client to
 // know *what* changed; panels re-fetch their own data when it does.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeError(w, http.StatusInternalServerError, "streaming_unsupported", "response writer cannot stream")
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	ticker := time.NewTicker(3 * time.Second)
+	write := streamSender(w)
+	ticker := time.NewTicker(digestInterval)
 	defer ticker.Stop()
 	send := func() bool {
-		// Rebuilt every tick so policy changes apply to open streams.
-		digest := s.digestFor(s.authorizerFor(r))
+		// Rebuilt every tick so policy and access changes apply to open streams.
+		live, ok := s.liveRequest(r)
+		if !ok {
+			return false
+		}
+		digest := s.digestFor(s.authorizerFor(live))
 		raw, err := json.Marshal(digest)
 		if err != nil {
 			return false
 		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
+		return write(fmt.Sprintf("data: %s\n\n", raw))
 	}
 	if !send() {
 		return
@@ -1080,33 +1083,36 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 // digestFor summarizes the mutable state the caller may read; identical
 // digests mean no refresh. Counts and timestamps cover only projects,
 // agents and features the caller can see, so the stream never reveals
-// activity elsewhere.
+// activity elsewhere. Without the pipelines service, runs cover only what the
+// overview's dashboard shows. Agents and models need their own services.
 func (s *Server) digestFor(a *authorizer) map[string]any {
 	value := a.principal
 	allowed := allowedProjectIDs(s.store, value)
-	runs := a.visibleRuns(s.store.Runs())
-	latestRun := ""
+	runs := a.visibleRuns(filterRuns(s.store.Runs(), allowed))
 	active := 0
 	for _, run := range runs {
-		if run.UpdatedAt.Format(time.RFC3339Nano) > latestRun {
-			latestRun = run.UpdatedAt.Format(time.RFC3339Nano)
-		}
 		if run.Status == "running" || run.Status == "queued" {
 			active++
 		}
 	}
-	agents := a.visibleAgents(filterAgents(s.store.Agents(), allowed))
+	if !auth.Allowed(value, http.MethodGet, "/api/v1/pipelines/runs") {
+		runs = runs[:min(len(runs), dashboardRuns)]
+	}
+	latestRun := latestTime(runs, func(run api.PipelineRun) time.Time { return run.UpdatedAt })
+	var agents []api.Agent
+	if auth.Allowed(value, http.MethodGet, "/api/v1/agents") {
+		agents = a.visibleAgents(filterAgents(s.store.Agents(), allowed))
+	}
+	models := 0
+	if auth.Allowed(value, http.MethodGet, "/api/v1/models") {
+		models = len(a.visibleModels(filterModels(s.store.Models(), allowed)))
+	}
 	visibleAgents := map[string]bool{}
 	for _, agent := range agents {
 		visibleAgents[agent.ID] = true
 	}
 	sessions := slices.DeleteFunc(s.store.AgentSessions(""), func(session api.AgentSession) bool { return !visibleAgents[session.AgentID] })
-	latestSession := ""
-	for _, session := range sessions {
-		if session.UpdatedAt.Format(time.RFC3339Nano) > latestSession {
-			latestSession = session.UpdatedAt.Format(time.RFC3339Nano)
-		}
-	}
+	latestSession := latestTime(sessions, func(session api.AgentSession) time.Time { return session.UpdatedAt })
 	realtimeEvents := 0.0
 	if auth.Allowed(value, http.MethodGet, "/api/v1/realtime") {
 		s.realtimeMu.RLock()
@@ -1134,12 +1140,21 @@ func (s *Server) digestFor(a *authorizer) map[string]any {
 		"latest_run":      latestRun,
 		"sessions":        len(sessions),
 		"latest_session":  latestSession,
-		"models":          len(a.visibleModels(filterModels(s.store.Models(), allowed))),
+		"models":          models,
 		"agents":          len(agents),
 		"connections":     connections,
 		"features":        features,
 		"realtime_events": realtimeEvents,
 	}
+}
+
+// latestTime formats the newest time, or returns "" for no items. Compare the
+// times themselves: as text, "…:05.6Z" sorts after the later "…:05.61Z".
+func latestTime[T any](items []T, at func(T) time.Time) string {
+	if len(items) == 0 {
+		return ""
+	}
+	return at(slices.MaxFunc(items, func(a, b T) int { return at(a).Compare(at(b)) })).Format(time.RFC3339Nano)
 }
 
 // realtimeStats exposes the live stream-processing statistics reported by the
