@@ -32,6 +32,7 @@ Articles use a narrow reading measure, strong heading hierarchy and clear author
 - Controls expose default, hover, active, focus, disabled, loading, error and success states as appropriate.
 - Motion communicates state and respects reduced-motion preferences.
 - Status does not rely on color alone. Text and icons convey meaning without decorative dots.
+- Statuses, codes and record field names from the gateway go through `frontend/lib/labels.ts`. Never print a raw value such as `not_configured` as the text.
 - Destructive operations require confirmation or a recoverable action.
 - Mobile layouts preserve access to navigation, forms, tables and workflow actions.
 

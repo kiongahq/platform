@@ -306,9 +306,9 @@ test("budget defaults match the gateway and the editors say budgets count re-sen
 test("the picker describes what registered tools and knowledge bases do now", async () => {
   gateway(...resources);
   const view = render(<AgentDefinitionsView identity={writer} view="agent-definitions" project="p1" resource="new" onNavigate={() => {}} />);
-  view.getByText(/tool_no_function/);
+  view.getByText(/without a function cannot run/);
   view.getByText(/search with a text query/);
-  assert.doesNotMatch(view.container.textContent || "", /tool_not_executable|vector/i);
+  assert.doesNotMatch(view.container.textContent || "", /tool_no_function|tool_not_executable|vector/i);
 });
 test("a tool registered in several versions is one choice", async () => {
   gateway(on("GET", "/api/v1/tools", { items: [{ name: "lookup", version: "1" }, { name: "lookup", version: "2" }] }), ...resources);

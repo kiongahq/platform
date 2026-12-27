@@ -110,6 +110,8 @@ tbody tr:hover { background: var(--color-accent-wash); } td .button-row { margin
 .status { display: inline-flex; align-items: center; gap: var(--space-1); font-size: 13px; color: var(--color-muted); }
 .status.success, .status.ready, .status.published, .status.succeeded { color: var(--color-success); } .status.error, .status.failed { color: var(--color-danger); } .status.warning, .status.pending, .status.draft { color: var(--color-warning); }
 .feedback, .view-feedback, .notice { padding: var(--space-3) var(--space-4); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-paper-2); margin-block: var(--space-4); }
+.status[data-state] { display: inline-block; }
+.status[data-state]::first-letter, .facts dt::first-letter { text-transform: uppercase; }
 .feedback.error, .view-feedback.error, [role="alert"].error { color: var(--color-danger); border-color: var(--color-danger); background: var(--color-danger-wash); }
 .empty-state { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-8); color: var(--color-muted); border: 1px dashed var(--color-rule-2); border-radius: var(--radius-card); }
 .empty-state b, .empty-state h2, .empty-state h3 { color: var(--color-ink); margin: 0; }

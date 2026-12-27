@@ -12,6 +12,7 @@ import {
   type FormEvent,
 } from "react";
 import { APIError, errorMessage } from "@/lib/api";
+import { statusText } from "@/lib/labels";
 import type { Entity, Identity } from "@/lib/types";
 export type ViewProps = {
   projectOptions?: Entity[];
@@ -69,7 +70,7 @@ export function DataState({
 export function Status({ value }: { value?: unknown }) {
   return (
     <span className="status" data-state={String(value || "unknown")}>
-      {String(value || "Unknown").replaceAll("_", " ")}
+      {statusText(value)}
     </span>
   );
 }

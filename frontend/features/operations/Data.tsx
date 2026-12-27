@@ -366,7 +366,7 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
               columns={[
                 { key: "name", label: "Model" },
                 { key: "endpoint_url", label: "Endpoint" },
-                { key: "deployment_status", label: "Status" },
+                { key: "deployment_status", label: "Status", render: (row) => <Status value={row.deployment_status} /> },
               ]}
               actions={(row) => (
                 <button onClick={() => onNavigate("models", row.id)}>

@@ -13,6 +13,7 @@ import {
   type FormEvent,
 } from "react";
 import { request } from "@/lib/api";
+import { fieldLabel, isStateField, statusText } from "@/lib/labels";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
 export type OperationsProps = {
@@ -127,8 +128,9 @@ export function Status({ value }: { value: unknown }) {
   return (
     <span
       className={`status status-${String(value || "unknown").replace(/[^a-z-]/gi, "")}`}
+      data-state={String(value || "unknown")}
     >
-      {String(value || "Unknown").replaceAll("_", " ")}
+      {statusText(value)}
     </span>
   );
 }
@@ -154,7 +156,7 @@ export function Facts({ value }: { value: RecordData }) {
             key={label}
             className={structured || command ? "fact-wide" : undefined}
           >
-            <dt>{label.replaceAll("_", " ")}</dt>
+            <dt>{fieldLabel(label)}</dt>
             <dd>
               {command ? (
                 <CodeBlock language="bash">{v}</CodeBlock>
@@ -166,15 +168,17 @@ export function Facts({ value }: { value: RecordData }) {
                 </ul>
               ) : structured ? (
                 <details className="fact-structured">
-                  <summary>View {label.replaceAll("_", " ")}</summary>
+                  <summary>View {fieldLabel(label).toLowerCase()}</summary>
                   <Detail value={v} />
                 </details>
               ) : typeof v === "string" && v.startsWith("s3://") ? (
                 <StoragePath value={v} />
               ) : label.endsWith("_at") && v ? (
                 date(v)
+              ) : typeof v === "string" && isStateField(label) ? (
+                statusText(v)
               ) : (
-                String(v ?? "—")
+                String(v ?? "") || "—"
               )}
             </dd>
           </div>

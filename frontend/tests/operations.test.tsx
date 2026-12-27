@@ -990,3 +990,21 @@ test("agent log source uses authorized project runs and shows metadata only", as
   assert.equal(view.queryByText("private input"), null);
   assert.equal(calls.some(c=>c.path.includes("/a/events")),false);
 });
+
+test("the project record uses plain labels and shows the owner by name", async () => {
+  const project = { id: "p1", name: "Churn", namespace: "churn", owner_subject: "admin", requested_profile: "team", status: "active", scaffold_command: "kionga scaffold churn" };
+  setup({
+    "/api/v1/projects": [project],
+    "/api/v1/projects/p1": project,
+    "/api/v1/project-templates": { items: [] },
+    "/api/v1/workspaces": { items: [] },
+    "/api/v1/projects/p1/scaffold-jobs": { items: [] },
+  });
+  const view = app("projects", { resource: "p1" });
+  const record = (await view.findByRole("heading", { name: "Project record" })).closest("section")!;
+  const facts = Object.fromEntries(Array.from(record.querySelectorAll("dt")).map((term) => [term.textContent, term.nextElementSibling?.textContent]));
+  assert.equal(facts.Owner, "admin@example.com");
+  assert.equal(facts["Requested allocation"], "team");
+  assert.equal(facts.status, "active");
+  assert.doesNotMatch(Object.keys(facts).join(" "), /_|owner subject|requested profile/);
+});

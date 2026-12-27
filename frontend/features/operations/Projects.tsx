@@ -25,7 +25,13 @@ import {
   type OperationsProps,
   type RecordData,
 } from "./shared";
+import { ownerLabel } from "./Pipelines";
 
+/** The stored record without the command, which has its own panel, and with the owner by name. */
+const projectRecord = ({ scaffold_command: _command, ...record }: RecordData, identity: OperationsProps["identity"]) => ({
+  ...record,
+  owner_subject: ownerLabel(record.owner_subject, identity),
+});
 const scratchProject: RecordData = {
   id: "none", name: "Start from scratch", description: "An open project with no generated files or prescribed framework. Add your own code in a workspace or connect an existing repository.",
   frameworks: [], accelerators: ["cpu", "single-gpu", "multi-gpu"], recommended_profile: "starter", required_services: [],
@@ -213,7 +219,7 @@ export function Projects(props: OperationsProps) {
               </section>
               <section className="panel">
                 <h3>Project record</h3>
-                <Facts value={Object.fromEntries(Object.entries(entry).filter(([key])=>key!=="scaffold_command"))} />
+                <Facts value={projectRecord(entry, identity)} />
               </section>
               {entry.scaffold_command && (
                 <section className="panel">

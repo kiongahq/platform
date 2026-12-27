@@ -12,7 +12,7 @@ the platform console, developer workspaces, API reference and engineering blog.
 - `components/landing/`: animated project flow and interactive local workspace samples.
 - `components/blog/`: searchable listing and validated React article rendering.
 - `components/studio/`: editorial workflows and the direct Tiptap editor.
-- `hooks/`, `lib/`: cancellable API loading, types and editorial conversion.
+- `hooks/`, `lib/`: cancellable API loading, plain labels for gateway values, types and editorial conversion.
 - `public/`: self-hosted fonts, images and licensed vendor assets.
 
 ## Build and run

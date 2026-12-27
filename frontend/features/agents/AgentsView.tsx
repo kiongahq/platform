@@ -1,4 +1,5 @@
 "use client";
+import { valueLabel } from "@/lib/labels";
 import {Select} from "@/components/ui/Select";
 import {CodeEditor} from "@/components/ui/CodeEditor";
 import {AGENT_LLM_BACKENDS,DEFAULT_AGENT_LLM_BACKEND} from "./agentBackends";
@@ -232,7 +233,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
             { key: "id", label: "Session" },
             { key: "agent_id", label: "Agent" },
             { key: "current_node", label: "Node" },
-            { key: "status", label: "Status" },
+            { key: "status", label: "Status", render: (item) => <Status value={item.status} /> },
             { key: "turns", label: "Turns" },
             {
               key: "tokens",
@@ -262,7 +263,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
           columns={[
             { key: "created_at", label: "Time" },
             { key: "agent_id", label: "Agent" },
-            { key: "status", label: "Status" },
+            { key: "status", label: "Status", render: (item) => <Status value={item.status} /> },
             { key: "duration_ms", label: "Duration (ms)" },
             {
               key: "tokens", label: "Tokens", render: (item) => item.metadata?.usage_available === false ? "Unavailable" : (item.tokens ?? "Unavailable"),
@@ -391,7 +392,7 @@ export function DeployAgentForm({identity,project,projects,tools,toolError,exist
       <Feedback error={error}/>{!projects.length && <p role="alert">Ask your administrator to assign a project before deploying an agent.</p>}<button type="submit" className="primary" disabled={busy || !projects.length}>{busy?'Deploying…':'Deploy agent'}</button>
     </form></>;
 }
-function AgentDetails({agent}:{agent:Entity}) { return <section className="resource-detail"><h2>{agent.name} {agent.version}</h2><dl className="facts">{[['Agent ID',agent.id],['Project',agent.project_id],['Status',agent.status],['Image',agent.image],['Graph factory',agent.graph_module],['Model backend',agent.llm_backend],['Canary',`${agent.canary_weight ?? 0}%`],['Tools',(agent.tools||[]).join(', ') || 'None']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value || 'Unavailable'}</dd></div>)}</dl><Detail value={agent}/></section>; }
+function AgentDetails({agent}:{agent:Entity}) { return <section className="resource-detail"><h2>{agent.name} {agent.version}</h2><dl className="facts">{[['Agent ID',agent.id],['Project',agent.project_id],['Status',valueLabel(agent.status)],['Image',agent.image],['Graph factory',agent.graph_module],['Model backend',agent.llm_backend],['Canary',`${agent.canary_weight ?? 0}%`],['Tools',(agent.tools||[]).join(', ') || 'None']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value || 'Unavailable'}</dd></div>)}</dl><Detail value={agent}/></section>; }
 function AgentChat({agent,onInvoked}:{agent:Entity;onInvoked:()=>void}) {
   const [turns,setTurns]=useState<Array<{role:string;text:string;meta?:string}>>([]),[session,setSession]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
   async function send(event:React.FormEvent<HTMLFormElement>){event.preventDefault();const text=message.trim();if(!text||busy)return;setBusy(true);setMessage('');setError('');setTurns(old=>[...old,{role:'You',text}]);try{const reply=await request<Entity>(`/api/v1/agents/${encodeURIComponent(agent.id)}/invoke`,{method:'POST',body:{message:text,session_id:session,user_id:'console'}});setSession(reply.session_id||session);setTurns(old=>[...old,{role:agent.name,text:String(reply.reply||reply.output||''),meta:`${reply.usage_available===false?'Usage unavailable':`${Number(reply.input_tokens||0)+Number(reply.output_tokens||0)} tokens`}; ${reply.duration_ms ?? 'unavailable'} ms`}]);onInvoked();}catch(failure){const text=errorMessage(failure);setError(text);setTurns(old=>[...old,{role:agent.name,text}]);}finally{setBusy(false);}}
