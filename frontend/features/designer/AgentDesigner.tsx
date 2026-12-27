@@ -20,6 +20,8 @@ import {
   fromGraph,
   graphIssues,
   graphPayload,
+  checkedGraph,
+  runState,
   type GraphDraft,
   type GraphNode,
   type GraphEdge,
@@ -93,6 +95,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     [message, setMessage] = useState(""),
     [saving, setSaving] = useState(false),
     [validation, setValidation] = useState<Entity | null>(null),
+    // The graph that validation answers for. Edits after it make the answer old.
+    [validated, setValidated] = useState(""),
     [conflict, setConflict] = useState<Entity | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(true);
   const [expanded, setExpanded] = useState(false),
@@ -216,7 +220,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         },
       });
       setBaseline(JSON.stringify(graphPayload(value)));
-      if (value.id !== draft.id) flow.current?.fit();
+      if (value.id !== draft.id) {
+        setValidation(null);
+        flow.current?.fit();
+      }
     }
   }, [resource, project, designs.data, projects.data]);
   useEffect(() => {
@@ -360,6 +367,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }
   async function validate() {
     setError("");
+    const graph = checkedGraph(draft);
     try {
       const result = await request<Entity>(
         draft.id
@@ -376,11 +384,14 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         },
       );
       setValidation(result);
+      setValidated(graph);
       return result;
     } catch (e) {
       setError(errorMessage(e));
-      if (e instanceof APIError && e.body.issues)
+      if (e instanceof APIError && e.body.issues) {
         setValidation({ runnable: false, issues: e.body.issues });
+        setValidated(graph);
+      }
     }
   }
   const selectedNode = draft.nodes.find((n) => n.id === selected[0]);
@@ -1301,7 +1312,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         )}
         <p id="design-graph-summary" role="status">
           {draft.nodes.length} nodes / {draft.edges.length} connections /{" "}
-          {graphIssues(draft).join(" ") || "Ready to save"}
+          {graphIssues(draft).join(" ") ||
+            `${draft.id && !dirty ? "Saved" : "Can be saved"}. ${runState(validation, validated === checkedGraph(draft))}`}
         </p>
         <DesignStudio
           draft={draft}

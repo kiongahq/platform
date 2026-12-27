@@ -1,7 +1,17 @@
+import "./setup-dom";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
+import React from "react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { AgentDesigner } from "../features/designer/AgentDesigner";
 
+Object.assign(globalThis, { FormData: window.FormData });
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+});
 const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 const pixels = (rule: RegExp) => Number(css.match(rule)?.[1]);
 
@@ -19,4 +29,53 @@ test("long component names stay inside the list", () => {
   assert.match(css, /\.component-picker \{[^}]*grid-template-columns: minmax\(0,1fr\)/);
   const wraps = css.search(/\.component-picker button \{[^}]*white-space: normal/);
   assert.ok(wraps > css.indexOf("button, .button, .button-link { white-space: nowrap; }"), "names are kept on one line");
+});
+
+const design = {
+  id: "d1", project_id: "p1", name: "Support", description: "", revision: 1,
+  nodes: [
+    { id: "input", kind: "input", name: "Question", x: 40, y: 100, config: {} },
+    { id: "output", kind: "output", name: "Reply", x: 460, y: 100, config: {} },
+  ],
+  edges: [{ from: "input", to: "output" }],
+};
+let result: unknown;
+async function openDesign() {
+  globalThis.fetch = async (input) => {
+    const path = String(input).split("?")[0];
+    if (path === "/api/v1/agent-designs") return Response.json({ items: [design] });
+    if (path.endsWith("/project-options")) return Response.json({ items: [{ id: "p1", name: "Project" }] });
+    if (path.endsWith("/validate")) return result instanceof Response ? result : Response.json(result);
+    return Response.json({ items: [] });
+  };
+  const identity: any = { subject: "admin", roles: ["admin"], services: [], permissions: { agents_write: true } };
+  const view = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="d1" onNavigate={() => {}} />);
+  await waitFor(() => assert.equal(view.container.querySelector("#design-revision")?.textContent, "Revision 1"));
+  return view;
+}
+
+test("the summary says what can be saved and only claims what validation found for this graph", async () => {
+  const view = await openDesign();
+  const summary = () => view.container.querySelector("#design-graph-summary")!.textContent || "";
+  const validate = () => fireEvent.click(view.getByRole("button", { name: "Validate graph" }));
+  assert.match(summary(), /Saved\. Validate it to see whether it can run\.$/);
+
+  fireEvent.click(view.getByRole("tab", { name: "Validation" }));
+  result = { runnable: false, issues: [{ severity: "error", message: "Connect the output." }, { severity: "warning", message: "Unused." }] };
+  validate();
+  await waitFor(() => assert.match(summary(), /Saved\. It cannot run yet: 1 problem listed under Validation\.$/));
+
+  fireEvent.click(view.container.querySelector('[data-design-select="input"]')!);
+  fireEvent.change(view.container.querySelector("#design-node-name")!, { target: { value: "Asked" } });
+  assert.match(summary(), /Can be saved\. It changed since the last validation\./);
+
+  // An answer that never arrived says nothing about the edited graph.
+  result = Response.json({ message: "Unavailable" }, { status: 503 });
+  validate();
+  await view.findAllByText(/Unavailable/);
+  assert.match(summary(), /It changed since the last validation\./);
+
+  result = { runnable: true, issues: [] };
+  validate();
+  await waitFor(() => assert.match(summary(), /Can be saved\. It can run\.$/));
 });

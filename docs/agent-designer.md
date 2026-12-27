@@ -11,6 +11,10 @@ it to a place of your choice. Select **Save revision**. Each save makes a new re
 keeps the last 20 earlier revisions; a save beyond that drops the oldest one.
 Published versions are stored separately and are not dropped.
 
+A draft that cannot run yet can still be saved. The line below the canvas says
+whether the draft can be saved and, once you select **Validate graph**, whether it
+can run. After an edit it asks you to validate again.
+
 ## 2. Try it in the playground
 
 Enter a message and select **Run agent**. The graph of the run appears beside
