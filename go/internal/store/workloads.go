@@ -274,17 +274,21 @@ const gitAddressExample = "such as https://github.com/owner/name"
 
 // gitHost returns the host as gitHosts spells it, without the dot that may end
 // a full DNS name, or "" when it is neither a host name nor an IP address.
-func gitHost(host string) string {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	// ParseAddr takes any text for the zone of an IPv6 address, as in fe80::1%eth0.
-	if address, err := netip.ParseAddr(host); err == nil {
-		if !gitHostZone.MatchString(address.Zone()) {
+// Only an IPv6 address stands in brackets, and it always does.
+func gitHost(host string, inBrackets bool) string {
+	if inBrackets {
+		address, err := netip.ParseAddr(host)
+		// ParseAddr takes any text for the zone, as in fe80::1%eth0.
+		if err != nil || !address.Is6() || !gitHostZone.MatchString(address.Zone()) {
 			return ""
 		}
-	} else if len(host) > 253 || !gitHostName.MatchString(host) {
+		return strings.ToLower(host)
+	}
+	host = strings.TrimSuffix(host, ".")
+	if len(host) > 253 || !gitHostName.MatchString(host) {
 		return ""
 	}
-	return host
+	return strings.ToLower(host)
 }
 
 // validateGitRepository checks the form of the address only. It contacts no
@@ -300,17 +304,21 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 	}
 	var host, path string
 	if address, ssh := strings.CutPrefix(raw, "git@"); ssh {
-		if inBrackets, ip6 := strings.CutPrefix(address, "["); ip6 {
-			host, path, _ = strings.Cut(inBrackets, "]:")
+		address, inBrackets := strings.CutPrefix(address, "[")
+		if inBrackets {
+			host, path, _ = strings.Cut(address, "]:")
 		} else {
 			host, path, _ = strings.Cut(address, ":")
 		}
-		if host = gitHost(host); host == "" || path == "" || strings.ContainsAny(path, "?#") {
+		if host = gitHost(host, inBrackets); host == "" || path == "" || strings.ContainsAny(path, "?#") {
 			return api.GitRepository{}, errors.New("invalid SSH repository URL, use a form such as git@github.com:owner/name.git")
 		}
 	} else {
 		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Scheme != "https" || gitHost(parsed.Hostname()) == "" {
+		if err == nil {
+			host = gitHost(parsed.Hostname(), strings.HasPrefix(parsed.Host, "["))
+		}
+		if err != nil || parsed.Scheme != "https" || host == "" {
 			return api.GitRepository{}, errors.New("repository URL must be a full HTTPS address, " + gitAddressExample + ", or the git@host:path SSH form")
 		}
 		if parsed.User != nil {
@@ -319,7 +327,7 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 		if parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(raw, "#") {
 			return api.GitRepository{}, errors.New("repository URL must not contain ? or #, use the address of the repository itself, " + gitAddressExample)
 		}
-		host, path = gitHost(parsed.Hostname()), parsed.Path
+		path = parsed.Path
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	for _, part := range parts {

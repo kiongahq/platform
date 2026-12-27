@@ -66,6 +66,10 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 		"https://bücher.example/acme/model":                          "git",
 		"https://भारत.example/acme/model":                            "git",
 		"https://" + strings.Repeat("a", 63) + ".example/acme/model": "git",
+		"git@[2001:DB8::7]:acme/model.git":                           "git",
+		"https://github.com//acme/%6Dodel":                           "github",
+		// 252 bytes. In small letters it has 352.
+		"https://" + strings.Repeat("ȺȺ.", 50) + "aa/acme/model": "git",
 	} {
 		project, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user")
 		if err != nil {
@@ -102,6 +106,8 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 		"git@github.com/x:acme/model.git", "git@github.com:acme/model.git?x", "git@github.com:acme/model.git#x", "git@[2001:db8::7:acme/model", "git@[2001:db8::7]:",
 		"https://git..example.com/acme/model", "https://.example.com/acme/model", "git@foo.-bar.example:model.git", "git@foo-.example:model.git",
 		"git@[fe80::1%eth0?x]:acme/model.git", "git@[fe80::1%eth0#x]:acme/model.git", "git@[fe80::1%a@b]:acme/model.git", "git@[fe80::1%a/b]:acme/model.git",
+		"git@[2001:db8::7.]:acme/model.git", "git@[github.com]:acme/model.git", "git@[192.0.2.7]:acme/model.git", "git@[]:acme/model.git",
+		"https://[2001:db8::7.]/acme/model", "https://[github.com]/acme/model", "https://[192.0.2.7]/acme/model", "https://2001:db8::7/acme/model",
 		"https://" + strings.Repeat("a", 64) + ".example/acme/model", "https://" + strings.Repeat("a.", 126) + "ab/acme/model",
 	} {
 		if _, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user"); err == nil {

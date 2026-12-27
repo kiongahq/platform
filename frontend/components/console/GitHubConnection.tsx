@@ -10,15 +10,18 @@ import {
 } from "@/features/operations/shared";
 /** Account credentials stay server-side; imports use the normal, authorized project APIs. */
 /** What is the same in every address of one repository on GitHub: the gateway
- * also accepts the SSH form, www., a dot after the host and the default port. */
+ * also accepts the SSH form, www., a dot after the host, the default port,
+ * escaped letters and more than one slash before the owner. */
 function repositoryKey(address: string) {
   try {
     const url = new URL(
       address.trim().replace(/^git@([^:/]+):\/*/, "https://$1/"),
     );
     const host = url.host.replace(/^www\./, "").replace(/\.(?=:|$)/, "");
-    const path = url.pathname.replace(/\/+$/, "").replace(/\.git$/i, "");
-    return `${host}${path}`.toLowerCase();
+    const path = decodeURIComponent(url.pathname)
+      .replace(/^\/+|\/+$/g, "")
+      .replace(/\.git$/i, "");
+    return `${host}/${path}`.toLowerCase();
   } catch {
     return "";
   }
