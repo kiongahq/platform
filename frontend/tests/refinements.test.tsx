@@ -39,6 +39,9 @@ test('addresses of one GitHub repository have one key, and an address that canno
  for(const same of ['https://github.com/org/%6Dodel','https://www.github.com:443//Org/model.git/','git@github.com:org/model.git','git@GitHub.com.:/org/model'])assert.equal(repositoryKey(same),key,same);
  // SSH sends the path as it is written. This names another repository.
  for(const other of ['git@github.com:org/%6Dodel.git','https://github.com:8443/org/model','https://gitlab.com/org/model'])assert.ok(repositoryKey(other)&&repositoryKey(other)!==key,other);
+ // Another server may keep these apart: capital letters, and a path from the home folder.
+ const own=['git@git.example.com:Team/Model.git','git@git.example.com:team/model.git','git@git.example.com:/team/model.git'];
+ assert.equal(new Set(own.map(repositoryKey)).size,own.length);
  for(const unreadable of ['','https://github.com/org/%zz','https://github.com:65536/org/model','org/model'])assert.equal(repositoryKey(unreadable),'',unreadable);
 });
 test('an address that cannot be read matches no project',async()=>{

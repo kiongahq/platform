@@ -12,17 +12,19 @@ import {
 /** What is the same in every address of one repository on GitHub: the gateway
  * also accepts the SSH form, www., a dot after the host, the default port,
  * escaped letters in HTTPS addresses and more than one slash before the owner.
- * An address that cannot be read has no key and is no repository's address. */
+ * An address that cannot be read has no key and is no repository's address.
+ * Another server may tell capital letters apart, and there an SSH path without
+ * a slash in front starts in the home folder, so its paths stay as written. */
 export function repositoryKey(address: string) {
   try {
     const ssh = /^git@([^:/]+):(.*)$/.exec(address.trim());
     const url = new URL(ssh ? `https://${ssh[1]}/` : address.trim());
-    const host = url.host.replace(/^www\./, "").replace(/\.(?=:|$)/, "");
+    const host = url.host.replace(/\.(?=:|$)/, "");
     // SSH sends the path as it is written, so %6D is no letter there.
-    const path = (ssh ? ssh[2] : decodeURIComponent(url.pathname))
-      .replace(/^\/+|\/+$/g, "")
-      .replace(/\.git$/i, "");
-    return `${host}/${path}`.toLowerCase();
+    const path = ssh ? ssh[2] : decodeURIComponent(url.pathname);
+    if (!/^(www\.)?github\.com$/.test(host)) return `${host}:${path}`;
+    const name = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+    return `github.com/${name}`.toLowerCase();
   } catch {
     return "";
   }

@@ -71,6 +71,7 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 		"https://github.com:65535/acme/model":                        "github",
 		"https://git.example.com:1/model.git":                        "git",
 		"git@git.example.com:./model.git":                            "git",
+		"https://dev.azure.com/acme/My%20Shop/_git/model":            "git",
 		// 252 bytes. In small letters it has 352.
 		"https://" + strings.Repeat("ȺȺ.", 50) + "aa/acme/model": "git",
 	} {
@@ -113,6 +114,9 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 		"https://[2001:db8::7.]/acme/model", "https://[github.com]/acme/model", "https://[192.0.2.7]/acme/model", "https://2001:db8::7/acme/model",
 		"https://github.com:65536/acme/model", "https://github.com:0/acme/model", "https://git.example.com:99999999999999999999/model.git",
 		"git@github.com:./acme/model.git", "git@git.example.com:./", "git@git.example.com:././model.git", "https://git.example.com/./model.git",
+		"git@github.com:org/mo\x00del.git", "git@git.example.com:mo\x1bdel.git", "git@git.example.com:mo\x7fdel.git", "git@git.example.com:my\u00a0model.git",
+		"https://github.com/org/mo\x00del", "https://github.com/org/mo%00del", "https://git.example.com/mo%0Adel.git",
+		"https://github.com:/org/model", "https://[2001:db8::7]:/org/model",
 		"https://" + strings.Repeat("a", 64) + ".example/acme/model", "https://" + strings.Repeat("a.", 126) + "ab/acme/model",
 	} {
 		if _, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user"); err == nil {
@@ -123,6 +127,11 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 		}
 		if _, err := repository.CreateProject(api.CreateProjectRequest{Name: "With a repository", Template: "blank", RepositoryURL: address}, "user"); err == nil {
 			t.Errorf("a project was created with %q", address)
+		}
+	}
+	for _, branch := range []string{"ma\x00in", "ma\nin", "ma\tin", "ma\x7fin", "-main", "a..b", "a b"} {
+		if _, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: "https://github.com/acme/model", DefaultBranch: branch}, "user"); err == nil {
+			t.Errorf("branch %q was accepted", branch)
 		}
 	}
 	if after := stored(); after != before {

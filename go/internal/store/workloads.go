@@ -300,8 +300,8 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 	if raw == "" {
 		return api.GitRepository{}, errors.New("repository URL is required")
 	}
-	if strings.ContainsAny(raw, "\n\r\t \\") {
-		return api.GitRepository{}, errors.New("repository URL must not contain spaces or backslashes")
+	if strings.Contains(raw, "\\") || strings.ContainsFunc(raw, unicode.IsSpace) || strings.ContainsFunc(raw, unicode.IsControl) {
+		return api.GitRepository{}, errors.New("repository URL must not contain spaces, backslashes or control characters")
 	}
 	var host, path string
 	address, ssh := strings.CutPrefix(raw, "git@")
@@ -319,11 +319,10 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 		parsed, err := url.Parse(raw)
 		if err == nil {
 			host = gitHost(parsed.Hostname(), strings.HasPrefix(parsed.Host, "["))
-			// url.Parse accepts any digits as a port.
-			if port := parsed.Port(); port != "" {
-				if number, bad := strconv.ParseUint(port, 10, 16); bad != nil || number == 0 {
-					host = ""
-				}
+			// url.Parse accepts any digits as a port, and none after a colon.
+			port := parsed.Port()
+			if number, bad := strconv.ParseUint(port, 10, 16); port != "" && (bad != nil || number == 0) || strings.HasSuffix(parsed.Host, ":") {
+				host = ""
 			}
 		}
 		if err != nil || parsed.Scheme != "https" || host == "" {
@@ -335,7 +334,10 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 		if parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(raw, "#") {
 			return api.GitRepository{}, errors.New("repository URL must not contain ? or #, use the address of the repository itself, " + gitAddressExample)
 		}
-		path = parsed.Path
+		// An escaped space can be part of a name. An escaped control character cannot.
+		if path = parsed.Path; strings.ContainsFunc(path, unicode.IsControl) {
+			return api.GitRepository{}, errors.New("repository URL must not contain control characters")
+		}
 	}
 	if _, known := gitHosts[host]; ssh && !known {
 		// On a server of one's own, git@host:./name.git is a path from the home folder.
@@ -362,7 +364,7 @@ func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitReposito
 	if branch == "" {
 		branch = "main"
 	}
-	if strings.ContainsAny(branch, " ~^:?*[\\") || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
+	if strings.ContainsAny(branch, " ~^:?*[\\") || strings.ContainsFunc(branch, unicode.IsControl) || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
 		return api.GitRepository{}, errors.New("invalid default branch")
 	}
 	now := time.Now().UTC()
