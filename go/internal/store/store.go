@@ -19,6 +19,10 @@ import (
 var ErrNotFound = errors.New("resource not found")
 var ErrConflict = errors.New("resource already exists")
 
+// ErrAccessWithdrawn refuses an API token whose owner was removed or suspended
+// after the request for it was checked.
+var ErrAccessWithdrawn = errors.New("your access was removed or suspended")
+
 type state struct {
 	HubAccounts    map[string]HubAccount    `json:"hub_accounts,omitempty"`
 	UserAccess     []api.UserAccess         `json:"user_access"`

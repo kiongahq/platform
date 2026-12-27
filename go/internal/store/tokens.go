@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,15 @@ func validateTokenRequest(req api.CreateAPITokenRequest) (api.CreateAPITokenRequ
 		}
 	}
 	return req, nil
+}
+
+// tokenOwnerCurrent is checked under the lock that removal and suspension take,
+// so they either revoke the new token or stop it from being created.
+func tokenOwnerCurrent(access api.UserAccess, found bool, req api.CreateAPITokenRequest) error {
+	if (found && access.Disabled) || (!found && req.OwnerHasProfile) {
+		return ErrAccessWithdrawn
+	}
+	return nil
 }
 
 func generateAPIToken() (idValue, prefix, secret, hash string, err error) {
@@ -86,6 +96,14 @@ func (s *Store) CreateAPIToken(subject string, req api.CreateAPITokenRequest) (a
 	token := api.APIToken{ID: tokenID, Subject: subject, Name: req.Name, Prefix: prefix, SecretHash: hash, Services: req.Services, ProjectIDs: req.ProjectIDs, CreatedAt: now, ExpiresAt: now.Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	owner := slices.IndexFunc(s.data.UserAccess, func(access api.UserAccess) bool { return access.Subject == subject })
+	var access api.UserAccess
+	if owner >= 0 {
+		access = s.data.UserAccess[owner]
+	}
+	if err := tokenOwnerCurrent(access, owner >= 0, req); err != nil {
+		return api.CreatedAPIToken{}, err
+	}
 	s.data.APITokens = append([]api.APIToken{token}, s.data.APITokens...)
 	s.record("api_token.created", "api_token", token.ID, subject, map[string]any{"services": token.Services, "expires_at": token.ExpiresAt})
 	return api.CreatedAPIToken{Token: token, Secret: secret}, s.persist()

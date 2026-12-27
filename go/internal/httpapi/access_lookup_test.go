@@ -22,6 +22,15 @@ type lookupStore struct {
 	store.Repository
 	before func()
 	err    error
+	// beforeCreate runs after a token request was checked, before it is stored.
+	beforeCreate func()
+}
+
+func (s *lookupStore) CreateAPIToken(subject string, req api.CreateAPITokenRequest) (api.CreatedAPIToken, error) {
+	if s.beforeCreate != nil {
+		s.beforeCreate()
+	}
+	return s.Repository.CreateAPIToken(subject, req)
 }
 
 func (s *lookupStore) AccessFor(subject string) (api.UserAccess, error) {
@@ -95,6 +104,38 @@ func TestTokenRefusedWhenOwnerIsRemovedDuringTheRequest(t *testing.T) {
 	write := tokenWrites[len(tokenWrites)-1]
 	if response := f.call(secret, write.method, write.path, write.body); response.Code != http.StatusUnauthorized {
 		t.Fatalf("%s %s = %d, want 401: %s", write.method, write.path, response.Code, response.Body.String())
+	}
+}
+
+// The owner is removed or suspended after their token request was checked and
+// before the token is stored.
+func TestTokenNotCreatedForAnOwnerWithdrawnMeanwhile(t *testing.T) {
+	for name, withdraw := range map[string]func(*store.Store) error{
+		"removed": func(data *store.Store) error { return data.DeleteUserAccess("owner", "admin") },
+		"suspended": func(data *store.Store) error {
+			_, err := data.UpsertUserAccess("owner", api.UpsertUserAccessRequest{Email: "owner@example.com", Role: auth.RoleViewer, Services: tokenServices, Disabled: true}, "admin")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, lookup := newLookupFixture(t)
+			f.setRole(auth.RoleViewer)
+			lookup.beforeCreate = func() {
+				if err := withdraw(f.repository); err != nil {
+					t.Error(err)
+				}
+			}
+			request := newTestRequest(http.MethodPost, "/api/v1/settings/tokens", strings.NewReader(`{"name":"laptop CLI","services":["catalog"],"expires_in_days":30}`))
+			request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "owner", Roles: []string{auth.RoleUser}}))
+			response := httptest.NewRecorder()
+			f.handler.ServeHTTP(response, request)
+			if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "nxs_") {
+				t.Errorf("create token = %d, want 403 without a secret: %s", response.Code, response.Body.String())
+			}
+			if tokens := f.repository.APITokensFor("owner"); len(tokens) != 0 {
+				t.Errorf("a token was stored for a withdrawn owner: %+v", tokens)
+			}
+		})
 	}
 }
 

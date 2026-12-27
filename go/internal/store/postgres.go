@@ -188,7 +188,36 @@ func (p *Postgres) CreateAPIToken(subject string, req api.CreateAPITokenRequest)
 	}
 	now := time.Now().UTC()
 	token := api.APIToken{ID: tokenID, Subject: subject, Name: req.Name, Prefix: prefix, SecretHash: hash, Services: req.Services, ProjectIDs: req.ProjectIDs, CreatedAt: now, ExpiresAt: now.Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)}
-	return api.CreatedAPIToken{Token: token, Secret: secret}, p.write("api_token", token.ID, token, "api_token.created", subject, map[string]any{"services": token.Services, "expires_at": token.ExpiresAt})
+	ctx := context.Background()
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return api.CreatedAPIToken{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Hold the owner's profile until the token is committed. Removing or
+	// suspending the owner waits for it and then revokes the token too.
+	var raw []byte
+	err = tx.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2 FOR SHARE`, p.tenant, subject).Scan(&raw)
+	found := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return api.CreatedAPIToken{}, err
+	}
+	var access api.UserAccess
+	if found {
+		if access, err = decodeStoredValue[api.UserAccess](raw); err != nil {
+			return api.CreatedAPIToken{}, err
+		}
+	}
+	if err := tokenOwnerCurrent(access, found, req); err != nil {
+		return api.CreatedAPIToken{}, err
+	}
+	if err := p.writeTx(ctx, tx, "api_token", token.ID, token, "api_token.created", subject, map[string]any{"services": token.Services, "expires_at": token.ExpiresAt}); err != nil {
+		return api.CreatedAPIToken{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return api.CreatedAPIToken{}, err
+	}
+	return api.CreatedAPIToken{Token: token, Secret: secret}, nil
 }
 
 func (p *Postgres) RevokeAPIToken(subject, tokenID string) error {

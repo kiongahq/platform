@@ -57,7 +57,7 @@ func (r *tokenRace) grant() {
 }
 
 func (r *tokenRace) create() (api.CreatedAPIToken, error) {
-	return r.db.CreateAPIToken("owner", api.CreateAPITokenRequest{Name: "laptop", Services: []string{"projects"}, ExpiresInDays: 30})
+	return r.db.CreateAPIToken("owner", api.CreateAPITokenRequest{Name: "laptop", Services: []string{"projects"}, ExpiresInDays: 30, OwnerHasProfile: true})
 }
 
 // hold takes a lock that later store calls run into.
@@ -166,4 +166,36 @@ func TestPostgresLastUseKeepsTheRestOfTheToken(t *testing.T) {
 	if fmt.Sprintf("%+v", stored[0]) != fmt.Sprintf("%+v", created.Token) {
 		t.Fatalf("recording the last use changed the token\n got %+v\nwant %+v", stored[0], created.Token)
 	}
+}
+
+// The token is written but not committed when its owner is removed.
+func TestPostgresRemovalRevokesATokenBeingCreated(t *testing.T) {
+	r := newTokenRace(t)
+	r.hold(`LOCK TABLE audit_events IN SHARE MODE`)
+	creation := r.start(1, func() error { _, err := r.create(); return err })
+	removal := r.start(2, func() error { return r.db.DeleteUserAccess("owner", "admin") })
+	r.release()
+	if err := r.wait(creation); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.wait(removal); err != nil {
+		t.Fatal(err)
+	}
+	r.expectNoActiveToken()
+}
+
+// The owner is being removed when the token is requested.
+func TestPostgresNoTokenForAnOwnerBeingRemoved(t *testing.T) {
+	r := newTokenRace(t)
+	r.hold(`LOCK TABLE audit_events IN SHARE MODE`)
+	removal := r.start(1, func() error { return r.db.DeleteUserAccess("owner", "admin") })
+	creation := r.start(2, func() error { _, err := r.create(); return err })
+	r.release()
+	if err := r.wait(removal); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.wait(creation); !errors.Is(err, store.ErrAccessWithdrawn) {
+		t.Errorf("token for a removed owner: %v, want ErrAccessWithdrawn", err)
+	}
+	r.expectNoActiveToken()
 }

@@ -361,7 +361,12 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "invalid_scope", "token scope exceeds your effective access")
 		return
 	}
+	req.OwnerHasProfile = value.Provisioned
 	created, err := s.store.CreateAPIToken(value.Subject, req)
+	if errors.Is(err, store.ErrAccessWithdrawn) {
+		writeError(w, http.StatusForbidden, "access_withdrawn", err.Error())
+		return
+	}
 	created.Token.SecretHash = ""
 	writeMutation(w, created, err, http.StatusCreated)
 }

@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/kiongahq/platform/internal/store"
@@ -52,6 +53,19 @@ func TokenRevocation(t *testing.T, repo store.Repository, suffix string) {
 		if _, err := repo.ResolveAPIToken(secret); err != nil {
 			t.Errorf("an unrelated user's token was revoked: %v", err)
 		}
+	}
+	for _, subject := range []string{suspended, removed} {
+		if _, err := repo.CreateAPIToken(subject, api.CreateAPITokenRequest{Name: "too late", Services: []string{"projects"}, ExpiresInDays: 30, OwnerHasProfile: true}); !errors.Is(err, store.ErrAccessWithdrawn) {
+			t.Errorf("new token for %s = %v, want ErrAccessWithdrawn", subject, err)
+		}
+	}
+	// An identity-provider administrator has no profile and may hold tokens.
+	directory, err := repo.CreateAPIToken("directory-"+suffix, api.CreateAPITokenRequest{Name: "automation", Services: []string{"projects"}, ExpiresInDays: 30})
+	if err != nil {
+		t.Fatalf("token for an owner without a profile: %v", err)
+	}
+	if _, err := repo.ResolveAPIToken(directory.Secret); err != nil {
+		t.Errorf("token of an owner without a profile does not resolve: %v", err)
 	}
 	revocations := 0
 	for _, event := range repo.Audit()[:len(repo.Audit())-auditBefore] {
