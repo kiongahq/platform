@@ -310,6 +310,12 @@ asks for reduced motion. Graphs show at most 16 stations, current work first.
 Step dependencies are not drawn, because the run response does not return the
 plan.
 
+**Report checks** also shows what each attempt submitted, as labelled fields.
+Long values stay closed until opened. An attempt that repeats the report before
+it says so instead. The page reads the reports from the redacted worker
+transcripts, under the same access checks. An attempt without a valid report
+shows none. The judge's criteria are not shown.
+
 ### Start a checked run through the API
 
 Replace the example IDs with an accessible team and its member definition.

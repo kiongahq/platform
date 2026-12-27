@@ -1707,3 +1707,66 @@ test("the run page draws adaptive and checked runs from the events it already re
   await view.findByRole("heading", { name: "Checked plan" });
   graph().getByRole("button", { name: /bug-fixer.*Step 1.*Checking report/ });
 });
+
+const finish = (id: string, report: string) => [
+  { role: "assistant", tool_calls: [{ id, name: "finish", arguments: { report }, status: "done" }] },
+  { role: "tool", tool_call_id: id, content: "Submitted for verification." },
+];
+const attempt = (seq: number, number: number) => ({ seq, type: "step.check_passed", step_id: "step-1", worker_id: "atw-f", attempt: number, check_index: 0 });
+
+test("report checks show what each attempt submitted and name a repeated answer", async () => {
+  const long = "word ".repeat(100);
+  const state = liveRun({
+    workers: [coordinator, { ...fixer, status: "running", turns: 3 }],
+    events: [{ seq: 1, type: "plan.set" }, attempt(2, 1), attempt(3, 2), attempt(4, 3)],
+    details: { "atw-f": { transcript: [
+      ...finish("a", '{"answer":"DRAFT"}'),
+      ...finish("b", '{ "answer": "DRAFT" }'),
+      ...finish("c", JSON.stringify({ answer: "<b>REVISED</b>", next_step: long })),
+    ] } },
+  });
+  const view = openRun();
+  const checks = within(await view.findByRole("region", { name: "Report checks" }));
+  await checks.findByText("DRAFT");
+  const section = (number: number) => checks.getByText("step-1 · Attempt " + number).parentElement!;
+  assert.match(section(1).textContent || "", /Submitted report.*answer.*DRAFT/);
+  assert.match(section(2).textContent || "", /Same answer as attempt 1\./);
+  assert.doesNotMatch(section(2).textContent || "", /DRAFT/);
+  within(section(3)).getByText("<b>REVISED</b>");
+  within(section(3)).getByText("next step");
+  assert.equal(within(section(3)).getByText(/Show all 500 characters/).closest("details")!.open, false);
+  assert.equal(calls.filter(call => call.path === `${RUN}/workers/atw-f`).length, 1, "a worker is read once for each turn");
+  assert.equal(state.events.length, 4);
+});
+
+test("report checks skip an attempt without a report and say when reports cannot be read", async () => {
+  const options = {
+    workers: [coordinator, { ...fixer, status: "running", turns: 2 }],
+    events: [{ seq: 1, type: "plan.set" }, attempt(2, 1), attempt(3, 2)],
+  };
+  liveRun({ ...options, details: { "atw-f": { transcript: [{ role: "assistant", content: "No valid report submitted." }, ...finish("b", '{"answer":"SECOND"}')] } } });
+  let view = openRun();
+  const field = await view.findByText("SECOND");
+  assert.match(field.closest("div[class=team-attempt-report]")!.parentElement!.textContent || "", /^step-1 · Attempt 2/);
+  cleanup();
+  liveRun(options);
+  const answer = globalThis.fetch;
+  globalThis.fetch = async (input, init) => String(input).endsWith("/workers/atw-f") ? json({ message: "Unavailable" }, 503) : answer(input, init);
+  view = openRun();
+  await view.findByText(/submitted reports could not be loaded/);
+  globalThis.fetch = answer;
+});
+
+test("the transcript shows the fields of a finish call and leaves other calls as they were sent", async () => {
+  liveRun({ details: { "atw-c": { transcript: [
+    ...finish("done", '{"answer":"DRAFT"}'),
+    { role: "assistant", tool_calls: [{ id: "extra", name: "finish", arguments: { report: "x", other: "kept" } }, { id: "tool", name: "write_file", arguments: { report: "file text" } }] },
+  ] } } });
+  const view = openRun();
+  await view.findByText("DRAFT");
+  const shown = (id: string) => view.container.querySelector(`[data-tool-call="${id}"]`)!.textContent || "";
+  assert.match(shown("done"), /answer.*DRAFT/);
+  assert.doesNotMatch(shown("done"), /Arguments|\\/);
+  assert.match(shown("extra"), /Arguments[^]*kept/);
+  assert.match(shown("tool"), /Arguments[^]*file text/);
+});

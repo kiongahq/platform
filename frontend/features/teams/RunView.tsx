@@ -1,9 +1,9 @@
 "use client";
-import { ReportBody } from "./ReportBody";
+import { ReportBody, ReportFields } from "./ReportBody";
 import { useEffect, useRef, useState } from "react";
 import { Portrait, Speak } from "../persona/Persona";
 import type { Persona } from "../persona/profiles";
-import { CheckProgress } from "./CheckedSteps";
+import { CheckProgress, useAttemptReports } from "./CheckedSteps";
 import { TeamProgress, workerPersona } from "./Orchestration";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { Select } from "@/components/ui/Select";
@@ -25,6 +25,7 @@ import {
   messageFeed,
   messageTargets,
   sandboxNotice,
+  submittedReport,
   tokens,
   transcriptEntries,
   unframe,
@@ -41,6 +42,7 @@ const CONNECTION_LABEL = {
   polling: "Live stream unavailable, checking every few seconds",
   finished: "Run finished",
 };
+const NO_EVENTS: RunEvent[] = [];
 export function RunView({ id, identity, onBack, pollMs }: { id: string; identity: Identity; onBack: () => void; pollMs?: number }) {
   const live = useTeamRun(id, pollMs);
   const { run, workers, events, approvals } = live;
@@ -59,6 +61,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
   const chosen = workers.find((worker) => worker.id === selected) || workers.find((worker) => worker.role === "coordinator") || workers[0];
   const checked = live.planMode === "checked";
   const ordinary = live.planMode === "ordinary";
+  const reports = useAttemptReports(id, workers, checked ? events : NO_EVENTS);
   const banner = checked ? null : sandboxNotice(run, workers, events);
   const report = finalReport(run, workers);
   const coordinator = run?.snapshot?.team?.coordinator?.persona;
@@ -91,7 +94,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
             <RunSummary run={run} workers={workers} />
             {ordinary && run.status === "succeeded" && workers.length === 1 && workers[0].id === run.coordinator_id &&
               <p className="team-banner">Only the coordinator ran. No team member received a task. Check that your model and runner support delegation.</p>}
-            {checked && <CheckProgress failures={run.check_failures} judgments={run.judgments} status={run.status} events={events} />}
+            {checked && <CheckProgress failures={run.check_failures} judgments={run.judgments} status={run.status} events={events} reports={reports} />}
             {writable && (canCancel(run) || (ordinary && canResume(run, workers))) && (
               <div className="button-row" id="team-run-actions">
                 {canCancel(run) && <button type="button" className="danger" id="team-run-cancel" onClick={() => setDialog({ action: "cancel" })}>Cancel run</button>}
@@ -344,7 +347,7 @@ function Transcript({ runId, worker, events, persona, running }: { running: bool
             <li key={index} data-role="tool" data-tool-call={entry.call.id}>
               <b>Tool call <span className="team-mono">{entry.call.name}</span></b>
               {entry.call.status && <Status value={entry.call.status} />}
-              {entry.call.arguments !== undefined && (
+              {submittedReport(entry.call) !== undefined ? <ReportFields text={submittedReport(entry.call)!} collapse /> : entry.call.arguments !== undefined && (
                 <CodeBlock language="json" format={false} filename="Arguments">{codeView(entry.call.arguments).source}</CodeBlock>
               )}
               {entry.result === undefined ? (

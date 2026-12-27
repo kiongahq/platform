@@ -1,6 +1,9 @@
 import { Select } from "@/components/ui/Select";
 import type { CheckFailure, Team, AgentDefinition, RunEvent, TeamRun, TeamWorker } from "./types";
-import { isTerminalRun } from "./runState";
+import { useEffect, useRef, useState } from "react";
+import { runsApi } from "./api";
+import { ReportFields } from "./ReportBody";
+import { attemptReports, isTerminalRun } from "./runState";
 import { eligible, newStep, type DraftStep } from "./checkedPlan";
 import { blocked, type Capability } from "./capabilities";
 
@@ -129,7 +132,49 @@ function explain(failure: CheckFailure) {
   return failure.check === "judge" && failure.outcome !== "check_failed" ? text + " The answer was not scored." : text;
 }
 
-export function CheckProgress({events, status, judgments, failures}: {failures?: CheckFailure[]; judgments?: TeamRun["judgments"]; events: RunEvent[]; status: TeamRun["status"]}) {
+export type AttemptReports = { byWorker: Record<string, (string | undefined)[]>; failed: boolean };
+
+/**
+ * What each attempt submitted, read from the same redacted worker transcripts this page
+ * already shows. A worker is read again only after it takes another turn.
+ */
+export function useAttemptReports(runId: string, workers: TeamWorker[], events: RunEvent[]): AttemptReports {
+  const [reports, setReports] = useState<AttemptReports>({ byWorker: {}, failed: false });
+  const steps = new Set(events.flatMap(event => event.type.startsWith("step.") && event.worker_id ? [event.worker_id] : []));
+  const wanted = workers.filter(worker => steps.has(worker.id) && worker.turns).map(worker => worker.id + ":" + worker.turns).join(" ");
+  const read = useRef(new Set<string>());
+  useEffect(() => {
+    read.current.clear();
+    setReports({ byWorker: {}, failed: false });
+  }, [runId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const pending = wanted.split(" ").filter(key => key && !read.current.has(key));
+    void Promise.allSettled(pending.map(async key => {
+      const id = key.slice(0, key.lastIndexOf(":"));
+      const worker = await runsApi.worker(runId, id, controller.signal);
+      if (controller.signal.aborted) return;
+      read.current.add(key);
+      setReports(old => ({ ...old, byWorker: { ...old.byWorker, [id]: attemptReports(worker.transcript) } }));
+    })).then(results => {
+      if (pending.length && !controller.signal.aborted) setReports(old => ({ ...old, failed: results.some(result => result.status === "rejected") }));
+    });
+    return () => controller.abort();
+  }, [runId, wanted]);
+  return reports;
+}
+
+const compact = (report?: string) => {
+  try { return JSON.stringify(JSON.parse(report!)); } catch { return report; }
+};
+function AttemptReport({ reports, attempt }: { reports: (string | undefined)[]; attempt: number }) {
+  const report = reports[attempt - 1];
+  if (report === undefined) return null;
+  if (attempt > 1 && compact(report) === compact(reports[attempt - 2])) return <p>Same answer as attempt {attempt - 1}.</p>;
+  return <div className="team-attempt-report" aria-live="off"><small>Submitted report</small><ReportFields text={report} collapse /></div>;
+}
+
+export function CheckProgress({events, status, judgments, failures, reports}: {reports?: AttemptReports; failures?: CheckFailure[]; judgments?: TeamRun["judgments"]; events: RunEvent[]; status: TeamRun["status"]}) {
   const ended = isTerminalRun({ status });
   const rows = new Map<string, RunEvent[]>();
   for (const event of events) {
@@ -148,6 +193,7 @@ export function CheckProgress({events, status, judgments, failures}: {failures?:
   return <section className="panel" aria-label="Report checks">
     <h2>Report checks</h2>
     <small>Passing checks does not guarantee factual accuracy. Pending or interrupted judge calls can include a token reservation.</small>
+    {reports?.failed && <p className="team-muted">Some submitted reports could not be loaded. Open the worker's transcript to read them.</p>}
     <div aria-live="polite">
       {!rows.size && <p>{ended ? "Run " + status + ". No step events recorded." : "Waiting for step events…"}</p>}
       {Array.from(rows, ([key, history]) => {
@@ -155,10 +201,13 @@ export function CheckProgress({events, status, judgments, failures}: {failures?:
         // The failed check and the stop that follows it both carry an error. The last one is the outcome.
         const last = history.findLast(e => e.error)?.error;
         const errors = new Set(reasons.get(key) || (last ? [last.message + " (" + last.code + ")"] : []));
+        const source = history.find(e => e.worker_id && e.attempt);
+        const submitted = source && reports?.byWorker[source.worker_id!];
         return <div key={key}>
         <strong>{key}</strong>
         <p>{history.map(e => e.type === "step.verified" ? passedLabel(wasJudged(history, judgments, e.step_id, e.attempt)) : describe(e)).join(" → ")}</p>
         {j && <p>Judge score {j.score} / 1 · Threshold {j.threshold} · {j.tokens} judge tokens · {j.outcome === "passed" ? "Passed" : j.score >= j.threshold ? "Previously rejected identical report" : "Below threshold"}</p>}
+        {source && submitted && <AttemptReport reports={submitted} attempt={source.attempt!} />}
         {ended && history.length > 0 && !["step.verified", "step.failed", "step.repairing"].includes(history.at(-1)!.type) &&
           <p>Run {status}. No verification result recorded for this attempt.</p>}
         {Array.from(errors, message => <p key={message} className="team-field-error">{message}</p>)}

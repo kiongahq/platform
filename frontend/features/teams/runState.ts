@@ -182,6 +182,18 @@ export function transcriptEntries(transcript: TranscriptMessage[] = []): Transcr
   return entries;
 }
 /** Shows JSON results as indented JSON; everything else stays exactly as received. */
+/** The report text of a finish call, or nothing when its arguments hold anything else. */
+export function submittedReport(call?: ToolCall) {
+  const args = call?.name === "finish" ? call.arguments : undefined;
+  if (!args || typeof args !== "object" || Object.keys(args).join() !== "report") return undefined;
+  const { report } = args as { report: unknown };
+  return typeof report === "string" ? report : undefined;
+}
+/** A checked attempt is exactly one model turn, so attempt N is the Nth assistant message. */
+export const attemptReports = (transcript: TranscriptMessage[] = []) =>
+  transcript
+    .filter((message) => message.role === "assistant")
+    .map((message) => (message.tool_calls?.length === 1 ? submittedReport(message.tool_calls[0]) : undefined));
 export function codeView(value: unknown): { language: "json" | "text"; source: string } {
   if (typeof value !== "string")
     return { language: "json", source: JSON.stringify(value ?? null, null, 2) ?? "null" };
