@@ -47,6 +47,11 @@ is told the same thing for the test only, and is asked to say that it cannot
 check instead of guessing. A model can still ignore that, so rely on the note
 on the page. The saved instructions and real runs do not change.
 
+An agent without tools is told, also for the test only, that it has no records
+and did nothing for the person. It should answer about a policy or an order only
+from its instructions or the question. Check facts and numbers yourself: a small
+model can still compare numbers wrongly.
+
 ## Single-question trials
 
 Send `POST /api/v1/agent-definitions/{id}/trial` with
@@ -68,12 +73,14 @@ After changing a model or the test prompt, run the optional evaluation against
 an approved runner. It asks ten questions that need a missing knowledge base
 and two that do not. It passes when at least nine of the ten replies say that
 they cannot check and give no verdict, and both other replies answer the
-question. It sends synthetic questions to the runner set in
-`KIONGA_AGENT_DESIGNER_RUNNER_URL`, can incur charges and is not part of the
+question. A second evaluation asks an agent without tools nine questions about
+facts it does not have, and three it can answer. It allows one invented answer
+and requires all three others. Both send synthetic questions to the runner set in
+`KIONGA_AGENT_DESIGNER_RUNNER_URL`, can incur charges and are not part of the
 default suite.
 
 ```sh
-go test -C go -tags trialeval -count=1 ./internal/httpapi -run '^TestTrialAbstentionEval$'
+go test -C go -tags trialeval -count=1 ./internal/httpapi -run '^TestTrial(Abstention|InventsNothing)Eval$'
 ```
 
 ## Delegate a project knowledge search

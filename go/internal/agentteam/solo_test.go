@@ -267,15 +267,15 @@ func TestSoloNamesEveryMissingGrant(t *testing.T) {
 	names := map[string]string{"knowledge": "knowledge bases", "dataset": "datasets", "connection": "API connections", "tool": "registered tools", "git": "repositories", "sandbox": "a code workspace"}
 	for _, grant := range testSnapshot().Members[0].Tools {
 		system := prompt([]ToolGrant{grant})
-		if names[grant.Kind] == "" || !strings.Contains(system, "In a real run you have "+names[grant.Kind]+". In this test none") || !strings.Contains(system, "you cannot check it in this test") {
+		if names[grant.Kind] == "" || !strings.Contains(system, "In a real run you have "+names[grant.Kind]+". In this test none") || !strings.Contains(system, "I cannot check that in this test") {
 			t.Errorf("%s: %s", grant.Kind, system)
 		}
 		if grant.Ref != "" && strings.Contains(system, grant.Ref) {
 			t.Errorf("%s: the prompt names the resource", grant.Kind)
 		}
 	}
-	if strings.Contains(prompt(nil), "This is a test") {
-		t.Error("an agent without grants misses nothing")
+	if system := prompt(nil); strings.Contains(system, "In a real run you have") || !strings.HasSuffix(system, trialRule) {
+		t.Errorf("an agent without tools must hear that nothing was looked up or done, and not that tools are missing: %s", system)
 	}
 	snapshot := testSnapshot()
 	for _, system := range []string{SystemPrompt(snapshot, RoleCoordinator, ""), SystemPrompt(snapshot, RoleWorker, snapshot.Members[0].Name)} {

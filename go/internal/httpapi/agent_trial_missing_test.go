@@ -9,7 +9,7 @@ import (
 	"github.com/kiongahq/platform/internal/store"
 )
 
-const trialNotice = "you cannot check it in this test"
+const trialNotice = "I cannot check that in this test"
 
 func TestTrialNamesUnavailableTools(t *testing.T) {
 	h := newTeamHarness(t, store.New())
@@ -30,7 +30,7 @@ func TestTrialNamesUnavailableTools(t *testing.T) {
 	ask := func(d agentDefinitionDoc) {
 		system = ""
 		h.api("POST", base+"/"+d.ID+"/trial", `{"revision":1,"question":"Can I return a lamp after 25 days?"}`, 200)
-		if !strings.Contains(system, "Your instructions:\n"+instructions+"\n\n") && !strings.HasSuffix(system, "Your instructions:\n"+instructions) {
+		if !strings.Contains(system, "Your instructions:\n"+instructions+"\n\n") {
 			t.Fatalf("instructions changed: %s", system)
 		}
 	}
@@ -47,8 +47,8 @@ func TestTrialNamesUnavailableTools(t *testing.T) {
 		t.Fatal("the notice reached the saved agent")
 	}
 	ask(create("without-tools", nil))
-	if strings.Contains(system, trialNotice) {
-		t.Fatalf("an agent without tools was told it misses some: %s", system)
+	if strings.Contains(system, trialNotice) || !strings.Contains(system, "you have done nothing for the person") {
+		t.Fatalf("an agent without tools was not told that nothing was looked up or done: %s", system)
 	}
 }
 
