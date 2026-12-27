@@ -175,6 +175,7 @@ func TestLogPageWithNothingReadableStillQueries(t *testing.T) {
 func TestRestoredPermissionLosesNoLine(t *testing.T) {
 	setup := func(t *testing.T) (*logPages, *api.LogFilter) {
 		l := newLogPages(t)
+		l.provisioned()
 		l.deny(l.def1)
 		l.write(l.run1, l.def1, "hidden")
 		l.write(l.run1, "", "open")
@@ -199,15 +200,17 @@ func TestRestoredPermissionLosesNoLine(t *testing.T) {
 	for _, moment := range logMoments {
 		t.Run("while a page is read, at "+moment, func(t *testing.T) {
 			l, filter := setup(t)
+			done := false
 			l.once(moment, func() {
+				done = true
 				l.restore()
 				l.write(l.run1, l.def1, "restored")
 				l.write(l.run1, "", "open again")
 			})
 			first, _, _ := l.page(filter)
 			second, _, _ := l.page(filter)
-			if got := append(first, second...); !same(got, "restored", "open again") {
-				t.Fatalf("restored during the page: %v", got)
+			if got := append(first, second...); !done || !same(got, "restored", "open again") {
+				t.Fatalf("restored during the page (it happened: %v): %v", done, got)
 			}
 		})
 	}
