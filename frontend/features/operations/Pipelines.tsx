@@ -77,15 +77,6 @@ export function slowStart(run: RecordData, now = Date.now()): string {
     ? `${since} The pipeline engine has this run, but the pipeline runner has not reported a step. Check that the runner is running and can sign in to the gateway (KIONGA_TOKEN), or cancel the run.`
     : `${since} The run may be waiting for free capacity. Check the pipeline engine, or cancel the run.`;
 }
-/** Why a run ended, when the end did not come from one of its steps. */
-export function endReason(run: RecordData): string {
-  const level = { failed: "error", cancelled: "warning" }[String(run.status)];
-  return (
-    (run.logs || []).findLast(
-      (line: RecordData) => level && !line.step && line.level === level,
-    )?.message || ""
-  );
-}
 export function Pipelines({
   identity,
   project,
@@ -311,13 +302,13 @@ export function Pipelines({
                     {slowStart(shown)}
                   </p>
                 )}
-                {endReason(shown) && (
+                {shown.end_reason && (
                   <p
                     className={
                       shown.status === "failed" ? "feedback error" : "feedback"
                     }
                   >
-                    {endReason(shown)}
+                    {shown.end_reason}
                   </p>
                 )}
                 <Facts

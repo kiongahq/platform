@@ -990,11 +990,11 @@ test("an open run keeps refreshing after a failed refresh and shows why it ended
         ...engineRun,
         status: "failed",
         ended_at: "2026-12-01T00:01:00Z",
+        end_reason: reason,
         steps: [{ name: "validate-data", status: "skipped" }],
         logs: [
           { step: "", level: "info", message: "Run accepted by control plane" },
-          { step: "", level: "error", message: reason },
-          { step: "validate-data", level: "error", message: "late step report" },
+          { step: "", level: "error", message: "some other line" },
         ],
       },
     ],
@@ -1007,7 +1007,6 @@ test("an open run keeps refreshing after a failed refresh and shows why it ended
     await within(dialog).findByText(reason, {}, patient);
     // The log inside the page follows along without being asked.
     await within(dialog).findByText("engine line", {}, patient);
-    assert.equal(within(dialog).queryByText("late step report"), null);
     assert.equal(dialog.querySelector("b"), null);
     assert.notEqual(fact(dialog, "ended"), "Not recorded");
     // A finished run is not asked about again.
@@ -1016,6 +1015,20 @@ test("an open run keeps refreshing after a failed refresh and shows why it ended
     assert.equal(page.asked(), asked);
   } finally {
     page.restore();
+  }
+});
+
+test("the reason a run ended does not depend on its log lines", async () => {
+  const ended = { ...engineRun, status: "cancelled", end_reason: "The run was cancelled in Kionga." };
+  for (const logs of [undefined, [], [{ step: "", level: "warning", message: "a later warning" }]]) {
+    const page = openChangingRun([{ ...ended, logs }]);
+    try {
+      const dialog = await page.view.findByRole("dialog", { name: "Nightly" }, patient);
+      await within(dialog).findByText("The run was cancelled in Kionga.", {}, patient);
+      assert.equal(within(dialog).queryByText("a later warning"), null);
+    } finally {
+      page.restore();
+    }
   }
 });
 
