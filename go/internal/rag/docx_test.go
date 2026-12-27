@@ -3,8 +3,11 @@ package rag
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"errors"
 	"fmt"
+	"hash/crc32"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -75,21 +78,42 @@ func TestDocxLimits(t *testing.T) {
 	for i := range maxSourceBytes / 6 {
 		long.WriteString(docxParagraph(fmt.Sprintf("%x", uint32(i)*2654435761)))
 	}
+	// Varied, so that the token limit applies before the expansion limit.
+	var signs strings.Builder
+	for i := uint32(0); signs.Len() < maxDocxToken; i++ {
+		fmt.Fprintf(&signs, "<%08x>", i*2654435761)
+	}
+	entries := docxBytes(t, many...)
+	// The end record can claim fewer entries than the directory holds.
+	lying := bytes.Clone(entries)
+	copy(lying[len(lying)-14:], []byte{1, 0, 1, 0})
+	plain := []string{"[Content_Types].xml", docxTypes, "word/document.xml", docxDocument(docxParagraph("x"))}
 	macro := strings.Replace(docxTypes, docxMain, "application/vnd.ms-word.document.macroEnabled.main+xml", 1)
 	for name, tc := range map[string]struct {
 		raw  []byte
 		want error
 	}{
 		"file size":           {make([]byte, MaxDocxBytes+1), errDocxLimit},
-		"entries":             {docxBytes(t, many...), errDocxLimit},
-		"expansion":           {docxWith(t, docxParagraph("x")+strings.Repeat(" ", 4<<20)), errDocxLimit},
+		"entries":             {entries, errDocxLimit},
+		"hidden entries":      {lying, errDocxLimit},
+		"expansion":           {docxWith(t, docxParagraph("x")+strings.Repeat("<a:p/>", 700000)), errDocxLimit},
 		"depth":               {docxWith(t, strings.Repeat("<w:p>", maxDocxDepth)+strings.Repeat("</w:p>", maxDocxDepth)), errDocxLimit},
 		"text":                {docxWith(t, long.String()), errDocxLimit},
 		"not a zip":           {[]byte("%PDF-1.7"), errDocx},
 		"empty":               {nil, errDocx},
 		"no parts":            {docxBytes(t, "a.txt", "x"), errDocx},
 		"macros":              {docxBytes(t, "[Content_Types].xml", macro, "word/document.xml", docxDocument(docxParagraph("x"))), errDocx},
-		"missing body":        {docxBytes(t, "[Content_Types].xml", docxTypes), errDocx},
+		"macro part":          {docxBytes(t, append(plain, "word/VBAProject.bin", "x")...), errDocxMacros},
+		"renamed macro part":  {docxBytes(t, "[Content_Types].xml", strings.Replace(docxTypes, "</Types>", `<Default Extension="dat" ContentType="application/vnd.ms-office.vbaProject"/></Types>`, 1), "word/document.xml", docxDocument(docxParagraph("x"))), errDocxMacros},
+		"missing part":        {docxBytes(t, "[Content_Types].xml", docxTypes), errDocx},
+		"no body":             {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", strings.NewReplacer("<w:body>", "", "</w:body>", "").Replace(docxDocument(docxParagraph("x")))), errDocx},
+		"other root":          {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", strings.ReplaceAll(docxDocument(docxParagraph("x")), "w:document", "w:other")), errDocx},
+		"long comment":        {docxWith(t, "<!--"+signs.String()+"-->"+docxParagraph("x")), errDocxLimit},
+		"long CDATA":          {docxWith(t, "<w:p><![CDATA["+signs.String()+"]]></w:p>"+docxParagraph("x")), errDocxLimit},
+		"long instruction":    {docxWith(t, "<?x "+signs.String()+"?>"+docxParagraph("x")), errDocxLimit},
+		"attributes":          {docxWith(t, "<w:p"+strings.Repeat(` a=""`, maxDocxAttributes+1)+"/>"+docxParagraph("x")), errDocxLimit},
+		"declared size":       {docxDeclaring(t, 1<<32-2), errDocxLimit},
+		"overflowing size":    {docxDeclaring(t, 1<<62+1<<40), errDocxLimit},
 		"two bodies":          {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", docxDocument(""), "word/document.xml", docxDocument("")), errDocx},
 		"broken XML":          {docxWith(t, "<w:p>"), errDocx},
 		"plain document type": {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", "<!DOCTYPE document>"+strings.TrimPrefix(docxDocument(docxParagraph("x")), `<?xml version="1.0" encoding="UTF-8"?>`)), errDocx},
@@ -101,5 +125,75 @@ func TestDocxLimits(t *testing.T) {
 	}
 	if text, err := DocxText(docxWith(t, "<w:p/>")); err == nil || text != "" {
 		t.Error("accepted a document without text")
+	}
+}
+
+// docxDeclaring returns a small file whose main part expands about 1,000 times
+// and claims the given packed size.
+func docxDeclaring(t *testing.T, size uint64) []byte {
+	t.Helper()
+	text := []byte(docxDocument(docxParagraph("x") + strings.Repeat("<a:p/>", 700000)))
+	var packed bytes.Buffer
+	flat, err := flate.NewWriter(&packed, flate.BestCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = flat.Write(text)
+	_ = flat.Close()
+	var out bytes.Buffer
+	archive := zip.NewWriter(&out)
+	types, err := archive.Create("[Content_Types].xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = types.Write([]byte(docxTypes))
+	part, err := archive.CreateRaw(&zip.FileHeader{Name: "word/document.xml", Method: zip.Deflate, CRC32: crc32.ChecksumIEEE(text), CompressedSize64: size, UncompressedSize64: uint64(len(text))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(packed.Bytes())
+	if err = archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// Text outside the body, and text after comments, CDATA and quoted signs.
+func TestDocxReadsOnlyTheBody(t *testing.T) {
+	document := strings.NewReplacer("<w:body>", docxParagraph("before")+"<w:body>", "</w:body>", "</w:body>"+docxParagraph("after")).
+		Replace(docxDocument(`<!-- a > b --><w:p w:x="1 > 0"><w:r><w:t><![CDATA[a < b]]></w:t></w:r></w:p><?x y?>` + docxParagraph("end")))
+	got, err := DocxText(docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", document))
+	if err != nil || got != "a < b\nend" {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+// All memory that a parse allocates is an upper bound for its peak.
+func TestDocxMemory(t *testing.T) {
+	var tag strings.Builder
+	for i := uint32(0); tag.Len() < 7<<20; i++ {
+		fmt.Fprintf(&tag, ` a%08x=""%s`, i*2654435761, strings.Repeat(` a=""`, 20))
+	}
+	many := []string{"[Content_Types].xml", docxTypes, "word/document.xml", docxDocument(docxParagraph("x"))}
+	for i := range 15000 {
+		many = append(many, fmt.Sprintf("%05d", i), "")
+	}
+	for name, raw := range map[string][]byte{
+		"one tag with 1.3 million attributes": docxWith(t, "<w:p"+tag.String()+"/>"),
+		"one long document type":              docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", "<!DOCTYPE d ["+strings.Repeat("<a"+tag.String()[:4000]+">", 1500)+"]>"),
+		"15,000 entries":                      docxBytes(t, many...),
+	} {
+		if len(raw) > MaxDocxBytes {
+			t.Fatalf("%s: the test file has %d bytes", name, len(raw))
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := DocxText(raw)
+		runtime.ReadMemStats(&after)
+		used := after.TotalAlloc - before.TotalAlloc
+		t.Logf("%s: %d KiB allocated for a file of %d KiB", name, used>>10, len(raw)>>10)
+		if err == nil || used > 4<<20 {
+			t.Errorf("%s: %d KiB, %v", name, used>>10, err)
+		}
 	}
 }

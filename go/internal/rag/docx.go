@@ -6,21 +6,28 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"path"
 	"strings"
 )
 
 // Limits for Word files. Only two parts of the archive are ever expanded: the
-// content list and the main text. Images, macros, embedded files and links are
-// not opened.
+// content list and the main text. Images, embedded files and links are not
+// opened. A small part may always expand to minDocxPart.
 const (
 	MaxDocxBytes     = 2 << 20
 	maxDocxEntries   = 1000
+	minDocxPart      = 64 << 10
 	maxDocxPart      = 8 << 20
 	maxDocxExpansion = 100
 	maxDocxDepth     = 100
+	// One tag with the text after it, or one comment. The XML decoder holds
+	// this much at once, and many times more for a tag full of attributes.
+	maxDocxToken      = 64 << 10
+	maxDocxAttributes = 100
 )
 
 var errDocx = errors.New("this is not a readable Word document (.docx), save it again in Word or paste its text")
+var errDocxMacros = errors.New("the Word document contains macros, save it as a .docx without macros or paste its text")
 var errDocxLimit = errors.New("the Word document is too large or too complex, use a file of up to 2 MiB with up to 256 KiB of text, split it or paste its text")
 
 const docxMain = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
@@ -31,16 +38,28 @@ func DocxText(raw []byte) (string, error) {
 	if len(raw) > MaxDocxBytes {
 		return "", errDocxLimit
 	}
+	// The archive reader builds its whole directory before it reports a size,
+	// and the count in the end record can lie. Every directory entry starts
+	// with this signature, so count those instead.
+	if bytes.Count(raw, []byte("PK\x01\x02")) > maxDocxEntries {
+		return "", errDocxLimit
+	}
 	archive, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return "", errDocx
 	}
-	if len(archive.File) > maxDocxEntries {
-		return "", errDocxLimit
+	for _, file := range archive.File {
+		if strings.EqualFold(path.Base(file.Name), "vbaProject.bin") {
+			return "", errDocxMacros
+		}
 	}
 	main := ""
-	err = readDocxPart(archive, "[Content_Types].xml", func(token xml.Token) error {
-		if start, ok := token.(xml.StartElement); ok && start.Name.Local == "Override" && attribute(start, "ContentType") == docxMain {
+	err = readDocxPart(archive, len(raw), "[Content_Types].xml", func(token xml.Token) error {
+		start, ok := token.(xml.StartElement)
+		if ok && strings.EqualFold(attribute(start, "ContentType"), "application/vnd.ms-office.vbaProject") {
+			return errDocxMacros
+		}
+		if ok && start.Name.Local == "Override" && attribute(start, "ContentType") == docxMain {
 			if main != "" {
 				return errDocx
 			}
@@ -55,8 +74,11 @@ func DocxText(raw []byte) (string, error) {
 		return "", errDocx
 	}
 	var body docxBody
-	if err = readDocxPart(archive, main, body.token); err != nil {
+	if err = readDocxPart(archive, len(raw), main, body.token); err != nil {
 		return "", err
+	}
+	if !body.found {
+		return "", errDocx
 	}
 	text := strings.TrimSpace(body.text.String())
 	if text == "" {
@@ -74,10 +96,50 @@ func attribute(start xml.StartElement, name string) string {
 	return ""
 }
 
-// readDocxPart streams one XML part. It trusts the bytes it reads, not the sizes
-// that the archive declares. The decoder never fetches anything, and a document
-// type, the only place to define entities, is refused.
-func readDocxPart(archive *zip.Reader, name string, visit func(xml.Token) error) error {
+// tokenLimit stops a read before the XML decoder can collect an oversized token.
+// It counts from each "<", which cannot appear inside an attribute value. A
+// comment, CDATA section or instruction counts as one token up to its real end.
+// It refuses a document type, which could hold any number of "<".
+type tokenLimit struct {
+	source io.Reader
+	size   int
+	tail   uint32
+	end    uint32
+	width  uint32
+}
+
+func (l *tokenLimit) Read(p []byte) (int, error) {
+	n, err := l.source.Read(p)
+	for _, b := range p[:n] {
+		l.size++
+		l.tail = l.tail<<8 | uint32(b)
+		switch {
+		case l.end != 0:
+			if l.tail&l.width == l.end {
+				l.end = 0
+			}
+		case b == '<':
+			l.size = 1
+		case l.tail == 0x3c212d2d: // <!--
+			l.tail, l.end, l.width = 0, 0x2d2d3e, 0xffffff // -->
+		case l.tail&0xffffff == 0x3c215b: // <![
+			l.tail, l.end, l.width = 0, 0x5d5d3e, 0xffffff // ]]>
+		case l.tail&0xffff00 == 0x3c2100 && b != '-': // <!DOCTYPE
+			return 0, errDocx
+		case l.tail&0xffff == 0x3c3f: // <?
+			l.tail, l.end, l.width = 0, 0x3f3e, 0xffff // ?>
+		}
+		if l.size > maxDocxToken {
+			return 0, errDocxLimit
+		}
+	}
+	return n, err
+}
+
+// readDocxPart streams one XML part. The declared packed size counts only as far
+// as the archive has that many bytes. The decoder never fetches anything, and a
+// document type, the only place to define entities, is refused.
+func readDocxPart(archive *zip.Reader, size int, name string, visit func(xml.Token) error) error {
 	var part *zip.File
 	for _, file := range archive.File {
 		if file.Name == name {
@@ -95,13 +157,18 @@ func readDocxPart(archive *zip.Reader, name string, visit func(xml.Token) error)
 		return errDocx
 	}
 	defer content.Close()
-	limit := min(int64(maxDocxPart), max(int64(part.CompressedSize64)*maxDocxExpansion, 64<<10))
+	offset, err := part.DataOffset()
+	if err != nil || offset > int64(size) {
+		return errDocx
+	}
+	packed := min(part.CompressedSize64, uint64(int64(size)-offset))            // #nosec G115 -- offset is within size
+	limit := min(maxDocxPart, max(int64(packed)*maxDocxExpansion, minDocxPart)) // #nosec G115 -- at most MaxDocxBytes
 	limited := &io.LimitedReader{R: content, N: limit + 1}
-	decoder := xml.NewDecoder(limited)
+	decoder := xml.NewDecoder(&tokenLimit{source: limited})
 	depth := 0
 	for {
 		token, err := decoder.Token()
-		if limited.N <= 0 {
+		if limited.N <= 0 || errors.Is(err, errDocxLimit) {
 			return errDocxLimit
 		}
 		if err == io.EOF {
@@ -110,11 +177,11 @@ func readDocxPart(archive *zip.Reader, name string, visit func(xml.Token) error)
 		if err != nil {
 			return errDocx
 		}
-		switch token.(type) {
+		switch item := token.(type) {
 		case xml.Directive:
 			return errDocx
 		case xml.StartElement:
-			if depth++; depth > maxDocxDepth {
+			if depth++; depth > maxDocxDepth || len(item.Attr) > maxDocxAttributes {
 				return errDocxLimit
 			}
 		case xml.EndElement:
@@ -126,8 +193,12 @@ func readDocxPart(archive *zip.Reader, name string, visit func(xml.Token) error)
 	}
 }
 
+// docxBody collects text from document/body only.
 type docxBody struct {
 	text    strings.Builder
+	depth   int
+	found   bool
+	inside  bool
 	skip    int
 	cells   int
 	filled  bool
@@ -137,6 +208,16 @@ type docxBody struct {
 func (b *docxBody) token(token xml.Token) error {
 	switch item := token.(type) {
 	case xml.StartElement:
+		b.depth++
+		if b.depth == 1 && (!word(item.Name) || item.Name.Local != "document") {
+			return errDocx
+		}
+		if b.depth == 2 && word(item.Name) && item.Name.Local == "body" {
+			b.found, b.inside = true, true
+		}
+		if !b.inside {
+			return nil
+		}
 		if b.skip > 0 {
 			b.skip++
 			return nil
@@ -169,6 +250,13 @@ func (b *docxBody) token(token xml.Token) error {
 			b.cells++
 		}
 	case xml.EndElement:
+		b.depth--
+		if !b.inside {
+			return nil
+		}
+		if b.depth == 1 {
+			b.inside = false
+		}
 		if b.skip > 0 {
 			b.skip--
 			return nil
