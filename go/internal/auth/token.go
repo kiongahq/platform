@@ -11,7 +11,8 @@ type APITokenResolver func(string) (api.APIToken, error)
 
 // APITokenMiddleware resolves Kionga personal API keys before OIDC/local role
 // middleware. Token principals remain scope-limited and are not expanded by
-// the user's interactive-session grants.
+// the user's interactive-session grants; RBACWithResolver also limits them to
+// what their owner's current role allows.
 func APITokenMiddleware(resolve APITokenResolver, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bearer := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))

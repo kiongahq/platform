@@ -63,3 +63,38 @@ func TestRBACRefusesTokenOfSuspendedOwnerAndNarrowsServices(t *testing.T) {
 		t.Fatalf("suspended owner's token = %d, want 403", code)
 	}
 }
+
+// A token may do exactly what both its own scopes and its owner's current
+// roles allow, on every kind of route: it is never wider than before the owner
+// limit and never wider than the owner.
+func TestTokenIsLimitedToOwnerRoles(t *testing.T) {
+	services := []string{"overview", "projects", "git", "pipelines", "models", "agents", "features", "functions", "applications", "langflow", "catalog", "storage", "platform", "realtime"}
+	paths := []string{
+		"/api/v1/me", "/api/v1/dashboard", "/api/v1/access-requests", "/api/v1/settings/tokens", "/api/v1/iam/explain", "/api/v1/admin/users", "/api/v1/audit",
+		"/api/v1/projects", "/api/v1/projects/p/repository", "/api/v1/pipelines/definitions", "/api/v1/pipelines/submit", "/api/v1/pipelines/runs/r/steps", "/api/v1/logs",
+		"/api/v1/models", "/api/v1/models/m/deploy", "/api/v1/agents", "/api/v1/agents/a/invoke", "/api/v1/agent-designs", "/api/v1/agent-teams", "/api/v1/team-runs", "/api/v1/traces",
+		"/api/v1/features", "/api/v1/features/f/materialized", "/api/v1/functions", "/api/v1/functions/f/invoke", "/api/v1/applications", "/api/v1/tools", "/api/v1/catalog",
+		"/api/v1/knowledge-bases", "/api/v1/rags", "/api/v1/langflow-snapshots/s/invoke", "/api/v1/langflow-snapshots/s/publish", "/api/v1/storage/buckets", "/api/v1/connections",
+		"/api/v1/realtime/demo", "/api/v1/editorial/posts", "/api/v1/workspaces/langflow/start", "/workspaces/langflow/",
+	}
+	scopes := [][]string{services, {"projects"}, {}}
+	for _, roles := range [][]string{{RoleUser}, {RoleViewer}, {RoleEngineer}, {RoleOperator}, {RoleAdmin}, {RoleViewer, RoleEngineer}, {RoleViewer, RoleUser}, {""}, {}, nil} {
+		for _, scope := range scopes {
+			token := Principal{Subject: "alice", Roles: []string{RoleUser}, Services: scope, Provisioned: true, Credential: "api_token"}
+			owner := Principal{Subject: "alice", Roles: roles, Services: services, Provisioned: true}
+			reached := false
+			handler := RBACWithResolver(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }),
+				func(string) ([]string, []string, []string, bool, bool) { return roles, services, nil, false, true })
+			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+				for _, path := range paths {
+					reached = false
+					request := httptest.NewRequest(method, path, nil)
+					handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(WithPrincipal(context.Background(), token)))
+					if want := Allowed(token, method, path) && Allowed(owner, method, path); reached != want {
+						t.Errorf("owner %q, scope %v: %s %s allowed = %v, want %v", roles, scope, method, path, reached, want)
+					}
+				}
+			}
+		}
+	}
+}

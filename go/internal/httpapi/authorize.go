@@ -90,7 +90,38 @@ func baselineBindings(repository store.Repository, value auth.Principal) []polic
 	out := []policy.Binding{}
 	for _, role := range value.Roles {
 		if p, ok := policy.Baseline(role, subject); ok {
+			if value.OwnerRoles != nil {
+				p.Statements = withinOwnerRoles(p.Statements, value.OwnerRoles, subject)
+			}
 			out = append(out, policy.Binding{Policy: p, Source: "role:" + role})
+		}
+	}
+	return out
+}
+
+// withinOwnerRoles keeps only the baseline actions of an API token that its
+// owner's current roles also grant. Both baselines use the token's project
+// scope, so comparing actions is enough.
+func withinOwnerRoles(statements []policy.Statement, roles []string, subject policy.BaselineSubject) []policy.Statement {
+	granted := []string{}
+	for _, role := range roles {
+		if p, ok := policy.Baseline(role, subject); ok {
+			for _, statement := range p.Statements {
+				granted = append(granted, statement.Actions...)
+			}
+		}
+	}
+	out := []policy.Statement{}
+	for _, statement := range statements {
+		actions := []string{}
+		for _, action := range statement.Actions {
+			if slices.ContainsFunc(granted, func(pattern string) bool { return policy.MatchAction(pattern, action) }) {
+				actions = append(actions, action)
+			}
+		}
+		if len(actions) > 0 {
+			statement.Actions = actions
+			out = append(out, statement)
 		}
 	}
 	return out

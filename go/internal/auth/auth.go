@@ -51,6 +51,10 @@ type Principal struct {
 	Disabled           bool
 	Provisioned        bool
 	Credential         string
+	// OwnerRoles are the current roles of the person who owns an API token,
+	// set when they have an access profile. Allowed and the role baselines
+	// use them as an upper limit; they never add to what the token may do.
+	OwnerRoles []string
 }
 
 type contextKey struct{}
@@ -212,10 +216,10 @@ func RBACWithResolver(next http.Handler, resolve AccessResolver) http.Handler {
 		}
 		if resolve != nil && principal.Credential == "api_token" {
 			// A token never outlives or outreaches its owner: re-read the
-			// owner's profile on every request so suspension and removed
-			// services apply immediately. Owners without a profile are
-			// identity-provider administrators; their token keeps its own
-			// scopes (removing a profile revokes the subject's tokens).
+			// owner's profile on every request so suspension, removed
+			// services and a changed role apply immediately. Owners without a
+			// profile are identity-provider administrators; their token keeps
+			// its own scopes (removing a profile revokes the subject's tokens).
 			if roles, services, _, disabled, found := resolve(principal.Subject); found {
 				if disabled {
 					deny(w, http.StatusForbidden, "the owner of this API token is suspended")
@@ -224,6 +228,8 @@ func RBACWithResolver(next http.Handler, resolve AccessResolver) http.Handler {
 				if !slices.Contains(roles, RoleAdmin) && !slices.Contains(roles, RoleOperator) {
 					principal.Services = intersect(principal.Services, services)
 				}
+				// Never nil here: a profile that names no role permits nothing.
+				principal.OwnerRoles = append([]string{}, roles...)
 				r = r.WithContext(WithPrincipal(r.Context(), principal))
 			}
 		}
@@ -416,6 +422,15 @@ var userWrite = []string{
 func Allowed(principal Principal, method, path string) bool {
 	if principal.Disabled {
 		return false
+	}
+	if principal.OwnerRoles != nil {
+		// An API token needs both its own scopes and its owner's role to
+		// allow the request.
+		owner := principal
+		owner.Roles, owner.OwnerRoles = principal.OwnerRoles, nil
+		if !Allowed(owner, method, path) {
+			return false
+		}
 	}
 	if (strings.HasPrefix(path, "/api/v1/rags") || strings.HasPrefix(path, "/api/v1/agent-designs") || strings.HasPrefix(path, "/api/v1/agent-versions") || strings.HasPrefix(path, "/api/v1/agent-evaluations") || strings.HasPrefix(path, "/api/v1/agent-approvals") || strings.HasPrefix(path, "/api/v1/agent-definitions") || strings.HasPrefix(path, "/api/v1/agent-teams") || strings.HasPrefix(path, "/api/v1/team-runs")) && hasRole(principal, RoleService) {
 		return false
