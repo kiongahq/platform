@@ -55,7 +55,8 @@ func Shown(text string) string {
 			cookie: at[6] >= 0 && cookieName.MatchString(name),
 			field:  literal.MatchString(separator),
 			// password: a b and password = a b have the rest of the line.
-			line: kind != "" && kind != separator || strings.HasSuffix(kind, ":"),
+			line:   kind != "" && kind != separator || strings.HasSuffix(kind, ":"),
+			header: strings.HasSuffix(kind, ":"),
 			// TOKEN= deploy runs deploy.
 			more: strings.Contains(separator, "\n") || kind == "=" && separator != kind && separator[0] == '=',
 		}
@@ -106,8 +107,12 @@ var (
 	keyBlock    = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
 )
 
+// brokenName is a secret name that goes on in the next line: --api-key\ and
+// then the value.
+var brokenName = regexp.MustCompile(`(?i)(?:` + secretNames + `|authorization|cookies?)[a-z0-9_.-]*\\\r?\n`)
+
 // cutPatterns ends the text before a login or a private key that has something
-// in it that a shell would act on.
+// in it that a shell would act on, and behind a name that is broken in two.
 func cutPatterns(text string) (string, bool) {
 	from := len(text)
 	for _, at := range withLogin.FindAllStringIndex(text, -1) {
@@ -122,6 +127,9 @@ func cutPatterns(text string) (string, bool) {
 			break
 		}
 	}
+	if at := brokenName.FindStringIndex(text); at != nil {
+		from = min(from, at[1])
+	}
 	return text[:from], from < len(text)
 }
 
@@ -131,6 +139,7 @@ type value struct {
 	cookie      bool
 	field       bool // its name is in quotes, as in JSON
 	line        bool // it can have spaces
+	header      bool // Basic abc is one credential; in COOKIE=Basic abc, abc is a command
 	more        bool // something else may be hidden with it
 }
 
@@ -166,7 +175,7 @@ func (r *reading) end(v value) (end int, more, ok bool) {
 	inner.start, _ = slices.BinarySearch(in.from, v.start)
 	if inner.name == 0 && v.name > r.open && !in.program {
 		// "TOKEN=a b" is one argument.
-		end, more = len(in.text), v.more || !plainText(in.text[inner.start:])
+		end, more = len(in.text), v.more || !plainText(in.text[inner.start:], v.header)
 	} else if end, more, ok = in.end(inner); !ok {
 		return 0, false, false
 	}
@@ -249,8 +258,9 @@ func quotedPart(text string, open int) (close int, runs, ok bool) {
 	return 0, false, false
 }
 
-// stops matches what can follow a value in quotes.
-var stops = regexp.MustCompile(`^(?:$|[\s,;:&|<>)}\]])`)
+// stops matches what can follow a value in quotes. Commas and brackets belong to
+// the word in a shell, so nothing may come after them.
+var stops = regexp.MustCompile(`^(?:[;&|<>)]|[,:}\]]*(?:$|\s))`)
 
 // valueEnd returns the end of a value outside quotes.
 func (r *reading) valueEnd(v value) (end int, more, ok bool) {
@@ -262,8 +272,9 @@ func (r *reading) valueEnd(v value) (end int, more, ok bool) {
 	if v.cookie && !v.field || v.line && !v.field && !quote {
 		line, after, _ := strings.Cut(text[at:], "\n")
 		// A value can go on in the next line when that starts with a space.
-		ok = !strings.ContainsAny(line, "'\"\\`") && !strings.HasPrefix(after, " ") && !strings.HasPrefix(after, "\t")
-		return at + len(line), v.more || !plainText(line), ok
+		// It can also do so in quotes or in a command.
+		ok = !strings.ContainsAny(line, "'\"\\`(") && !strings.Contains(line, "${") && !strings.HasPrefix(after, " ") && !strings.HasPrefix(after, "\t")
+		return at + len(line), v.more || !plainText(line, v.header), ok
 	}
 	return word(text, at, v.field, v.more)
 }
@@ -273,8 +284,8 @@ var nextField = regexp.MustCompile(`,-{0,2}[A-Za-z0-9_.-]*[=:]`)
 
 // plainText reports that a text can only be a secret: one word, or the scheme
 // and the credential of a header.
-func plainText(text string) bool {
-	return schemeOnly.MatchString(text) || !strings.ContainsAny(text, operators+" \t\r'\"{}[]$\\#") && !nextField.MatchString(text)
+func plainText(text string, header bool) bool {
+	return header && schemeOnly.MatchString(text) || !strings.ContainsAny(text, operators+" \t\r'\"{}[]$\\#") && !nextField.MatchString(text)
 }
 
 // nextStop returns where the space after a word is.
@@ -307,7 +318,8 @@ func word(text string, at int, field, hidden bool) (end int, more, ok bool) {
 		case strings.IndexByte(",;&|<>)}]", c) >= 0:
 			behind := strings.TrimLeft(text[at:], ",;&|<>)}]")
 			run := text[at : len(text)-len(behind)]
-			if afterQuote || field || behind == "" || strings.IndexByte(" \t\r\n", behind[0]) >= 0 {
+			// A comma or a bracket behind a quote is a part of the word in a shell.
+			if field || afterQuote && strings.IndexByte(",}]", c) < 0 || behind == "" || strings.IndexByte(" \t\r\n", behind[0]) >= 0 {
 				return at, more, true
 			}
 			comma, more = true, more || strings.Trim(run, ",") != ""

@@ -35,7 +35,13 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		"Cookie: abc\nHost: example.com":                "Cookie: [REDACTED]\nHost: example.com",
 		"the token was removed, deploy --use-token now": "the token was removed, deploy --use-token now",
 
+		`TOKEN='first',private deploy`:          `TOKEN=[REDACTED] deploy`,
+		`echo TOKEN='a', next`:                  `echo TOKEN=[REDACTED], next`,
+		`curl -H "Cookie: Basic abc" https://x`: `curl -H "Cookie: [REDACTED]" https://x`,
+
 		// Something else is hidden too, and the end of it is known.
+		`COOKIE=Basic deploy`:                 "COOKIE=" + more,
+		`TOKEN='first'}private deploy`:        "TOKEN=" + more + " deploy",
 		`COOKIE=abc&&deploy production`:       "COOKIE=" + more,
 		`cookie=id=abc; session+id=private`:   "cookie=" + more,
 		`cookie=session=private; o=private2`:  "cookie=" + more,
@@ -56,6 +62,10 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`cookie: a; Path=/` + "\nHost: x.org": "cookie: " + more + "\nHost: x.org",
 
 		// There is more than one way to read these, or a command in the value.
+		"COOKIE=$(printf first\n)private deploy":         "COOKIE=" + more,
+		"COOKIE=${X:-first\n}private deploy":             "COOKIE=" + more,
+		"x --api-key\\\n private deploy":                 "x --api-key\\\n" + more,
+		`curl -H 'Authorization: Basic abc']private x`:   `curl -H 'Authorization: ` + more,
 		`TOKEN=\"abc; deploy; echo \"`:                   "TOKEN=" + more,
 		`TOKEN=first$(printf private)tail deploy`:        "TOKEN=" + more,
 		"TOKEN=`printf private`tail deploy":              "TOKEN=" + more,
@@ -100,12 +110,15 @@ func (c commands) secret(parts ...string) string {
 	for range 1 + c.IntN(4) {
 		text += c.pick(parts...)
 	}
+	if c.IntN(24) == 0 {
+		return "COOKIE=Basic D" // D is a command here
+	}
 	return text
 }
 
 func (c commands) line(depth int) string {
-	bare := []string{"ss", "s,s", `'ss'`, `'s s'`, `'s;s'`, `'s"s'`, `"ss"`, `"s s"`, `"s's"`}
-	hard := append([]string{`s\ s`, `s\;s`, `\'s`, `\"s`, `"s\"s"`, `"s\\"`, `s$(Dx s)s`, "s`Dx s`s", `"s$(Dx "s s")s"`, `${D:-s s}s`, `$'s\'s'`, "\\\ns"}, bare...)
+	bare := []string{"ss", "s,s", `'ss'`, `'s s'`, `'s;s'`, `'s"s'`, `"ss"`, `"s s"`, `"s's"`, `'s',s`}
+	hard := append([]string{`s\ s`, `s\;s`, `\'s`, `\"s`, `"s\"s"`, `"s\\"`, `s$(Dx s)s`, "s`Dx s`s", `"s$(Dx "s s")s"`, `${D:-s s}s`, `$'s\'s'`, "\\\ns", "$(Dx s\n)s", "${D:-s\n}s", `"s"}s`}, bare...)
 	var text strings.Builder
 	for i := range 1 + c.IntN(4) {
 		if i > 0 {
@@ -128,11 +141,12 @@ func (c commands) line(depth int) string {
 }
 
 // hiddenParts matches what a shown text may stand for: a mask alone hides
-// nothing but a secret, and a mask with a note can hide anything.
+// nothing but a secret, which has no letter but s and ends with it or with a
+// quote, and a mask with a note can hide anything.
 func hiddenParts(shown string) *regexp.Regexp {
 	pattern := regexp.QuoteMeta(shown)
 	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta(hiddenMore), `[\s\S]*`)
-	return regexp.MustCompile(`^` + strings.ReplaceAll(pattern, regexp.QuoteMeta(Mask), `[^D]*`) + `$`)
+	return regexp.MustCompile(`^` + strings.ReplaceAll(pattern, regexp.QuoteMeta(Mask), `[^A-Za-rt-z0-9]*[s'"]`) + `$`)
 }
 
 func TestShellCommandsShowNoSecretAndHideNothingSilently(t *testing.T) {
