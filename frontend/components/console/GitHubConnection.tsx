@@ -9,6 +9,21 @@ import {
   type RecordData,
 } from "@/features/operations/shared";
 /** Account credentials stay server-side; imports use the normal, authorized project APIs. */
+/** What is the same in every address of one repository on GitHub: the gateway
+ * also accepts the SSH form, www., a dot after the host and the default port. */
+function repositoryKey(address: string) {
+  try {
+    const url = new URL(
+      address.trim().replace(/^git@([^:/]+):\/*/, "https://$1/"),
+    );
+    const host = url.host.replace(/^www\./, "").replace(/\.(?=:|$)/, "");
+    const path = url.pathname.replace(/\/+$/, "").replace(/\.git$/i, "");
+    return `${host}${path}`.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 export function GitHubConnection({ canImport }: { canImport: boolean }) {
   const account = useResource<RecordData>("/api/v1/settings/github");
   const repositories = useResource(
@@ -50,19 +65,13 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
       const existing = await request<RecordData[] | { items: RecordData[] }>(
         "/api/v1/projects",
       );
-      const normalize = (value: string) =>
-        value
-          .replace(/^git@([^:/]+):\/?/, "https://$1/")
-          .replace(/\/$/, "")
-          .replace(/\.git$/, "")
-          .toLowerCase();
       for (const repository of repositories.data?.items || []) {
         if (!selected.includes(repository.id)) continue;
         try {
           const project = items(existing).find(
             (item) =>
-              normalize(item.repository?.url || "") ===
-              normalize(repository.html_url),
+              repositoryKey(item.repository?.url || "") ===
+              repositoryKey(repository.html_url),
           );
           if (project)
             await request(

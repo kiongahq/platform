@@ -20,9 +20,15 @@ var (
 	resourceQuantity = regexp.MustCompile(`^[1-9][0-9]*(m|Mi|Gi)?$`)
 	functionName     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	agentGraphModule = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$`)
-	gitHostName      = regexp.MustCompile(`^[\p{L}\p{N}_]+([.-]+[\p{L}\p{N}_]+)*$`)
-	agentVersion     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+	// A name of labels with dots between them. A label has up to 63 characters
+	// and no hyphen at its ends. Names in every script are allowed, and the
+	// underscores of container names.
+	gitHostName  = regexp.MustCompile(`^` + gitHostLabel + `(?:\.` + gitHostLabel + `)*$`)
+	gitHostZone  = regexp.MustCompile(`^[A-Za-z0-9._-]*$`)
+	agentVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 )
+
+const gitHostLabel = `[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_-]{0,61}[\p{L}\p{M}\p{N}_])?`
 
 // AgentLLMBackends is the one list of model backends an agent may use. The
 // validation below reads it, and a test compares it with the options the console
@@ -270,7 +276,12 @@ const gitAddressExample = "such as https://github.com/owner/name"
 // a full DNS name, or "" when it is neither a host name nor an IP address.
 func gitHost(host string) string {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if _, err := netip.ParseAddr(host); err != nil && !gitHostName.MatchString(host) {
+	// ParseAddr takes any text for the zone of an IPv6 address, as in fe80::1%eth0.
+	if address, err := netip.ParseAddr(host); err == nil {
+		if !gitHostZone.MatchString(address.Zone()) {
+			return ""
+		}
+	} else if len(host) > 253 || !gitHostName.MatchString(host) {
 		return ""
 	}
 	return host

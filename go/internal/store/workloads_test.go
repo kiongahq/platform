@@ -44,23 +44,28 @@ func TestProjectRepositoryRejectsEmbeddedCredentials(t *testing.T) {
 func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 	repository := New()
 	for address, provider := range map[string]string{
-		"https://github.com/acme/model":                 "github",
-		"https://GitHub.com/acme/model.git/":            "github",
-		"git@github.com:acme/model.git":                 "github",
-		"https://gitlab.com/group/team/model":           "gitlab",
-		"https://bitbucket.org/acme/model":              "bitbucket",
-		"https://git.example.com:8443/model.git":        "git",
-		"git@git.example.com:/srv/git/model.git":        "git",
-		"https://dev.azure.com/acme/shop/_git/model":    "git",
-		"https://git.example.com/mirrors/github.com/ab": "git",
-		"https://github.com.example.net/acme/model":     "git",
-		"https://github.com./acme/model":                "github",
-		"git@GitHub.com.:acme/model.git":                "github",
-		"git@git.example.com:team/service@v2.git":       "git",
-		"git@build_host:model.git":                      "git",
-		"https://192.0.2.7/acme/model":                  "git",
-		"https://[2001:db8::7]:8443/acme/model":         "git",
-		"git@[2001:db8::7]:acme/model.git":              "git",
+		"https://github.com/acme/model":                              "github",
+		"https://GitHub.com/acme/model.git/":                         "github",
+		"git@github.com:acme/model.git":                              "github",
+		"https://gitlab.com/group/team/model":                        "gitlab",
+		"https://bitbucket.org/acme/model":                           "bitbucket",
+		"https://git.example.com:8443/model.git":                     "git",
+		"git@git.example.com:/srv/git/model.git":                     "git",
+		"https://dev.azure.com/acme/shop/_git/model":                 "git",
+		"https://git.example.com/mirrors/github.com/ab":              "git",
+		"https://github.com.example.net/acme/model":                  "git",
+		"https://github.com./acme/model":                             "github",
+		"git@GitHub.com.:acme/model.git":                             "github",
+		"git@git.example.com:team/service@v2.git":                    "git",
+		"git@build_host:model.git":                                   "git",
+		"https://192.0.2.7/acme/model":                               "git",
+		"https://[2001:db8::7]:8443/acme/model":                      "git",
+		"git@[2001:db8::7]:acme/model.git":                           "git",
+		"git@[fe80::1%eth0]:acme/model.git":                          "git",
+		"https://my--git.example.com/acme/model":                     "git",
+		"https://bücher.example/acme/model":                          "git",
+		"https://भारत.example/acme/model":                            "git",
+		"https://" + strings.Repeat("a", 63) + ".example/acme/model": "git",
 	} {
 		project, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user")
 		if err != nil {
@@ -94,7 +99,10 @@ func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
 		"https://token@github.com/acme/model", "git@github.com", "git@github.com:", "git@github.com:acme", "git@:acme/model",
 		"https://github.com./acme/model/tree/main", "git@github.com.:acme", "https://github.com../acme/model", "https://-/acme/model",
 		"git@github.com?x:acme/model.git", "git@github.com#x:acme/model.git", "git@user@github.com:acme/model.git",
-		"git@github.com/x:acme/model.git", "git@github.com:acme/model.git?x", "git@github.com:acme/model.git#x", "git@[2001:db8::7:acme/model",
+		"git@github.com/x:acme/model.git", "git@github.com:acme/model.git?x", "git@github.com:acme/model.git#x", "git@[2001:db8::7:acme/model", "git@[2001:db8::7]:",
+		"https://git..example.com/acme/model", "https://.example.com/acme/model", "git@foo.-bar.example:model.git", "git@foo-.example:model.git",
+		"git@[fe80::1%eth0?x]:acme/model.git", "git@[fe80::1%eth0#x]:acme/model.git", "git@[fe80::1%a@b]:acme/model.git", "git@[fe80::1%a/b]:acme/model.git",
+		"https://" + strings.Repeat("a", 64) + ".example/acme/model", "https://" + strings.Repeat("a.", 126) + "ab/acme/model",
 	} {
 		if _, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user"); err == nil {
 			t.Errorf("%q was accepted", address)

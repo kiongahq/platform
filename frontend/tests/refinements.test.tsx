@@ -36,13 +36,13 @@ test('produced files form nested expandable directories rather than flat paths',
 test('GitHub synchronization imports selected repositories through authorized project endpoints',async()=>{
  const calls:{path:string;method:string;body:any}[]=[];
  globalThis.fetch=async(input,options)=>{const path=String(input),method=options?.method||'GET';calls.push({path,method,body:options?.body?JSON.parse(String(options.body)):null});
- const result=path==='/api/v1/settings/github'?{connected:true,configured:true,username:'alice',oauth_configured:false}:path==='/api/v1/settings/github/repositories'?{items:[{id:1,full_name:'org/existing',html_url:'https://github.com/org/existing',default_branch:'main'},{id:2,full_name:'org/new',html_url:'https://github.com/org/new',default_branch:'dev'},{id:3,full_name:'org/ssh',html_url:'https://github.com/org/ssh',default_branch:'trunk'}]}:path==='/api/v1/projects'?[{id:'prj-existing',repository:{url:'https://github.com/org/existing.git'}},{id:'prj-ssh',repository:{url:'git@github.com:Org/ssh.git'}}]:{};
+ const result=path==='/api/v1/settings/github'?{connected:true,configured:true,username:'alice',oauth_configured:false}:path==='/api/v1/settings/github/repositories'?{items:[{id:1,full_name:'org/existing',html_url:'https://github.com/org/existing',default_branch:'main'},{id:2,full_name:'org/new',html_url:'https://github.com/org/new',default_branch:'dev'},{id:3,full_name:'org/ssh',html_url:'https://github.com/org/ssh',default_branch:'trunk'},{id:4,full_name:'org/dot',html_url:'https://github.com/org/dot',default_branch:'main'},{id:5,full_name:'org/www',html_url:'https://github.com/org/www',default_branch:'main'}]}:path==='/api/v1/projects'?[{id:'prj-existing',repository:{url:'https://github.com/org/existing.git'}},{id:'prj-ssh',repository:{url:'git@github.com:Org/ssh.git'}},{id:'prj-dot',repository:{url:'git@GitHub.com.:org/dot.git'}},{id:'prj-www',repository:{url:'https://www.github.com:443/org/www/'}},{id:'prj-none'}]:{};
  return new Response(JSON.stringify(result),{status:200});};
  const view=render(<GitHubConnection canImport/>);
- await waitFor(()=>assert.equal(view.getAllByRole('checkbox').length,3));
+ await waitFor(()=>assert.equal(view.getAllByRole('checkbox').length,5));
  view.getAllByRole('checkbox').forEach(input=>fireEvent.click(input));
- fireEvent.click(view.getByRole('button',{name:'Sync 3 selected'}));
- await waitFor(()=>assert.match(view.container.textContent||'',/3 project connections synchronized/));
+ fireEvent.click(view.getByRole('button',{name:'Sync 5 selected'}));
+ await waitFor(()=>assert.match(view.container.textContent||'',/5 project connections synchronized/));
  const created=calls.find(call=>call.path==='/api/v1/projects'&&call.method==='POST');
  assert.equal(calls.filter(call=>call.method==='POST').length,1,'a project with the SSH address of a repository is that repository');
  assert.equal(created?.body.repository_url,'https://github.com/org/new');
@@ -50,4 +50,6 @@ test('GitHub synchronization imports selected repositories through authorized pr
  const updated=calls.find(call=>call.path==='/api/v1/projects/prj-existing/repository'&&call.method==='PUT');
  assert.deepEqual(updated?.body,{url:'https://github.com/org/existing',default_branch:'main'});
  assert.deepEqual(calls.find(call=>call.path==='/api/v1/projects/prj-ssh/repository')?.body,{url:'git@github.com:Org/ssh.git',default_branch:'trunk'});
+ assert.equal(calls.find(call=>call.path==='/api/v1/projects/prj-dot/repository')?.body.url,'git@GitHub.com.:org/dot.git');
+ assert.equal(calls.find(call=>call.path==='/api/v1/projects/prj-www/repository')?.body.url,'https://github.com/org/www');
 });

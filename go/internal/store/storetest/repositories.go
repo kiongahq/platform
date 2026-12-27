@@ -40,10 +40,11 @@ func ProjectRepository(t *testing.T, repo store.Repository, suffix string) {
 	if again := check(created.ID, "main"); !again.Equal(first) {
 		t.Fatalf("a refused repository changed the time from %v to %v", first, again)
 	}
+	time.Sleep(2 * time.Millisecond) // the clock can be coarse
 	if _, err := repo.SetProjectRepository(created.ID, api.SetProjectRepositoryRequest{URL: address, DefaultBranch: "dev"}, "tester"); err != nil {
 		t.Fatal(err)
 	}
-	if later := check(created.ID, "dev"); later.Before(first) {
-		t.Fatalf("saved at %v, before %v", later, first)
+	if later := check(created.ID, "dev"); !later.After(first) {
+		t.Fatalf("saved again at %v, first at %v", later, first)
 	}
 }
