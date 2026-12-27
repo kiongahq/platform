@@ -59,7 +59,9 @@ Send `POST /api/v1/agent-definitions/{id}/trial` with
 revision. Requires agent execution access and visibility of the saved
 definition. Personal agents remain owner-only. The synchronous response
 includes answer, model and usage. Reload after a revision conflict.
-Check the configured agent runner and model if the gateway returns 503.
+A 503 means that no reply came. Its `error` says why: `runner_timeout`,
+`runner_unavailable`, `rate_limited`, `provider_unavailable`,
+`invalid_request` or `model_error`. The message says what to do next.
 
 Each request starts from scratch. The gateway keeps no trial transcript
 or durable run. Provider retention policies still apply. The gateway
