@@ -31,7 +31,17 @@ const triggerLabels: Record<string, string> = {
   api: "API",
   event: "Event",
   retry: "Retry",
+  sample: "Sample record",
 };
+/** The example a new installation starts with. No engine executed it. */
+export const isSampleRun = (run?: RecordData | null) => run?.trigger === "sample";
+/** A run's steps. Those of the example carry no result, because none ran. */
+export const runSteps = (run: RecordData): RecordData[] =>
+  (run.steps || []).map((step: RecordData) =>
+    isSampleRun(run)
+      ? { ...step, status: "sample", progress: null, started_at: null, ended_at: null }
+      : step,
+  );
 /** How a run started. Runs recorded before triggers existed show "Unknown". */
 export function triggerLabel(value: unknown): string {
   const key = typeof value === "string" ? value.trim() : "";
@@ -213,12 +223,13 @@ export function Pipelines({
               {
                 key: "status",
                 label: "Status",
-                render: (row) => <Status value={row.status} />,
+                render: (row) =>
+                  isSampleRun(row) ? "Sample" : <Status value={row.status} />,
               },
               {
                 key: "progress",
                 label: "Progress",
-                render: (row) => (
+                render: (row) => isSampleRun(row) ? "" : (
                   <>
                     <progress
                       max={100}
@@ -251,7 +262,13 @@ export function Pipelines({
           <State {...run} retry={run.reload}>
             {run.data && (
               <>
-                <Status value={run.data.status} />
+                {!isSampleRun(run.data) && <Status value={run.data.status} />}
+                {isSampleRun(run.data) && (
+                  <p role="note">
+                    This is a sample record that shows what a run looks like.
+                    Nothing was executed and no model was trained.
+                  </p>
+                )}
                 <Facts
                   value={{
                     run_id: run.data.id,
@@ -264,18 +281,20 @@ export function Pipelines({
                     trigger: triggerLabel(run.data.trigger),
                     engine_run_id: run.data.engine_run_id,
                     execution_mode: run.data.execution_mode,
-                    progress: run.data.progress,
+                    progress: isSampleRun(run.data)
+                      ? undefined
+                      : run.data.progress,
                     provenance: run.data.provenance,
                   }}
                 />
                 <h3>Execution graph</h3>
                 <ExecutionGraph
-                  jobs={run.data.steps || []}
+                  jobs={runSteps(run.data)}
                   selected={step}
                   onSelect={setStep}
                 />
                 <Table
-                  rows={run.data.steps || []}
+                  rows={runSteps(run.data)}
                   columns={[
                     { key: "name", label: "Node" },
                     {
@@ -315,7 +334,7 @@ export function Pipelines({
                     </header>
                     <Facts
                       value={
-                        (run.data.steps || []).find(
+                        runSteps(run.data).find(
                           (item: RecordData) => item.name === step,
                         ) || {}
                       }
@@ -667,7 +686,9 @@ function RunConfiguration({
       name: values.name.trim(),
     };
     if (values.definition_id) data.definition_id = values.definition_id;
-    if (!definition || !Object.keys(definition.parameters || {}).length)
+    // The built-in pipeline discards parameters and refuses overrides.
+    if (!values.definition_id) return data;
+    if (!Object.keys(definition?.parameters || {}).length)
       data.parameters = JSON.parse(values.parameters || "{}");
     const overrides: RecordData = { ...JSON.parse(values.overrides || "{}") };
     if (Object.keys(parameters).length)
@@ -779,11 +800,12 @@ function RunConfiguration({
             Flow definition
             <Select
               value={values.definition_id}
+              disabled={!!initial.rerun_from}
               onChange={(event) =>
                 setValues({ ...values, definition_id: event.target.value })
               }
             >
-              <option value="">Built-in training pipeline</option>
+              <option value="">Built-in training pipeline (sample data)</option>
               {definitions.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name} v{item.version}
@@ -795,10 +817,16 @@ function RunConfiguration({
         {initial.rerun_from && (
           <p>
             Reuse succeeded nodes from {initial.rerun_from}; run failed and
-            downstream nodes again.
+            downstream nodes again. A rerun keeps its flow.
           </p>
         )}
-        {definition && Object.keys(definition.parameters || {}).length ? (
+        {!values.definition_id ? (
+          <p role="note">
+            This pipeline trains on sample data that it generates. It does not
+            read your project datasets and has no settings. To train on your own
+            data, close this dialog and select Define flow.
+          </p>
+        ) : definition && Object.keys(definition.parameters || {}).length ? (
           <section>
             <h3>Parameters</h3>
             {Object.entries(definition.parameters).map(([name, value]) => (
@@ -909,7 +937,7 @@ function RunConfiguration({
             )}
           </section>
         )}
-        <details>
+        {values.definition_id && <details>
           <summary>Additional permitted overrides</summary>
           <div className="field">
             <span className="field-caption">Overrides JSON</span>
@@ -927,7 +955,7 @@ function RunConfiguration({
             The server enforces override permissions during preflight and
             submission.
           </p>
-        </details>
+        </details>}
         {error && (
           <p className="feedback error" role="alert">
             {error}

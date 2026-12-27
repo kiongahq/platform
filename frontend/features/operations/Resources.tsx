@@ -5,6 +5,7 @@ import type { List, TeamRun } from "@/features/teams/types";
 import {CodeBlock} from "@/components/ui/CodeBlock";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api";
+import { isSampleRun } from "./Pipelines";
 import {
   can,
   date,
@@ -92,7 +93,8 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
             {
               key: "status",
               label: "Status",
-              render: (row) => <Status value={row.status} />,
+              render: (row) =>
+                isSampleRun(row) ? "Sample" : <Status value={row.status} />,
             },
             {
               key: "created_at",
@@ -507,14 +509,20 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
             ]}
             actions={(row) =>
               row.artifact_uri?.startsWith("hf://") ? (
-                <button
-                  onClick={() => {
-                    setNotebookProject(row.project_id || project);
-                    setNotebook(code(row));
-                  }}
-                >
-                  Download / notebook
-                </button>
+                <>
+                  <button
+                    onClick={() => {
+                      setNotebookProject(row.project_id || project);
+                      setNotebook(code(row));
+                    }}
+                  >
+                    Download / notebook
+                  </button>
+                  <small>
+                    No Deploy: the model server loads MLflow models, not Hugging
+                    Face repositories.
+                  </small>
+                </>
               ) : (
                 <>
                   {["promote", "deploy", "rollback"].map((operation) => (

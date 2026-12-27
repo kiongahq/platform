@@ -16,6 +16,22 @@ const SERVICES = [
   "redis",
 ];
 
+/** Addresses of the bundled Compose services: from the gateway's container,
+ * and from a gateway that runs directly on the same machine. The other
+ * services have no address that is the same on every installation. */
+const EXAMPLES: Record<string, [string, string]> = {
+  prefect: ["http://prefect-server:4200/api", "http://localhost:4200/api"],
+  mlflow: ["http://mlflow:5000", "http://localhost:15000"],
+  kafka: ["http://kafka-rest:8082", "http://localhost:8082"],
+};
+export function addressHelp(type: unknown): string {
+  const example = EXAMPLES[String(type)];
+  const base = "Use an address that the gateway can reach.";
+  return example
+    ? `${base} With the local Compose stack this is ${example[0]}, or ${example[1]} if the gateway runs outside it. Your ports can differ.`
+    : base;
+}
+
 /** Form values for a stored connection. The credential itself is never
  * stored or returned by the API: secret_ref is "none" or the name of the
  * gateway variable that holds it. */
@@ -86,6 +102,7 @@ export function InfrastructureConnectionDialog({
             label: "Service address",
             type: "url",
             required: true,
+            help: (values) => addressHelp(values.type || SERVICES[0]),
           },
           {
             name: "secret_ref",

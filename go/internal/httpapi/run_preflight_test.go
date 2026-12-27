@@ -182,3 +182,32 @@ func TestSubmitEnforcesPreflightAndRecordsOverrides(t *testing.T) {
 		t.Fatalf("run record: %d %+v %+v", response.Code, run, run.Provenance)
 	}
 }
+
+// The bundled trainer generates its own rows and discards parameters, so a run
+// must not look as if it used a dataset.
+func TestPreflightSaysTheBuiltInPipelineUsesSampleData(t *testing.T) {
+	s, definition := preflightFixture(t, nil)
+	warnings := func(req api.SubmitPipelineRequest) map[string]string {
+		result, out := s.preflight(admin, req), map[string]string{}
+		if !result.Allowed {
+			t.Fatalf("refused: %s", failures(result))
+		}
+		for _, check := range result.Checks {
+			if check.Status == "warn" {
+				out[check.Name] = check.Message
+			}
+		}
+		return out
+	}
+	plain := warnings(api.SubmitPipelineRequest{ProjectID: definition.ProjectID})
+	if !strings.Contains(plain["training data"], "sample data") || plain["parameters"] != "" {
+		t.Fatalf("%v", plain)
+	}
+	given := warnings(api.SubmitPipelineRequest{ProjectID: definition.ProjectID, Parameters: map[string]any{"dataset": "ds-1"}})
+	if !strings.Contains(given["parameters"], "ignores") {
+		t.Fatalf("%v", given)
+	}
+	if own := warnings(api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID}); own["training data"] != "" {
+		t.Fatalf("a defined flow was called sample data: %v", own)
+	}
+}
