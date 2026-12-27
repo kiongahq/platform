@@ -106,7 +106,7 @@ test('a rejected form request leaves the dialog usable and explains the failure'
     ? route.fulfill({status: 403, contentType: 'application/json', body: JSON.stringify({error: 'invalid_scope', message: 'Token scope is not assigned to this account.'})})
     : route.continue());
   await dialog.getByLabel('Key name', {exact: true}).fill('rejected-test');
-  await dialog.getByRole('checkbox', {name: 'overview', exact: true}).check();
+  await dialog.getByRole('checkbox', {name: 'Overview', exact: true}).check();
   await dialog.locator('button[type=submit]').click();
   await expect(dialog.getByRole('alert')).toContainText('Token scope is not assigned');
   await expect(dialog).toBeVisible();

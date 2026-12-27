@@ -1,21 +1,22 @@
 "use client";
 import { readConsolePreferences } from "@/lib/preferences";
-import { GitHubConnection } from "@/components/console/GitHubConnection";
+import { connectionsOffMessage, GitHubConnection } from "@/components/console/GitHubConnection";
 import { Select } from "@/components/ui/Select";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api";
+import { statusText, valueLabel } from "@/lib/labels";
+import { pagesOf, serviceLabel, titles } from "@/lib/navigation";
+import { ResourceAllocation } from "./ResourceAllocation";
 import {
   admin,
   can,
   csv,
   date,
-  Detail,
   Form,
   has,
   items,
   Modal,
-  option,
   services,
   State,
   Status,
@@ -25,6 +26,15 @@ import {
   type OperationsProps,
   type RecordData,
 } from "./shared";
+const serviceOption = (value: string) => ({ value, label: serviceLabel(value) });
+/** How this person signed in and what they are, as a sentence. */
+export function signInSentence({ mode, roles = [] }: OperationsProps["identity"]) {
+  const how = mode === "local" ? "a local account" : "single sign-on";
+  const role = roles.length
+    ? `Your ${roles.length > 1 ? "roles are" : "role is"} ${roles.map(valueLabel).join(", ")}.`
+    : "You have no role yet.";
+  return `You are signed in with ${how}. ${role}`;
+}
 export function Settings({ identity }: OperationsProps) {
   const tokens = useResource("/api/v1/settings/tokens"),
     account = useResource("/api/v1/settings/huggingface"),
@@ -79,9 +89,7 @@ export function Settings({ identity }: OperationsProps) {
       <section className="panel">
         <h2>Profile and session</h2>
         <p>{identity.email || identity.subject}</p>
-        <p>
-          {identity.roles?.join(", ")} access using {identity.mode} sign-in.
-        </p>
+        <p>{signInSentence(identity)}</p>
         <a href="/auth/logout">Sign out</a>
       </section>
       <section className="panel">
@@ -114,7 +122,7 @@ export function Settings({ identity }: OperationsProps) {
                 )
                 .map((value) => (
                   <option value={value} key={value}>
-                    {value}
+                    {titles[value] || valueLabel(value)}
                   </option>
                 ))}
             </Select>
@@ -152,7 +160,7 @@ export function Settings({ identity }: OperationsProps) {
               {
                 key: "services",
                 label: "Services",
-                render: (row) => (row.services || []).join(", "),
+                render: (row) => (row.services || []).map(serviceLabel).join(", "),
               },
               {
                 key: "project_ids",
@@ -204,6 +212,7 @@ export function Settings({ identity }: OperationsProps) {
         </State>
       </section>
       <GitHubConnection
+        canConfigure={admin(identity)}
         canImport={
           can(identity, "projects_write") && can(identity, "git_write")
         }
@@ -241,7 +250,7 @@ export function Settings({ identity }: OperationsProps) {
               ? `Connected as ${account.data.username}`
               : account.data?.configured
                 ? "Public discovery is available without an account. Connect to access private or gated models."
-                : "An administrator must configure KIONGA_CREDENTIAL_KEY to enable encrypted account connections."}
+                : connectionsOffMessage(admin(identity))}
           </p>
           <form
             onSubmit={(event) => {
@@ -332,7 +341,7 @@ export function Settings({ identity }: OperationsProps) {
                       !["workbench", "ide"].includes(service) &&
                       has(identity, service),
                   )
-                  .map(option),
+                  .map(serviceOption),
               },
               {
                 name: "project_ids",
@@ -379,18 +388,12 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
     <>
       <section className="panel">
         <h2>{identity.email || identity.subject}</h2>
+        <p>{signInSentence(identity)}</p>
         <p>
-          {identity.roles?.join(", ") || "No role"} using {identity.mode}{" "}
-          sign-in
+          {identity.provisioned || admin(identity)
+            ? "Your access is active."
+            : "Your access has not been set up yet. Request access below."}
         </p>
-        <Status
-          value={
-            identity.entitlements?.status ||
-            (identity.provisioned || admin(identity)
-              ? "active"
-              : "not provisioned")
-          }
-        />
       </section>
       <section className="panel">
         <h2>Assigned services</h2>
@@ -400,14 +403,16 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
             .map((service) =>
               ["workbench", "ide"].includes(service) ? (
                 <a key={service} href={`/workspace?tool=${service}`}>
-                  {service}
+                  {serviceLabel(service)}
                 </a>
               ) : service === "git" ? (
-                <span key={service}>Git repositories</span>
+                <span key={service}>{serviceLabel(service)}</span>
               ) : (
-                <button key={service} onClick={() => onNavigate(service)}>
-                  {service}
-                </button>
+                pagesOf(service).map((page) => (
+                  <button key={page} onClick={() => onNavigate(page)}>
+                    {titles[page]}
+                  </button>
+                ))
               ),
             )}
         </div>
@@ -415,7 +420,7 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
       <section className="panel">
         <h2>Resource allocation</h2>
         {identity.entitlements ? (
-          <Detail value={identity.entitlements} />
+          <ResourceAllocation identity={identity} />
         ) : (
           <p>
             {admin(identity)
@@ -443,7 +448,7 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
               {
                 key: "requested_services",
                 label: "Services",
-                render: (row) => (row.requested_services || []).join(", "),
+                render: (row) => (row.requested_services || []).map(serviceLabel).join(", "),
               },
               { key: "reason", label: "Reason" },
               {
@@ -469,7 +474,7 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
                 name: "requested_services",
                 label: "Requested services",
                 type: "multiselect",
-                options: services.map(option),
+                options: services.map(serviceOption),
               },
               {
                 name: "reason",
@@ -565,7 +570,7 @@ export function DeveloperWorkspaces({
               </a>
             ) : (
               <button key={item.id} disabled title={item.message}>
-                {item.name}: {item.state || "unavailable"}
+                {item.name}: {statusText(item.state || "unavailable")}
               </button>
             ),
           )}

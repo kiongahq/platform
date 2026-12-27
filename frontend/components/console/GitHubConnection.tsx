@@ -8,8 +8,13 @@ import {
   useResource,
   type RecordData,
 } from "@/features/operations/shared";
+/** Only people who manage the platform can act on the setting, so only they see its name. */
+export const connectionsOffMessage = (canConfigure: boolean) =>
+  canConfigure
+    ? "Set KIONGA_CREDENTIAL_KEY on the gateway to turn on private account connections."
+    : "Ask an administrator to turn on private account connections.";
 /** Account credentials stay server-side; imports use the normal, authorized project APIs. */
-export function GitHubConnection({ canImport }: { canImport: boolean }) {
+export function GitHubConnection({ canImport, canConfigure = false }: { canImport: boolean; canConfigure?: boolean }) {
   const account = useResource<RecordData>("/api/v1/settings/github");
   const repositories = useResource(
     account.data?.connected ? "/api/v1/settings/github/repositories" : null,
@@ -140,7 +145,7 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
           <p>
             {account.data?.configured
               ? "Connect with the configured GitHub App or a fine-grained token restricted to the repositories you need."
-              : "An administrator must configure KIONGA_CREDENTIAL_KEY before account credentials can be saved."}
+              : connectionsOffMessage(canConfigure)}
           </p>
         )}
         <div className="button-row">

@@ -25,6 +25,7 @@ import {
   type Identity,
   type Entity,
 } from "@/lib/types";
+import { accountViews, groups, serviceOf, titles } from "@/lib/navigation";
 import { DataState } from "@/features/shared/View";
 import { Icon } from "@/components/ui/Icon";
 import { AgentGuide } from "@/components/console/AgentGuide";
@@ -38,67 +39,6 @@ import { RagsView } from "@/features/rags/RagsView";
 import { TeamsView } from "@/features/teams/TeamsView";
 import { TeamRunsView } from "@/features/teams/TeamRunsView";
 import { PipelineEditor } from "@/features/pipelines/PipelineEditor";
-const groups = [
-  {
-    label: "Build",
-    views: [
-      ["overview", "Overview"],
-      ["projects", "Projects"],
-      ["pipelines", "Pipelines"],
-      ["functions", "Functions"],
-      ["applications", "Applications"],
-    ],
-  },
-  {
-    label: "Agents",
-    views: [
-      ["agent-definitions", "Reusable agents"],
-      ["agent-teams", "Agent teams"],
-      ["team-runs", "Team runs"],
-      ["rags", "RAGs"],
-      ["agent-designer", "Agent designer"],
-      ["langflow", "Langflow"],
-      ["agents", "Container agents"],
-    ],
-  },
-  {
-    label: "Models and data",
-    views: [
-      ["models", "Models"],
-      ["features", "Feature stores"],
-      ["storage", "Storage"],
-      ["realtime", "Realtime"],
-      ["catalog", "Catalog"],
-    ],
-  },
-  {
-    label: "Operate",
-    views: [
-      ["logs", "Logs"],
-      ["platform", "Platform"],
-      ["access", "Access"],
-      ["blogs", "Publishing"],
-    ],
-  },
-];
-// Kept below the scrolling groups, so they stay in view at every height.
-const accountViews = [
-  ["profile", "My access"],
-  ["settings", "Settings"],
-];
-const titles: Record<string, string> = Object.fromEntries(
-  [...groups.flatMap((group) => group.views), ...accountViews],
-);
-const service = (view: string) =>
-  ({
-    "agent-designer": "agents",
-    "agent-definitions": "agents",
-    rags: "langflow",
-    "agent-teams": "agents",
-    "team-runs": "agents",
-    "pipeline-editor": "pipelines",
-    logs: "pipelines",
-  })[view] || view;
 const ungated = new Set(["profile", "settings", "blogs"]);
 /**
  * Whether a console view is shown. Publishing exists only when the install
@@ -108,7 +48,7 @@ export function consoleViewAllowed(target: string, identity: Identity, blogAutho
   if (target === "blogs" && !blogAuthoring) return false;
   return (
     ungated.has(target) ||
-    (target === "access" ? isAdministrator(identity) : hasService(identity, service(target)))
+    (target === "access" ? isAdministrator(identity) : hasService(identity, serviceOf(target)))
   );
 }
 export default function ConsolePage({ view }: { view?: string }) {
@@ -166,8 +106,6 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const sidebarPeek = useAutoCollapse({ enabled: autoCollapse });
   const iconNavigation = !isMobile && (sidebarWidth <= 112 || (autoCollapse && !sidebarPeek.expanded));
   useEffect(() => setNavigationHint(null), [sidebarWidth, isMobile, view, iconNavigation]);
-    // The closed box can be too narrow for a long name.
-    projectName = items(projects.data).find((item) => item.id === project)?.name,
   function showNavigationHint(target: EventTarget | null) {
     const link = target instanceof Element ? target.closest<HTMLElement>("a[aria-label], .sidebar-pin") : null;
     if (!iconNavigation || !link) { setNavigationHint(null); return; }
@@ -228,6 +166,8 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     return () => window.removeEventListener("keydown", key);
   }, [isMobile, navOpen]);
   const project = query.get("project") || "",
+    // The closed box can be too narrow for a long name.
+    projectName = items(projects.data).find((item) => item.id === project)?.name,
     resource = query.get("resource") || "";
   const readPreferences = useCallback(() => {
     try {
@@ -503,7 +443,6 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               id="sidebar-toggle"
               ref={toggleRef}
               aria-controls="sidebar"
-                      title={projectName}
               aria-expanded={navOpen}
               onClick={() => setNavOpen(!navOpen)}
             >
@@ -564,6 +503,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                     Project
                     <Select
                       id="project-context"
+                      title={projectName}
                       value={project}
                       onChange={(event) => selectProject(event.target.value)}
                     >

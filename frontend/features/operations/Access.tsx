@@ -4,6 +4,7 @@ import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { useEffect, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
+import { serviceLabel } from "@/lib/navigation";
 import {
   csv,
   date,
@@ -39,7 +40,7 @@ const userFields: Field[] = [
     name: "services",
     label: "Assigned services",
     type: "multiselect",
-    options: services.map(option),
+    options: services.map((value) => ({ value, label: serviceLabel(value) })),
   },
   { name: "project_ids", label: "Assigned project IDs" },
   { name: "storage_gb", label: "Storage GB", type: "number", min: 0 },
@@ -146,7 +147,7 @@ export function Access({ identity }: OperationsProps) {
                   {
                     key: "services",
                     label: "Services",
-                    render: (row) => (row.services || []).join(", "),
+                    render: (row) => (row.services || []).map(serviceLabel).join(", "),
                   },
                   {
                     key: "project_ids",
@@ -214,7 +215,7 @@ export function Access({ identity }: OperationsProps) {
                   {
                     key: "requested_services",
                     label: "Requested services",
-                    render: (row) => (row.requested_services || []).join(", "),
+                    render: (row) => (row.requested_services || []).map(serviceLabel).join(", "),
                   },
                   { key: "reason", label: "Reason" },
                   {

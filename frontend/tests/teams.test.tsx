@@ -1005,7 +1005,7 @@ test("each new console page has a route and its own icon", () => {
   }
   const layout = readFileSync(join(import.meta.dirname, "../app/(app)/console/layout.tsx"), "utf8");
   assert.match(layout, /<ConsolePage/);
-  const shell = readFileSync(join(import.meta.dirname, "../components/pages/ConsolePage.tsx"), "utf8");
+  const shell = readFileSync(join(import.meta.dirname, "../lib/navigation.ts"), "utf8");
   for (const view of views) assert.match(shell, new RegExp(`\\["${view}", "`));
 });
 
