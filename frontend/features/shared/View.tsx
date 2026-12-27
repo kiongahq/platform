@@ -11,9 +11,10 @@ import {
   useState,
   type ReactNode,
   type FormEvent,
+  type Ref,
 } from "react";
 import { APIError, errorMessage } from "@/lib/api";
-import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
+import { holdFailure, releaseFailure, reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { statusText } from "@/lib/labels";
 import type { Entity, Identity } from "@/lib/types";
 export type ViewProps = {
@@ -27,44 +28,129 @@ export type ViewProps = {
 export function Feedback({
   error,
   message,
+  details = [],
+  ref,
 }: {
   error?: string;
   message?: string;
+  /** What the server said about single fields. */
+  details?: Entity[];
+  ref?: Ref<any>;
 }) {
+  if (error && details.length)
+    return (
+      <div className="feedback error" role="alert" ref={ref}>
+        <p>{error}</p>
+        <ul>
+          {details.map((detail, index) => (
+            <li key={index}>
+              <code>{detail.field}</code> {detail.message}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
   return error || message ? (
     <p
       className={`feedback${error ? " error" : ""}`}
       role={error ? "alert" : "status"}
+      ref={ref}
     >
       {error || message}
     </p>
   ) : null;
 }
+type Note = {
+  place: string;
+  error?: string;
+  message?: string;
+  details?: Entity[];
+  failure?: unknown;
+  /** What was on screen when it was reported. A message takes it when it first shows. */
+  subject?: string;
+};
+/** One message where it belongs. It says so once the person can see it. */
+function Place({ note, onShown }: { note: Note; onShown: (note: Note) => void }) {
+  const element = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!element.current?.closest("[hidden]")) onShown(note);
+  }, [note]);
+  return <Feedback error={note.error} message={note.message} details={note.details} ref={element} />;
+}
 /** Messages shown beside the action they are about. Each place on a page holds
- * its own, so one part never hides or clears what another part reported. Once the
- * page is gone, a failure goes to the notice above every page. */
-export function usePlacedFeedback() {
-  const onScreen = useOnScreen();
-  const [notes, setNotes] = useState<
-    Record<string, { error?: string; message?: string } | undefined>
-  >({});
+ * its own, so one part never hides or clears what another part reported.
+ *
+ * A failure is never lost. When its place is not on screen, because a tab, a
+ * dialog or the page is gone, it goes to the notice above every page. It goes there
+ * as well when something replaces it before it could be seen.
+ *
+ * `subject` names what the places are about, such as the item a dialog shows. Its
+ * messages end when it changes. */
+export function usePlacedFeedback(subject = "") {
+  const [notes, setNotes] = useState<Record<string, Note>>({});
+  const latest = useRef(notes),
+    unseen = useRef(new Set<Note>()),
+    current = useRef<string | null>(null);
+  function write(next: Record<string, Note>) {
+    latest.current = next;
+    setNotes(next);
+  }
+  function keep(wanted: (note: Note) => boolean) {
+    const all = Object.entries(latest.current),
+      kept = all.filter(([, note]) => wanted(note));
+    if (kept.length < all.length) write(Object.fromEntries(kept));
+  }
+  function withdraw(note: Note) {
+    unseen.current.delete(note);
+    keep((item) => item !== note);
+  }
+  function giveUp(note: Note) {
+    withdraw(note);
+    releaseFailure(note.failure);
+    reportLateFailure(note.failure);
+  }
+  function shown(note: Note) {
+    unseen.current.delete(note);
+    note.subject ??= subject;
+  }
+  useLayoutEffect(() => {
+    current.current = subject;
+    return () => {
+      current.current = null;
+    };
+  }, [subject]);
+  // Runs after the places of the same render have said what they show.
+  useLayoutEffect(() => {
+    if (notes !== latest.current) return;
+    [...unseen.current].forEach(giveUp);
+    keep((note) => note.subject === undefined || note.subject === subject);
+  }, [notes, subject]);
+  useLayoutEffect(() => () => [...unseen.current].forEach(giveUp), []);
   return {
-    fail: (place: string, error: string) =>
-      onScreen.current
-        ? setNotes((old) => ({ ...old, [place]: { error } }))
-        : reportLateFailure(error),
-    say: (place: string, message: string) =>
-      setNotes((old) => ({ ...old, [place]: { message } })),
+    fail(place: string, failure: unknown, details?: Entity[]) {
+      if (current.current !== subject) {
+        reportLateFailure(failure);
+        return;
+      }
+      const error = typeof failure === "string" ? failure : errorMessage(failure);
+      const note = { place, error, details, failure, subject };
+      unseen.current.add(note);
+      holdFailure(failure, () => withdraw(note));
+      write({ ...latest.current, [place]: note });
+    },
+    say(place: string, message: string) {
+      if (current.current === subject)
+        write({ ...latest.current, [place]: { place, message } });
+    },
     /** Without a place, clears every message. */
     clear: (...places: string[]) =>
-      setNotes((old) =>
-        places.length
-          ? Object.fromEntries(
-              Object.entries(old).filter(([place]) => !places.includes(place)),
-            )
-          : {},
-      ),
-    at: (place: string) => <Feedback {...notes[place]} />,
+      keep((note) => places.length > 0 && !places.includes(note.place)),
+    at(place: string) {
+      const note = notes[place];
+      return note && (note.subject === undefined || note.subject === subject) ? (
+        <Place note={note} onShown={shown} />
+      ) : null;
+    },
   };
 }
 export type PlacedFeedback = ReturnType<typeof usePlacedFeedback>;
@@ -161,6 +247,7 @@ export function ActionForm({
   initial = {},
   submit = "Save",
   onSubmit,
+  onDone,
   onCancel,
   id,
   children,
@@ -170,20 +257,21 @@ export function ActionForm({
   initial?: Entity;
   submit?: string;
   onSubmit: (value: Entity) => Promise<unknown>;
+  /** What follows on screen, such as closing the dialog. It gets the answer of
+   * `onSubmit`, and is not called once the person has left this form. */
+  onDone?: (result: any) => void;
   onCancel?: () => void;
   id?: string;
   children?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [success, setSuccess] = useState("");
-  const [errors, setErrors] = useState<Entity>({});
-  const onScreen = useOnScreen();
+    [errors, setErrors] = useState<Entity>({});
+  const notes = usePlacedFeedback(),
+    onScreen = useOnScreen();
   /** Drop what the last save said about a field as soon as that field changes. */
   function edited(event: FormEvent<HTMLFormElement>) {
     const { name } = event.target as HTMLInputElement;
-    setError("");
-    setSuccess("");
+    notes.clear();
     setErrors(({ [name]: _corrected, ...rest }) => rest);
   }
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -210,14 +298,13 @@ export function ActionForm({
                 : String(raw ?? "");
       }
       setBusy(true);
-      setError("");
-      setSuccess("");
+      notes.clear();
       setErrors({});
-      await onSubmit(value);
-      setSuccess("Saved.");
+      const result = await onSubmit(value);
+      notes.say("", "Saved.");
+      if (onScreen.current) onDone?.(result);
     } catch (failure) {
-      if (!onScreen.current) reportLateFailure(failure);
-      setError(errorMessage(failure));
+      notes.fail("", failure);
       if (failure instanceof APIError)
         setErrors(failure.body.fields || failure.body.details || {});
     } finally {
@@ -321,7 +408,7 @@ export function ActionForm({
         })}
       </div>
       {children}
-      <Feedback error={error} message={success} />
+      {notes.at("")}
       <div className="button-row">
         {onCancel && (
           <button type="button" onClick={onCancel}>

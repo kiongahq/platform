@@ -16,8 +16,8 @@ import {
 } from "react";
 import { request } from "@/lib/api";
 import { fieldLabel, isStateField, statusText } from "@/lib/labels";
-import { Feedback, useHeldFocus } from "@/features/shared/View";
-import { markShown, reportLateFailure, useOnScreen } from "@/lib/lateFailure";
+import { useHeldFocus, usePlacedFeedback } from "@/features/shared/View";
+import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
 export type OperationsProps = {
@@ -77,23 +77,24 @@ export const projectNames = (data: any) => {
 };
 export function useResource<T = any>(path: string | null) {
   const [revision, refresh] = useState(0);
-  const [state, setState] = useState<{
-    data?: T;
-    error: string;
-    loading: boolean;
-  }>({ error: "", loading: !!path });
+  type Answer = { path: string | null; data?: T; error: string; loading: boolean };
+  const [state, setState] = useState<Answer>({ path, error: "", loading: !!path });
   useEffect(() => {
     if (!path) {
-      setState({ error: "", loading: false });
+      setState({ path, error: "", loading: false });
       return;
     }
     const controller = new AbortController();
-    setState((old) => ({ ...old, error: "", loading: true }));
+    const known = (old: Answer) => (old.path === path ? old.data : undefined);
+    setState((old) => ({ path, data: known(old), error: "", loading: true }));
     request<T>(path, { signal: controller.signal })
-      .then((data) => setState({ data, error: "", loading: false }))
+      .then((data) => {
+        if (!controller.signal.aborted)
+          setState({ path, data, error: "", loading: false });
+      })
       .catch((error) => {
         if (!controller.signal.aborted)
-          setState((old) => ({ ...old, error: error.message, loading: false }));
+          setState((old) => ({ path, data: known(old), error: error.message, loading: false }));
       });
     return () => controller.abort();
   }, [path, revision]);
@@ -102,7 +103,10 @@ export function useResource<T = any>(path: string | null) {
     window.addEventListener("kionga:refresh", update);
     return () => window.removeEventListener("kionga:refresh", update);
   }, []);
-  return { ...state, reload: () => refresh((value) => value + 1) };
+  // Until the effect above has run, the state still belongs to the previous path.
+  const { data, error, loading }: Omit<Answer, "path"> =
+    state.path === path ? state : { error: "", loading: !!path };
+  return { data, error, loading, reload: () => refresh((value) => value + 1) };
 }
 export function State({
   loading,
@@ -262,11 +266,17 @@ export type Field = {
   placeholder?: string;
   rows?: number;
 };
+/** What the server said about single fields of a refused request. */
+export const failureDetails = (failure: any): RecordData[] => {
+  const details = failure?.body?.details || failure?.details;
+  return Array.isArray(details) ? details : [];
+};
 export function Form({
   fields,
   initial = {},
   submit = "Save",
   onSubmit,
+  onDone,
   onChange,
   children,
 }: {
@@ -274,14 +284,16 @@ export function Form({
   initial?: RecordData;
   submit?: string;
   onSubmit: (value: RecordData) => Promise<unknown>;
+  /** What follows on screen, such as closing the dialog. It gets the answer of
+   * `onSubmit`, and is not called once the person has left this form. */
+  onDone?: (result: any) => void;
   onChange?: (value: RecordData) => void;
   children?: ReactNode;
 }) {
   const formId = useId(),
+    notes = usePlacedFeedback(),
     onScreen = useOnScreen();
   const [values, setValues] = useState<RecordData>(initial),
-    [error, setError] = useState(""),
-    [details, setDetails] = useState<RecordData[]>([]),
     [busy, setBusy] = useState(false);
   useEffect(() => {
     setValues((previous) => {
@@ -297,16 +309,14 @@ export function Form({
   }, [fields]);
   const update = (name: string, value: unknown) => {
     // The message described the values as they were sent. It no longer applies.
-    setError("");
-    setDetails([]);
+    notes.clear();
     const next = { ...values, [name]: value };
     setValues(next);
     onChange?.(next);
   };
   async function save(event: FormEvent) {
     event.preventDefault();
-    setError("");
-    setDetails([]);
+    notes.clear();
     setBusy(true);
     try {
       const parsed = { ...values };
@@ -319,12 +329,10 @@ export function Form({
         if (field.type === "number")
           parsed[field.name] = Number(values[field.name] || 0);
       }
-      await onSubmit(parsed);
-    } catch (e) {
-      const failure = e as any;
-      if (!onScreen.current) reportLateFailure(failure);
-      setError(failure.message);
-      setDetails(failure.body?.details || failure.details || []);
+      const result = await onSubmit(parsed);
+      if (onScreen.current) onDone?.(result);
+    } catch (failure) {
+      notes.fail("", failure, failureDetails(failure));
     } finally {
       setBusy(false);
     }
@@ -445,20 +453,7 @@ export function Form({
         )}
       </div>
       {children}
-      {error && (
-        <div className="feedback error" role="alert">
-          <p>{error}</p>
-          {details.length > 0 && (
-            <ul>
-              {details.map((detail, index) => (
-                <li key={index}>
-                  <code>{detail.field}</code> {detail.message}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+      {notes.at("")}
       <div className="button-row">
         <button className="primary" disabled={busy} type="submit">
           {busy ? "Saving…" : submit}
@@ -569,26 +564,25 @@ export function Table({
     </div>
   );
 }
-const NO_ERRORS: Record<string, string> = {};
 /**
  * Runs a page's actions and keeps what each one reported.
  *
  * Give `run` the place of the control, such as a table row's id. Its failure then
- * shows only where the page puts `feedbackAt(place)`. A place keeps the result of
- * the action started there last. Disable controls that share a place while `busy`.
+ * shows where the page puts `feedbackAt(place)`. While no such place is on screen, it
+ * goes to the notice above the page. A place keeps the result of the action started
+ * there last. Disable controls that share a place while `busy`.
  *
  * Use `read` to open something without changing it. It shares the places, reports
  * only a failure, and says nothing once the person has left.
  *
  * `subject` names what the controls act on, such as the item a dialog shows. Once
- * it changes, or the component is gone, placed errors are gone. A failure of `run`
- * that has no place left goes to the notice above the page. Use `done` for a result that changes
- * the page: it is called only for the last such action, and only while its subject
- * is still on screen.
+ * it changes, or the component is gone, what it reported is gone, and a later
+ * failure of `run` goes to the notice. Use `done` for a result that changes the
+ * page: it is called only for the last such action, and only while its subject is
+ * still on screen.
  */
 export function useAction(reload?: () => void, subject = "") {
-  const [errors, setErrors] = useState(NO_ERRORS),
-    [page, setPage] = useState({ error: "", message: "" }),
+  const notes = usePlacedFeedback(subject),
     [pending, setPending] = useState<{ id: number; subject: string }[]>([]);
   const started = useRef(0),
     lastAt = useRef(new Map<string, number>()),
@@ -601,7 +595,6 @@ export function useAction(reload?: () => void, subject = "") {
     onScreen.current = subject;
     return () => {
       onScreen.current = null;
-      setErrors(NO_ERRORS);
     };
   }, [subject]);
   function begin(kind: "run" | "read", at: string, done: unknown) {
@@ -609,14 +602,7 @@ export function useAction(reload?: () => void, subject = "") {
     lastAt.current.set(at, id);
     if (kind === "run") lastRunAt.current.set(at, id);
     if (done) lastDone.current[kind] = id;
-    setErrors(({ [at]: _, ...rest }) => rest);
     return id;
-  }
-  function show(failure: unknown, at: string) {
-    const error = (failure as Error).message;
-    markShown(failure);
-    if (at) setErrors((old) => ({ ...old, [at]: error }));
-    else setPage((old) => ({ ...old, error }));
   }
   async function run<T = any>(
     action: () => Promise<T>,
@@ -625,21 +611,17 @@ export function useAction(reload?: () => void, subject = "") {
     done?: (result: T) => void,
   ): Promise<T> {
     const id = begin("run", at, done);
-    setPage({ error: "", message: "" });
+    notes.clear("", at);
     setPending((old) => [...old, { id, subject }]);
     try {
       const result = await action();
-      setPage((old) => ({ ...old, message: success }));
+      notes.say("", success);
       reload?.();
       if (lastDone.current.run === id && onScreen.current === subject)
         done?.(result);
       return result;
     } catch (failure) {
-      if (
-        onScreen.current === subject &&
-        (!at || lastRunAt.current.get(at) === id)
-      )
-        show(failure, at);
+      if (!at || lastRunAt.current.get(at) === id) notes.fail(at, failure);
       else reportLateFailure(failure);
       throw failure;
     } finally {
@@ -652,36 +634,17 @@ export function useAction(reload?: () => void, subject = "") {
     done: (result: T) => void,
   ): Promise<void> {
     const id = begin("read", at, done);
+    notes.clear(at);
     try {
       const result = await action();
       if (lastDone.current.read === id && onScreen.current === subject)
         done(result);
     } catch (failure) {
       if (lastAt.current.get(at) === id && onScreen.current === subject)
-        show(failure, at);
+        notes.fail(at, failure);
     }
   }
-  return {
-    run,
-    read,
-    busy,
-    feedbackAt: (at: string) =>
-      errors[at] ? <Feedback error={errors[at]} /> : null,
-    feedback: (
-      <>
-        {page.error && (
-          <p className="feedback error" role="alert">
-            {page.error}
-          </p>
-        )}
-        {page.message && (
-          <p className="feedback" role="status">
-            {page.message}
-          </p>
-        )}
-      </>
-    ),
-  };
+  return { run, read, busy, feedbackAt: notes.at, feedback: notes.at("") };
 }
 export const option = (value: string) => ({
   value,

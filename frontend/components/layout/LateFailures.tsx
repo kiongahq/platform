@@ -1,24 +1,17 @@
 "use client";
-import { useEffect, useState } from "react";
-import { LATE_FAILURE } from "@/lib/lateFailure";
-/** Failures that arrived after the person left the part of the page that asked. */
+import { useSyncExternalStore } from "react";
+import { lateFailures } from "@/lib/lateFailure";
+const NONE: ReturnType<typeof lateFailures.current> = [];
+/** Failures that had no place on the page when they arrived. */
 export function LateFailures() {
-  const [failures, setFailures] = useState<string[]>([]);
-  useEffect(() => {
-    const add = (event: Event) => {
-      const { detail } = event as CustomEvent<string>;
-      setFailures((old) => (old.includes(detail) ? old : [...old, detail]));
-    };
-    window.addEventListener(LATE_FAILURE, add);
-    return () => window.removeEventListener(LATE_FAILURE, add);
-  }, []);
+  const failures = useSyncExternalStore(lateFailures.subscribe, lateFailures.current, () => NONE);
   if (!failures.length) return null;
   return (
     <aside className="feedback error" role="alert" aria-label="Earlier actions">
-      {failures.map((failure) => (
-        <p key={failure}>An action you started earlier did not succeed: {failure}</p>
+      {[...new Set(failures.map(({ text }) => text))].map((text) => (
+        <p key={text}>An action you started earlier did not succeed: {text}</p>
       ))}
-      <button type="button" onClick={() => setFailures([])}>Dismiss</button>
+      <button type="button" onClick={lateFailures.dismiss}>Dismiss</button>
     </aside>
   );
 }

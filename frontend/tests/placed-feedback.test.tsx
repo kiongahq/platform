@@ -1,22 +1,24 @@
 import { dom } from "./setup-dom";
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
+import React, { useState } from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { LateFailures } from "../components/layout/LateFailures";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
 import { OperationsView } from "../features/operations/OperationsView";
 import { PipelineEditor } from "../features/pipelines/PipelineEditor";
 import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
+import { RagsView } from "../features/rags/RagsView";
 import { TeamForm } from "../features/teams/TeamsView";
 import { blankDefinition, blankTeam } from "../features/teams/validation";
-import { Form, useAction } from "../features/operations/shared";
+import { Form, useAction, useResource } from "../features/operations/shared";
 import { ActionForm, usePlacedFeedback } from "../features/shared/View";
+import { lateFailures } from "../lib/lateFailure";
 import type { Identity } from "../lib/types";
 
 const admin: Identity = {
   subject: "admin", email: "admin@example.com", roles: ["admin"], services: [], mode: "local", provisioned: true,
-  permissions: { connections_write: true, pipelines_write: true, agents_write: true, projects_write: true },
+  permissions: { connections_write: true, pipelines_write: true, agents_write: true, projects_write: true, models_write: true, functions_write: true },
 };
 type Answer = unknown | ((body: any) => unknown);
 /** An answer that the test gives when it wants to, so answers can arrive out of order. */
@@ -63,7 +65,7 @@ beforeEach(() => {
   window.confirm = () => true;
   globalThis.confirm = window.confirm;
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); act(() => lateFailures.dismiss()); });
 
 test("a failed connection check shows under that connection only", async () => {
   const check = held();
@@ -676,4 +678,115 @@ test("a refusal is reported once, whether its control is still on screen or not"
       }
       cleanup();
     }
+});
+
+const LATE = "An action you started earlier did not succeed: ";
+const alerts = (view: View) => view.queryAllByRole("alert", { hidden: true }).map((item) => item.textContent);
+/** A flow can only be saved into a project that the editor offers. */
+const PROJECT = { "GET /api/v1/project-options": { items: [{ id: "p1", name: "Project" }] } };
+/** Answers a check of a flow the way the gateway does, in the text it was given. */
+const checked = (body: any) => ({ valid: true, issues: [], layers: [], request: body.request || flow("x", "x"), yaml: body.yaml ?? `name: ${body.request.name}` });
+
+test("data of the previous address is never handed out for the next one", async () => {
+  gateway({ "GET /a": { of: "/a" }, "GET /b": { of: "/b" } });
+  const seen: string[] = [];
+  function Reader({ path }: { path: string }) {
+    const { data } = useResource(path);
+    if (data) seen.push(`${path} shows ${data.of}`);
+    return null;
+  }
+  const view = render(<Reader path="/a" />);
+  await settle();
+  view.rerender(<Reader path="/b" />);
+  await settle();
+  assert.deepEqual([...new Set(seen)], ["/a shows /a", "/b shows /b"]);
+});
+
+test("a refused revocation is reported after the person went to another tab", async () => {
+  const revoke = held();
+  gateway({ "GET /api/v1/admin/users": { items: [{ subject: "ada", role: "user" }] }, "DELETE /api/v1/admin/users/ada": revoke.answer });
+  const view = page("access");
+  fireEvent.click(await view.findByRole("button", { name: "Revoke access" }));
+  await waitFor(() => assert.equal(revoke.asked.length, 1));
+  fireEvent.click(view.getByRole("tab", { name: "Groups" }));
+  revoke.asked[0](refused("The last administrator cannot be removed"));
+  await view.findByText(LATE + "The last administrator cannot be removed");
+  fireEvent.click(view.getByRole("tab", { name: "Users" }));
+  await view.findByRole("button", { name: "Revoke access" });
+  assert.equal(view.getAllByText(/The last administrator/).length, 1, "it is not repeated at the row");
+});
+
+test("a refused save of test cases is reported after the person went to another panel", async () => {
+  const cases = held();
+  const { view, shown } = designs({ "PUT /api/v1/agent-designs/d1/fixtures": cases.answer });
+  await shown("d1");
+  fireEvent.click(view.getByRole("tab", { name: "Tests" }));
+  fireEvent.click(await view.findByRole("button", { name: "Save test cases" }));
+  await waitFor(() => assert.equal(cases.asked.length, 1));
+  fireEvent.click(view.getByRole("tab", { name: "Settings" }));
+  cases.asked[0](refused("Too many test cases"));
+  await view.findByText(LATE + "Too many test cases");
+});
+
+/** A page whose form sends its request through the page's own action. */
+function FormOverAction({ task, open = true }: { task: () => Promise<unknown>; open?: boolean }) {
+  const action = useAction();
+  return <>{action.feedback}{open && <Form fields={[]} submit="Go" onSubmit={() => action.run(task)} />}</>;
+}
+for (const open of [true, false])
+  test(`a page action inside a form reports a refusal once, with the form ${open ? "open" : "closed"}`, async () => {
+    let refuse = (_: Error) => {};
+    const task = () => new Promise((_, reject) => { refuse = reject; });
+    const at = (shown: boolean) => <><LateFailures /><FormOverAction task={task} open={shown} /></>;
+    const view = render(at(true));
+    fireEvent.click(view.getByRole("button", { name: "Go" }));
+    await settle();
+    view.rerender(at(open));
+    refuse(new Error("Refused by the gateway"));
+    await settle();
+    assert.deepEqual(alerts(view), ["Refused by the gateway"]);
+    if (open) assert.ok(view.getByRole("alert").closest("form"), "it stands in the form, which covers the page");
+  });
+
+/** The part that asked stays on screen, but the place of its message can go. */
+function Panels({ task, onRefused }: { task: () => Promise<unknown>; onRefused?: "leave" | "again" | "hide" }) {
+  const action = useAction(), [tab, setTab] = useState("one");
+  const start = () => void action.run(task, "Done.", "row").catch(() => {
+    if (onRefused === "leave") setTab("two");
+    if (onRefused === "again") void action.run(() => new Promise(() => {}), "Done.", "row");
+  });
+  return <>
+    <button onClick={start}>Go</button><button onClick={() => setTab("two")}>Leave</button>
+    {tab === "one" && <div hidden={onRefused === "hide"}>{action.feedbackAt("row")}</div>}
+  </>;
+}
+for (const [name, onRefused] of [
+  ["its place is gone", undefined],
+  ["its place goes before it could show", "leave"],
+  ["the action runs again before it could show", "again"],
+  ["its place is hidden", "hide"],
+] as const)
+  test(`a refusal goes to the notice when ${name}`, async () => {
+    let refuse = (_: Error) => {};
+    const task = () => new Promise((_, reject) => { refuse = reject; });
+    const view = render(<><LateFailures /><Panels task={task} onRefused={onRefused} /></>);
+    fireEvent.click(view.getByRole("button", { name: "Go" }));
+    await settle();
+    if (!onRefused) fireEvent.click(view.getByRole("button", { name: "Leave" }));
+    refuse(new Error("Refused by the gateway"));
+    await settle();
+    assert.deepEqual(alerts(view), [LATE + "Refused by the gatewayDismiss"]);
+  });
+
+test("a refusal that arrives while no notice is on screen waits for one", async () => {
+  let refuse = (_: Error) => {};
+  const task = () => new Promise((_, reject) => { refuse = reject; });
+  const view = render(<Actor kind="Form" task={task} />);
+  fireEvent.click(view.getByRole("button", { name: "Go" }));
+  await settle();
+  view.rerender(<></>);
+  refuse(new Error("Refused by the gateway"));
+  await settle();
+  view.rerender(<LateFailures />);
+  assert.deepEqual(alerts(view), [LATE + "Refused by the gatewayDismiss"]);
 });
