@@ -102,6 +102,8 @@ form { display: grid; gap: var(--space-4); } fieldset { min-width: 0; border: 1p
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
 .form-grid .full { grid-column: 1 / -1; }
 .button-row, .form-actions, .heading-actions, .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+/* Links that stand alone need a 24px target. Links inside sentences keep the line height. */
+.button-row > a:not([class]), .standalone-link { display: inline-flex; align-items: center; min-height: 24px; }
 .button-row { margin-top: var(--space-4); } .toolbar { padding-block: var(--space-3); margin-bottom: var(--space-4); }
 .toolbar input[type="search"] { flex: 1; min-width: 180px; max-width: 480px; }
 .table-wrap, .table-scroll { max-width: 100%; overflow-x: auto; }
@@ -110,8 +112,8 @@ th, td { border-bottom: 1px solid var(--color-rule); padding: var(--space-3); ve
 th { background: var(--color-paper-2); color: var(--color-muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
 tbody tr:hover { background: var(--color-accent-wash); } td .button-row { margin: 0; } td small { display: block; }
 .status { display: inline-flex; align-items: center; gap: var(--space-1); font-size: 13px; color: var(--color-muted); }
-.status[data-state] { display: inline-block; }
-.status[data-state]::first-letter, .facts dt::first-letter { text-transform: uppercase; }
+.status[data-state], .fact-state { display: inline-block; }
+.status[data-state]::first-letter, .fact-state::first-letter, .facts dt::first-letter { text-transform: uppercase; }
 .status.success, .status.ready, .status.published, .status.succeeded { color: var(--color-success); } .status.error, .status.failed { color: var(--color-danger); } .status.warning, .status.pending, .status.draft { color: var(--color-warning); }
 .feedback, .view-feedback, .notice { padding: var(--space-3) var(--space-4); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-paper-2); margin-block: var(--space-4); }
 .feedback.error, .view-feedback.error, [role="alert"].error { color: var(--color-danger); border-color: var(--color-danger); background: var(--color-danger-wash); }

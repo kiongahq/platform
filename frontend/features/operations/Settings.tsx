@@ -90,7 +90,7 @@ export function Settings({ identity }: OperationsProps) {
         <h2>Profile and session</h2>
         <p>{identity.email || identity.subject}</p>
         <p>{signInSentence(identity)}</p>
-        <a href="/auth/logout">Sign out</a>
+        <a className="standalone-link" href="/auth/logout">Sign out</a>
       </section>
       <section className="panel">
         <h2>Preferences</h2>

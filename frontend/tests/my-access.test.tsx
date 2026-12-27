@@ -1,6 +1,8 @@
 import { dom } from "./setup-dom";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import React from "react";
 import { cleanup, render, waitFor, within } from "@testing-library/react";
 import { GitHubConnection } from "../components/console/GitHubConnection";
@@ -16,7 +18,7 @@ const grant = {
   disabled: false,
 };
 const dana: Identity = {
-  subject: "dana", email: "dana@example.com", roles: ["user"], services: ["agents", "storage", "workbench", "git"],
+  subject: "dana", email: "dana@example.com", roles: ["user"], services: ["agents", "storage", "workbench", "ide", "git"],
   mode: "local", permissions: {}, provisioned: true, entitlements: grant,
 };
 const opened: string[] = [];
@@ -26,6 +28,7 @@ function screen(view: string, identity: Identity) {
   localStorage.clear();
   const answers: Record<string, unknown> = {
     "/api/v1/project-options": { items: [{ id: "prj-1", name: "Churn prediction" }] },
+    "/api/v1/observability/log-export": { state: "not_deployed", detail: "No log exporter is configured." },
     "/api/v1/settings/huggingface": { configured: false, connected: false },
     "/api/v1/settings/github": { configured: false, connected: false },
   };
@@ -64,7 +67,7 @@ test("limits that the server applies only to the user role are not claimed for o
 test("My access uses the menu's page names and plain sentences", async () => {
   const view = screen("profile", dana);
   const pages = Array.from(section(view, "Assigned services").querySelectorAll("button, a, span")).map((item) => item.textContent);
-  assert.deepEqual(pages, ["Reusable agents", "Agent teams", "Team runs", "Agent designer", "Container agents", "Storage", "Git repositories", "JupyterLab"]);
+  assert.deepEqual(pages, ["Reusable agents", "Agent teams", "Team runs", "Agent designer", "Container agents", "Storage", "Git repositories", "JupyterLab", "Browser IDE"]);
   view.getByRole("button", { name: "Reusable agents" }).click();
   assert.deepEqual(opened, ["agent-definitions"]);
   view.getByText("You are signed in with a local account. Your role is User.");
@@ -90,4 +93,22 @@ test("only people who manage the platform see the name of the credential setting
   cleanup();
   const unknown = render(<GitHubConnection canImport />);
   await unknown.findByText("Ask an administrator to turn on private account connections.");
+});
+
+test("links that stand alone in Settings and My access have a 24px target", async () => {
+  const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
+  assert.match(css, /\.button-row > a:not\(\[class\]\), \.standalone-link \{[^}]*min-height: 24px/);
+  const view = screen("settings", dana);
+  await waitFor(() => assert.equal(view.getAllByText(/Ask an administrator to turn on/).length, 2));
+  const names = ["Sign out", "GitHub account settings", "Create a fine-grained token", "Create a Hugging Face account", "Manage access tokens", "API reference"];
+  for (const name of names) assert.ok(view.getByRole("link", { name }).matches(".button-row > a:not([class]), .standalone-link"), name);
+  cleanup();
+  const access = screen("profile", dana);
+  for (const name of ["JupyterLab", "Browser IDE"]) assert.ok(access.getByRole("link", { name }).matches(".button-row > a:not([class])"), name);
+});
+
+test("the Platform page shows the log export state in words", async () => {
+  const view = screen("platform", { ...dana, roles: ["admin"], entitlements: null });
+  await view.findByText("not deployed");
+  assert.doesNotMatch(view.container.textContent!, /not_deployed/);
 });

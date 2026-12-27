@@ -176,7 +176,7 @@ export function Facts({ value }: { value: RecordData }) {
               ) : label.endsWith("_at") && v ? (
                 date(v)
               ) : typeof v === "string" && isStateField(label) ? (
-                statusText(v)
+                <span className="fact-state">{statusText(v)}</span>
               ) : (
                 String(v ?? "") || "—"
               )}
