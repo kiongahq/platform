@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"github.com/kiongahq/platform/internal/runtimeconfig"
 	"log"
 	"net/http"
@@ -30,7 +31,7 @@ func main() {
 		}
 		buckets, err := browser.ListBuckets()
 		if err != nil {
-			write(w, http.StatusBadGateway, map[string]string{"error": err.Error(), "code": storage.Problem(err)})
+			refuse(w, err)
 			return
 		}
 		write(w, http.StatusOK, map[string]any{"buckets": buckets})
@@ -42,7 +43,7 @@ func main() {
 		}
 		listing, err := browser.ListObjects(r.URL.Query().Get("bucket"), r.URL.Query().Get("prefix"))
 		if err != nil {
-			write(w, http.StatusBadGateway, map[string]string{"error": err.Error(), "code": storage.Problem(err)})
+			refuse(w, err)
 			return
 		}
 		write(w, http.StatusOK, listing)
@@ -54,7 +55,7 @@ func main() {
 		}
 		preview, err := browser.PreviewObject(r.URL.Query().Get("bucket"), r.URL.Query().Get("key"))
 		if err != nil {
-			write(w, http.StatusBadGateway, map[string]string{"error": err.Error(), "code": storage.Problem(err)})
+			refuse(w, err)
 			return
 		}
 		write(w, http.StatusOK, preview)
@@ -89,6 +90,19 @@ func authorized(r *http.Request) bool {
 	token := os.Getenv("KIONGA_INTERNAL_TOKEN")
 	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	return token != "" && ok && subtle.ConstantTimeCompare([]byte(bearer), []byte(token)) == 1
+}
+
+// refuse answers a failed read. The store's own text and the signed request URL
+// can hold private details, so neither is sent or logged.
+func refuse(w http.ResponseWriter, err error) {
+	code := storage.Problem(err)
+	var store *storage.StoreError
+	if errors.As(err, &store) {
+		log.Printf("object store read failed: %s, status %d, store code %.64q", code, store.Status, store.Code)
+	} else {
+		log.Printf("object store read failed: %s", code)
+	}
+	write(w, http.StatusBadGateway, map[string]string{"error": "The object store could not be read.", "code": code})
 }
 
 func write(w http.ResponseWriter, status int, value any) {

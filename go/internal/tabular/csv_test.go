@@ -59,23 +59,32 @@ func TestParseCSVRefusesBadFilesWithoutQuotingThem(t *testing.T) {
 	}
 }
 
-// Wherever a byte limit cuts the file, the preview shows whole rows only.
-func TestParseCSVDropsTheCutRecord(t *testing.T) {
-	content := "id,note\n1,\"one, two\"\n2,\"line\nbreak\"\n3,caf\u00e9\n"
+// Wherever a byte limit cuts the file, the preview shows every whole row and
+// no part of the next one.
+func TestParseCSVDropsOnlyTheCutRecord(t *testing.T) {
+	records := []string{"id,note\n", "1,\"one, two\"\n", "2,\"line\nbreak\"\n", "3,\"say \"\"hi\"\"\n\"\n", "4,caf\u00e9\n"}
+	content := strings.Join(records, "")
 	full, err := ParseCSV([]byte(content), false, 10)
-	if err != nil || len(full.Rows) != 3 || full.Partial {
+	if err != nil || len(full.Rows) != len(records)-1 || full.Partial {
 		t.Fatalf("%+v %v", full, err)
 	}
-	for cut := 1; cut < len(content); cut++ {
+	for cut := 1; cut <= len(content); cut++ {
+		whole, end := 0, 0
+		for _, record := range records {
+			if end += len(record); end <= cut {
+				whole++
+			}
+		}
 		table, err := ParseCSV([]byte(content[:cut]), true, 10)
-		if err != nil {
-			if cut > len("id,note\n") {
-				t.Errorf("cut at %d: %v", cut, err)
+		if whole == 0 {
+			if err == nil {
+				t.Errorf("cut at %d: a partial header was accepted", cut)
 			}
 			continue
 		}
-		if !table.Partial {
-			t.Errorf("cut at %d is not partial", cut)
+		if err != nil || !table.Partial || len(table.Rows) != whole-1 {
+			t.Errorf("cut at %d: %d rows, want %d: %v", cut, len(table.Rows), whole-1, err)
+			continue
 		}
 		for i, row := range table.Rows {
 			if strings.Join(row, "|") != strings.Join(full.Rows[i], "|") {
@@ -83,8 +92,10 @@ func TestParseCSVDropsTheCutRecord(t *testing.T) {
 			}
 		}
 	}
-	// A cut does not hide a mistake earlier in the file.
-	if _, err := ParseCSV([]byte("a,b\n1\n2,3\n4,"), true, 10); err == nil {
-		t.Error("an uneven row before the cut was accepted")
+	// A cut does not hide a mistake in a whole record, even the last one.
+	for _, broken := range []string{"a,b\n1\n2,3\n4,", "a,b\n1,2\n3\n", "a,b\n1,\"x\"y\n", "a,b\n1,x\"y\n"} {
+		if _, err := ParseCSV([]byte(broken), true, 10); err == nil {
+			t.Errorf("%q was accepted", broken)
+		}
 	}
 }

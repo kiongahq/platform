@@ -51,17 +51,14 @@ func ParseCSV(content []byte, cut bool, maxRows int) (Table, error) {
 		if errors.Is(err, io.EOF) {
 			break
 		}
+		// Only a record that reaches the end of the content can be cut.
+		if cut && reader.InputOffset() >= int64(len(content)) && incomplete(content, err) {
+			break
+		}
 		if err != nil {
-			if cut && reader.InputOffset() >= int64(len(content)) {
-				records = append(records, nil) // The cut record, dropped below.
-				break
-			}
 			return Table{}, readable(err)
 		}
 		records = append(records, record)
-	}
-	if cut {
-		records = records[:len(records)-1]
 	}
 	if len(records) == 0 {
 		return Table{}, errors.New("the header row is longer than the preview limit")
@@ -95,6 +92,25 @@ func ParseCSV(content []byte, cut bool, maxRows int) (Table, error) {
 	}
 	table.Rows = append(table.Rows, rows[:min(len(rows), maxRows)]...)
 	return table, nil
+}
+
+// incomplete reports whether the last record of cut content stops early. One
+// that ends with a line break is whole, unless the break is inside an open
+// quote. Closing the quote then makes the record readable.
+func incomplete(content []byte, err error) bool {
+	if content[len(content)-1] != '\n' {
+		return true
+	}
+	if !errors.Is(err, csv.ErrQuote) {
+		return false
+	}
+	reader := csv.NewReader(io.MultiReader(bytes.NewReader(content), strings.NewReader("\"\n")))
+	reader.FieldsPerRecord = -1
+	for {
+		if _, err := reader.Read(); err != nil {
+			return errors.Is(err, io.EOF)
+		}
+	}
 }
 
 func readable(err error) error {

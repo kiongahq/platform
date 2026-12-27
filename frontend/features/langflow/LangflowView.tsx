@@ -16,7 +16,7 @@ import {
   type Field,
 } from "@/features/shared/View";
 import { StorageConnectionDialog } from "@/features/operations/StorageConnectionDialog";
-import { DatasetActions, WithheldDatasets } from "./DatasetFiles";
+import { DatasetActions, WithheldDatasets, locationText } from "./DatasetFiles";
 export function LangflowView({ identity, project, resource, onNavigate }: ViewProps) {
   useEffect(() => {
     if (resource === "datasets") document.getElementById("project-datasets")?.focus();
@@ -497,7 +497,7 @@ function ResourceSection({
 }) {
   const query = useQuery<Entity>(spec.path),
     [open, setOpen] = useState(false), [backend, setBackend] = useState("qdrant"),
-    [storageOpen, setStorageOpen] = useState(false);
+    [storageOpen, setStorageOpen] = useState(false), [notice, setNotice] = useState("");
   return (
     <section>
       <header className="toolbar">
@@ -514,6 +514,7 @@ function ResourceSection({
           ? "Registration saves a bucket and prefix. It refuses a bucket that does not exist, and uploads nothing. Use Check location to see whether files can be read."
           : "An administrator registers datasets. Project users also need a storage allocation and access to the dataset bucket."}</p>
       )}
+      <Feedback message={notice} />
       <DataState
         loading={query.loading}
         error={query.error}
@@ -575,7 +576,8 @@ function ResourceSection({
               delete body.endpoint;
               delete body.secret_ref;
             }
-            await request(spec.admin, { method: "POST", body });
+            const saved = await request<Entity>(spec.admin, { method: "POST", body });
+            setNotice(spec.key === "datasets" ? `Registered ${saved?.name || "the dataset"}. ${locationText(saved?.location?.state)}` : "");
             setOpen(false);
             query.reload();
           }}

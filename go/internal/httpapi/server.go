@@ -830,7 +830,7 @@ func (s *Server) components(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 	a := s.authorizerFor(r)
 	items, kind := platform.Catalog(scopedCatalog{s.store, allowedProjectIDs(s.store, principal(r)), a}), r.URL.Query().Get("kind")
-	items = append(items, s.datasetCatalog(principal(r))...)
+	items = append(items, s.datasetCatalog(a)...)
 	items = slices.DeleteFunc(items, func(item api.CatalogItem) bool {
 		return !a.allowed(policy.CatalogRead, policy.CatalogResource(item.Kind, item.Name))
 	})

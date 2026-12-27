@@ -12,21 +12,25 @@ An administrator opens **Langflow**, then **Project datasets**, and selects
 **Register**. Kionga asks the object store about the location before it saves:
 
 - If the store says the bucket does not exist, nothing is saved.
-- If the store cannot be asked, the dataset is saved and marked `unverified`.
+- If the store cannot be asked, or a policy denies you `storage:List` on the
+  bucket, the dataset is saved and the answer is `unverified`.
+
+The answer is shown once and is not stored. Use **Check location** to ask again.
 
 ## See and open
 
-A person needs all of these to open a dataset:
+An account with the user role needs all of these to open a dataset:
 
 1. The Langflow service.
 2. The project.
 3. A storage allocation that includes the dataset's bucket.
 
-Attached policies can narrow this further. `storage:List` covers listing and
-`storage:Read` covers file contents.
+Other roles, such as engineer, do not need a storage allocation. Attached
+policies narrow access for everyone. `storage:List` covers seeing the dataset and
+listing its files, and `storage:Read` covers file contents.
 
-If a project has datasets in buckets a person was not given, the console shows
-how many and what to ask for. It does not show their names or buckets. Datasets
+If a project has datasets that a person cannot open, the console shows how many
+and what to ask for. It does not show their names or buckets. Datasets
 a person can open are also in the **Catalog**.
 
 ## Check a location
@@ -48,13 +52,14 @@ a person can open are also in the **Catalog**.
 
 **Browse files** lists the dataset's files, up to 500 for each folder. A CSV
 file has a preview of its first 20 rows. Kionga reads at most the first 64 KiB
-and drops a row that the limit cuts in half.
+and drops a row that the limit cuts in half. Only that part of the file is
+checked.
 
 Column types are inferred from the rows that were read: `integer`, `number`,
 `boolean`, `date`, `text` or `empty`. Later rows can differ. A number with a
 leading zero, such as a postcode, is `text`.
 
-A preview is refused when the file is empty, is not UTF-8, has an unnamed or
+A preview is refused when that part is empty, is not UTF-8, has an unnamed or
 repeated column, has more than 500 columns, or has a row with a different number
 of columns. The message gives the line or column and never repeats the file's
 contents. A preview changes nothing and keeps no copy.

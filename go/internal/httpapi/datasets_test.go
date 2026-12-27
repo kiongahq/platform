@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/storage"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/internal/tabular"
@@ -256,5 +257,60 @@ func TestDatasetPreview(t *testing.T) {
 		if got := get(key); got.Code != want || strings.Contains(got.Body.String(), "raw store text") {
 			t.Errorf("%q: %d %s, want %d", key, got.Code, got.Body, want)
 		}
+	}
+}
+
+// denyStorage attaches a policy that denies one storage action to a person.
+func denyStorage(t *testing.T, f *iamFixture, subject, action string) {
+	t.Helper()
+	denied := createPolicy(t, f, mustJSON(t, map[string]any{"name": "Deny " + subject + " " + strings.ReplaceAll(action, ":", " "), "statements": []map[string]any{{"effect": "deny", "actions": []string{action}, "resources": []string{"*"}}}}))
+	expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", mustJSON(t, map[string]string{"policy_id": denied.ID, "principal_type": "user", "principal_id": subject})), 201, "attach")
+}
+
+func TestDatasetListFollowsStoragePolicy(t *testing.T) {
+	datasetStore(t, nil)
+	f := newIAMFixture(t)
+	registerDataset(t, f, f.p1, "orders-secret-name", "team-data", "orders")
+	if _, err := f.repo.UpsertUserAccess(f.userName, api.UpsertUserAccessRequest{Role: "user", Services: []string{"langflow", "catalog"}, ProjectIDs: []string{f.p1}, Storage: api.StorageGrant{SizeGB: 1, Buckets: []string{"team-data"}}}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	denyStorage(t, f, f.userName, policy.StorageList)
+	for _, path := range []string{"/api/v1/datasets", "/api/v1/catalog?kind=dataset"} {
+		if body := f.user("GET", path, "").Body.String(); strings.Contains(body, "orders-secret-name") || strings.Contains(body, "team-data") {
+			t.Errorf("%s after a deny: %s", path, body)
+		}
+	}
+	if body := f.user("GET", "/api/v1/datasets", "").Body.String(); !strings.Contains(body, "denied_by_policy") {
+		t.Errorf("no reason given: %s", body)
+	}
+}
+
+// Someone who may register but not list a bucket gets no answer about it.
+func TestDatasetRegistrationFollowsStoragePolicy(t *testing.T) {
+	datasetStore(t, nil)
+	f := newIAMFixture(t)
+	f.provision("operator-1", auth.RoleOperator, nil, "langflow")
+	denyStorage(t, f, "operator-1", policy.StorageList)
+	response := f.as("operator-1", []string{auth.RoleOperator}, "POST", "/api/v1/admin/datasets", mustJSON(t, map[string]string{"project_id": f.p1, "name": "blind", "bucket": "no-such-bucket"}))
+	if response.Code != 201 || !strings.Contains(response.Body.String(), `"state":"unverified"`) {
+		t.Fatalf("%d %s", response.Code, response.Body)
+	}
+}
+
+// The check must not open an object outside the prefix, whatever a listing says.
+func TestDatasetLocationIgnoresObjectsOutsideThePrefix(t *testing.T) {
+	opened := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/object" {
+			opened++
+		}
+		_ = json.NewEncoder(w).Encode(storage.Listing{Objects: []storage.Object{{Key: "private/a.csv", Size: 9}}, Prefixes: []string{"private/more/"}})
+	}))
+	defer proxy.Close()
+	t.Setenv("STORAGE_PROXY_URL", proxy.URL)
+	f := newIAMFixture(t)
+	id, _ := registerDataset(t, f, f.p1, "orders", "team-data", "orders")
+	if got := f.admin("GET", "/api/v1/datasets/"+id+"/location", ""); !strings.Contains(got.Body.String(), `"state":"empty"`) || opened != 0 {
+		t.Fatalf("%s, %d opened", got.Body, opened)
 	}
 }

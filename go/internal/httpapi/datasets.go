@@ -80,9 +80,13 @@ func (s *Server) createProjectDataset(w http.ResponseWriter, r *http.Request) {
 	}
 	// Refuse only a location the store says is wrong. When the store cannot be
 	// asked, the dataset is saved and the response says it was not checked.
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	location, _ := findDataset(ctx, dataset)
+	// A person whose policy denies listing the bucket learns nothing about it.
+	location := datasetLocation{State: "unverified"}
+	if s.authorizerFor(r).allowed(policy.StorageList, policy.BucketResource(dataset.Bucket)) {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		location, _ = findDataset(ctx, dataset)
+	}
 	if location.State == "missing_bucket" {
 		writeError(w, 422, "bucket_not_found", "The object store has no bucket named "+dataset.Bucket+". Create it first, or check the name.")
 		return
@@ -102,13 +106,9 @@ func (s *Server) createProjectDataset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) projectDatasets(w http.ResponseWriter, r *http.Request) {
-	items, withheld := s.visibleDatasets(principal(r))
+	items, withheld, reason := s.visibleDatasets(s.authorizerFor(r))
 	response := map[string]any{"items": items, "total": len(items)}
 	if len(withheld) > 0 {
-		reason := "bucket_not_assigned"
-		if !storageAllowed(s.store, principal(r), "") {
-			reason = "no_storage_allocation"
-		}
 		// Counts only. The names and buckets stay hidden until access is given.
 		response["withheld"] = map[string]any{"by_project": withheld, "reason": reason}
 	}
@@ -116,28 +116,35 @@ func (s *Server) projectDatasets(w http.ResponseWriter, r *http.Request) {
 }
 
 // visibleDatasets returns the datasets the caller can open, and how many more
-// each of their projects has in buckets they were not given.
-func (s *Server) visibleDatasets(p auth.Principal) (items []projectDataset, withheld map[string]int) {
-	items, withheld = []projectDataset{}, map[string]int{}
+// each of their projects has, with the first thing that is missing.
+func (s *Server) visibleDatasets(a *authorizer) (items []projectDataset, withheld map[string]int, reason string) {
+	p := a.principal
+	items, withheld, reason = []projectDataset{}, map[string]int{}, "denied_by_policy"
 	for _, dataset := range store.ListDocs[projectDataset](s.store, datasetKind) {
 		switch {
 		case !projectAllowed(s.store, p, dataset.ProjectID):
-		case storageAllowed(s.store, p, dataset.Bucket):
-			items = append(items, dataset)
-		default:
+		case !storageAllowed(s.store, p, dataset.Bucket):
 			withheld[dataset.ProjectID]++
+			reason = "bucket_not_assigned"
+		case !a.allowed(policy.StorageList, policy.BucketResource(dataset.Bucket)):
+			withheld[dataset.ProjectID]++
+		default:
+			items = append(items, dataset)
 		}
 	}
-	return items, withheld
+	if !storageAllowed(s.store, p, "") {
+		reason = "no_storage_allocation"
+	}
+	return items, withheld, reason
 }
 
 // datasetCatalog lists the same datasets in the Catalog, for people who can
 // open the dataset API.
-func (s *Server) datasetCatalog(p auth.Principal) []api.CatalogItem {
-	if !auth.Allowed(p, http.MethodGet, "/api/v1/datasets") {
+func (s *Server) datasetCatalog(a *authorizer) []api.CatalogItem {
+	if !auth.Allowed(a.principal, http.MethodGet, "/api/v1/datasets") {
 		return nil
 	}
-	datasets, _ := s.visibleDatasets(p)
+	datasets, _, _ := s.visibleDatasets(a)
 	items := make([]api.CatalogItem, 0, len(datasets))
 	for _, dataset := range datasets {
 		metadata := []string{"project " + dataset.ProjectID}
@@ -212,10 +219,15 @@ func findDataset(ctx context.Context, dataset projectDataset) (datasetLocation, 
 	default:
 		return datasetLocation{State: "unverified"}, ""
 	}
-	location, first := datasetLocation{State: "empty", Folders: len(listing.Prefixes)}, ""
+	location, first := datasetLocation{State: "empty"}, ""
+	for _, folder := range listing.Prefixes {
+		if strings.HasPrefix(folder, dataset.Prefix) {
+			location.Folders++
+		}
+	}
 	for _, object := range listing.Objects {
-		if strings.HasSuffix(object.Key, "/") {
-			continue // A folder marker, not a file.
+		if strings.HasSuffix(object.Key, "/") || !dataset.holds(object.Key) {
+			continue // A folder marker, or not part of this dataset.
 		}
 		location.Objects++
 		if first == "" && object.Size > 0 {

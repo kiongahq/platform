@@ -117,9 +117,12 @@ func (b *Browser) get(rawPath string, query url.Values) (*http.Response, error) 
 		defer func() { _ = response.Body.Close() }()
 		raw, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
 		var body struct {
-			Code string `xml:"Code"`
+			XMLName xml.Name `xml:"Error"`
+			Code    string   `xml:"Code"`
 		}
-		_ = xml.Unmarshal(raw, &body)
+		if xml.Unmarshal(raw, &body) != nil {
+			body.Code = "" // Not a store's error document, so it proves nothing.
+		}
 		return nil, &StoreError{Status: response.StatusCode, Code: body.Code, text: fmt.Sprintf("object store returned %s: %s", response.Status, strings.TrimSpace(string(raw)))}
 	}
 	return response, nil
@@ -145,7 +148,7 @@ func Problem(err error) string {
 		return "not_configured"
 	case !errors.As(err, &refused):
 		return "unreachable"
-	case refused.Code == "NoSuchBucket":
+	case refused.Status == http.StatusNotFound && refused.Code == "NoSuchBucket":
 		return "missing_bucket"
 	case refused.Status == http.StatusNotFound:
 		return "not_found"

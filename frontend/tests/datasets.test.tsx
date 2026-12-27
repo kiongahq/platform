@@ -39,7 +39,7 @@ const list = { "/api/v1/datasets": { items: [orders] } };
 test("each location state reads differently and only a file that opened counts as readable", async () => {
   let state = "";
   const { view, urls } = open({ ...list, "/api/v1/datasets/ds-1/location": () => ({ body: { state } }) });
-  const check = await view.findByRole("button", { name: "Check location" }) as HTMLButtonElement;
+  const check = await view.findByRole("button", { name: "Check location of orders" }) as HTMLButtonElement;
   assert.equal(document.activeElement?.id, "project-datasets");
   assert.equal(urls.some(url => url.endsWith("/location")), false);
   const seen = new Set<string>();
@@ -57,7 +57,7 @@ test("each location state reads differently and only a file that opened counts a
 
 test("a refused check shows the gateway's reason", async () => {
   const { view } = open({ ...list, "/api/v1/datasets/ds-1/location": () => ({ status: 403, body: { error: "access_denied", message: "A policy denies storage:List." } }) });
-  fireEvent.click(await view.findByRole("button", { name: "Check location" }));
+  fireEvent.click(await view.findByRole("button", { name: "Check location of orders" }));
   await view.findByText(/A policy denies storage:List/);
 });
 
@@ -105,10 +105,47 @@ test("a slow preview never replaces the file opened after it", async () => {
   assert.equal(view.queryByRole("columnheader", { name: /slow/ }), null);
 });
 
+test("opening a file again ignores its earlier, slower answer", async () => {
+  const base = "/api/v1/datasets/ds-1", waiting: Array<(answer: Answer) => void> = [];
+  const { view } = open({
+    ...list,
+    [`${base}/objects?prefix=`]: { objects: [file("a.csv")], prefixes: [] },
+    [`${base}/preview?key=orders%2Fa.csv`]: () => new Promise<Answer>(resolve => { waiting.push(resolve); }),
+  });
+  fireEvent.click(await view.findByRole("button", { name: "Browse files in orders" }));
+  const again = await view.findByRole("button", { name: "Preview a.csv" });
+  fireEvent.click(again);
+  fireEvent.click(again);
+  await waitFor(() => assert.equal(waiting.length, 2));
+  waiting[1]({ body: table([{ name: "new", type: "text", empty: 0 }], [["x"]]) });
+  await view.findByRole("columnheader", { name: /new/ });
+  waiting[0]({ status: 502, body: { error: "storage_unreachable", message: "Old failure" } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(view.queryByText(/Old failure/), null);
+  view.getByRole("columnheader", { name: /new/ });
+  assert.equal(view.getByRole("region", { name: "Scrollable preview" }).tabIndex, 0);
+});
+
+test("registering a dataset reports what the store said about it", async () => {
+  const admin: any = { ...engineer, roles: ["admin"] };
+  globalThis.fetch = (async (input: any, init: any) => {
+    const body = init?.method === "POST" ? { ...orders, location: { state: "unverified" } }
+      : String(input) === "/api/v1/project-options" ? { items: [{ id: "p1", name: "Atlas" }] } : { items: [] };
+    return new Response(JSON.stringify(body), { status: init?.method === "POST" ? 201 : 200 });
+  }) as any;
+  const view = render(<LangflowView view="langflow" identity={admin} project="p1" resource="datasets" onNavigate={() => {}} />);
+  fireEvent.click(await view.findByRole("button", { name: "Register project datasets" }));
+  fireEvent.change(view.getByLabelText(/^Name/), { target: { value: "orders" } });
+  fireEvent.change(view.getByLabelText(/^Bucket/), { target: { value: "team-data" } });
+  fireEvent.click(view.getByRole("button", { name: "Register" }));
+  await view.findByText(/Registered orders. The object store could not be asked/);
+});
+
 test("datasets without storage access are counted for the chosen project, with the reason", async () => {
   for (const [project, reason, text] of [
-    ["p1", "bucket_not_assigned", /2 more datasets are registered here, but in a bucket you were not given/],
+    ["p1", "bucket_not_assigned", /2 more datasets are registered here, but you were not given every bucket they use/],
     ["p2", "no_storage_allocation", /1 more dataset is registered here, but your account has no storage allocation/],
+    ["p1", "denied_by_policy", /2 more datasets are registered here, but an access policy/],
     ["", "bucket_not_assigned", /3 more datasets are/],
   ] as const) {
     const { view } = open({ "/api/v1/datasets": { items: [], withheld: { by_project: { p1: 2, p2: 1 }, reason } } }, project);

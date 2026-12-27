@@ -157,6 +157,9 @@ func TestProblemNamesTheCause(t *testing.T) {
 		{404, `<html>Not found</html>`, "not_found"},
 		{403, `<Error><Code>AccessDenied</Code></Error>`, "access_denied"},
 		{503, `busy`, "unreachable"},
+		{503, `<Error><Code>NoSuchBucket</Code></Error>`, "unreachable"},
+		{404, `<Error><Code>NoSuchBucket</Code><Mess`, "not_found"},
+		{404, `<html><Code>NoSuchBucket</Code></html>`, "not_found"},
 	} {
 		if got := answer(test.status, test.body); got != test.want {
 			t.Errorf("%d %s: %s, want %s", test.status, test.body, got, test.want)

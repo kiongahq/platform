@@ -14,6 +14,9 @@ const locations: Record<string, string> = {
   unverified: "The object store could not be asked. Check storage setup, then try again.",
 };
 
+/** What a location answer means. An answer this console does not know is not a success. */
+export const locationText = (state?: string) => locations[state || ""] || locations.unverified;
+
 /** Checks one dataset's location on request, and browses its files. */
 export function DatasetActions({ dataset }: { dataset: Entity }) {
   const [status, setStatus] = useState(""), [busy, setBusy] = useState(false), [open, setOpen] = useState(false);
@@ -22,7 +25,7 @@ export function DatasetActions({ dataset }: { dataset: Entity }) {
     setStatus("Checking storage…");
     try {
       const location = await request<Entity>(`/api/v1/datasets/${encodeURIComponent(dataset.id)}/location`);
-      setStatus(locations[location?.state] || locations.unverified);
+      setStatus(locationText(location?.state));
     } catch (failure) {
       setStatus(errorMessage(failure));
     } finally {
@@ -30,7 +33,7 @@ export function DatasetActions({ dataset }: { dataset: Entity }) {
     }
   }
   return <>
-    <button disabled={busy} onClick={check}>Check location</button>
+    <button aria-label={`Check location of ${dataset.name}`} disabled={busy} onClick={check}>Check location</button>
     <button aria-label={`Browse files in ${dataset.name}`} onClick={() => setOpen(true)}>Browse files</button>
     <span role="status">{status}</span>
     {open && <Modal title={`Files in ${dataset.name}`} onClose={() => setOpen(false)}><DatasetFiles dataset={dataset} /></Modal>}
@@ -40,29 +43,29 @@ export function DatasetActions({ dataset }: { dataset: Entity }) {
 function DatasetFiles({ dataset }: { dataset: Entity }) {
   const root: string = dataset.prefix || "";
   const [folder, setFolder] = useState(""), [file, setFile] = useState(""), [table, setTable] = useState<Entity | null>(null), [error, setError] = useState("");
-  const latest = useRef("");
+  const latest = useRef(0);
   const base = `/api/v1/datasets/${encodeURIComponent(dataset.id)}`;
   const listing = useQuery<Entity>(`${base}/objects?prefix=${encodeURIComponent(folder)}`);
   const inside = (key: string) => key.startsWith(root) ? key.slice(root.length) : key;
   const files = (listing.data?.objects || []).filter((item: Entity) => !item.key.endsWith("/"));
   const folders: string[] = listing.data?.prefixes || [];
   function openFolder(next: string) {
-    latest.current = "";
+    latest.current++;
     setFolder(next);
     setFile("");
     setTable(null);
     setError("");
   }
   async function preview(key: string) {
-    latest.current = key;
+    const asked = ++latest.current;
     setFile(key);
     setTable(null);
     setError("");
     try {
       const next = await request<Entity>(`${base}/preview?key=${encodeURIComponent(key)}`);
-      if (latest.current === key) setTable(next);
+      if (latest.current === asked) setTable(next);
     } catch (failure) {
-      if (latest.current === key) setError(errorMessage(failure));
+      if (latest.current === asked) setError(errorMessage(failure));
     }
   }
   return <div className="stack">
@@ -83,7 +86,7 @@ function DatasetFiles({ dataset }: { dataset: Entity }) {
         <p>{table.partial
           ? `First ${table.rows.length} rows. Types are inferred from the first ${table.rows_read} rows, so later rows may differ.`
           : `All ${table.rows.length} rows. Types are inferred from the values.`}</p>
-        <div className="table-wrap"><table>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable preview"><table>
           <thead><tr>{table.columns.map((column: Entity) => <th key={column.name} scope="col">{column.name}<br /><small>{column.type}{column.empty > 0 && column.type !== "empty" ? `, ${column.empty} empty` : ""}</small></th>)}</tr></thead>
           <tbody>{table.rows.map((row: string[], index: number) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
         </table></div>
@@ -97,7 +100,10 @@ export function WithheldDatasets({ data, project }: { data: Entity | null | unde
   const counts: Record<string, number> = data?.withheld?.by_project || {};
   const count = project ? counts[project] || 0 : Object.values(counts).reduce((sum, value) => sum + value, 0);
   if (!count) return null;
-  return <p role="note">{count === 1 ? "1 more dataset is" : `${count} more datasets are`} registered here, but {data?.withheld?.reason === "no_storage_allocation"
-    ? "your account has no storage allocation. Ask an administrator for storage and access to the dataset bucket."
-    : "in a bucket you were not given. Ask an administrator for access to the dataset bucket."}</p>;
+  const reasons: Record<string, string> = {
+    no_storage_allocation: "your account has no storage allocation. Ask an administrator for storage and access to the dataset bucket.",
+    bucket_not_assigned: "you were not given every bucket they use. Ask an administrator for access.",
+    denied_by_policy: "an access policy stops you from listing the bucket. Ask an administrator to review it.",
+  };
+  return <p role="note">{count === 1 ? "1 more dataset is" : `${count} more datasets are`} registered here, but {reasons[data?.withheld?.reason] || "you do not have access. Ask an administrator."}</p>;
 }
