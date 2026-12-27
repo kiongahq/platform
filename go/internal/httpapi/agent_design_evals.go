@@ -315,23 +315,33 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 
 // pruneEvaluations keeps the newest finished evaluations of a design, and
 // deletes the runs of the ones it removes (bounded retention). Evaluations a
-// published version cites are kept.
+// published version cites are kept. When something cannot be read, nothing is
+// deleted; the next evaluation prunes again.
 func (s *Server) pruneEvaluations(designID, actorName string) {
 	const keep = 20
-	cited := map[string]bool{}
-	for _, version := range versionsOf(s.store, designID) {
-		if version.Evaluation != nil {
-			cited[version.Evaluation.ID] = true
-		}
-	}
-	items := []agentEvaluation{}
-	for _, item := range store.ListDocs[agentEvaluation](s.store, agentEvaluationKind) {
-		if item.DesignID == designID {
-			items = append(items, item)
-		}
+	items, err := docsOfDesign[agentEvaluation](s.store, agentEvaluationKind, designID)
+	if err != nil {
+		log.Printf("agent evaluations of %s not pruned: %v", designID, err)
+		return
 	}
 	if len(items) <= keep {
 		return
+	}
+	versions, err := versionsOf(s.store, designID)
+	if err != nil {
+		log.Printf("agent evaluations of %s not pruned: %v", designID, err)
+		return
+	}
+	runs, err := docsOfDesign[designRun](s.store, designRunKind, designID)
+	if err != nil {
+		log.Printf("agent evaluations of %s not pruned: %v", designID, err)
+		return
+	}
+	cited := map[string]bool{}
+	for _, version := range versions {
+		if version.Evaluation != nil {
+			cited[version.Evaluation.ID] = true
+		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
 	removed := map[string]bool{}
@@ -343,7 +353,7 @@ func (s *Server) pruneEvaluations(designID, actorName string) {
 			removed[item.ID] = true
 		}
 	}
-	for _, run := range store.ListDocs[designRun](s.store, designRunKind) {
+	for _, run := range runs {
 		if removed[run.EvaluationID] {
 			_ = s.store.DeleteDocument(designRunKind, run.ID, "agent_design_run.pruned", actorName)
 		}
@@ -372,12 +382,15 @@ func (s *Server) designEvaluations(w http.ResponseWriter, r *http.Request) {
 		// saved revision would publish.
 		CoversCurrent bool `json:"covers_current"`
 	}
+	evaluations, err := docsOfDesign[agentEvaluation](s.store, agentEvaluationKind, design.ID)
+	if err != nil {
+		writeUnreadable(w, "evaluations_unavailable", "The evaluations of this design could not be read. Try again.", err)
+		return
+	}
 	items := []evaluationView{}
-	for _, item := range store.ListDocs[agentEvaluation](s.store, agentEvaluationKind) {
-		if item.DesignID == design.ID {
-			item.Cases = nil
-			items = append(items, evaluationView{agentEvaluation: item, CoversCurrent: item.covers(hash, design.Output)})
-		}
+	for _, item := range evaluations {
+		item.Cases = nil
+		items = append(items, evaluationView{agentEvaluation: item, CoversCurrent: item.covers(hash, design.Output)})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
 	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})

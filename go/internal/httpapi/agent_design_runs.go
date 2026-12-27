@@ -336,8 +336,13 @@ func (s *Server) prepareDesignRun(caller runCaller, design agentDesign, graph ag
 	}
 	subject := caller.principal.Subject
 	if caller.idempotencyKey != "" {
-		for _, existing := range store.ListDocs[designRun](s.store, designRunKind) {
-			if existing.DesignID == design.ID && existing.Subject == subject && existing.IdempotencyKey == caller.idempotencyKey {
+		runs, err := docsOfDesign[designRun](s.store, designRunKind, design.ID)
+		if err != nil {
+			log.Printf("agent designer: runs_unavailable: %v", err)
+			return designRun{}, "", nil, 503, &runStartError{code: "runs_unavailable", message: "Earlier runs could not be read, so this run was not started. Try again with the same Idempotency-Key."}
+		}
+		for _, existing := range runs {
+			if existing.Subject == subject && existing.IdempotencyKey == caller.idempotencyKey {
 				return existing, "", nil, 200, nil
 			}
 		}

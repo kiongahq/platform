@@ -58,6 +58,12 @@ func Documents(t *testing.T, docs store.Documents, kind string) {
 	if all := store.ListDocs[sampleDoc](docs, kind); len(all) != 2 {
 		t.Fatalf("list: %+v", all)
 	}
+	if all, err := docs.AllDocuments(kind); err != nil || len(all) != 2 {
+		t.Fatalf("all: %s %v", all, err)
+	}
+	if none, err := docs.AllDocuments(kind + "_unused"); err != nil || len(none) != 0 {
+		t.Fatalf("all of an unused kind: %s %v", none, err)
+	}
 	if err := docs.DeleteDocument(kind, "a", "sample.deleted", "tester"); err != nil {
 		t.Fatal(err)
 	}

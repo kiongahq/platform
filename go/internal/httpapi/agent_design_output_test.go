@@ -222,7 +222,10 @@ func TestVersionPublishedWithoutEvaluationCanBeRepublishedAndDeployed(t *testing
 		}
 		ids[decodeInto[agentVersion](t, response).ID] = true
 	}
-	versions := versionsOf(s.repo, design.ID)
+	versions, err := versionsOf(s.repo, design.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if created != 1 || len(ids) != 1 || len(versions) != 2 || versions[0].Version != 2 {
 		t.Fatalf("%d created, %d IDs, %d versions", created, len(ids), len(versions))
 	}

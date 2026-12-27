@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -207,7 +209,11 @@ func (s *Server) designVersions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "design not found")
 		return
 	}
-	items := versionsOf(s.store, design.ID)
+	items, err := versionsOf(s.store, design.ID)
+	if err != nil {
+		writeUnreadable(w, "versions_unavailable", "The published versions of this design could not be read. Try again.", err)
+		return
+	}
 	deployments := map[string][]api.Agent{}
 	for _, agent := range s.authorizerFor(r).visibleAgents(filterAgents(s.store.Agents(), allowedProjectIDs(s.store, principal(r)))) {
 		if agent.GraphModule == nativeGraphModule && agent.SnapshotID != "" {
@@ -257,15 +263,54 @@ func (s *Server) projectVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 }
 
-func versionsOf(docs store.Documents, designID string) []agentVersion {
-	items := []agentVersion{}
-	for _, item := range store.ListDocs[agentVersion](docs, agentVersionKind) {
-		if item.DesignID == designID {
-			items = append(items, item)
-		}
+// docsOfDesign returns every document of a kind that belongs to a design, or
+// an error when one may be missing, so that a failed read is never taken for
+// "none". A damaged document of another design does not matter here.
+func docsOfDesign[T any](docs store.Documents, kind, designID string) ([]T, error) {
+	rows, err := docs.AllDocuments(kind)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Version > items[j].Version })
-	return items
+	items := []T{}
+	for _, raw := range rows {
+		var owner struct {
+			DesignID string `json:"design_id"`
+		}
+		if err := json.Unmarshal(raw, &owner); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", kind, err)
+		}
+		if owner.DesignID != designID {
+			continue
+		}
+		var item T
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, fmt.Errorf("decode %s of %s: %w", kind, designID, err)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// writeUnreadable reports a failed read as retryable. The cause goes to the
+// log, not to the caller.
+func writeUnreadable(w http.ResponseWriter, code, message string, err error) {
+	log.Printf("agent designer: %s: %v", code, err)
+	writeError(w, http.StatusServiceUnavailable, code, message)
+}
+
+// versionsOf returns every version of a design, the highest number first.
+func versionsOf(docs store.Documents, designID string) ([]agentVersion, error) {
+	items, err := docsOfDesign[agentVersion](docs, agentVersionKind, designID)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Version != items[j].Version {
+			return items[i].Version > items[j].Version
+		}
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+	return items, nil
 }
 
 func (s *Server) ownedVersion(r *http.Request) (agentVersion, bool) {
@@ -358,6 +403,10 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 		item.Subflows = flows
 	}
 	saved, created, err := s.storeVersion(item, actor(r))
+	if errors.Is(err, errVersionsUnreadable) {
+		writeUnreadable(w, "versions_unavailable", "The published versions of this design could not be read, so nothing was published. Try again.", err)
+		return
+	}
 	if err == nil && !created {
 		writeJSON(w, 200, saved)
 		return
@@ -365,21 +414,29 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, saved, err, 201)
 }
 
+var errVersionsUnreadable = errors.New("published versions could not be read")
+
 // storeVersion saves item as the design's next version, or returns the
 // version that already holds the same behavior and evaluation. The ID comes
 // from the design and the version number, so of two publishes racing for one
 // number, on any replica, one is stored; the other looks again and finds it
-// or takes the next number.
+// or takes the next number. Older versions have random IDs that cannot
+// collide, so nothing is saved unless every version was read.
 func (s *Server) storeVersion(item agentVersion, actorName string) (agentVersion, bool, error) {
 	for attempt := 0; attempt < 10; attempt++ {
+		versions, err := versionsOf(s.store, item.DesignID)
+		if err != nil {
+			return agentVersion{}, false, fmt.Errorf("%w: %w", errVersionsUnreadable, err)
+		}
 		item.Version = 1
-		for index, existing := range versionsOf(s.store, item.DesignID) {
-			if index == 0 {
-				item.Version = existing.Version + 1
-			}
-			// The same graph can be published later with a passing evaluation.
-			// Published versions never change, so that is a new version; a retry
-			// with the same evaluation is not.
+		if len(versions) > 0 {
+			item.Version = versions[0].Version + 1
+		}
+		// The same graph can be published later with a passing evaluation.
+		// Published versions never change, so that is a new version; a retry
+		// with the same evaluation is not. The lowest number that matches
+		// wins, so a request gets the same answer after later versions exist.
+		for _, existing := range slices.Backward(versions) {
 			if existing.ContentSHA256 == item.ContentSHA256 && existing.Output.equal(item.Output) &&
 				(item.Evaluation == nil || (existing.Evaluation != nil && existing.Evaluation.ID == item.Evaluation.ID)) {
 				return existing, false, nil
