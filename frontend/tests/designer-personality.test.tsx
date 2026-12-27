@@ -116,26 +116,31 @@ test("the playground offers on-demand voice only for the agent's completed respo
   assert.ok(view.getByText("Check the proposal against the handbook."));
 });
 
+/** Answers the reads of a run's events one at a time, only when the test says so.
+ * Each state then stays on the page until the test has looked at it. */
+function heldEvents() {
+  const fixture = globalThis.fetch;
+  const waiting: ((response: Response) => void)[] = [];
+  globalThis.fetch = (url, options) => String(url).includes("/runs/run-1/events")
+    ? new Promise((give) => waiting.push(give)) : fixture(url, options);
+  return async (events: object[], done = false) => {
+    await waitFor(() => assert.equal(waiting.length, 1, "the page asks for the next events"), {timeout:5000});
+    waiting.pop()!(Response.json({events, done}));
+  };
+}
+
 test("node activity follows the event stream and stops on cancellation", async () => {
   const {view} = await designer("Hello").open();
-  const fetchFixture = globalThis.fetch;
-  let started = false;
-  globalThis.fetch = async (url, options) => {
-    if (!String(url).includes("/runs/run-1/events")) return fetchFixture(url, options);
-    if (started) return Response.json({events:[{type:"run.cancelled",seq:3}],done:true});
-    started = true;
-    return Response.json({events:[
-      {type:"node.completed",seq:1,node_id:"input"},
-      {type:"node.started",seq:2,node_id:"chat"},
-    ],done:false});
-  };
+  const send = heldEvents();
   const input = view.getByRole("textbox", {name:"Message"});
   fireEvent.change(input, {target:{value:"Test"}});
   fireEvent.submit(input.closest("form")!);
   const activity = () => view.container.querySelector('[data-design-node="chat"] .node-activity')?.textContent;
+  await send([{type:"node.completed",seq:1,node_id:"input"}, {type:"node.started",seq:2,node_id:"chat"}]);
   await waitFor(() => assert.equal(activity(), "running"));
   view.getByText("Working…");
-  await waitFor(() => assert.equal(activity(), undefined), {timeout:3000});
+  await send([{type:"run.cancelled",seq:3}], true);
+  await waitFor(() => assert.equal(activity(), undefined));
   assert.equal(view.queryByText("Working…"), null);
   assert.equal(view.container.querySelector('[data-design-node="input"] .node-activity')?.textContent,"succeeded");
 });
@@ -155,26 +160,18 @@ test("only the selected output feeds an active edge, including error and branch 
 
 test("the designer pauses activity during approval and resumes on resolution", async () => {
   const {view} = await designer("Hello").open();
-  const fixture = globalThis.fetch;
-  let call = 0;
-  const events = [
-    {type:"approval.requested", approval_id:"check", node_id:"chat"},
-    {type:"approval.resolved", approval_id:"check", node_id:"chat"},
-    {type:"run.cancelled"},
-  ];
-  globalThis.fetch = async (url, options) => {
-    if (!String(url).includes("/runs/run-1/events")) return fixture(url, options);
-    const event = events[call++];
-    return Response.json({events:[{...event,seq:call}],done:call === events.length});
-  };
+  const send = heldEvents();
   const input = view.getByRole("textbox", {name:"Message"});
   fireEvent.change(input, {target:{value:"Test"}});
   fireEvent.submit(input.closest("form")!);
   const status = () => view.container.querySelector('[data-design-node="chat"] .node-activity')?.textContent;
+  await send([{type:"approval.requested", seq:1, approval_id:"check", node_id:"chat"}]);
   await view.findByText("Waiting for approval");
-  assert.equal(status(), "waiting");
-  assert.equal(view.queryByText("Working…"), null);
-  await view.findByText("Working…", {}, {timeout:3000});
-  assert.equal(status(), "running");
-  await waitFor(() => assert.equal(status(), undefined), {timeout:3000});
+  await waitFor(() => assert.equal(status(), "waiting"));
+  assert.equal(view.queryByText("Working…")?.textContent, undefined);
+  await send([{type:"approval.resolved", seq:2, approval_id:"check", node_id:"chat"}]);
+  await view.findByText("Working…");
+  await waitFor(() => assert.equal(status(), "running"));
+  await send([{type:"run.cancelled", seq:3}], true);
+  await waitFor(() => assert.equal(status(), undefined));
 });
