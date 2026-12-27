@@ -49,12 +49,35 @@ request. Use an explicit deny when the intent is to prohibit an action regardles
 of another allow. Deleting a grant alone does not implement a deny.
 
 Policies retain revisions and changes are audited. Group membership and policy
-attachments do not create nested inheritance. The last administrator cannot be
-removed through access management, and a change that could remove one is refused
-with status 503 while the other profiles cannot be read. Simulating another
-user's identity uses its provisioned profile; identity-provider-only roles may
-be absent from that preview, so compare the actual user's effective-policy view
-when investigating a decision.
+attachments do not create nested inheritance. Simulating another user's identity
+uses its provisioned profile; identity-provider-only roles may be absent from
+that preview, so compare the actual user's effective-policy view when
+investigating a decision.
+
+### The last administrator
+
+Suspending, demoting or removing the last administrator is refused with status
+409. The gateway makes one change to an access profile at a time in the whole
+installation, and decides on the profiles as they are stored at that moment.
+These count as administrators:
+
+- everyone with an access profile that has the administrator role and is not
+  suspended
+- the local administrator from the gateway's settings, while local sign-in is on
+  and that account has no access profile
+- the person making the change, if the identity provider makes them an
+  administrator and they have no access profile. The gateway knows other
+  identity-provider administrators only once they have a profile, so it cannot
+  count them.
+
+Two administrators may act on each other at the same moment. The first change
+goes through. The second is refused with status 403, because the person making
+it no longer has the access they signed in with. If you rely on
+identity-provider administrators, give at least one of them an administrator
+profile as well.
+
+The rule goes by role. A policy that denies an administrator an action does not
+change the count.
 
 ### When access records cannot be read
 
@@ -63,7 +86,7 @@ group, policy, access request or API key that decides a request, it refuses the
 request and changes nothing. The answer is normally status 503: send the same
 request again later. The cause is in the gateway log only. A workspace session
 stays valid, and open sign-up creates no profile until it can check for an
-earlier one.
+earlier one. A change that could remove the last administrator is refused too.
 
 Published blog articles (`GET /api/v1/blogs` and `GET /api/v1/blogs/{slug}`)
 are open to everyone and do not depend on the reader's profile.

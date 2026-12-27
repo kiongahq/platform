@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -29,6 +30,30 @@ type lookupStore struct {
 	listErr error
 	// beforeCreate runs after a token request was checked, before it is stored.
 	beforeCreate func()
+	// beforeChange runs after a profile change was requested, before the store
+	// checks and writes it. changeErr fails the change.
+	beforeChange func()
+	changeErr    error
+}
+
+func (s *lookupStore) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest, actor string, checks ...store.AccessCheck) (api.UserAccess, error) {
+	if s.beforeChange != nil {
+		s.beforeChange()
+	}
+	if s.changeErr != nil {
+		return api.UserAccess{}, s.changeErr
+	}
+	return s.Repository.UpsertUserAccess(subject, req, actor, checks...)
+}
+
+func (s *lookupStore) DeleteUserAccess(subject, actor string, checks ...store.AccessCheck) error {
+	if s.beforeChange != nil {
+		s.beforeChange()
+	}
+	if s.changeErr != nil {
+		return s.changeErr
+	}
+	return s.Repository.DeleteUserAccess(subject, actor, checks...)
 }
 
 func (s *lookupStore) CreateAPIToken(subject string, req api.CreateAPITokenRequest) (api.CreatedAPIToken, error) {
@@ -257,8 +282,8 @@ func expectUnavailable(t *testing.T, what string, response *httptest.ResponseRec
 }
 
 // An operator may not take away the last administrator. The bootstrap
-// administrator counts as another one only when they certainly have no
-// profile: here they have one that restricts them.
+// administrator counts as another one only while they have no profile: here
+// they have one that restricts them.
 func TestLastAdministratorCheckFailsClosed(t *testing.T) {
 	t.Setenv("OIDC_ISSUER", "")
 	t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
@@ -277,41 +302,184 @@ func TestLastAdministratorCheckFailsClosed(t *testing.T) {
 		"remove": func() *httptest.ResponseRecorder {
 			return f.signedIn("operator", auth.RoleOperator, http.MethodDelete, "/api/v1/admin/users/last-admin", "")
 		},
-	}
-	stillAdmin := func(what string) {
-		t.Helper()
-		if access, err := f.repository.AccessFor("last-admin"); err != nil || access.Role != auth.RoleAdmin || access.Disabled {
-			t.Fatalf("%s took the last administrator away: %+v %v", what, access, err)
-		}
+		// The store trims the subject, so this is the same person.
+		"demote with a padded name": func() *httptest.ResponseRecorder {
+			return f.signedIn("operator", auth.RoleOperator, http.MethodPut, "/api/v1/admin/users/%20last-admin", `{"email":"last-admin@example.com","role":"viewer"}`)
+		},
 	}
 	for name, change := range changes {
-		for _, unread := range []string{"admin", "last-admin"} {
-			lookup.err, lookup.only = errLookup, unread
-			expectUnavailable(t, name+" with the profile of "+unread+" unreadable", change())
-			stillAdmin(name)
+		for _, unreadable := range []bool{true, false} {
+			lookup.changeErr = nil
+			if unreadable {
+				lookup.changeErr = errors.Join(store.ErrUnavailable, errLookup)
+				expectUnavailable(t, name+" while the profiles are unreadable", change())
+			} else if response := change(); response.Code != http.StatusConflict {
+				t.Errorf("%s = %d, want 409: %s", name, response.Code, response.Body.String())
+			}
+			if access, err := f.repository.AccessFor("last-admin"); err != nil || access.Role != auth.RoleAdmin || access.Disabled {
+				t.Fatalf("%s took the last administrator away: %+v %v", name, access, err)
+			}
 		}
-		lookup.err = nil
-		if response := change(); response.Code != http.StatusConflict {
-			t.Errorf("%s = %d, want 409: %s", name, response.Code, response.Body.String())
-		}
-		stillAdmin(name)
 	}
 }
 
-func TestLastAdministratorCheckNeedsTheProfileList(t *testing.T) {
-	f, lookup := newLookupFixture(t)
-	f.profile("one", auth.RoleAdmin, false)
-	f.profile("two", auth.RoleAdmin, false)
-	server := &Server{store: lookup}
-	request := newTestRequest(http.MethodDelete, "/api/v1/admin/users/one", nil)
-	request = request.WithContext(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "operator", Roles: []string{auth.RoleOperator}}))
-	lookup.listErr = errLookup
-	if _, err := server.wouldRemoveLastAdmin(request, "one"); !errors.Is(err, errLookup) {
-		t.Errorf("unreadable profiles: %v, want the error", err)
+// Two administrators take each other's access away at the same moment. Both
+// requests have passed every check on the caller before either change is
+// made. One succeeds, the other is refused, and an administrator is left.
+func TestAdministratorsRemovingEachOtherLeaveOne(t *testing.T) {
+	const suspend, demote, remove = "suspend", "demote", "remove"
+	for name, test := range map[string]struct {
+		issuer string
+		people [2]string
+		// profiles says who has a stored administrator profile. The others
+		// are administrators through their sign-in only.
+		profiles [2]bool
+	}{
+		"both have profiles":                       {"https://idp.example.com", [2]string{"ada", "bea"}, [2]bool{true, true}},
+		"bootstrap administrator and a profile":    {"", [2]string{"admin", "bea"}, [2]bool{false, true}},
+		"identity provider and a profile":          {"https://idp.example.com", [2]string{"ida", "bea"}, [2]bool{false, true}},
+		"both known to the identity provider only": {"https://idp.example.com", [2]string{"ida", "ivo"}, [2]bool{}},
+	} {
+		for _, actions := range [][2]string{{suspend, suspend}, {demote, demote}, {remove, remove}, {suspend, remove}, {demote, suspend}} {
+			t.Run(name+"/"+actions[0]+" and "+actions[1], func(t *testing.T) {
+				t.Setenv("OIDC_ISSUER", test.issuer)
+				t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
+				t.Setenv("KIONGA_LOCAL_ROLE", "")
+				t.Setenv("KIONGA_LOCAL_LOGIN", "")
+				for round := 0; round < 5; round++ {
+					f, lookup := newLookupFixture(t)
+					for i, person := range test.people {
+						if test.profiles[i] {
+							f.profile(person, auth.RoleAdmin, false)
+						}
+					}
+					var arrived sync.WaitGroup
+					arrived.Add(2)
+					lookup.beforeChange = func() { arrived.Done(); arrived.Wait() }
+					codes := make(chan int, 2)
+					for i, person := range test.people {
+						target, action := test.people[1-i], actions[i]
+						if action == remove && !test.profiles[1-i] {
+							action = suspend // there is no profile to remove
+						}
+						go func() {
+							method, body := http.MethodPut, `{"role":"admin","disabled":true}`
+							switch action {
+							case demote:
+								body = `{"role":"viewer"}`
+							case remove:
+								method, body = http.MethodDelete, ""
+							}
+							codes <- f.signedIn(person, auth.RoleAdmin, method, "/api/v1/admin/users/"+target, body).Code
+						}()
+					}
+					done, refused := 0, 0
+					for range test.people {
+						switch code := <-codes; code {
+						case http.StatusOK, http.StatusNoContent:
+							done++
+						case http.StatusForbidden, http.StatusConflict:
+							refused++
+						default:
+							t.Errorf("unexpected status %d", code)
+						}
+					}
+					left := 0
+					for i, person := range test.people {
+						access, err := f.repository.AccessFor(person)
+						if err == nil && access.Role == auth.RoleAdmin && !access.Disabled || errors.Is(err, store.ErrNotFound) && !test.profiles[i] {
+							left++
+						}
+					}
+					if done != 1 || refused != 1 || left != 1 {
+						t.Fatalf("round %d: %d done, %d refused, %d administrators left; want one of each", round, done, refused, left)
+					}
+				}
+			})
+		}
 	}
-	lookup.listErr = nil
-	if last, err := server.wouldRemoveLastAdmin(request, "one"); err != nil || last {
-		t.Errorf("with a second administrator: %v %v, want false", last, err)
+}
+
+// Who counts as an administrator that remains, and whose request is refused
+// because their own access has changed.
+func TestAdministratorCheckCounts(t *testing.T) {
+	admin := func(subject string) api.UserAccess { return api.UserAccess{Subject: subject, Role: auth.RoleAdmin} }
+	suspended := func(subject string) api.UserAccess {
+		return api.UserAccess{Subject: subject, Role: auth.RoleAdmin, Disabled: true}
+	}
+	viewer := func(subject string) api.UserAccess { return api.UserAccess{Subject: subject, Role: auth.RoleViewer} }
+	operator := func(subject string) api.UserAccess { return api.UserAccess{Subject: subject, Role: auth.RoleOperator} }
+	stored := func(subject, role string) auth.Principal {
+		return auth.Principal{Subject: subject, Roles: []string{role}, Provisioned: true}
+	}
+	directory := auth.Principal{Subject: "ida", Roles: []string{auth.RoleAdmin}}
+	const sso, local, both = "sso", "local", "both"
+	for name, test := range map[string]struct {
+		signIn, localRole string
+		caller            auth.Principal
+		target            string
+		profiles          []api.UserAccess
+		grant             bool
+		want              error
+	}{
+		"another administrator profile remains":      {sso, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), admin("bea"), operator("olga")}, false, nil},
+		"the caller's own profile remains":           {sso, "", stored("bea", auth.RoleAdmin), "ada", []api.UserAccess{admin("ada"), admin("bea")}, false, nil},
+		"a suspended administrator does not remain":  {sso, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), suspended("bea"), operator("olga")}, false, errLastAdmin},
+		"an operator does not count":                 {sso, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), operator("olga")}, false, errLastAdmin},
+		"only the first record of a person counts":   {sso, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), viewer("bea"), admin("bea"), operator("olga")}, false, errLastAdmin},
+		"a calling directory administrator remains":  {sso, "", directory, "ada", []api.UserAccess{admin("ada")}, false, nil},
+		"a directory operator does not":              {sso, "", auth.Principal{Subject: "ida", Roles: []string{auth.RoleOperator}}, "ada", []api.UserAccess{admin("ada")}, false, errLastAdmin},
+		"no local sign-in, no bootstrap":             {sso, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), operator("olga")}, false, errLastAdmin},
+		"the bootstrap administrator remains":        {local, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), operator("olga")}, false, nil},
+		"also next to single sign-on":                {both, "admin", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), operator("olga")}, false, nil},
+		"a bootstrap viewer does not":                {local, "viewer", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), operator("olga")}, false, errLastAdmin},
+		"a bootstrap with a profile goes by it":      {local, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{admin("ada"), viewer("admin"), operator("olga")}, false, errLastAdmin},
+		"the bootstrap administrator is the last":    {local, "", stored("olga", auth.RoleOperator), "admin", []api.UserAccess{operator("olga")}, false, errLastAdmin},
+		"a new person is nobody's last":              {sso, "", stored("olga", auth.RoleOperator), "new", []api.UserAccess{operator("olga")}, false, nil},
+		"the caller was suspended":                   {sso, "", stored("bea", auth.RoleAdmin), "ada", []api.UserAccess{admin("ada"), suspended("bea"), admin("cleo")}, false, store.ErrAccessWithdrawn},
+		"the caller was demoted":                     {sso, "", stored("bea", auth.RoleAdmin), "ada", []api.UserAccess{admin("ada"), viewer("bea"), admin("cleo")}, false, store.ErrAccessWithdrawn},
+		"the caller was removed":                     {sso, "", stored("bea", auth.RoleAdmin), "ada", []api.UserAccess{admin("ada"), admin("cleo")}, false, store.ErrAccessWithdrawn},
+		"a directory administrator was suspended":    {sso, "", directory, "ivo", []api.UserAccess{suspended("ida")}, false, store.ErrAccessWithdrawn},
+		"a suspended caller cannot restore themself": {sso, "", stored("bea", auth.RoleAdmin), "bea", []api.UserAccess{admin("ada"), suspended("bea")}, true, store.ErrAccessWithdrawn},
+		"granting needs no other administrator":      {sso, "", stored("olga", auth.RoleOperator), "ada", []api.UserAccess{operator("olga")}, true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issuer, login := "https://idp.example.com", ""
+			if test.signIn == local {
+				issuer = ""
+			}
+			if test.signIn == both {
+				login = "true"
+			}
+			t.Setenv("OIDC_ISSUER", issuer)
+			t.Setenv("KIONGA_LOCAL_LOGIN", login)
+			t.Setenv("KIONGA_LOCAL_USERNAME", "admin")
+			t.Setenv("KIONGA_LOCAL_ROLE", test.localRole)
+			if err := administratorCheck(test.caller, test.target, !test.grant)(test.profiles); !errors.Is(err, test.want) || test.want == nil && err != nil {
+				t.Errorf("got %v, want %v", err, test.want)
+			}
+		})
+	}
+}
+
+// An administrator decides on a person while that person signs up. The
+// decision stands.
+func TestSignupDoesNotReplaceAProfileMadeMeanwhile(t *testing.T) {
+	subject := newcomer("github").Subject
+	for name, decision := range map[string]api.UpsertUserAccessRequest{"administrator": {Role: auth.RoleAdmin}, "suspended": {Role: auth.RoleUser, Disabled: true}} {
+		data := store.New()
+		lookup := &lookupStore{Repository: data}
+		lookup.beforeChange = func() {
+			if _, err := data.UpsertUserAccess(subject, decision, "admin"); err != nil {
+				t.Error(err)
+			}
+		}
+		if outcome, err := mustPolicy(t, "open", "").SignUp(lookup, newcomer("github")); err != nil || outcome != SignupSkipped {
+			t.Errorf("%s: sign-up = %s, %v; want skipped", name, outcome, err)
+		}
+		if access, err := data.AccessFor(subject); err != nil || access.Role != decision.Role || access.Disabled != decision.Disabled {
+			t.Errorf("%s: sign-up replaced the profile: %+v %v", name, access, err)
+		}
 	}
 }
 

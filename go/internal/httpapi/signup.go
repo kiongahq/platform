@@ -146,7 +146,17 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 		_, err := repository.UpsertUserAccess(principal.Subject, api.UpsertUserAccessRequest{
 			Email: principal.Email, Role: auth.RoleUser, Services: p.Services,
 			Compute: api.ComputeGrant{Profile: p.Profile},
-		}, "signup:"+source)
+		}, "signup:"+source, func(profiles []api.UserAccess) error {
+			// An administrator may have decided on this person since the
+			// profile was looked up above.
+			if slices.ContainsFunc(profiles, func(access api.UserAccess) bool { return access.Subject == principal.Subject }) {
+				return errAlreadyProvisioned
+			}
+			return administratorCheck(auth.Principal{}, principal.Subject, true)(profiles)
+		})
+		if errors.Is(err, errAlreadyProvisioned) {
+			return SignupSkipped, nil
+		}
 		if err != nil {
 			return SignupSkipped, err
 		}
@@ -154,6 +164,8 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 	}
 	return SignupSkipped, nil
 }
+
+var errAlreadyProvisioned = errors.New("this person already has an access profile")
 
 // OnLogin adapts the policy to auth.SessionConfig.OnLogin.
 func (p SignupPolicy) OnLogin(repository store.Repository) func(context.Context, auth.Principal) {

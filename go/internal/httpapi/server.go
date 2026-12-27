@@ -279,20 +279,19 @@ func (s *Server) upsertUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	if decision := s.authorize(r, policy.UserManage, policy.UserResource(r.PathValue("subject"))); !decision.Allowed {
+	// The store trims the subject, so every rule here has to see it trimmed.
+	subject, removes := strings.TrimSpace(r.PathValue("subject")), req.Role != auth.RoleAdmin || req.Disabled
+	if decision := s.authorize(r, policy.UserManage, policy.UserResource(subject)); !decision.Allowed {
 		writeDenied(w, decision)
 		return
 	}
-	if r.PathValue("subject") == principal(r).Subject && (req.Role != auth.RoleAdmin || req.Disabled) {
+	if subject == principal(r).Subject && removes {
 		writeError(w, http.StatusBadRequest, "invalid_request", "administrators cannot demote or suspend themselves")
 		return
 	}
-	if (req.Role != auth.RoleAdmin || req.Disabled) && s.refuseLastAdmin(w, r, r.PathValue("subject")) {
-		return
-	}
-	access, err := s.store.UpsertUserAccess(r.PathValue("subject"), req, actor(r))
+	access, err := s.store.UpsertUserAccess(subject, req, actor(r), administratorCheck(principal(r), subject, removes))
 	if err != nil {
-		writeMutation(w, access, err, http.StatusOK)
+		writeAccessError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, access)
@@ -307,11 +306,8 @@ func (s *Server) deleteUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "administrators cannot remove their own access")
 		return
 	}
-	if s.refuseLastAdmin(w, r, r.PathValue("subject")) {
-		return
-	}
-	if err := s.store.DeleteUserAccess(r.PathValue("subject"), actor(r)); err != nil {
-		writeMutation(w, struct{}{}, err, http.StatusNoContent)
+	if err := s.store.DeleteUserAccess(r.PathValue("subject"), actor(r), administratorCheck(principal(r), r.PathValue("subject"), true)); err != nil {
+		writeAccessError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

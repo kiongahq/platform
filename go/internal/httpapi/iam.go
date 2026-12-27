@@ -13,6 +13,7 @@ import (
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 func init() {
@@ -643,59 +644,71 @@ func writeEscalation(w http.ResponseWriter, issues policy.Issues, decision polic
 // errLastAdmin reports a change that would leave no enabled administrator.
 var errLastAdmin = errors.New("this is the last enabled administrator; promote another administrator first")
 
-// refuseLastAdmin answers the request, and returns true, when it would take
-// away the last enabled administrator or when that could not be checked.
-func (s *Server) refuseLastAdmin(w http.ResponseWriter, r *http.Request, target string) bool {
-	last, err := s.wouldRemoveLastAdmin(r, target)
-	if err != nil {
-		writeUnavailable(w, "checking for another administrator", err)
-		return true
-	}
-	if last {
-		writeError(w, http.StatusConflict, "last_admin", errLastAdmin.Error())
-	}
-	return last
-}
-
-// wouldRemoveLastAdmin reports whether demoting, suspending or deleting
-// target leaves no enabled administrator. The acting administrator and,
-// in local sign-in mode, the unprovisioned bootstrap administrator count.
-// An error means a profile could not be read, so nobody was counted on the
-// strength of a missing answer; the caller must refuse the change.
-func (s *Server) wouldRemoveLastAdmin(r *http.Request, target string) (bool, error) {
-	current, err := s.store.AccessFor(target)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if current.Role != auth.RoleAdmin || current.Disabled {
-		return false, nil
-	}
-	caller := principal(r)
-	if caller.Subject != target && slices.Contains(caller.Roles, auth.RoleAdmin) && !caller.Disabled {
-		return false, nil
-	}
-	profiles, err := s.store.UserAccess()
-	if err != nil {
-		return false, err
-	}
-	for _, access := range profiles {
-		if access.Subject != target && access.Role == auth.RoleAdmin && !access.Disabled {
-			return false, nil
-		}
-	}
-	if localAccountsEnabled() && target != bootstrapUsername() {
-		_, err := s.store.AccessFor(bootstrapUsername())
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return false, err
-		}
-		if err != nil {
-			if role := os.Getenv("KIONGA_LOCAL_ROLE"); role == "" || role == auth.RoleAdmin {
-				return false, nil
+// administratorCheck decides on a change to target's access profile while no
+// other profile can change. removes says whether target will not be an
+// enabled administrator afterwards.
+//
+// It refuses a caller whose own access changed after they signed in: of two
+// administrators who take each other's access away, the second no longer has
+// the access they are using. It then refuses to take away the last
+// administrator. These count as remaining, all as stored now:
+//   - everyone with an enabled administrator profile;
+//   - the local bootstrap administrator while they have no profile, since
+//     their role then comes from the gateway's settings;
+//   - the caller while they have no profile, if their sign-in makes them an
+//     administrator. An identity-provider administrator is only known to the
+//     gateway while they are making a request, so no other can be counted.
+func administratorCheck(caller auth.Principal, target string, removes bool) store.AccessCheck {
+	return func(profiles []api.UserAccess) error {
+		stored := map[string]api.UserAccess{}
+		for _, access := range profiles {
+			// The first record of a subject is the one that sign-in finds.
+			if _, seen := stored[access.Subject]; !seen {
+				stored[access.Subject] = access
 			}
 		}
+		own, provisioned := stored[caller.Subject]
+		if provisioned && (own.Disabled || !slices.Contains(caller.Roles, own.Role)) || !provisioned && caller.Provisioned {
+			return store.ErrAccessWithdrawn
+		}
+		if !removes {
+			return nil
+		}
+		administrator := func(subject string) bool {
+			if access, ok := stored[subject]; ok {
+				return access.Role == auth.RoleAdmin && !access.Disabled
+			}
+			if role := os.Getenv("KIONGA_LOCAL_ROLE"); localAccountsEnabled() && subject == bootstrapUsername() && (role == "" || role == auth.RoleAdmin) {
+				return true
+			}
+			return subject != "" && subject == caller.Subject && slices.Contains(caller.Roles, auth.RoleAdmin) && !caller.Disabled
+		}
+		if !administrator(target) {
+			return nil
+		}
+		for subject := range stored {
+			if subject != target && administrator(subject) {
+				return nil
+			}
+		}
+		for _, subject := range []string{bootstrapUsername(), caller.Subject} {
+			if subject != target && administrator(subject) {
+				return nil
+			}
+		}
+		return errLastAdmin
 	}
-	return true, nil
+}
+
+// writeAccessError answers a change to an access profile that was refused or
+// failed.
+func writeAccessError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errLastAdmin):
+		writeError(w, http.StatusConflict, "last_admin", err.Error())
+	case errors.Is(err, store.ErrAccessWithdrawn):
+		writeError(w, http.StatusForbidden, "access_withdrawn", err.Error())
+	default:
+		writeMutation(w, struct{}{}, err, http.StatusOK)
+	}
 }
