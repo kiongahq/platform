@@ -72,8 +72,13 @@ test("the tabs on Logs, Access and the designer show the selected one and follow
 });
 
 test("the keyboard reaches a tab panel that holds only text", async () => {
-  const panel = await page("logs").findByRole("tabpanel");
-  assert.equal(panel.tabIndex, 0);
+  const view = page("logs");
+  fireEvent.click(await view.findByRole("tab", { name: "Agent team events" }));
+  await view.findByText("No team runs in this project.");
+  const panel = view.getByRole("tabpanel");
+  assert.equal(panel.querySelectorAll("a, button, input, select, textarea, [tabindex]").length, 0, "nothing inside takes the focus");
+  panel.focus();
+  assert.ok(document.activeElement === panel);
 });
 
 test("the Refresh button in the header reloads the lines on Logs, which has none of its own", async () => {
