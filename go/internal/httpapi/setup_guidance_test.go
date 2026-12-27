@@ -76,3 +76,18 @@ func TestStorageSeparatesMissingSetupFromAFault(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceThatIsNotSetUpNamesTheNextStep(t *testing.T) {
+	for _, name := range []string{"KIONGA_ENVIRONMENT", "KIONGA_WORKSPACE_NAMESPACE", "KIONGA_JUPYTER_UPSTREAM", "KIONGA_IDE_UPSTREAM"} {
+		t.Setenv(name, "")
+	}
+	for kind, variable := range map[string]string{"workbench": "KIONGA_JUPYTER_UPSTREAM", "ide": "KIONGA_IDE_UPSTREAM"} {
+		for role, want := range map[string]string{auth.RoleAdmin: "Set " + variable + " on the gateway", auth.RoleOperator: "Set " + variable, auth.RoleUser: "Ask an administrator", auth.RoleEngineer: "Ask an administrator"} {
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil)
+			_, err := workspaceTarget(kind, r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "someone", Roles: []string{role}})))
+			if err == nil || !strings.Contains(err.Error(), want) || (want == "Ask an administrator" && strings.Contains(err.Error(), "KIONGA_")) {
+				t.Errorf("%s for %s: %v", kind, role, err)
+			}
+		}
+	}
+}

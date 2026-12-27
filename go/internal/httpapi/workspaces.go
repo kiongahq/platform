@@ -127,7 +127,10 @@ func workspaceTarget(kind string, r *http.Request) (*workspaceDestination, error
 	}
 	raw := os.Getenv(key)
 	if raw == "" {
-		return nil, fmt.Errorf("This workspace has not been configured")
+		if managesConnections(principal(r)) {
+			return nil, fmt.Errorf("This workspace is not set up. Set %s on the gateway to its address, then restart the gateway. The Kionga Compose stack sets it for you", key)
+		}
+		return nil, fmt.Errorf("This workspace is not set up. Ask an administrator to set it up")
 	}
 	p := principal(r)
 	if strings.Contains(raw, "{subject}") {

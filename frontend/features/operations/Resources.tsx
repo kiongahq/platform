@@ -149,7 +149,7 @@ export function functionTriggerHelp(data: any): string | undefined {
     : `Not available on this install: ${missing.join(", ")}.`;
 }
 
-export function Functions({ identity, project }: OperationsProps) {
+export function Functions({ identity, project, onNavigate }: OperationsProps) {
   const query = useResource("/api/v1/functions"),
     projects = useResource("/api/v1/project-options");
   const [deploy, setDeploy] = useState(false),
@@ -185,6 +185,19 @@ export function Functions({ identity, project }: OperationsProps) {
               ? "Connected"
               : "Not configured"}
         </p>
+        {query.data?.configured === false && (
+          <p>
+            {can(identity, "connections_write") ? (
+              <>
+                To deploy functions, add an OpenFaaS connection, test it, then
+                select Use for new operations.{" "}
+                <button onClick={() => onNavigate("platform")}>Connect OpenFaaS</button>
+              </>
+            ) : (
+              "Functions cannot be deployed yet. Ask an administrator to connect OpenFaaS."
+            )}
+          </p>
+        )}
         <Table
           rows={rows}
           columns={[

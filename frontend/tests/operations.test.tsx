@@ -1159,3 +1159,17 @@ test("the demo commands appear only when Kafka and a terminal are ready", async 
   user.getByText("Its state is not shown to your account.");
   assert.equal(user.queryByRole("button", { name: "Set up connections" }), null);
 });
+
+test("functions without a runtime give each person their next step", async () => {
+  const fixtures = { "/api/v1/functions": { configured: false, items: [] }, "/api/v1/project-options": { items: [] } };
+  setup(fixtures);
+  const gone: string[] = [];
+  const view = app("functions", { identity: manager, onNavigate: (name: string) => gone.push(name) });
+  fireEvent.click(await view.findByRole("button", { name: "Connect OpenFaaS" }));
+  assert.deepEqual(gone, ["platform"]);
+  cleanup();
+  setup(fixtures);
+  const user = app("functions", { identity: { ...ordinary, services: ["functions"] } });
+  await user.findByText(/Ask an administrator to connect OpenFaaS/);
+  assert.equal(user.queryByRole("button", { name: "Connect OpenFaaS" }), null);
+});
