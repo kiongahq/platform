@@ -811,7 +811,20 @@ func (s *Server) designRunEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case raw := <-live:
-			fmt.Fprintf(w, "event: delta\ndata: %s\n\n", raw) // #nosec G705 -- JSON event from the runner
+			// A token can quote a passage, so access is checked after it
+			// arrives and before it is sent. One check covers everything that
+			// queued meanwhile, and a run without a local index needs none.
+			var text strings.Builder
+			fmt.Fprintf(&text, "event: delta\ndata: %s\n\n", raw)
+			for queued := len(live); queued > 0; queued-- {
+				fmt.Fprintf(&text, "event: delta\ndata: %s\n\n", <-live)
+			}
+			if !s.knowledgeReader(r)(run.ProjectID, run.LocalKnowledge) {
+				fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
+				flusher.Flush()
+				return
+			}
+			fmt.Fprint(w, text.String()) // #nosec G705 -- JSON events from the runner
 			flusher.Flush()
 			heartbeat = time.Now()
 			goto wait

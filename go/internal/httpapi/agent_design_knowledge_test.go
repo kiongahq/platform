@@ -1,18 +1,24 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/kiongahq/platform/internal/agentgraph"
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 const passage = "Orders arrive Monday."
@@ -24,11 +30,44 @@ type designerKnowledge struct {
 	*iamFixture
 	ref, rag, source string
 	started, resume  chan struct{} // used by a run whose input is "wait"
+	tokens           chan string   // node.delta texts of a run whose input is "quote"
+	faults           *faultyStore
+}
+
+// faultyStore is the gateway's store. Reads fail while broken says so.
+type faultyStore struct {
+	*store.Store
+	broken atomic.Pointer[func(kind, id string) bool]
+}
+
+var errStoreDown = errors.New("the database is unavailable")
+
+func (s *faultyStore) fail(broken func(kind, id string) bool) { s.broken.Store(&broken) }
+
+func (s *faultyStore) down(kind, id string) bool {
+	broken := s.broken.Load()
+	return broken != nil && (*broken)(kind, id)
+}
+
+func (s *faultyStore) GetDocument(kind, id string) (json.RawMessage, error) {
+	if s.down(kind, id) {
+		return nil, errStoreDown
+	}
+	return s.Store.GetDocument(kind, id)
+}
+
+func (s *faultyStore) AccessFor(subject string) (api.UserAccess, error) {
+	if s.down("user_access", subject) {
+		return api.UserAccess{}, errStoreDown
+	}
+	return s.Store.AccessFor(subject)
 }
 
 func newDesignerKnowledge(t *testing.T) *designerKnowledge {
 	t.Helper()
-	f := &designerKnowledge{iamFixture: newIAMFixture(t), started: make(chan struct{}, 1), resume: make(chan struct{})}
+	f := &designerKnowledge{iamFixture: newIAMFixture(t), started: make(chan struct{}, 1), resume: make(chan struct{}), tokens: make(chan string)}
+	f.faults = &faultyStore{Store: f.repo}
+	f.handler = New(f.faults, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}})
 	f.provision(f.userName, "user", []string{f.p1}, "agents", "langflow")
 	base := decodeBody[knowledgeSummary](t, f.admin("POST", ragPath+"/bases", ragJSON(t, map[string]string{"name": "Shipping", "project_id": f.p1}))).ID
 	f.rag = decodeBody[ragSummary](t, f.admin("POST", ragPath, ragJSON(t, map[string]any{"project_id": f.p1, "knowledge_base_ids": []string{base}, "name": "Manual"}))).ID
@@ -105,6 +144,20 @@ func (f *designerKnowledge) run(w http.ResponseWriter, r *http.Request) {
 	if payload.Input == "approve" {
 		call("POST", "/agent-approvals", map[string]any{"run_id": payload.RunID, "node_id": "ok", "message": output, "timeout_seconds": 60})
 	}
+	if payload.Input == "quote" {
+		// Stay active and quote the passage until the test ends the reply.
+		f.started <- struct{}{}
+		for open := true; open; {
+			select {
+			case text := <-f.tokens:
+				if open = text != ""; open {
+					emit(map[string]any{"type": "node.delta", "node_id": "model", "kind": "model", "delta": text})
+				}
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}
 	emit(map[string]any{"type": "node.completed", "node_id": "kb", "kind": "knowledge", "output_preview": output})
 	emit(map[string]any{"type": "run.completed", "output": output})
 }
@@ -138,6 +191,81 @@ func (f *designerKnowledge) revoke() {
 	f.t.Helper()
 	createPolicy(f.t, f.iamFixture, `{"name":"No evidence","statements":[{"effect":"deny","actions":["rag:Query"],"resources":["*"]}]}`)
 	expectStatus(f.t, f.admin("POST", "/api/v1/admin/iam/attachments", fmt.Sprintf(`{"policy_id":"no-evidence","principal_type":"user","principal_id":%q}`, f.userName)), 201, "revoke")
+}
+
+// say makes the active run emit one live token. An empty text ends the reply.
+func (f *designerKnowledge) say(text string) {
+	f.t.Helper()
+	select {
+	case f.tokens <- text:
+	case <-time.After(5 * time.Second):
+		f.t.Fatal("no active run took the token")
+	}
+}
+
+// quoting starts a run that has searched the index and is still replying.
+func (f *designerKnowledge) quoting(design string) designRun {
+	f.t.Helper()
+	started := f.user("POST", design+"/runs", `{"input":"quote"}`)
+	expectStatus(f.t, started, 202, "start run")
+	run := decodeBody[designRun](f.t, started)
+	f.t.Cleanup(func() { runner.cancel(run.ID) }) // before the servers close
+	select {
+	case <-f.started:
+	case <-time.After(5 * time.Second):
+		f.t.Fatal("the run never searched the index")
+	}
+	return run
+}
+
+// follow opens a run's event stream over HTTP. The channel closes with it.
+func (f *designerKnowledge) follow(path string) <-chan string {
+	f.t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.handler.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}})))
+	}))
+	f.t.Cleanup(server.Close)
+	ctx, stop := context.WithCancel(context.Background())
+	f.t.Cleanup(stop)
+	request, _ := http.NewRequestWithContext(ctx, "GET", server.URL+path+"/events", nil)
+	request.Header.Set("Accept", "text/event-stream")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if response.StatusCode != 200 {
+		f.t.Fatalf("stream: %d", response.StatusCode)
+	}
+	lines := make(chan string, 1000)
+	go func() {
+		defer close(lines)
+		defer response.Body.Close()
+		for scanner := bufio.NewScanner(response.Body); scanner.Scan(); {
+			lines <- scanner.Text()
+		}
+	}()
+	return lines
+}
+
+// until reads a stream up to a line that contains text, or to its end when
+// text is empty, and returns everything it read.
+func (f *designerKnowledge) until(lines <-chan string, text string) string {
+	f.t.Helper()
+	read, timeout := "", time.After(5*time.Second)
+	for {
+		select {
+		case line, open := <-lines:
+			read += line + "\n"
+			if !open && text != "" {
+				f.t.Fatalf("the stream ended before %q: %s", text, read)
+			}
+			if !open || (text != "" && strings.Contains(line, text)) {
+				return read
+			}
+		case <-timeout:
+			f.t.Fatalf("the stream did not reach %q: %s", text, read)
+		}
+	}
 }
 
 func TestDesignRunSearchesLocalKnowledge(t *testing.T) {
@@ -263,6 +391,141 @@ func TestLocalKnowledgeRevokedDuringRun(t *testing.T) {
 	if !strings.Contains(events.Body.String(), `"missing"`) {
 		t.Fatalf("stream: %s", events.Body.String())
 	}
+}
+
+// A live token can quote a passage, so the stream looks at access again for
+// every token, and a check that cannot finish ends the stream.
+func TestLiveTokensStopWithKnowledgeAccess(t *testing.T) {
+	for name, lose := range map[string]func(*designerKnowledge){
+		"access removed":     (*designerKnowledge).revoke,
+		"profile unreadable": func(f *designerKnowledge) { f.faults.fail(func(kind, _ string) bool { return kind == "user_access" }) },
+		"index unreadable": func(f *designerKnowledge) {
+			f.faults.fail(func(kind, _ string) bool { return kind == store.RAGSummaryKind })
+		},
+		"index base unlisted": func(f *designerKnowledge) { f.faults.fail(func(kind, _ string) bool { return kind == ragBaseKind }) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesignerKnowledge(t)
+			design := f.save(f.design(f.p1, f.ref))
+			run := f.quoting(design)
+			lines := f.follow(design + "/runs/" + run.ID)
+			f.until(lines, "run.started") // subscribed, and past the first check
+			for _, text := range []string{"Orders ", "arrive "} {
+				f.say(text)
+				f.until(lines, text)
+			}
+			lose(f)
+			// Straight to the subscribers, well inside the 250 ms between the
+			// stream's own checks.
+			deltas.publish(run.ID, []byte(`{"seq":90,"type":"node.delta","node_id":"model","delta":"Monday."}`))
+			f.say("Monday.")
+			rest := f.until(lines, "")
+			if strings.Contains(rest, "Monday") || !strings.Contains(rest, `"missing"`) {
+				t.Fatalf("after access was lost the stream sent: %s", rest)
+			}
+		})
+	}
+}
+
+// Tokens that queue while the stream is busy arrive complete and in order.
+func TestQueuedTokensStreamInOrder(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	design := f.save(f.design(f.p1, f.ref))
+	run := f.quoting(design)
+	lines := f.follow(design + "/runs/" + run.ID)
+	f.until(lines, "run.started")
+	want := ""
+	for i := range 100 {
+		word := fmt.Sprintf("w%d.", i)
+		want += word
+		f.say(word)
+	}
+	got := ""
+	for _, line := range strings.Split(f.until(lines, "w99."), "\n") {
+		var event struct{ Delta string }
+		if data, ok := strings.CutPrefix(line, "data: "); ok && json.Unmarshal([]byte(data), &event) == nil {
+			got += event.Delta
+		}
+	}
+	if got != want {
+		t.Fatalf("live text: %q", got)
+	}
+	f.say("")
+	if rest := f.until(lines, ""); !strings.Contains(rest, `"succeeded"`) || !strings.Contains(rest, passage) {
+		t.Fatalf("end of the stream: %s", rest)
+	}
+}
+
+func TestCancelActiveKnowledgeRun(t *testing.T) {
+	for name, revoked := range map[string]bool{"with access": false, "after access was removed": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesignerKnowledge(t)
+			design := f.save(f.design(f.p1, f.ref))
+			run := f.quoting(design)
+			path := design + "/runs/" + run.ID
+			lines := f.follow(path)
+			f.until(lines, "run.started")
+			f.say("Orders ")
+			f.until(lines, "Orders ")
+			end := `"cancelled"`
+			if revoked {
+				f.revoke()
+				end = `"missing"`
+				expectStatus(t, f.user("GET", path, ""), 404, "read the active run")
+				expectStatus(t, f.user("GET", path+"/events", ""), 404, "poll the active run")
+			}
+			reply := f.user("POST", path+"/cancel", "{}")
+			expectStatus(t, reply, 202, "cancel")
+			fields := decodeBody[map[string]any](t, reply)
+			if fields["id"] != run.ID || (fields["status"] != "cancelling" && fields["status"] != "cancelled") {
+				t.Fatalf("cancel: %s", reply.Body.String())
+			}
+			if revoked && len(fields) != 2 {
+				t.Fatalf("the reply shows a hidden run: %s", reply.Body.String())
+			}
+			if rest := f.until(lines, ""); !strings.Contains(rest, end) || strings.Contains(rest, "Monday") {
+				t.Fatalf("stream after cancel: %s", rest)
+			}
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if stored, _ := store.GetDoc[designRun](f.repo, designRunKind, run.ID); stored.Status == "cancelled" {
+					break
+				} else if time.Now().After(deadline) {
+					t.Fatalf("the run was not stopped: %+v", stored)
+				}
+			}
+		})
+	}
+}
+
+func (f *designerKnowledge) finishEvaluation(id string) agentEvaluation {
+	f.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if item, err := store.GetDoc[agentEvaluation](f.repo, agentEvaluationKind, id); err == nil && item.FinishedAt != nil {
+			return item
+		}
+	}
+	f.t.Fatalf("evaluation %s did not finish", id)
+	return agentEvaluation{}
+}
+
+func TestCancelActiveKnowledgeEvaluation(t *testing.T) {
+	f := newDesignerKnowledge(t)
+	design := f.save(f.design(f.p1, f.ref))
+	started := f.user("POST", design+"/evaluations", `{"cases":[{"id":"one","input":"quote"},{"id":"two","input":"When?"}]}`)
+	expectStatus(t, started, 202, "evaluate")
+	id := decodeBody[agentEvaluation](t, started).ID
+	<-f.started
+	f.revoke()
+	reply := f.user("POST", "/api/v1/agent-evaluations/"+id+"/cancel", "{}")
+	expectStatus(t, reply, 202, "cancel")
+	if fields := decodeBody[map[string]any](t, reply); len(fields) != 2 || fields["id"] != id || fields["status"] != "cancelling" {
+		t.Fatalf("cancel: %s", reply.Body.String())
+	}
+	f.say("")
+	if item := f.finishEvaluation(id); item.Status != "cancelled" || !strings.Contains(item.Cases[0].Output, passage) || item.Cases[1].Status != "pending" {
+		t.Fatalf("evaluation: %+v", item)
+	}
+	expectStatus(t, f.user("GET", "/api/v1/agent-evaluations/"+id, ""), 404, "read the hidden evaluation")
 }
 
 func TestLocalKnowledgeHidesDesignRuns(t *testing.T) {

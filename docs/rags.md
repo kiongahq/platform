@@ -257,7 +257,8 @@ characters, so shorten the node's **Search query** if users send longer messages
 Run records, event streams, evaluations and approval requests can quote what was
 found. They are visible only to people who may search every local index the design
 or its nested flows use. Losing that access, or removing the index, hides them. You
-can still cancel a run you can no longer read.
+can still cancel a run you can no longer read. Live text is checked before every piece
+is sent, so an open stream ends as soon as access is lost or cannot be checked.
 
 A published version that searches a local index runs in the designer but cannot be
 deployed. Anyone allowed to call a deployed agent, or to read its traces, would see
