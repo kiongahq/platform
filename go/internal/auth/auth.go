@@ -574,6 +574,9 @@ func hasService(services []string, expected string) bool {
 	return false
 }
 
+// ServiceForPath names the service a user needs for a path, "" when none.
+func ServiceForPath(path string) string { return serviceForPath(path) }
+
 func serviceForPath(path string) string {
 	switch {
 	case strings.HasPrefix(path, "/workspaces/workbench/"):

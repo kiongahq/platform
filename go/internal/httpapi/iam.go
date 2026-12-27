@@ -20,7 +20,7 @@ func init() {
 	summary := func(text string) map[string]any { return map[string]any{"summary": text} }
 	for path, item := range map[string]map[string]any{
 		"/api/v1/iam/catalog":                                 {"get": summary("Action catalog, resource formats, condition keys and profiles")},
-		"/api/v1/iam/explain":                                 {"get": summary("Explain whether a principal may perform an action on a resource (self, or anyone for administrators)")},
+		"/api/v1/iam/explain":                                 {"get": summary("Explain whether a principal may perform an action on a resource: the policy decision, and the limits outside the policies on each route that uses it (self, or anyone for administrators)")},
 		"/api/v1/iam/effective":                               {"get": summary("Every policy that applies to a principal and, per action, the resources allowed and denied")},
 		"/api/v1/admin/iam/groups":                            {"get": summary("List groups"), "post": summary("Create a group")},
 		"/api/v1/admin/iam/groups/{id}":                       {"get": summary("Read a group"), "put": summary("Replace a group's name, description and members"), "delete": summary("Delete a group without attachments")},
@@ -161,7 +161,8 @@ func principalSummary(a *authorizer, source string) map[string]any {
 
 // iamExplain answers "may principal do action on resource, and why?". The
 // optional ip, at (RFC 3339) and resource_profile parameters simulate the
-// request context; they default to the caller's real context.
+// request context; they default to the caller's real context. "decision" is
+// the answer of the policies, "access" adds the limits outside them.
 func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	var issues policy.Issues
@@ -200,7 +201,8 @@ func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"principal": principalSummary(a, source), "decision": a.check(action, resource)})
+	decision := a.check(action, resource)
+	writeJSON(w, http.StatusOK, map[string]any{"principal": principalSummary(a, source), "decision": decision, "access": s.answerAccess(s.authorizerFor(r), a, action, resource, decision)})
 }
 
 // iamEffective lists every policy that applies to a principal and, per

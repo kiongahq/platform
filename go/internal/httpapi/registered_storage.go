@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/storage"
 	"github.com/kiongahq/platform/internal/store"
@@ -33,9 +34,9 @@ func init() {
 	})
 }
 
-func (s *Server) storageConnectionAllowed(r *http.Request, item api.StorageConnection) bool {
+func (s *Server) storageConnectionAllowed(value auth.Principal, item api.StorageConnection) bool {
 	for _, projectID := range item.AllowedProjects {
-		if projectAllowed(s.store, principal(r), projectID) {
+		if projectAllowed(s.store, value, projectID) {
 			return true
 		}
 	}
@@ -66,7 +67,7 @@ func (s *Server) registeredStorage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) authorizedStorageBrowser(w http.ResponseWriter, r *http.Request, action string) (*storage.Browser, string, bool) {
 	item, err := store.GetDoc[api.StorageConnection](s.store, store.StorageConnectionKind, r.PathValue("id"))
-	if err != nil || !s.storageConnectionAllowed(r, item) {
+	if err != nil || !s.storageConnectionAllowed(principal(r), item) {
 		writeError(w, 404, "not_found", "Storage connection not found")
 		return nil, "", false
 	}

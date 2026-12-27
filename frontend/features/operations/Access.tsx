@@ -24,6 +24,7 @@ import {
   type RecordData,
   type Field,
 } from "./shared";
+import { AccessDecision } from "./AccessDecision";
 import { USER_ROLES, USER_ROLE_HELP } from "./userRoles";
 const userFields: Field[] = [
   { name: "subject", label: "Account subject", required: true },
@@ -685,7 +686,8 @@ function IAM({ tab }: { tab: string }) {
           <h2>Access simulator</h2>
           <p>
             Evaluate an action and resource using effective role, group and
-            policy bindings.
+            policy bindings, and the limits outside the policies: assigned
+            services and projects, granted buckets and quotas.
           </p>
           <Form
             fields={[
@@ -744,9 +746,7 @@ function IAM({ tab }: { tab: string }) {
           {explanation && (
             <>
               <h3>Decision</h3>
-              <Status
-                value={explanation.decision?.allowed ? "Allowed" : "Denied"}
-              />
+              <AccessDecision value={explanation} />
               <Facts value={explanation} />
               <h3>Effective policies</h3>
               <Detail value={effective} />

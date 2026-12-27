@@ -885,9 +885,14 @@ func (s *Server) components(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, platform.Components(s.store.Connections()))
 }
 
+// catalogItems is the catalog within a person's projects, before catalog:Read.
+func (s *Server) catalogItems(a *authorizer) []api.CatalogItem {
+	return platform.Catalog(scopedCatalog{s.store, allowedProjectIDs(s.store, a.principal), a})
+}
+
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 	a := s.authorizerFor(r)
-	items, kind := platform.Catalog(scopedCatalog{s.store, allowedProjectIDs(s.store, principal(r)), a}), r.URL.Query().Get("kind")
+	items, kind := s.catalogItems(a), r.URL.Query().Get("kind")
 	items = slices.DeleteFunc(items, func(item api.CatalogItem) bool {
 		return !a.allowed(policy.CatalogRead, policy.CatalogResource(item.Kind, item.Name))
 	})

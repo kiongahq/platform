@@ -10,7 +10,7 @@ authority; hiding a UI action is not an authorization boundary.
 2. Create a group containing user subjects. IDs use 2–63 lowercase letters, digits or hyphens. Groups do not nest.
 3. Create a policy containing named statements with `effect`, `actions`, `resources` and optional `conditions`.
 4. Attach the policy to a user or group. A policy without an attachment does not grant anything.
-5. Simulate the actual subject/action/resource request before applying broad changes. Inspect evaluated policies, matched statements and the decision reason.
+5. Simulate the actual subject/action/resource request before applying broad changes. Inspect evaluated policies, matched statements, the decision reason and the limits outside the policies.
 
 Resources use `kionga:project/<project-id>/pipeline/<definition-id>` for pipelines.
 Use `*` only where a scoped pattern is intended. Actions are namespaced, for
@@ -39,6 +39,27 @@ does not hold skips the entire statement, including a deny statement.
 Policy authorization does not bypass independent service grants, assigned project
 boundaries, compute/storage quotas, pipeline override limits or workspace
 isolation. The applicable API also checks those constraints.
+
+### Reading the Access simulator
+
+The simulator (`GET /api/v1/iam/explain`) answers in two parts. `decision` is the
+answer of the policies alone. `access` adds the limits outside the policies for
+that person and resource, per route that uses the action: whether the limit
+passes and why. It calls the same functions as the routes.
+
+| `access.outcome` | Meaning |
+| --- | --- |
+| `allowed` | The policies and every limit allow it on every route |
+| `denied` | The policies refuse it |
+| `limited` | The policies allow it, but a limit refuses it on every route |
+| `partly` | It depends on the route, for example when the Storage page refuses a bucket that a registered store serves |
+| `not_enforced` | No route asks the policies about this action |
+
+The Storage page needs the storage service and the bucket in the person's granted
+buckets. A registered store goes by the projects it is open to instead. Registered
+stores that the person asking cannot open are left out of the answer, unless
+they are an administrator or operator. `on_request` names what depends on the
+request itself, such as the CPU and memory asked for, and is not simulated.
 
 ## Changes and propagation
 
