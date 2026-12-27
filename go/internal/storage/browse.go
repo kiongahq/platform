@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -200,12 +201,14 @@ func (b *Browser) send(ctx context.Context, method, bucket, key, contentType str
 
 const maxStoreError = 8 << 10
 
+var xmlDeclaration = regexp.MustCompile(`^version=["']1\.[0-9]["'](\s+encoding=["'][A-Za-z0-9._-]+["'])?(\s+standalone=["'](yes|no)["'])?\s*$`)
+
 // errorCode reads the code from a store's error document. Anything that is not
 // one whole document proves nothing, so it gives no code.
 func errorCode(raw []byte) string {
 	code, found := "", false
 	decoder := xml.NewDecoder(bytes.NewReader(raw))
-	for {
+	for first := true; ; first = false {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
 			return code
@@ -223,6 +226,13 @@ func errorCode(raw []byte) string {
 				return ""
 			}
 			code, found = body.Code, true
+		case xml.Directive:
+			return ""
+		case xml.ProcInst:
+			// Only the XML declaration, and only at the start.
+			if !first || item.Target != "xml" || !xmlDeclaration.Match(item.Inst) {
+				return ""
+			}
 		case xml.CharData:
 			if len(bytes.TrimSpace(item)) > 0 {
 				return ""

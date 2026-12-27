@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func TestDatasetCatalogScopesProjectBucketAndPrefix(t *testing.T) {
 			_, _ = w.Write([]byte(`{"content":"dataset text"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"objects":[{"key":"training/churn/part.csv"}]}`))
+		_ = json.NewEncoder(w).Encode(storage.Listing{Bucket: r.URL.Query().Get("bucket"), Prefix: r.URL.Query().Get("prefix"), Objects: []storage.Object{{Key: "training/churn/part.csv"}}})
 	}))
 	defer proxy.Close()
 	t.Setenv("STORAGE_PROXY_URL", proxy.URL)
@@ -109,7 +110,7 @@ func datasetStore(t *testing.T, files map[string]string) {
 		case bucket != "team-data":
 			refuse("missing_bucket")
 		case r.URL.Path == "/objects":
-			listing := storage.Listing{Objects: []storage.Object{}, Prefixes: []string{}}
+			listing := storage.Listing{Bucket: bucket, Prefix: query.Get("prefix"), Objects: []storage.Object{}, Prefixes: []string{}}
 			for key, content := range files {
 				if rest, ok := strings.CutPrefix(key, query.Get("prefix")); ok && !strings.Contains(rest, "/") {
 					listing.Objects = append(listing.Objects, storage.Object{Key: key, Size: int64(len(content))})
@@ -125,7 +126,7 @@ func datasetStore(t *testing.T, files map[string]string) {
 				refuse("not_found")
 				return
 			}
-			_ = json.NewEncoder(w).Encode(storage.Preview{Content: content, Truncated: strings.Contains(query.Get("key"), "large")})
+			_ = json.NewEncoder(w).Encode(storage.Preview{Bucket: bucket, Key: query.Get("key"), Content: content, Truncated: strings.Contains(query.Get("key"), "large")})
 		}
 	}))
 	t.Cleanup(proxy.Close)
@@ -163,6 +164,64 @@ func TestDatasetRegistrationChecksTheLocation(t *testing.T) {
 	t.Setenv("STORAGE_PROXY_URL", "http://127.0.0.1:1")
 	if _, saved := registerDataset(t, f, f.p1, "no-proxy", "team-data", ""); saved.Code != 201 || !strings.Contains(saved.Body.String(), `"state":"unverified"`) {
 		t.Errorf("without a storage proxy: %d %s", saved.Code, saved.Body)
+	}
+}
+
+// Two people can register the same name while the store is being asked.
+func TestDatasetNamesStayUniqueUnderConcurrency(t *testing.T) {
+	f := newIAMFixture(t)
+	const requests = 2
+	var arrived sync.WaitGroup
+	arrived.Add(requests)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived.Done()
+		arrived.Wait() // Every request has passed the first name check.
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	t.Setenv("STORAGE_PROXY_URL", proxy.URL)
+	body := mustJSON(t, map[string]string{"project_id": f.p1, "name": "orders", "bucket": "team-data"})
+	codes := make(chan int, requests)
+	for range requests {
+		go func() { codes <- f.admin("POST", "/api/v1/admin/datasets", body).Code }()
+	}
+	if first, second := <-codes, <-codes; first+second != 201+409 {
+		t.Fatalf("got %d and %d, want 201 and 409", first, second)
+	}
+	if saved := store.ListDocs[projectDataset](f.repo, datasetKind); len(saved) != 1 {
+		t.Fatalf("saved %+v", saved)
+	}
+}
+
+// A success status alone proves nothing: another service may be at the address.
+func TestDatasetLocationNeedsARealAnswer(t *testing.T) {
+	body, objectBody := "", ""
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/object" {
+			_, _ = w.Write([]byte(objectBody))
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	defer proxy.Close()
+	t.Setenv("STORAGE_PROXY_URL", proxy.URL)
+	f := newIAMFixture(t)
+	id, _ := registerDataset(t, f, f.p1, "orders", "team-data", "orders")
+	const listing, object = `{"bucket":"team-data","prefix":"orders/","objects":[{"key":"orders/a.csv","size":5}]}`, `{"bucket":"team-data","key":"orders/a.csv","content":"id"}`
+	for _, test := range []struct{ list, object, want string }{
+		{listing, object, "readable"},
+		{listing, `{}`, "listed"},
+		{listing, `null`, "listed"},
+		{listing, `{"bucket":"team-data","key":"orders/b.csv"}`, "listed"},
+		{`{}`, object, "unverified"},
+		{`null`, object, "unverified"},
+		{`[]`, object, "unverified"},
+		{`{"bucket":"other-data","prefix":"orders/","objects":[]}`, object, "unverified"},
+	} {
+		body, objectBody = test.list, test.object
+		if got := f.admin("GET", "/api/v1/datasets/"+id+"/location", ""); !strings.Contains(got.Body.String(), `"state":"`+test.want+`"`) {
+			t.Errorf("%s then %s: %s, want %s", test.list, test.object, got.Body, test.want)
+		}
 	}
 }
 
@@ -328,7 +387,7 @@ func TestDatasetLocationIgnoresObjectsOutsideThePrefix(t *testing.T) {
 		if r.URL.Path == "/object" {
 			opened++
 		}
-		_ = json.NewEncoder(w).Encode(storage.Listing{Objects: []storage.Object{{Key: "private/a.csv", Size: 9}}, Prefixes: []string{"private/more/"}})
+		_ = json.NewEncoder(w).Encode(storage.Listing{Bucket: r.URL.Query().Get("bucket"), Prefix: r.URL.Query().Get("prefix"), Objects: []storage.Object{{Key: "private/a.csv", Size: 9}}, Prefixes: []string{"private/more/"}})
 	}))
 	defer proxy.Close()
 	t.Setenv("STORAGE_PROXY_URL", proxy.URL)
@@ -345,7 +404,7 @@ func TestDatasetLocationIgnoresObjectsOutsideThePrefix(t *testing.T) {
 // Browsing one folder shows that folder only, whatever a listing says.
 func TestDatasetBrowsingStaysInTheFolder(t *testing.T) {
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(storage.Listing{Objects: []storage.Object{{Key: "orders/2025/old.csv"}, {Key: "orders/2026/new.csv"}}, Prefixes: []string{"orders/2025/q1/", "orders/2026/q1/"}})
+		_ = json.NewEncoder(w).Encode(storage.Listing{Bucket: r.URL.Query().Get("bucket"), Prefix: r.URL.Query().Get("prefix"), Objects: []storage.Object{{Key: "orders/2025/old.csv"}, {Key: "orders/2026/new.csv"}}, Prefixes: []string{"orders/2025/q1/", "orders/2026/q1/"}})
 	}))
 	defer proxy.Close()
 	t.Setenv("STORAGE_PROXY_URL", proxy.URL)

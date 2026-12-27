@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -92,7 +94,11 @@ func (s *Server) createProjectDataset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 422, "bucket_not_found", "The object store has no bucket named "+dataset.Bucket+". Create it first, or check the name.")
 		return
 	}
-	dataset.ID = "ds-" + knowledgeID()
+	// The ID comes from the project and name, so two requests at the same moment
+	// cannot both save the name. Older datasets have random IDs; the loop above
+	// covers those.
+	sum := sha256.Sum256([]byte(dataset.ProjectID + "\x00" + dataset.Name))
+	dataset.ID = "ds-" + hex.EncodeToString(sum[:16])
 	dataset.CreatedAt = time.Now().UTC()
 	saved, err := store.UpdateDoc(s.store, datasetKind, dataset.ID, func(_ projectDataset, exists bool) (projectDataset, error) {
 		if exists {
@@ -298,8 +304,17 @@ func storageJSON(ctx context.Context, path string, query url.Values, out any) st
 		}
 		return refused.Code
 	}
-	if decoder.Decode(out) != nil {
+	// The proxy repeats what it was asked for. Anything else, such as {} from
+	// another service at that address, does not say what the store holds.
+	var raw json.RawMessage
+	var echo map[string]any
+	if decoder.Decode(&raw) != nil || json.Unmarshal(raw, &echo) != nil || json.Unmarshal(raw, out) != nil {
 		return "unreachable"
+	}
+	for name := range query {
+		if echo[name] != query.Get(name) {
+			return "unreachable"
+		}
 	}
 	return ""
 }
