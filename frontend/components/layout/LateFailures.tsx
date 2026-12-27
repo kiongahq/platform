@@ -6,10 +6,18 @@ const NONE: ReturnType<typeof lateFailures.current> = [];
 export function LateFailures() {
   const failures = useSyncExternalStore(lateFailures.subscribe, lateFailures.current, () => NONE);
   if (!failures.length) return null;
+  // Two actions refused in the same words are two failures, so say how many.
+  const times = new Map<string, number>();
+  for (const { text } of failures) times.set(text, (times.get(text) || 0) + 1);
   return (
     <aside className="feedback error" role="alert" aria-label="Earlier actions">
-      {[...new Set(failures.map(({ text }) => text))].map((text) => (
-        <p key={text}>An action you started earlier did not succeed: {text}</p>
+      {[...times].map(([text, count]) => (
+        <p key={text}>
+          {count === 1
+            ? "An action you started earlier did not succeed: "
+            : `${count} actions you started earlier did not succeed: `}
+          {text}
+        </p>
       ))}
       <button type="button" onClick={lateFailures.dismiss}>Dismiss</button>
     </aside>

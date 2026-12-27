@@ -172,6 +172,27 @@ export function useHeldFocus(busy: boolean) {
       control.focus({ preventScroll: true });
   }, [busy]);
 }
+/** The fields of a form. While `busy` they take no input, so the screen keeps showing
+ * what was sent and nothing typed in the meantime is lost when the answer closes or
+ * reloads the form. The layout ignores this element. */
+export function FormLock({ busy, children }: { busy: boolean; children: ReactNode }) {
+  return <fieldset className="form-lock" disabled={busy}>{children}</fieldset>;
+}
+/** Keys for a list whose rows can be removed and have nothing that names them. A key
+ * by position would hand what a removed row holds on screen to the next row. */
+export function useRowKeys(length: number) {
+  const keys = useRef<number[]>([]),
+    next = useRef(0);
+  while (keys.current.length < length) keys.current.push(next.current++);
+  keys.current.length = length;
+  return {
+    at: (index: number) => keys.current[index],
+    /** Call it together with the change that removes the row. */
+    remove: (index: number) => void keys.current.splice(index, 1),
+    /** Other content takes the place of the whole list. */
+    reset: () => void (keys.current = []),
+  };
+}
 export function DataState({
   loading,
   error,
@@ -179,6 +200,7 @@ export function DataState({
   onRetry,
   children,
 }: {
+  /** Nothing to show yet. A reload keeps the content, so pass `loading && !data`. */
   loading: boolean;
   error?: string;
   empty?: boolean;
@@ -268,6 +290,7 @@ export function ActionForm({
     [errors, setErrors] = useState<Entity>({});
   const notes = usePlacedFeedback(),
     onScreen = useOnScreen();
+  useHeldFocus(busy);
   /** Drop what the last save said about a field as soon as that field changes. */
   function edited(event: FormEvent<HTMLFormElement>) {
     const { name } = event.target as HTMLInputElement;
@@ -486,6 +509,14 @@ export function ResourceTable({
   }>;
   actions?: (row: Entity) => ReactNode;
 }) {
+  // A name can occur twice, as with the versions of a prompt.
+  const seen = new Map<string, number>();
+  const keys = rows.map((row, index) => {
+    const name = String(row.id || row.name || index),
+      earlier = seen.get(name) || 0;
+    seen.set(name, earlier + 1);
+    return `${name}:${earlier}`;
+  });
   return (
     <div
       className="table-scroll"
@@ -510,7 +541,7 @@ export function ResourceTable({
         </thead>
         <tbody>
           {rows.map((row, i) => (
-            <tr key={row.id || row.name || i}>
+            <tr key={keys[i]}>
               {columns.map((column) => (
                 <td key={column.key}>
                   {column.render

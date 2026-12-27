@@ -77,8 +77,7 @@ test("the keyboard reaches a tab panel that holds only text", async () => {
   await view.findByText("No team runs in this project.");
   const panel = view.getByRole("tabpanel");
   assert.equal(panel.querySelectorAll("a, button, input, select, textarea, [tabindex]").length, 0, "nothing inside takes the focus");
-  panel.focus();
-  assert.ok(document.activeElement === panel);
+  assert.equal(panel.tabIndex, 0, "the Tab key stops at the panel");
 });
 
 test("the Refresh button in the header reloads the lines on Logs, which has none of its own", async () => {

@@ -1,11 +1,10 @@
-import { dom } from "./setup-dom";
-import { afterEach, beforeEach, test } from "node:test";
+import "./setup-dom";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import React, { useState } from "react";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { LateFailures } from "../components/layout/LateFailures";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
-import { OperationsView } from "../features/operations/OperationsView";
 import { PipelineEditor } from "../features/pipelines/PipelineEditor";
 import { AgentDefinitionsView } from "../features/teams/AgentDefinitionsView";
 import { RagsView } from "../features/rags/RagsView";
@@ -13,37 +12,10 @@ import { TeamForm } from "../features/teams/TeamsView";
 import { blankDefinition, blankTeam } from "../features/teams/validation";
 import { Form, useAction, useResource } from "../features/operations/shared";
 import { ActionForm, usePlacedFeedback } from "../features/shared/View";
-import { lateFailures } from "../lib/lateFailure";
-import type { Identity } from "../lib/types";
+import {
+  DESIGNS, FLOWS, LATE, PROJECT, admin, alerts, button, checked, designs, editor, flow, freshPage, gateway, held, loseFocus, page, refused, settle, type View,
+} from "./console.gateway";
 
-const admin: Identity = {
-  subject: "admin", email: "admin@example.com", roles: ["admin"], services: [], mode: "local", provisioned: true,
-  permissions: { connections_write: true, pipelines_write: true, agents_write: true, projects_write: true, models_write: true, functions_write: true },
-};
-type Answer = unknown | ((body: any) => unknown);
-/** An answer that the test gives when it wants to, so answers can arrive out of order. */
-function held() {
-  const asked: ((value: unknown) => void)[] = [];
-  return { answer: () => new Promise((give) => asked.push(give)), asked };
-}
-/** A browser moves focus to the page once the focused button is disabled. This DOM
- * does not, and refuses to blur a disabled button, so enable it for the blur. */
-async function loseFocus(button: HTMLButtonElement) {
-  await waitFor(() => assert.ok(button.matches(":disabled"), "the button waits for the answer"));
-  button.disabled = false; button.blur(); button.disabled = true;
-  assert.ok(document.activeElement === document.body, "focus is lost while the request runs");
-}
-const refused = (message: string, status = 422, extra = {}) => ({ __status: status, body: { message, ...extra } });
-function gateway(answers: Record<string, Answer>) {
-  globalThis.fetch = async (input, options) => {
-    const method = options?.method || "GET", path = String(input);
-    const found = answers[`${method} ${path}`] ?? (method === "GET" ? { items: [] } : refused("Not expected", 500));
-    const answer: any = typeof found === "function" ? await found(options?.body ? JSON.parse(String(options.body)) : undefined) : found;
-    return new Response(JSON.stringify(answer.__status ? answer.body : answer), { status: answer.__status || 200 });
-  };
-}
-const page = (view: string, resource = "") =>
-  render(<><LateFailures /><OperationsView view={view} identity={admin} project="" resource={resource} onNavigate={() => {}} /></>);
 /** The message is an announced error and follows this control closely in the page. */
 function beside(message: HTMLElement, control: HTMLElement) {
   assert.equal(message.getAttribute("role"), "alert");
@@ -56,16 +28,7 @@ function beside(message: HTMLElement, control: HTMLElement) {
   const group = control.closest(".button-row, .toolbar, fieldset") || control;
   assert.ok(group.contains(message) || group.nextElementSibling === message, `"${message.textContent}" stands apart from its button`);
 }
-beforeEach(() => {
-  history.replaceState(null, "", "/console");
-  Object.assign(globalThis, { localStorage: dom.window.localStorage, FormData: window.FormData });
-  localStorage.clear();
-  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-  dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
-  window.confirm = () => true;
-  globalThis.confirm = window.confirm;
-});
-afterEach(() => { cleanup(); act(() => lateFailures.dismiss()); });
+freshPage();
 
 test("a failed connection check shows under that connection only", async () => {
   const check = held();
@@ -222,16 +185,6 @@ test("the designer keeps canvas, validation and test case messages beside their 
 });
 
 /** Two flows with two revisions and two schedules each. */
-const flow = (id: string, name: string) => ({
-  id, name, project_id: "p1", version: "1", jobs: [],
-  triggers: [{ type: "schedule", cron: "0 1 * * *" }, { type: "schedule", cron: "0 2 * * *" }],
-});
-const FLOWS = {
-  "GET /api/v1/pipelines/definitions": { items: [flow("a", "Flow A"), flow("b", "Flow B")] },
-  "GET /api/v1/pipelines/definitions/a/revisions": { items: [{ revision: 1 }, { revision: 2 }] },
-  "GET /api/v1/pipelines/definitions/b/revisions": { items: [{ revision: 1 }, { revision: 2 }] },
-};
-type View = ReturnType<typeof render>;
 async function openFlow(view: View, name: string) {
   const row = (await view.findAllByText(name)).map((cell) => cell.closest("tr")).find(Boolean)!;
   fireEvent.click(within(row).getByRole("button", { name: "Details" }));
@@ -239,9 +192,6 @@ async function openFlow(view: View, name: string) {
   await within(dialog).findAllByRole("button", { name: "View revision", hidden: true });
   return within(dialog);
 }
-const button = (scope: any, name: string, index = 0) =>
-  scope.getAllByRole("button", { name, hidden: true })[index] as HTMLButtonElement;
-const settle = () => act(() => new Promise((done) => setTimeout(done, 20)));
 
 test("closing a flow drops its messages, so the next flow opens without them", async () => {
   gateway({
@@ -492,21 +442,6 @@ test("a comparison is the newest one asked for, and ends with a new current revi
   assert.equal(shown(), undefined, "the comparison was with the previous revision");
 });
 
-/** The editor of flow A, which the test can turn into the editor of flow B. */
-async function editor(extra: Record<string, unknown> = {}) {
-  gateway({
-    ...Object.fromEntries(["a", "b"].map((id) => [`GET /api/v1/pipelines/definitions/${id}`, { ...flow(id, `flow-${id}`), revision: 2 }])),
-    ...extra,
-  });
-  const at = (resource: string) => <><LateFailures /><PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource={resource} onNavigate={() => {}} /></>;
-  const view = render(at("a"));
-  const name = () => view.getByLabelText("Name") as HTMLInputElement;
-  const shown = (id: string) => waitFor(() => assert.equal(name().value, `flow-${id}`));
-  await shown("a");
-  const mode = () => view.getByRole("tab", { selected: true }).textContent;
-  return { view, name, mode, show: async (id: string) => { view.rerender(at(id)); await shown(id); } };
-}
-
 test("the pipeline editor loads the flow that its address names", async () => {
   const { show } = await editor();
   await show("b");
@@ -555,18 +490,6 @@ test("pausing one flow neither reloads nor reports under the next one", async ()
   pause.asked[1](refused("The engine is offline", 503));
   await view.findByText("An action you started earlier did not succeed: The engine is offline");
 });
-
-const DESIGNS = ["d1", "d2"].map((id) => ({ id, project_id: "p1", name: `Design ${id}`, revision: 1, nodes: [], edges: [] }));
-function designs(extra: Record<string, unknown>) {
-  gateway({ "GET /api/v1/agent-designs": { items: DESIGNS }, "GET /api/v1/agent-designs/components": { components: [] }, ...extra });
-  const view = render(<><LateFailures /><AgentDesigner view="agent-designer" identity={admin} project="p1" resource="d1" onNavigate={() => {}} /></>);
-  const shown = (id: string) => waitFor(() => assert.equal((view.getByLabelText("Name") as HTMLInputElement).value, `Design ${id}`));
-  const choose = async (id: string) => {
-    fireEvent.change(view.container.querySelector("#design-list")!, { target: { value: id } });
-    await shown(id);
-  };
-  return { view, shown, choose };
-}
 
 test("a validation answers only for the design it was asked about", async () => {
   const check = held();
@@ -680,12 +603,7 @@ test("a refusal is reported once, whether its control is still on screen or not"
     }
 });
 
-const LATE = "An action you started earlier did not succeed: ";
-const alerts = (view: View) => view.queryAllByRole("alert", { hidden: true }).map((item) => item.textContent);
-/** A flow can only be saved into a project that the editor offers. */
-const PROJECT = { "GET /api/v1/project-options": { items: [{ id: "p1", name: "Project" }] } };
 /** Answers a check of a flow the way the gateway does, in the text it was given. */
-const checked = (body: any) => ({ valid: true, issues: [], layers: [], request: body.request || flow("x", "x"), yaml: body.yaml ?? `name: ${body.request.name}` });
 
 test("YAML that is already open for one flow is never saved into another", async () => {
   const saved: any[] = [];

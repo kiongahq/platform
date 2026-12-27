@@ -16,7 +16,7 @@ import {
 } from "react";
 import { request } from "@/lib/api";
 import { fieldLabel, isStateField, statusText } from "@/lib/labels";
-import { useHeldFocus, usePlacedFeedback } from "@/features/shared/View";
+import { FormLock, useHeldFocus, usePlacedFeedback } from "@/features/shared/View";
 import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
@@ -112,12 +112,16 @@ export function State({
   loading,
   error,
   empty,
+  data,
   children,
   retry,
 }: {
   loading?: boolean;
   error?: string;
   empty?: boolean;
+  /** The answer so far. While it loads again its content stays on screen, and with
+   * it the keyboard focus and what the person has typed or opened there. */
+  data?: unknown;
   children: ReactNode;
   retry?: () => void;
 }) {
@@ -128,7 +132,7 @@ export function State({
         {retry && <button onClick={retry}>Retry</button>}
       </div>
     );
-  if (loading)
+  if (loading && data === undefined)
     return (
       <p className="loading" role="status">
         Loading…
@@ -295,6 +299,7 @@ export function Form({
     onScreen = useOnScreen();
   const [values, setValues] = useState<RecordData>(initial),
     [busy, setBusy] = useState(false);
+  useHeldFocus(busy);
   useEffect(() => {
     setValues((previous) => {
       let next = previous;
@@ -338,7 +343,8 @@ export function Form({
     }
   }
   return (
-    <form onSubmit={save} className="stack">
+    <form onSubmit={save} className="stack" aria-busy={busy}>
+      <FormLock busy={busy}>
       <div className="form-grid">
         {fields.map((field) =>
           field.type === "json" ? (
@@ -453,6 +459,7 @@ export function Form({
         )}
       </div>
       {children}
+      </FormLock>
       {notes.at("")}
       <div className="button-row">
         <button className="primary" disabled={busy} type="submit">
