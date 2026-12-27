@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -263,10 +264,15 @@ func (s *Server) projectVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 }
 
+// allDocuments is the store, or a transaction in it.
+type allDocuments interface {
+	AllDocuments(kind string) ([]json.RawMessage, error)
+}
+
 // docsOfDesign returns every document of a kind that belongs to a design, or
 // an error when one may be missing, so that a failed read is never taken for
 // "none". A damaged document of another design does not matter here.
-func docsOfDesign[T any](docs store.Documents, kind, designID string) ([]T, error) {
+func docsOfDesign[T any](docs allDocuments, kind, designID string) ([]T, error) {
 	rows, err := docs.AllDocuments(kind)
 	if err != nil {
 		return nil, err
@@ -299,7 +305,7 @@ func writeUnreadable(w http.ResponseWriter, code, message string, err error) {
 }
 
 // versionsOf returns every version of a design, the highest number first.
-func versionsOf(docs store.Documents, designID string) ([]agentVersion, error) {
+func versionsOf(docs allDocuments, designID string) ([]agentVersion, error) {
 	items, err := docsOfDesign[agentVersion](docs, agentVersionKind, designID)
 	if err != nil {
 		return nil, err
@@ -379,85 +385,121 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "publish_failed", err.Error())
 		return
 	}
-	var evaluation *versionEvaluation
-	if req.EvaluationID != "" {
-		result, err := store.GetDoc[agentEvaluation](s.store, agentEvaluationKind, req.EvaluationID)
-		if err != nil || result.DesignID != design.ID {
-			writeError(w, 404, "not_found", "evaluation not found")
-			return
-		}
-		if result.Status != "completed" || !result.covers(hash, design.Output) {
-			writeError(w, 422, "quality_gate_failed", "The evaluation must be completed and must have evaluated exactly this graph and its required output.")
-			return
-		}
-		if result.missedFormat() {
-			writeError(w, 422, "quality_gate_failed", missedFormatMessage)
-			return
-		}
-		if !result.Passed {
-			writeError(w, 422, "quality_gate_failed", fmt.Sprintf("The evaluation passed %.0f%% of cases; the gate requires %.0f%%.", result.PassRate*100, result.Gate*100))
-			return
-		}
-		evaluation = &versionEvaluation{ID: result.ID, PassRate: result.PassRate, Cases: len(result.Cases), Gate: result.Gate, Passed: true}
-	}
 	item := agentVersion{ArtifactVersion: 1, DesignID: design.ID, ProjectID: design.ProjectID, ContentSHA256: hash,
 		RegistryVersion: agentgraph.Default().Version, Graph: graph, SourceRevision: revision, Author: principal(r).Subject,
-		CreatedAt: time.Now().UTC(), Notes: strings.TrimSpace(req.Notes), Runtime: versionRuntime{GraphModule: nativeGraphModule, Image: nativeAgentImage()}, Evaluation: evaluation, Output: design.Output}
+		CreatedAt: time.Now().UTC(), Notes: strings.TrimSpace(req.Notes), Runtime: versionRuntime{GraphModule: nativeGraphModule, Image: nativeAgentImage()}, Output: design.Output}
 	if len(flows) > 0 {
 		item.Subflows = flows
 	}
-	saved, created, err := s.storeVersion(item, actor(r))
-	if errors.Is(err, errVersionsUnreadable) {
-		writeUnreadable(w, "versions_unavailable", "The published versions of this design could not be read, so nothing was published. Try again.", err)
-		return
-	}
-	if err == nil && !created {
+	ctx, cancel := context.WithTimeout(r.Context(), designStoreTimeout)
+	defer cancel()
+	saved, created, err := s.storeVersion(ctx, item, req.EvaluationID, actor(r))
+	var refused *publishRefusal
+	switch {
+	case err == nil && created:
+		writeJSON(w, 201, saved)
+	case err == nil:
 		writeJSON(w, 200, saved)
-		return
+	case errors.As(err, &refused):
+		writeError(w, refused.status, refused.code, refused.message)
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, 409, "conflict", err.Error())
+	case errors.Is(err, store.ErrCommitUncertain):
+		writeUnreadable(w, "publish_unconfirmed", "The version may or may not have been saved. Publish again: if it was saved, you get that version.", err)
+	default:
+		writeUnreadable(w, "versions_unavailable", "The versions of this design could not be read or saved, so nothing was published. Try again.", err)
 	}
-	writeMutation(w, saved, err, 201)
 }
 
-var errVersionsUnreadable = errors.New("published versions could not be read")
+// designStoreTimeout bounds how long publishing and retention wait for the
+// store, including for each other. It is below the server's write timeout,
+// so the caller still gets the answer.
+const designStoreTimeout = 10 * time.Second
+
+// publishRefusal says why an evaluation cannot vouch for a version.
+type publishRefusal struct {
+	status        int
+	code, message string
+}
+
+func (e *publishRefusal) Error() string { return e.message }
+
+// passingEvaluation returns what a version records of the evaluation that
+// approved it, or a refusal. The evaluation stays while the transaction is
+// open: retention deletes evaluations in a transaction of the same design.
+func passingEvaluation(tx store.DesignTx, item agentVersion, id string) (*versionEvaluation, error) {
+	raw, err := tx.GetDocument(agentEvaluationKind, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	var result agentEvaluation
+	if err != nil || json.Unmarshal(raw, &result) != nil || result.DesignID != item.DesignID {
+		return nil, &publishRefusal{404, "not_found", "evaluation not found"}
+	}
+	failed := func(message string) error { return &publishRefusal{422, "quality_gate_failed", message} }
+	switch {
+	case result.Status != "completed" || !result.covers(item.ContentSHA256, item.Output):
+		return nil, failed("The evaluation must be completed and must have evaluated exactly this graph and its required output.")
+	case result.missedFormat():
+		return nil, failed(missedFormatMessage)
+	case !result.Passed:
+		return nil, failed(fmt.Sprintf("The evaluation passed %.0f%% of cases; the gate requires %.0f%%.", result.PassRate*100, result.Gate*100))
+	}
+	return &versionEvaluation{ID: result.ID, PassRate: result.PassRate, Cases: len(result.Cases), Gate: result.Gate, Passed: true}, nil
+}
 
 // storeVersion saves item as the design's next version, or returns the
-// version that already holds the same behavior and evaluation. The ID comes
-// from the design and the version number, so of two publishes racing for one
-// number, on any replica, one is stored; the other looks again and finds it
-// or takes the next number. Older versions have random IDs that cannot
-// collide, so nothing is saved unless every version was read.
-func (s *Server) storeVersion(item agentVersion, actorName string) (agentVersion, bool, error) {
-	for attempt := 0; attempt < 10; attempt++ {
-		versions, err := versionsOf(s.store, item.DesignID)
-		if err != nil {
-			return agentVersion{}, false, fmt.Errorf("%w: %w", errVersionsUnreadable, err)
+// version that already holds the same behavior and evaluation. The checks of
+// the evaluation, the choice of the number and the write are one transaction
+// of the design. A gateway of an earlier release does not take part in it, so
+// the ID also comes from the design and the version number: of two publishes
+// racing for one number, one is stored; the other looks again. Older versions
+// have random IDs that cannot collide, so nothing is saved unless every
+// version was read.
+func (s *Server) storeVersion(ctx context.Context, item agentVersion, evaluationID, actorName string) (saved agentVersion, created bool, err error) {
+	err = s.store.WithDesign(ctx, item.DesignID, func(tx store.DesignTx) error {
+		if evaluationID != "" {
+			evaluation, err := passingEvaluation(tx, item, evaluationID)
+			if err != nil {
+				return err
+			}
+			item.Evaluation = evaluation
 		}
-		item.Version = 1
-		if len(versions) > 0 {
-			item.Version = versions[0].Version + 1
-		}
-		// The same graph can be published later with a passing evaluation.
-		// Published versions never change, so that is a new version; a retry
-		// with the same evaluation is not. The lowest number that matches
-		// wins, so a request gets the same answer after later versions exist.
-		for _, existing := range slices.Backward(versions) {
-			if existing.ContentSHA256 == item.ContentSHA256 && existing.Output.equal(item.Output) &&
-				(item.Evaluation == nil || (existing.Evaluation != nil && existing.Evaluation.ID == item.Evaluation.ID)) {
-				return existing, false, nil
+		for attempt := 0; attempt < 10; attempt++ {
+			versions, err := versionsOf(tx, item.DesignID)
+			if err != nil {
+				return err
+			}
+			item.Version = 1
+			if len(versions) > 0 {
+				item.Version = versions[0].Version + 1
+			}
+			// The same graph can be published later with a passing evaluation.
+			// Published versions never change, so that is a new version; a retry
+			// with the same evaluation is not. The lowest number that matches
+			// wins, so a request gets the same answer after later versions exist.
+			for _, existing := range slices.Backward(versions) {
+				if existing.ContentSHA256 == item.ContentSHA256 && existing.Output.equal(item.Output) &&
+					(item.Evaluation == nil || (existing.Evaluation != nil && existing.Evaluation.ID == item.Evaluation.ID)) {
+					saved = existing
+					return nil
+				}
+			}
+			item.ID = "agv-" + hashToken(fmt.Sprintf("%s v%d", item.DesignID, item.Version))[:24]
+			saved, err = store.UpdateDoc(tx, agentVersionKind, item.ID, func(_ agentVersion, exists bool) (agentVersion, error) {
+				if exists {
+					return agentVersion{}, store.ErrConflict
+				}
+				return item, nil
+			}, "agent_version.published", actorName)
+			if !errors.Is(err, store.ErrConflict) {
+				created = err == nil
+				return err
 			}
 		}
-		item.ID = "agv-" + hashToken(fmt.Sprintf("%s v%d", item.DesignID, item.Version))[:24]
-		saved, err := store.UpdateDoc(s.store, agentVersionKind, item.ID, func(_ agentVersion, exists bool) (agentVersion, error) {
-			if exists {
-				return agentVersion{}, store.ErrConflict
-			}
-			return item, nil
-		}, "agent_version.published", actorName)
-		if !errors.Is(err, store.ErrConflict) {
-			return saved, err == nil, err
-		}
-	}
-	return agentVersion{}, false, store.ErrConflict
+		return store.ErrConflict
+	})
+	return saved, created, err
 }
 
 func designDeploymentBlocker() string {

@@ -261,7 +261,8 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "evaluation_failed", err.Error())
 		return
 	}
-	s.pruneEvaluations(design.ID, actor(r))
+	// The evaluation is saved, so a caller who leaves now does not stop this.
+	s.pruneEvaluations(context.WithoutCancel(r.Context()), design.ID, actor(r))
 	caller := callerOf(r)
 	caller.idempotencyKey = ""
 	go s.executeEvaluation(caller, design, graph, revision, saved)
@@ -327,48 +328,55 @@ func (s *Server) executeEvaluation(caller runCaller, design agentDesign, graph a
 
 // pruneEvaluations keeps the newest finished evaluations of a design, and
 // deletes the runs of the ones it removes (bounded retention). Evaluations a
-// published version cites are kept. When something cannot be read, nothing is
-// deleted; the next evaluation prunes again.
-func (s *Server) pruneEvaluations(designID, actorName string) {
-	const keep = 20
-	items, err := docsOfDesign[agentEvaluation](s.store, agentEvaluationKind, designID)
-	if err != nil {
-		log.Printf("agent evaluations of %s not pruned: %v", designID, err)
-		return
-	}
-	if len(items) <= keep {
-		return
-	}
-	versions, err := versionsOf(s.store, designID)
-	if err != nil {
-		log.Printf("agent evaluations of %s not pruned: %v", designID, err)
-		return
-	}
-	runs, err := docsOfDesign[designRun](s.store, designRunKind, designID)
-	if err != nil {
-		log.Printf("agent evaluations of %s not pruned: %v", designID, err)
-		return
-	}
-	cited := map[string]bool{}
-	for _, version := range versions {
-		if version.Evaluation != nil {
-			cited[version.Evaluation.ID] = true
+// published version cites are kept: publishing uses the same transaction, so
+// no version can start to cite an evaluation between the check and the
+// delete. When something cannot be read or deleted, nothing is deleted; the
+// next evaluation prunes again.
+func (s *Server) pruneEvaluations(ctx context.Context, designID, actorName string) {
+	ctx, cancel := context.WithTimeout(ctx, designStoreTimeout)
+	defer cancel()
+	err := s.store.WithDesign(ctx, designID, func(tx store.DesignTx) error {
+		const keep = 20
+		items, err := docsOfDesign[agentEvaluation](tx, agentEvaluationKind, designID)
+		if err != nil || len(items) <= keep {
+			return err
 		}
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
-	removed := map[string]bool{}
-	for _, item := range items[keep:] {
-		if item.Status == "running" || item.Status == "cancelling" || cited[item.ID] {
-			continue
+		versions, err := versionsOf(tx, designID)
+		if err != nil {
+			return err
 		}
-		if s.store.DeleteDocument(agentEvaluationKind, item.ID, "agent_evaluation.pruned", actorName) == nil {
+		runs, err := docsOfDesign[designRun](tx, designRunKind, designID)
+		if err != nil {
+			return err
+		}
+		cited := map[string]bool{}
+		for _, version := range versions {
+			if version.Evaluation != nil {
+				cited[version.Evaluation.ID] = true
+			}
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
+		removed := map[string]bool{}
+		for _, item := range items[keep:] {
+			if item.Status == "running" || item.Status == "cancelling" || cited[item.ID] {
+				continue
+			}
+			if err := tx.DeleteDocument(agentEvaluationKind, item.ID, "agent_evaluation.pruned", actorName); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
 			removed[item.ID] = true
 		}
-	}
-	for _, run := range runs {
-		if removed[run.EvaluationID] {
-			_ = s.store.DeleteDocument(designRunKind, run.ID, "agent_design_run.pruned", actorName)
+		for _, run := range runs {
+			if removed[run.EvaluationID] {
+				if err := tx.DeleteDocument(designRunKind, run.ID, "agent_design_run.pruned", actorName); err != nil && !errors.Is(err, store.ErrNotFound) {
+					return err
+				}
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		log.Printf("agent evaluations of %s not pruned: %v", designID, err)
 	}
 }
 

@@ -634,7 +634,7 @@ func TestEvaluationRetentionKeepsCitedAndNewest(t *testing.T) {
 	_, _ = store.UpdateDoc(s.repo, agentVersionKind, cited.ID, func(agentVersion, bool) (agentVersion, error) { return cited, nil }, "", "test")
 	run := designRun{ID: "agr-" + strings.Repeat("e", 24), DesignID: design.ID, EvaluationID: fmt.Sprintf("age-%024d", 1), Mode: "evaluation", Status: "succeeded"}
 	_, _ = store.UpdateDoc(s.repo, designRunKind, run.ID, func(designRun, bool) (designRun, error) { return run, nil }, "", "test")
-	(&Server{store: s.repo}).pruneEvaluations(design.ID, "test")
+	(&Server{store: s.repo}).pruneEvaluations(t.Context(), design.ID, "test")
 	remaining := map[string]bool{}
 	for _, item := range store.ListDocs[agentEvaluation](s.repo, agentEvaluationKind) {
 		remaining[item.ID] = true

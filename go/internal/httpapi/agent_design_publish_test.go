@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,6 +39,22 @@ func (u *unreadableDocs) AllDocuments(kind string) ([]json.RawMessage, error) {
 		return nil, errors.New("connection reset while reading")
 	}
 	return u.Store.ListDocuments(kind), nil
+}
+
+func (u *unreadableDocs) WithDesign(ctx context.Context, designID string, fn func(store.DesignTx) error) error {
+	return u.Store.WithDesign(ctx, designID, func(tx store.DesignTx) error { return fn(unreadableTx{tx, u}) })
+}
+
+type unreadableTx struct {
+	store.DesignTx
+	docs *unreadableDocs
+}
+
+func (u unreadableTx) AllDocuments(kind string) ([]json.RawMessage, error) {
+	if u.docs.broken.Load() && kind == u.docs.kind {
+		return nil, errors.New("connection reset while reading")
+	}
+	return u.DesignTx.AllDocuments(kind)
 }
 
 // unreadable serves the studio's stored data through a store that can fail
@@ -123,6 +141,26 @@ func TestEvaluationListReportsAFailedRead(t *testing.T) {
 	}
 }
 
+func storedIDs(t *testing.T, docs store.Documents, kind string) []string {
+	t.Helper()
+	rows, err := docs.AllDocuments(kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{}
+	for _, raw := range rows {
+		var item struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, item.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 // Retention deletes what no version cites, so it must know every version.
 func TestEvaluationRetentionDeletesNothingWhenAReadFails(t *testing.T) {
 	for _, kind := range []string{agentVersionKind, agentEvaluationKind, designRunKind} {
@@ -131,7 +169,10 @@ func TestEvaluationRetentionDeletesNothingWhenAReadFails(t *testing.T) {
 			for index := 0; index < 23; index++ {
 				id := fmt.Sprintf("age-%024d", index)
 				s.put(agentEvaluationKind, id, agentEvaluation{ID: id, DesignID: "agd-1", Status: "completed", CreatedAt: time.Now().Add(time.Duration(index) * time.Minute)})
+				run := fmt.Sprintf("agr-%024d", index)
+				s.put(designRunKind, run, designRun{ID: run, DesignID: "agd-1", EvaluationID: id, Mode: "evaluation", Status: "completed"})
 			}
+			s.put(designRunKind, "agr-playground", designRun{ID: "agr-playground", DesignID: "agd-1", Mode: "playground", Status: "completed"})
 			s.put(agentVersionKind, "agv-1", agentVersion{ID: "agv-1", DesignID: "agd-1", Version: 1, Evaluation: &versionEvaluation{ID: fmt.Sprintf("age-%024d", 0), Passed: true}})
 			docs := &unreadableDocs{Store: s.repo, kind: kind, read: 22}
 			if kind != agentEvaluationKind {
@@ -139,14 +180,23 @@ func TestEvaluationRetentionDeletesNothingWhenAReadFails(t *testing.T) {
 			}
 			docs.broken.Store(true)
 			server := &Server{store: docs}
-			server.pruneEvaluations("agd-1", "test")
-			if left := len(s.repo.ListDocuments(agentEvaluationKind)); left != 23 {
-				t.Fatalf("%d of 23 evaluations are left after a failed read", left)
+			server.pruneEvaluations(t.Context(), "agd-1", "test")
+			if evaluations, runs := storedIDs(t, s.repo, agentEvaluationKind), storedIDs(t, s.repo, designRunKind); len(evaluations) != 23 || len(runs) != 24 {
+				t.Fatalf("%d of 23 evaluations and %d of 24 runs are left after a failed read", len(evaluations), len(runs))
 			}
 			docs.broken.Store(false)
-			server.pruneEvaluations("agd-1", "test")
-			if left := len(s.repo.ListDocuments(agentEvaluationKind)); left != 21 {
-				t.Fatalf("%d evaluations are left, want the newest 20 and the cited one", left)
+			server.pruneEvaluations(t.Context(), "agd-1", "test")
+			// Number 0 is the oldest and is cited; 1 and 2 are the next oldest.
+			evaluations, runs := []string{fmt.Sprintf("age-%024d", 0)}, []string{fmt.Sprintf("agr-%024d", 0)}
+			for index := 3; index < 23; index++ {
+				evaluations, runs = append(evaluations, fmt.Sprintf("age-%024d", index)), append(runs, fmt.Sprintf("agr-%024d", index))
+			}
+			runs = append(runs, "agr-playground")
+			if left := storedIDs(t, s.repo, agentEvaluationKind); !slices.Equal(left, evaluations) {
+				t.Errorf("evaluations left: %v, want the cited one and the newest 20", left)
+			}
+			if left := storedIDs(t, s.repo, designRunKind); !slices.Equal(left, runs) {
+				t.Errorf("runs left: %v, want those of the evaluations left and the playground run", left)
 			}
 		})
 	}
