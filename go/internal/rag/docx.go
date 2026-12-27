@@ -30,6 +30,7 @@ var errDocx = errors.New("this is not a readable Word document (.docx), save it 
 var errDocxMacros = errors.New("the Word document contains macros, save it as a .docx without macros or paste its text")
 var errDocxLimit = errors.New("the Word document is too large or too complex, use a file of up to 2 MiB with up to 256 KiB of text, split it or paste its text")
 
+const contentTypes = "http://schemas.openxmlformats.org/package/2006/content-types"
 const docxMain = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
 
 // DocxText returns the body text of a Word document, one paragraph or table row
@@ -56,14 +57,22 @@ func DocxText(raw []byte) (string, error) {
 	main := ""
 	err = readDocxPart(archive, len(raw), "[Content_Types].xml", func(token xml.Token) error {
 		start, ok := token.(xml.StartElement)
-		if ok && strings.EqualFold(attribute(start, "ContentType"), "application/vnd.ms-office.vbaProject") {
+		if !ok {
+			return nil
+		}
+		kind, name, err := declaration(start)
+		if err != nil {
+			return err
+		}
+		// Such as vnd.ms-office.vbaProject and vnd.ms-word.vbaData+xml.
+		if strings.Contains(strings.ToLower(kind), ".vba") {
 			return errDocxMacros
 		}
-		if ok && start.Name.Local == "Override" && attribute(start, "ContentType") == docxMain {
+		if start.Name.Local == "Override" && kind == docxMain {
 			if main != "" {
 				return errDocx
 			}
-			main = strings.TrimPrefix(attribute(start, "PartName"), "/")
+			main = strings.TrimPrefix(name, "/")
 		}
 		return nil
 	})
@@ -87,13 +96,29 @@ func DocxText(raw []byte) (string, error) {
 	return text, nil
 }
 
-func attribute(start xml.StartElement, name string) string {
+// declaration reads one element of the content list. It refuses an element of
+// another namespace, and an attribute that is repeated or has a prefix, because
+// another reader could take a different value from it.
+func declaration(start xml.StartElement) (kind, name string, err error) {
+	if start.Name.Space != contentTypes {
+		return "", "", errDocx
+	}
+	seen := map[string]bool{}
 	for _, item := range start.Attr {
-		if item.Name.Local == name {
-			return item.Value
+		if item.Name.Local != "ContentType" && item.Name.Local != "PartName" {
+			continue
+		}
+		if item.Name.Space != "" || seen[item.Name.Local] {
+			return "", "", errDocx
+		}
+		seen[item.Name.Local] = true
+		if item.Name.Local == "PartName" {
+			name = item.Value
+		} else {
+			kind = item.Value
 		}
 	}
-	return ""
+	return kind, name, nil
 }
 
 // tokenLimit stops a read before the XML decoder can collect an oversized token.
@@ -203,6 +228,8 @@ type docxBody struct {
 	cells   int
 	filled  bool
 	reading bool
+	// Where the text of each open alternate-content block starts.
+	choices []int
 }
 
 func (b *docxBody) token(token xml.Token) error {
@@ -223,8 +250,17 @@ func (b *docxBody) token(token xml.Token) error {
 			return nil
 		}
 		name := item.Name.Local
-		// A fallback repeats the text of the choice before it.
-		if name == "Fallback" || word(item.Name) && (name == "del" || name == "moveFrom") {
+		// Alternate content holds several versions of the same thing. Take the
+		// first one that has text.
+		if alternate(item.Name) {
+			if last := len(b.choices) - 1; name == "AlternateContent" {
+				b.choices = append(b.choices, b.text.Len())
+			} else if last >= 0 && strings.TrimSpace(b.text.String()[b.choices[last]:]) != "" {
+				b.skip = 1
+			}
+			return nil
+		}
+		if word(item.Name) && (name == "del" || name == "moveFrom") {
 			b.skip = 1
 			return nil
 		}
@@ -261,6 +297,9 @@ func (b *docxBody) token(token xml.Token) error {
 			b.skip--
 			return nil
 		}
+		if last := len(b.choices) - 1; last >= 0 && alternate(item.Name) && item.Name.Local == "AlternateContent" {
+			b.choices = b.choices[:last]
+		}
 		if !word(item.Name) {
 			return nil
 		}
@@ -292,6 +331,10 @@ func (b *docxBody) breakLine() {
 	} else {
 		b.text.WriteByte('\n')
 	}
+}
+
+func alternate(name xml.Name) bool {
+	return name.Space == "http://schemas.openxmlformats.org/markup-compatibility/2006"
 }
 
 func word(name xml.Name) bool {

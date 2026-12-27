@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const docxTypes = `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + docxMain + `"/></Types>`
@@ -93,31 +94,36 @@ func TestDocxLimits(t *testing.T) {
 		raw  []byte
 		want error
 	}{
-		"file size":           {make([]byte, MaxDocxBytes+1), errDocxLimit},
-		"entries":             {entries, errDocxLimit},
-		"hidden entries":      {lying, errDocxLimit},
-		"expansion":           {docxWith(t, docxParagraph("x")+strings.Repeat("<a:p/>", 700000)), errDocxLimit},
-		"depth":               {docxWith(t, strings.Repeat("<w:p>", maxDocxDepth)+strings.Repeat("</w:p>", maxDocxDepth)), errDocxLimit},
-		"text":                {docxWith(t, long.String()), errDocxLimit},
-		"not a zip":           {[]byte("%PDF-1.7"), errDocx},
-		"empty":               {nil, errDocx},
-		"no parts":            {docxBytes(t, "a.txt", "x"), errDocx},
-		"macros":              {docxBytes(t, "[Content_Types].xml", macro, "word/document.xml", docxDocument(docxParagraph("x"))), errDocx},
-		"macro part":          {docxBytes(t, append(plain, "word/VBAProject.bin", "x")...), errDocxMacros},
-		"renamed macro part":  {docxBytes(t, "[Content_Types].xml", strings.Replace(docxTypes, "</Types>", `<Default Extension="dat" ContentType="application/vnd.ms-office.vbaProject"/></Types>`, 1), "word/document.xml", docxDocument(docxParagraph("x"))), errDocxMacros},
-		"missing part":        {docxBytes(t, "[Content_Types].xml", docxTypes), errDocx},
-		"no body":             {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", strings.NewReplacer("<w:body>", "", "</w:body>", "").Replace(docxDocument(docxParagraph("x")))), errDocx},
-		"other root":          {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", strings.ReplaceAll(docxDocument(docxParagraph("x")), "w:document", "w:other")), errDocx},
-		"long comment":        {docxWith(t, "<!--"+signs.String()+"-->"+docxParagraph("x")), errDocxLimit},
-		"long CDATA":          {docxWith(t, "<w:p><![CDATA["+signs.String()+"]]></w:p>"+docxParagraph("x")), errDocxLimit},
-		"long instruction":    {docxWith(t, "<?x "+signs.String()+"?>"+docxParagraph("x")), errDocxLimit},
-		"attributes":          {docxWith(t, "<w:p"+strings.Repeat(` a=""`, maxDocxAttributes+1)+"/>"+docxParagraph("x")), errDocxLimit},
-		"declared size":       {docxDeclaring(t, 1<<32-2), errDocxLimit},
-		"overflowing size":    {docxDeclaring(t, 1<<62+1<<40), errDocxLimit},
-		"two bodies":          {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", docxDocument(""), "word/document.xml", docxDocument("")), errDocx},
-		"broken XML":          {docxWith(t, "<w:p>"), errDocx},
-		"plain document type": {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", "<!DOCTYPE document>"+strings.TrimPrefix(docxDocument(docxParagraph("x")), `<?xml version="1.0" encoding="UTF-8"?>`)), errDocx},
-		"external entity":     {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", `<!DOCTYPE d [<!ENTITY x SYSTEM "file:///etc/passwd">]><d>&x;</d>`), errDocx},
+		"file size":                         {make([]byte, MaxDocxBytes+1), errDocxLimit},
+		"entries":                           {entries, errDocxLimit},
+		"hidden entries":                    {lying, errDocxLimit},
+		"expansion":                         {docxWith(t, docxParagraph("x")+strings.Repeat("<a:p/>", 700000)), errDocxLimit},
+		"depth":                             {docxWith(t, strings.Repeat("<w:p>", maxDocxDepth)+strings.Repeat("</w:p>", maxDocxDepth)), errDocxLimit},
+		"text":                              {docxWith(t, long.String()), errDocxLimit},
+		"not a zip":                         {[]byte("%PDF-1.7"), errDocx},
+		"empty":                             {nil, errDocx},
+		"no parts":                          {docxBytes(t, "a.txt", "x"), errDocx},
+		"macros":                            {docxBytes(t, "[Content_Types].xml", macro, "word/document.xml", docxDocument(docxParagraph("x"))), errDocx},
+		"macro part":                        {docxBytes(t, append(plain, "word/VBAProject.bin", "x")...), errDocxMacros},
+		"renamed macro part":                {docxBytes(t, "[Content_Types].xml", strings.Replace(docxTypes, "</Types>", `<Default Extension="dat" ContentType="application/vnd.ms-office.vbaProject"/></Types>`, 1), "word/document.xml", docxDocument(docxParagraph("x"))), errDocxMacros},
+		"macro data part":                   {docxBytes(t, "[Content_Types].xml", strings.Replace(docxTypes, "</Types>", `<Default Extension="dat" ContentType="application/vnd.ms-word.vbaData+xml"/></Types>`, 1), "word/document.xml", docxDocument(docxParagraph("x"))), errDocxMacros},
+		"prefixed type before the real one": {docxBytes(t, "[Content_Types].xml", strings.Replace(docxTypes, "</Types>", `<Override PartName="/a.dat" xmlns:x="urn:x" x:ContentType="image/png" ContentType="application/vnd.ms-office.vbaProject"/></Types>`, 1), "word/document.xml", docxDocument(docxParagraph("x"))), errDocx},
+		"prefixed part name":                {docxBytes(t, "[Content_Types].xml", strings.Replace(docxTypes, "</Types>", `<Override xmlns:x="urn:x" x:PartName="/a.dat" PartName="/b.dat" ContentType="image/png"/></Types>`, 1), "word/document.xml", docxDocument(docxParagraph("x"))), errDocx},
+		"repeated type":                     {docxBytes(t, "[Content_Types].xml", strings.Replace(docxTypes, "</Types>", `<Override PartName="/a.dat" ContentType="image/png" ContentType="application/vnd.ms-office.vbaProject"/></Types>`, 1), "word/document.xml", docxDocument(docxParagraph("x"))), errDocx},
+		"declaration of another namespace":  {docxBytes(t, "[Content_Types].xml", strings.Replace(docxTypes, "</Types>", `<x:Override xmlns:x="urn:x" PartName="/a.dat" ContentType="image/png"/></Types>`, 1), "word/document.xml", docxDocument(docxParagraph("x"))), errDocx},
+		"missing part":                      {docxBytes(t, "[Content_Types].xml", docxTypes), errDocx},
+		"no body":                           {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", strings.NewReplacer("<w:body>", "", "</w:body>", "").Replace(docxDocument(docxParagraph("x")))), errDocx},
+		"other root":                        {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", strings.ReplaceAll(docxDocument(docxParagraph("x")), "w:document", "w:other")), errDocx},
+		"long comment":                      {docxWith(t, "<!--"+signs.String()+"-->"+docxParagraph("x")), errDocxLimit},
+		"long CDATA":                        {docxWith(t, "<w:p><![CDATA["+signs.String()+"]]></w:p>"+docxParagraph("x")), errDocxLimit},
+		"long instruction":                  {docxWith(t, "<?x "+signs.String()+"?>"+docxParagraph("x")), errDocxLimit},
+		"attributes":                        {docxWith(t, "<w:p"+strings.Repeat(` a=""`, maxDocxAttributes+1)+"/>"+docxParagraph("x")), errDocxLimit},
+		"declared size":                     {docxDeclaring(t, 1<<32-2), errDocxLimit},
+		"overflowing size":                  {docxDeclaring(t, 1<<62+1<<40), errDocxLimit},
+		"two bodies":                        {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", docxDocument(""), "word/document.xml", docxDocument("")), errDocx},
+		"broken XML":                        {docxWith(t, "<w:p>"), errDocx},
+		"plain document type":               {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", "<!DOCTYPE document>"+strings.TrimPrefix(docxDocument(docxParagraph("x")), `<?xml version="1.0" encoding="UTF-8"?>`)), errDocx},
+		"external entity":                   {docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", `<!DOCTYPE d [<!ENTITY x SYSTEM "file:///etc/passwd">]><d>&x;</d>`), errDocx},
 	} {
 		if text, err := DocxText(tc.raw); !errors.Is(err, tc.want) || text != "" {
 			t.Errorf("%s: %q %v", name, text, err)
@@ -165,6 +171,66 @@ func TestDocxReadsOnlyTheBody(t *testing.T) {
 	got, err := DocxText(docxBytes(t, "[Content_Types].xml", docxTypes, "word/document.xml", document))
 	if err != nil || got != "a < b\nend" {
 		t.Fatalf("%q %v", got, err)
+	}
+}
+
+// Alternate content holds several versions of one thing. Only one may count.
+func TestDocxAlternateContent(t *testing.T) {
+	block := func(parts ...string) string {
+		return "<mc:AlternateContent>" + strings.Join(parts, "") + "</mc:AlternateContent>"
+	}
+	choice := func(body string) string { return `<mc:Choice Requires="x">` + body + "</mc:Choice>" }
+	fallback := func(body string) string { return "<mc:Fallback>" + body + "</mc:Fallback>" }
+	drawing := "<w:p><w:r><a:graphic/></w:r></w:p>"
+	for name, tc := range map[string][2]string{
+		"same text":            {block(choice(docxParagraph("Box")), fallback(docxParagraph("Box"))), "Box"},
+		"drawing, then text":   {block(choice(drawing), fallback(docxParagraph("Refunds take 5 days"))), "Refunds take 5 days"},
+		"several choices":      {block(choice(docxParagraph("one")), choice(docxParagraph("two")), fallback(docxParagraph("three"))), "one"},
+		"inside another":       {block(choice(block(choice(drawing), fallback(docxParagraph("inner")))), fallback(docxParagraph("outer"))), "inner"},
+		"after a closed block": {block(choice(docxParagraph("one"))) + block(choice(drawing), fallback(docxParagraph("two"))), "one two"},
+		"other namespace":      {"<a:Fallback>" + docxParagraph("kept") + "</a:Fallback>", "kept"},
+	} {
+		got, err := DocxText(docxWith(t, docxParagraph("start")+tc[0]+docxParagraph("end")))
+		if text := strings.Join(strings.Fields(got), " "); err != nil || text != "start "+tc[1]+" end" {
+			t.Errorf("%s: %q %v", name, text, err)
+		}
+	}
+}
+
+// A file within every limit, with as many attributes as allowed, read twice at
+// the same time. The heap may grow, but not with the size of the document.
+func TestDocxPeakMemory(t *testing.T) {
+	var body strings.Builder
+	for i := uint32(0); body.Len() < 7<<20; i++ {
+		fmt.Fprintf(&body, `<w:p b%08x="%08x"%s/>`, i*2654435761, i*40503, strings.Repeat(` a=""`, maxDocxAttributes-1))
+	}
+	raw := docxWith(t, docxParagraph("x")+body.String())
+	runtime.GC()
+	var start, now runtime.MemStats
+	runtime.ReadMemStats(&start)
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := DocxText(raw)
+			done <- err
+		}()
+	}
+	peak := start.HeapAlloc
+	for finished := 0; finished < 2; {
+		select {
+		case err := <-done:
+			if finished++; err != nil {
+				t.Fatal(err)
+			}
+		default:
+			runtime.ReadMemStats(&now)
+			peak = max(peak, now.HeapAlloc)
+			time.Sleep(time.Millisecond)
+		}
+	}
+	t.Logf("%d KiB of file, %d MiB of XML, heap grew by at most %d MiB", len(raw)>>10, body.Len()>>20, (peak-start.HeapAlloc)>>20)
+	if peak-start.HeapAlloc > 64<<20 {
+		t.Errorf("the heap grew by %d MiB", (peak-start.HeapAlloc)>>20)
 	}
 }
 

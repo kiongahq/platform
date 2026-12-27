@@ -50,9 +50,12 @@ CSV source changes to rows the next time its RAG is saved or reindexed.
 **Word.** The gateway extracts the body text of a `.docx` file and stores that
 text, not the file. Paragraphs become lines and table cells are separated by
 `|`. Headers, footers, notes, comments, images and deleted text are left out.
+Where the file holds several versions of one item (alternate content), the first
+version with text counts.
 Text formatted as hidden is kept. The older `.doc` format, macro-enabled
 documents and any file that contains a macro part (`vbaProject.bin`, or a part
-declared as one) are refused. A part that hides macros under another name and
+declared as one) are refused, and so is a content list with repeated or prefixed
+type or part names. A part that hides macros under another name and
 type is not detected, but it is never opened. The main part must be a Word
 document with a body. A file can have up to 2 MiB, 1,000 archive entries,
 counted before the archive is opened, and 256 KiB of extracted text.

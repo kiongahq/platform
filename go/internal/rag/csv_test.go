@@ -1,6 +1,7 @@
 package rag
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -92,5 +93,27 @@ func TestIrregularCSVStaysPlainText(t *testing.T) {
 	}
 	if chunks := indexed(t, "data.txt", "a,b\n1,2", Defaults()); chunks[0].Text != "a,b\n1,2" {
 		t.Error("changed a text file")
+	}
+}
+
+// Long column names must not be copied for rows that are empty or do not fit.
+func TestCSVMemory(t *testing.T) {
+	long := strings.Repeat("x", 128<<10)
+	for name, text := range map[string]string{
+		"empty rows":    long + ",B" + strings.Repeat("\n,", 60000) + "\n1,2\n",
+		"rows too long": long + ",B" + strings.Repeat("\n1,2", 30000) + "\n",
+	} {
+		if len(text) > maxSourceBytes {
+			t.Fatalf("%s: the test file has %d bytes", name, len(text))
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, _, _ = csvRows(text)
+		runtime.ReadMemStats(&after)
+		used := after.TotalAlloc - before.TotalAlloc
+		t.Logf("%s: %d KiB allocated", name, used>>10)
+		if used > 64<<20 {
+			t.Errorf("%s: %d KiB allocated for a file of %d KiB", name, used>>10, len(text)>>10)
+		}
 	}
 }

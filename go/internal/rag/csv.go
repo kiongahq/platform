@@ -70,22 +70,28 @@ func csvRows(text string) (rows []string, blank int, problem string) {
 	}
 	size := 0
 	for _, record := range records[1:] {
-		cells := make([]string, len(record))
+		// Column names can be long and rows many, so add up the length of a row
+		// before writing it.
 		filled := false
 		for i, cell := range record {
-			cell = strings.Join(strings.Fields(cell), " ")
-			filled = filled || cell != ""
-			cells[i] = records[0][i] + ": " + cmp.Or(cell, "(empty)")
+			record[i] = strings.Join(strings.Fields(cell), " ")
+			filled = filled || record[i] != ""
 		}
 		if !filled {
 			blank++
 			continue
 		}
-		row := strings.Join(cells, "; ")
-		if size += len(row) + 1; size > maxSourceBytes {
+		for i := range record {
+			record[i] = cmp.Or(record[i], "(empty)")
+			size += len(records[0][i]) + len(": ") + len(record[i]) + len("; ")
+		}
+		if size > maxSourceBytes {
 			return nil, 0, "repeating the column names on every row makes it larger than 256 KiB"
 		}
-		rows = append(rows, row)
+		for i := range record {
+			record[i] = records[0][i] + ": " + record[i]
+		}
+		rows = append(rows, strings.Join(record, "; "))
 	}
 	if len(rows) == 0 {
 		return nil, 0, "all rows are empty"

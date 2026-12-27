@@ -129,13 +129,16 @@ func TestRAGReadsFewWordFilesAtOnce(t *testing.T) {
 	send := func(file []byte) *httptest.ResponseRecorder {
 		return f.user("POST", path+"/sources", ragJSON(t, map[string]any{"name": "a.docx", "file": file, "knowledge_base_id": base}))
 	}
-	for range cap(wordSlots) {
-		wordSlots <- struct{}{}
+	if cap(wordSlots) != 2 {
+		t.Fatalf("%d Word files can be read at once, the memory budget is for 2", cap(wordSlots))
 	}
+	// One place is taken: the second is free for a file. Both taken: refused.
+	wordSlots <- struct{}{}
+	expectStatus(t, send(wordFile(t, "Returns")), 201, "second place")
+	wordSlots <- struct{}{}
 	res := send(wordFile(t, "Refunds"))
-	for range cap(wordSlots) {
-		<-wordSlots
-	}
+	<-wordSlots
+	<-wordSlots
 	if res.Code != 503 || res.Header().Get("Retry-After") != "2" || !strings.Contains(res.Body.String(), "Wait a few seconds and try again.") {
 		t.Fatal(res.Code, res.Header(), res.Body)
 	}
@@ -157,10 +160,17 @@ func TestRAGReadsFewWordFilesAtOnce(t *testing.T) {
 	}
 	group.Wait()
 	close(codes)
+	accepted := 0
 	for code := range codes {
+		if code == 201 {
+			accepted++
+		}
 		if code != 201 && code != 409 && code != 422 && code != 503 {
 			t.Error(code)
 		}
+	}
+	if accepted == 0 {
+		t.Error("no file was accepted")
 	}
 	if len(wordSlots) != 0 {
 		t.Fatal("a finished read kept its place")
