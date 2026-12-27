@@ -305,6 +305,7 @@ func (s *Store) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 				return api.PipelineRun{}, errors.New("completed runs cannot be cancelled")
 			}
 			s.data.Runs[i].Status, s.data.Runs[i].UpdatedAt = "cancelled", time.Now().UTC()
+			markEnded(&s.data.Runs[i], s.data.Runs[i].UpdatedAt)
 			s.data.Runs[i].Logs = append(s.data.Runs[i].Logs, api.RunLog{Timestamp: time.Now().UTC(), Level: "warning", Message: "Run cancelled by " + by})
 			s.record("pipeline.cancelled", "pipeline_run", runID, actor, nil)
 			err := s.persist()
@@ -479,8 +480,15 @@ func applyStepTransition(run *api.PipelineRun, req api.UpdateRunStepRequest, now
 	completed, failed, running := 0, 0, 0
 	for _, step := range run.Steps {
 		switch step.Status {
-		case "succeeded", "skipped":
+		case "succeeded":
 			completed++
+		case "skipped":
+			// A step closed without a result (CloseEngineRun) is skipped with
+			// no progress: it must not count as done when a late report
+			// recomputes the run's progress.
+			if step.Progress == 100 {
+				completed++
+			}
 		case "failed":
 			failed++
 		case "running":
@@ -496,8 +504,10 @@ func applyStepTransition(run *api.PipelineRun, req api.UpdateRunStepRequest, now
 	switch {
 	case failed > 0:
 		run.Status = "failed"
+		markEnded(run, now)
 	case completed == len(run.Steps):
 		run.Status, run.Progress = "succeeded", 100
+		markEnded(run, now)
 	case running > 0 || completed > 0:
 		run.Status = "running"
 	}

@@ -59,6 +59,13 @@ type Repository interface {
 	RetryRun(string, string, string) (api.PipelineRun, error)
 	SetRunEngine(string, string) (api.PipelineRun, error)
 	UpdateRunStep(string, api.UpdateRunStepRequest, string) (api.PipelineRun, error)
+	// UnfinishedEngineRuns returns the queued and running runs submitted to
+	// the pipeline engine, ordered by id.
+	UnfinishedEngineRuns() ([]api.PipelineRun, error)
+	// CloseEngineRun(runID, end, actor) ends a run its engine finished. The
+	// bool is false when the run finished or changed since the caller read it;
+	// nothing is written then, so of several replicas exactly one closes it.
+	CloseEngineRun(string, EngineClose, string) (api.PipelineRun, bool, error)
 	CreateProject(api.CreateProjectRequest, ...string) (api.Project, error)
 	SubmitPipeline(api.SubmitPipelineRequest, ...string) (api.PipelineRun, error)
 	RegisterModel(api.RegisterModelRequest, string) (api.Model, error)

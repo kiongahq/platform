@@ -85,6 +85,23 @@ func TestPostgresPipelineRevisions(t *testing.T) {
 	storetest.Logs(t, repository, fmt.Sprintf("run-logs-%d", time.Now().UnixNano()))
 }
 
+func TestPostgresEngineRuns(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	repository, err := store.OpenPostgres(context.Background(), databaseURL, fmt.Sprintf("engine-runs-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	project, err := repository.CreateProject(api.CreateProjectRequest{Name: "Engine runs"}, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.EngineRuns(t, repository, project.ID)
+}
+
 func TestPostgresIAMPolicies(t *testing.T) {
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {

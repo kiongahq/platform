@@ -449,6 +449,7 @@ func (p *Postgres) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 			return errors.New("completed runs cannot be cancelled")
 		}
 		run.Status, run.UpdatedAt = "cancelled", time.Now().UTC()
+		markEnded(run, run.UpdatedAt)
 		run.Logs = append(run.Logs, api.RunLog{Timestamp: run.UpdatedAt, Level: "warning", Message: "Run cancelled by " + by})
 		return nil
 	}, "pipeline.cancelled", actor, nil)
