@@ -267,6 +267,21 @@ test("Langflow hides Register storage from non-administrators and keeps the othe
     assert.ok(view.getByRole("button", { name }), name);
 });
 
+test("Langflow offers the canvas only to a person who can open it", async () => {
+  const offered = async (identity: typeof admin) => {
+    api(langflowRoutes);
+    const view = render(<LangflowView view="langflow" identity={identity} project="p1" resource="" onNavigate={() => {}} />);
+    await view.findByText("Local canvas");
+    const names = ["Open canvas", "Capture flow"].filter((name) => view.queryAllByRole("button", { name }).length);
+    cleanup();
+    return names;
+  };
+  assert.deepEqual(await offered(admin), ["Open canvas", "Capture flow"]);
+  assert.deepEqual(await offered({ ...admin, roles: ["viewer"] }), []);
+  // The user role needs its grant, even when it can see the page.
+  assert.deepEqual(await offered({ ...admin, roles: ["user"], services: ["langflow"], provisioned: false }), ["Capture flow"]);
+});
+
 test("Langflow registered storage follows the selected project", async () => {
   const routes = {
     ...langflowRoutes,

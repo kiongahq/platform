@@ -3,7 +3,7 @@ import {Select} from "@/components/ui/Select";
 import { useEffect, useState } from "react";
 import { request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
-import { items, isAdministrator, hasService, type Entity } from "@/lib/types";
+import { items, isAdministrator, hasService, opensWorkspace, type Entity } from "@/lib/types";
 import {
   ActionForm,
   DataState,
@@ -132,19 +132,23 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
             ]}
             actions={(item) => (
               <>
-                <button
-                  className="primary"
-                  disabled={!["ready", "configured"].includes(item.state)}
-                  onClick={() => void act("open", item)}
-                >
-                  Open canvas
-                </button>
-                <button
-                  disabled={!["ready", "configured"].includes(item.state)}
-                  onClick={() => void act("flows", item)}
-                >
-                  Capture flow
-                </button>
+                {opensWorkspace(identity, "langflow") && (
+                  <button
+                    className="primary"
+                    disabled={!["ready", "configured"].includes(item.state)}
+                    onClick={() => void act("open", item)}
+                  >
+                    Open canvas
+                  </button>
+                )}
+                {!identity.roles.includes("viewer") && (
+                  <button
+                    disabled={!["ready", "configured"].includes(item.state)}
+                    onClick={() => void act("flows", item)}
+                  >
+                    Capture flow
+                  </button>
+                )}
                 {item.id !== "local" && !identity.roles.includes("viewer") && (
                   <>
                     <button
@@ -328,9 +332,9 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
                   method: "POST",
                   body,
                 });
-                setDialog(null);
                 workspaces.reload();
               }}
+              onDone={() => setDialog(null)}
             />
           ) : dialog.kind === "capture" ? (
             <CaptureFlowForm workspace={dialog.item!} flows={dialog.flows || []} snapshots={items(snapshots.data)} project={project} projectOptions={projectOptions} onSaved={() => { setDialog(null); snapshots.reload(); }} />
@@ -383,10 +387,10 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
                     },
                   },
                 );
-                setDialog(null);
                 agents.reload();
                 snapshots.reload();
               }}
+              onDone={() => setDialog(null)}
             />
           )}
         </Modal>
@@ -555,10 +559,7 @@ function ResourceSection({
         <StorageConnectionDialog
           defaultProjects={project ? [project] : projectOptions.length === 1 ? [projectOptions[0].value] : []}
           onClose={() => setStorageOpen(false)}
-          onSaved={() => {
-            setStorageOpen(false);
-            query.reload();
-          }}
+          onSaved={query.reload}
         />
       )}
       {open && (<div className="panel">
@@ -586,9 +587,9 @@ function ResourceSection({
               delete body.secret_ref;
             }
             await request(spec.admin, { method: "POST", body });
-            setOpen(false);
             query.reload();
           }}
+          onDone={() => setOpen(false)}
         />
       </div>)}
     </section>
