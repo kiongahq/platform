@@ -2,7 +2,7 @@ import { dom } from "./setup-dom";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
-import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
+import { render, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
 import type { Identity } from "../lib/types";
 
@@ -150,3 +150,22 @@ test("nothing is reported as saved when the access was refused", async () => {
   assert.equal(view.queryByText(/Access saved/), null);
 });
 
+test("an active account without a password is shown as unable to sign in", async () => {
+  const view = page("users", {
+    "GET /api/v1/admin/users": [
+      200,
+      {
+        items: [
+          { subject: "nopass", role: "user", sign_in: "no_password" },
+          { subject: "fine", role: "user" },
+          { subject: "gone", role: "user", disabled: true, sign_in: "no_password" },
+        ],
+      },
+    ],
+  });
+  const row = async (subject: string) =>
+    (await waitFor(() => view.getAllByText(subject)[0])).closest("tr") as HTMLElement;
+  assert.ok(within(await row("nopass")).getByText("No password set, so nobody can sign in"));
+  assert.equal(within(await row("fine")).queryByText(/No password/), null);
+  assert.equal(within(await row("gone")).queryByText(/No password/), null);
+});

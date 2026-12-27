@@ -40,6 +40,14 @@ Policy authorization does not bypass independent service grants, assigned projec
 boundaries, compute/storage quotas, pipeline override limits or workspace
 isolation. The applicable API also checks those constraints.
 
+### Accounts that cannot sign in
+
+A profile grants access but does not create a sign-in. Without single sign-on the
+user list tells administrators when a profile has no local password, because
+nobody can sign in with that account until one is set. With single sign-on
+configured the gateway cannot know which subjects the identity provider has, so
+the list says nothing.
+
 ### Reading the Access simulator
 
 The simulator (`GET /api/v1/iam/explain`) answers in two parts. `decision` is the

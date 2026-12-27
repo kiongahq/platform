@@ -259,11 +259,28 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) userAccess(w http.ResponseWriter, _ *http.Request) {
-	items, err := s.store.UserAccess()
+func (s *Server) userAccess(w http.ResponseWriter, r *http.Request) {
+	profiles, err := s.store.UserAccess()
 	if err != nil {
 		writeUnavailable(w, "listing access profiles", err)
 		return
+	}
+	withoutPassword, err := s.withoutPassword(principal(r))
+	if err != nil {
+		writeUnavailable(w, "reading local accounts", err)
+		return
+	}
+	type entry struct {
+		api.UserAccess
+		SignIn string `json:"sign_in,omitempty"`
+	}
+	items := make([]entry, 0, len(profiles))
+	for _, profile := range profiles {
+		item := entry{UserAccess: profile}
+		if withoutPassword(profile.Subject) {
+			item.SignIn = "no_password"
+		}
+		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

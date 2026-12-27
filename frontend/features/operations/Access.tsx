@@ -179,7 +179,12 @@ export function Access({ identity }: OperationsProps) {
                     key: "disabled",
                     label: "Status",
                     render: (row) => (
-                      <Status value={row.disabled ? "suspended" : "active"} />
+                      <>
+                        <Status value={row.disabled ? "suspended" : "active"} />
+                        {!row.disabled && row.sign_in === "no_password" && (
+                          <small>No password set, so nobody can sign in</small>
+                        )}
+                      </>
                     ),
                   },
                 ]}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/policy"
@@ -48,6 +49,28 @@ func localBootstrapAdmin(value auth.Principal) bool {
 		bootstrap = "admin"
 	}
 	return value.Subject == bootstrap
+}
+
+// withoutPassword returns which subjects cannot sign in for want of a
+// password. It answers only administrators, and only where a password is the
+// one way in: with single sign-on configured the gateway cannot tell whether
+// the identity provider knows a subject. The built-in local account signs in
+// with the configured password, not a stored one.
+func (s *Server) withoutPassword(caller auth.Principal) (func(subject string) bool, error) {
+	if os.Getenv("OIDC_ISSUER") != "" || !slices.Contains(caller.Roles, auth.RoleAdmin) {
+		return func(string) bool { return false }, nil
+	}
+	accounts, err := store.ReadDocs[store.LocalAccount](s.store, store.LocalAccountKind)
+	if err != nil {
+		return nil, err
+	}
+	has := map[string]bool{bootstrapUsername(): true}
+	for _, account := range accounts {
+		if account.PasswordHash != "" {
+			has[account.Subject] = true
+		}
+	}
+	return func(subject string) bool { return !has[subject] }, nil
 }
 
 // setLocalPassword lets an administrator issue a password login for a

@@ -28,6 +28,8 @@ type lookupStore struct {
 	only string
 	// listErr fails every list that has to report a failed read.
 	listErr error
+	// documentsErr fails the reading of documents only.
+	documentsErr error
 	// beforeCreate runs after a token request was checked, before it is stored.
 	beforeCreate func()
 	// beforeChange runs after a profile change was requested, before the store
@@ -106,6 +108,9 @@ func (s *lookupStore) APITokensFor(subject string) ([]api.APIToken, error) {
 func (s *lookupStore) ReadDocuments(kind string) ([]json.RawMessage, error) {
 	if s.listErr != nil {
 		return nil, s.listErr
+	}
+	if s.documentsErr != nil {
+		return nil, s.documentsErr
 	}
 	return s.Repository.ReadDocuments(kind)
 }
