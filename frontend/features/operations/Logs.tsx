@@ -23,6 +23,8 @@ function LogLines({
     [loaded, setLoaded] = useState(false),
     [error, setError] = useState("");
   const newest = useRef(0);
+  // Lines that the live tail delivered since the last refresh was requested.
+  const arrived = useRef(new Set<number>());
   const reading = useRef<AbortSignal>(undefined);
   function params(extra: RecordData = {}) {
     const { window: time, ...values } = filters;
@@ -44,6 +46,7 @@ function LogLines({
   async function load(earlier = false, signal?: AbortSignal) {
     setLoading(true);
     setError("");
+    if (!earlier) arrived.current = new Set();
     try {
       const page = await request<RecordData>(
         `/api/v1/logs?${params({ order: "desc", limit: 200, ...(earlier ? { before } : {}) })}`,
@@ -52,11 +55,12 @@ function LogLines({
       if (signal?.aborted) return;
       const next = [...(page.items || [])].reverse();
       const last = next.at(-1)?.sequence || 0;
-      // The live tail can be ahead of a page that was requested earlier.
+      // The new page replaces every older line, because access or the time
+      // window may have changed. Only the live tail can be ahead of it.
       setLines((old) =>
         earlier
           ? [...next, ...old]
-          : [...next, ...old.filter((item) => item.sequence > last)],
+          : [...next, ...old.filter((item) => item.sequence > last && arrived.current.has(item.sequence))],
       );
       setBefore(page.next_before || 0);
       newest.current = Math.max(newest.current, last);
@@ -88,6 +92,7 @@ function LogLines({
     stream.addEventListener("logs", (event) => {
       try {
         const next = JSON.parse((event as MessageEvent).data);
+        next.forEach((entry: RecordData) => arrived.current.add(entry.sequence));
         setLines((old) => {
           const seen = new Set(old.map((item) => item.sequence));
           return [

@@ -202,6 +202,28 @@ test("a new filter or project drops lines, paging and the live cursor at once", 
   view.getByText(/2 lines shown/);
 });
 
+test("a refresh drops lines that the new page no longer holds", async () => {
+  Object.assign(globalThis, { EventSource: Tail });
+  Tail.all = [];
+  const line = (sequence: number, message: string) => ({ sequence, message, ts: "2026-01-01T00:00:00Z" });
+  let items = [line(50, "pipeline A"), line(51, "pipeline B")];
+  const { view } = open({ "/api/v1/logs": () => ({ body: { items } }) });
+  await view.findByText("pipeline B");
+  fireEvent.click(view.getByLabelText("Live tail"));
+  await waitFor(() => assert.equal(Tail.all.length, 1));
+  Tail.all[0].send(line(52, "pipeline B, live"));
+  await view.findByText("pipeline B, live");
+  // Access to pipeline B ends. The gateway still answers, without its lines.
+  items = [line(50, "pipeline A")];
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await view.findByText(/1 lines shown/);
+  view.getByText("pipeline A");
+  assert.ok(!view.queryByText(/pipeline B/));
+  items = [];
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await view.findByText(/0 lines shown/);
+});
+
 test("results of one design never show under another", async () => {
   const seen: string[] = [];
   const onCommit = () => {
