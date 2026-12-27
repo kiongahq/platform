@@ -143,6 +143,26 @@ test("an answer of the model says that it is one quote", async () => {
   assert.equal(view.queryByText(/closest sentence or line/),null);
 });
 
+test("progress and errors of a question show beside it, those of a save at the top", async () => {
+  const {view, fill, click, find} = setup({saved:true, resource:"a", model:true});
+  const inTest = (node: Element) => !!node.closest(".panel")?.querySelector("h3")?.textContent?.includes("Test retrieval");
+  await waitFor(() => assert.ok(view.getByLabelText("Question")));
+  const reply = globalThis.fetch;
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  globalThis.fetch = async (input, options) => { if (String(input).endsWith("/query")) await held; return reply(input, options); };
+  fill("Question","forbidden"); await click("Ask RAG");
+  const bar = await view.findByRole("progressbar",{name:"Retrieving evidence…"});
+  assert.equal(inTest(bar),true);
+  assert.equal(view.getAllByRole("progressbar").length,1);
+  release();
+  assert.equal(inTest(await find("Guardrail denied request")),true);
+  assert.equal(view.getAllByText("Guardrail denied request").length,1);
+  fill("RAG name",""); await click("Save & reindex");
+  assert.equal(inTest(await find(/enter a name and choose/)),false);
+  assert.equal(view.queryByText("Guardrail denied request"),null);
+});
+
 test("read-only users cannot create, modify, test or remove a RAG", async () => {
   const {view,click,calls} = setup({viewer:true,saved:true});
   assert.equal(view.queryByText("New RAG"),null);

@@ -83,6 +83,8 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
   const [question, ask] = useState("");
   const [result, show] = useState<Result>();
   const [uploading, setUploading] = useState(false);
+  // Where the last action was started: the test panel is far below the top of the page.
+  const [testing, setTesting] = useState(false);
   const dirty = !!draft || !!baseName || uploading;
   useUnsaved(dirty);
   const config: Config = draft ?? (saved ? {
@@ -98,16 +100,17 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
   const locked = !!busy || refreshing;
   const unavailable = settings.mode === "model" && !library.model_available;
   const changed = draft && saved && saved.revision !== draft.revision;
-  async function run(label: string, op: () => Promise<void>, refresh = true) {
+  async function run(label: string, op: () => Promise<void>, fromTest = false) {
     if (locked) return;
+    setTesting(fromTest);
     setBusy(label); setError(""); show(undefined);
     try { await op(); }
     catch (e) { setError(errorMessage(e)); }
-    finally { setBusy(""); if (refresh) reload(); }
+    finally { setBusy(""); if (!fromTest) reload(); }
   }
   function save() {
     if (!config.project_id || !config.name.trim() || !ids.length) {
-      setError("Select a project, enter a name and choose at least one knowledge base."); return;
+      setTesting(false); setError("Select a project, enter a name and choose at least one knowledge base."); return;
     }
     void run("Saving and indexing…", async () => {
       const data = await request<Rag>(saved ? route(saved.id) : path, {
@@ -124,7 +127,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
         question, ...(kind === "preview" && {settings: {...settings, blocked_terms: terms(settings)}}),
       }});
       show(response);
-    }, false);
+    }, true);
   }
   return <div className="resource-detail rag-view" aria-busy={!!busy}>
     <div className="toolbar">
@@ -133,8 +136,8 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
       {saved && <span className="team-muted">Revision {saved.revision} · {saved.status} · {saved.chunks} local chunks</span>}
     </div>
     {!writable && <p>Read-only access</p>}
-    <Feedback error={error || (changed ? "The saved revision changed. Discard edits and review the latest settings." : "")} message={busy}/>
-    {busy && <progress aria-label={busy}/>}
+    <Feedback error={(!testing && error) || (changed ? "The saved revision changed. Discard edits and review the latest settings." : "")} message={testing ? "" : busy}/>
+    {busy && !testing && <progress aria-label={busy}/>}
     <div className="rag-layout">
       <div className="resource-detail">
         <fieldset disabled={locked || !writable || uploading} className="panel action-form">
@@ -188,6 +191,8 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
                 <button className="primary" disabled={locked || dirty || unavailable || !question.trim() || !["ready","configured"].includes(saved.status)} onClick={() => test("query")}>Ask RAG</button>
               </div>
               <p className="team-muted">{dirty ? "Save changes before querying. Preview uses draft settings and saved evidence." : "Preview renders both roles without calling a generation model."}</p>
+              {testing && <Feedback error={error} message={busy}/>}
+              {testing && busy && <progress aria-label={busy}/>}
               {result && <Answer result={result} bases={bases} mode={settings.mode}/>}
             </>}
           </section>
