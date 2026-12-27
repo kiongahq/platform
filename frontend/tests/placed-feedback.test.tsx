@@ -1014,3 +1014,39 @@ test("a refusal that arrives while no notice is on screen waits for one", async 
   view.rerender(<LateFailures />);
   assert.deepEqual(alerts(view), [LATE + "Refused by the gatewayDismiss"]);
 });
+
+const RAG = {
+  id: "r1", name: "Help", project_id: "p1", knowledge_base_ids: ["kb"], revision: 1, chunks: 0, sources: [], status: "empty",
+  settings: { mode: "extractive", chunk_size: 120, overlap: 20, min_score: 0.1, top_k: 4, blocked_terms: [], system_prompt: "", user_prompt: "{question}" },
+};
+for (const [name, path, part] of [
+  ["knowledge base search", "PUT /api/v1/rags/r1", <RagsView view="rags" identity={admin} project="p1" resource="r1" onNavigate={() => {}} />],
+  ["agent", "POST /api/v1/agent-definitions", <AgentDefinitionsView view="agent-definitions" identity={admin} project="p1" resource="new" onNavigate={() => {}} />],
+  ["team", "POST /api/v1/agent-teams", <TeamForm initial={{ ...blankTeam("p1"), name: "crew", coordinator: { instructions: "Coordinate", model: "llm" }, members: ["a1"] }} writable notice="" onNotice={() => {}} onBack={() => {}} onStarted={() => {}} />],
+] as const)
+  test(`a late save of one ${name} leaves the address of the next page alone`, async () => {
+    const save = held();
+    gateway({
+      "GET /api/v1/rags": { items: [RAG], bases: [{ id: "kb", name: "Docs", project_id: "p1", backend: "local" }], defaults: RAG.settings },
+      "GET /api/v1/agent-definitions": { items: [{ ...blankDefinition("p1"), id: "a1", name: "Helper" }] },
+      [path]: save.answer,
+    });
+    const view = render(<main>{part}</main>);
+    if (name === "knowledge base search") {
+      fireEvent.change(await view.findByLabelText("RAG name"), { target: { value: "Helpdesk" } });
+      fireEvent.click(view.getByRole("button", { name: "Save & reindex" }));
+    } else {
+      if (name === "agent") {
+        fireEvent.change(await view.findByLabelText(/^Name/), { target: { value: "helper" } });
+        fireEvent.change(view.getByLabelText(/^When to use/), { target: { value: "Answers questions" } });
+        fireEvent.change(view.getByLabelText(/^Instructions/), { target: { value: "Help" } });
+      }
+      fireEvent.submit(view.container.querySelector("form")!);
+    }
+    await waitFor(() => assert.equal(save.asked.length, 1));
+    view.rerender(<main />);
+    history.replaceState(null, "", "/console/logs");
+    save.asked[0]({ ...RAG, id: "r1" });
+    await settle();
+    assert.equal(window.location.search, "");
+  });

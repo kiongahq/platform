@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
+import { useOnScreen } from "@/lib/lateFailure";
 import { DataState, Feedback, ResourceTable, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import { Icon } from "@/components/ui/Icon";
 import { definitionsApi, DEFINITIONS_PATH } from "./api";
@@ -189,6 +190,7 @@ export function DefinitionForm({
     [busy, setBusy] = useState(false);
   // Each message stands beside the button it is about. The form is long.
   const notes = usePlacedFeedback();
+  const onScreen = useOnScreen();
   useHeldFocus(busy);
   const [projectName, setProjectName] = useState<string | null>(null);
   const [created, setCreated] = useState<{id:string; name:string}>();
@@ -262,6 +264,8 @@ export function DefinitionForm({
       setSaved(result);
       setBaseline(comparable(draft));
       setDraft((old) => ({ ...old, id: result.id, revision: result.revision }));
+      // Once this editor is gone, the page and its address belong to another item.
+      if (!onScreen.current) return;
       onNotice(`Saved ${result.name}, revision ${result.revision}.`);
       if ((!saved.id || copying) && result.id) setSearchParam("resource", result.id);
     } catch (failure) {

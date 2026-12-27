@@ -3,6 +3,7 @@ import { Fragment, useEffect, useId, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { request, errorMessage } from "@/lib/api";
+import { useOnScreen } from "@/lib/lateFailure";
 import { DataState, Feedback, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import { ProjectField } from "@/features/teams/shared";
 import { Icon } from "@/components/ui/Icon";
@@ -84,6 +85,8 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
   const [busyAt, setBusyAt] = useState("");
   // One message per part of the page, shown beside the action it is about.
   const notes = usePlacedFeedback();
+  // Once this editor is gone, the address belongs to another page.
+  const onScreen = useOnScreen();
   const [question, ask] = useState("");
   const [result, show] = useState<Result>();
   const [uploading, setUploading] = useState(false);
@@ -125,7 +128,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
         method: saved ? "PUT" : "POST",
         body: {...config, settings: {...settings, blocked_terms: terms(settings)}},
       });
-      setDraft(undefined); open(data.id);
+      setDraft(undefined); if (onScreen.current) open(data.id);
     });
   }
   function test(kind: "preview" | "query") {
@@ -206,7 +209,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
           </section>
           {writable && <button className="danger" disabled={locked || dirty} onClick={() => {
             if (window.confirm("Delete this RAG, its uploaded sources and local index? Shared bases and external data remain.")) void run("delete", "Deleting RAG…", async () => {
-              await request(route(saved.id), {method: "DELETE"}); open("");
+              await request(route(saved.id), {method: "DELETE"}); if (onScreen.current) open("");
             });
           }}>Delete RAG</button>}
           {note("delete")}

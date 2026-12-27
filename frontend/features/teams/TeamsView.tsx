@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { APIError, errorMessage } from "@/lib/api";
+import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
 import { DataState, Feedback, Modal, ResourceTable, useHeldFocus, type ViewProps } from "@/features/shared/View";
@@ -390,6 +391,7 @@ export function TeamForm({
   useHeldFocus(busy);
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
+  const onScreen = useOnScreen();
   const change = (patch: Partial<Team>) => setDraft((old) => ({ ...old, ...patch }));
   const candidates = (definitions.data?.items || []).filter((item) => item.project_id === draft.project_id);
   const missing = draft.members.filter((id) => definitions.data && !candidates.some((item) => item.id === id));
@@ -411,9 +413,12 @@ export function TeamForm({
       setSaved(result);
       setBaseline(comparable(draft));
       setDraft((old) => ({ ...old, id: result.id, revision: result.revision }));
+      // Once this editor is gone, the page and its address belong to another item.
+      if (!onScreen.current) return;
       onNotice(`Saved ${result.name}, revision ${result.revision}.`);
       if (!saved.id && result.id) setSearchParam("resource", result.id);
     } catch (failure) {
+      if (!onScreen.current) reportLateFailure(failure);
       const clash = conflictFrom(failure);
       setConflict(clash);
       setError(clash ? "Someone else saved this team after you opened it." : failureText(failure));
