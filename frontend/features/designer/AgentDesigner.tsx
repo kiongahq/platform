@@ -154,6 +154,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     dirty = JSON.stringify(graphPayload(draft)) !== baseline,
     writable = identity.permissions.agents_write === true;
   useUnsaved(dirty);
+  // A new design never picks between projects for the person. It keeps the one
+  // they chose for an unsaved draft, but not that of a saved design they had open.
+  const onlyProject: string = items(projects.data).length === 1 ? items(projects.data)[0].id : "",
+    newProject = project || (draft.id ? "" : draft.project_id) || onlyProject;
   const components = registry.data?.components || [],
     component = (kind: string) =>
       components.find((c: Entity) => c.kind === kind),
@@ -215,7 +219,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (!dirty) {
       const value =
         (next as GraphDraft) ||
-        blankGraph(project || items(projects.data)[0]?.id || "");
+        blankGraph(project || onlyProject);
       generation.current++;
       dispatch({
         type: "open",
@@ -549,7 +553,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               const item = items(designs.data).find(
                 (d) => d.id === event.target.value,
               );
-              open((item as GraphDraft) || blankGraph(project));
+              open((item as GraphDraft) || blankGraph(project || onlyProject));
             }}
           >
             <option value="">New design</option>
@@ -574,7 +578,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               if (template)
                 open(
                   {
-                    ...fromGraph(template.graph, draft.project_id, template.name),
+                    ...fromGraph(template.graph, newProject, template.name),
                     output: template.output,
                   },
                   true,
@@ -592,7 +596,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         <div className="button-row">
           <button
             id="design-new"
-            onClick={() => open(blankGraph(project || draft.project_id))}
+            onClick={() => open(blankGraph(newProject))}
           >
             Start from scratch
           </button>
@@ -650,7 +654,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             }
             try {
               open(
-                fromGraph(JSON.parse(await upload.text()), draft.project_id),
+                fromGraph(JSON.parse(await upload.text()), newProject),
                 true,
               );
             } catch (e) {

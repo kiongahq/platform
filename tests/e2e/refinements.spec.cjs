@@ -1,4 +1,4 @@
-const {test,expect,ADMIN,signIn}=require('./fixtures.cjs');
+const {test,expect,ADMIN,signIn,chooseProject}=require('./fixtures.cjs');
 const AxeBuilder=require('@axe-core/playwright').default;
 const json=(route,body)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
 
@@ -47,6 +47,7 @@ test('agent canvas drags and connects nodes, opens a context menu and saves real
  await signIn(page,ADMIN,'/console/agent-designer');
  const problems=[];page.on('pageerror',error=>problems.push(error.message));
  await expect(page.locator('[data-design-select="input"]')).toBeVisible();
+ await chooseProject(page);
  await page.getByRole('button',{name:'Expand workspace',exact:true}).click();await expect(page.locator('.agent-graph-workspace')).toHaveClass(/designer-expanded/);
  if(!await page.locator('[data-design-add="prompt"]').isVisible())await page.getByText('Components',{exact:true}).click();
  if(info.project.name==='desktop')await page.locator('[data-design-add="prompt"]').dragTo(page.locator('.flow-surface'),{targetPosition:{x:150,y:140}});else await page.locator('[data-design-add="prompt"]').click();await page.getByRole('button',{name:'Fit graph',exact:true}).click();

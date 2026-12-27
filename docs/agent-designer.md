@@ -5,6 +5,9 @@ This guide follows one agent from an empty canvas to a published version in the
 
 ## 1. Build and save
 
+Choose the project first. It is filled in for you only when the page filter
+selects a project or you have just one.
+
 Choose a starter or select **Add input and output**, then connect components.
 A component you select in the list lands in free space in view; you can also drag
 it to a place of your choice. To remove a node or a connection, select it and

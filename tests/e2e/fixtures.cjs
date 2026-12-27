@@ -31,6 +31,13 @@ async function ensureNormalUser(baseURL, {services = ['overview', 'projects', 'p
   await context.dispose();
 }
 
+/* A new design does not pick between several projects, so choose the first one. */
+async function chooseProject(page) {
+  const project = page.locator('#design-project');
+  await expect(project.locator('option').nth(1)).toBeAttached();
+  if (!(await project.inputValue())) await project.selectOption({index: 1});
+}
+
 function screenshotPath(testInfo, name) {
   const dir = path.join('artifacts', 'screenshots', testInfo.project.name);
   fs.mkdirSync(dir, {recursive: true});
@@ -99,4 +106,4 @@ const test = base.extend({
   },
 });
 
-module.exports = {test, expect, ADMIN, USER, signIn, ensureNormalUser, assertLayout, screenshotPath};
+module.exports = {test, expect, ADMIN, USER, signIn, chooseProject, ensureNormalUser, assertLayout, screenshotPath};
