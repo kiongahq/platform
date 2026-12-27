@@ -12,45 +12,52 @@ import (
 	"github.com/kiongahq/platform/pkg/api"
 )
 
-// Creating a token and every change to a profile start by taking the same
-// lock on the subject, also when the subject has no profile.
-func TestPostgresAccessChangesLockTheSubjectFirst(t *testing.T) {
+// Every change to a profile first takes the lock on all profiles and then the
+// lock on the subject; creating a token takes only the second. All do so
+// before anything else, also when the subject has no profile.
+func TestPostgresAccessChangesTakeTheirLocksFirst(t *testing.T) {
 	db, server := newScriptedPostgres(t, nil)
 	grant := api.UpsertUserAccessRequest{Email: "owner@example.com", Role: "viewer", Services: []string{"projects"}}
 	suspension := grant
 	suspension.Disabled = true
 	token := api.CreateAPITokenRequest{Name: "laptop", Services: []string{"projects"}, ExpiresInDays: 30}
-	changes := map[string]func(string) error{
-		"create a token": func(subject string) error { _, err := db.CreateAPIToken(subject, token); return err },
-		"grant":          func(subject string) error { _, err := db.UpsertUserAccess(subject, grant, "admin"); return err },
-		"suspend":        func(subject string) error { _, err := db.UpsertUserAccess(subject, suspension, "admin"); return err },
-		"remove":         func(subject string) error { return db.DeleteUserAccess(subject, "admin") },
+	changes := map[string]struct {
+		run     func(string) error
+		profile bool
+	}{
+		"create a token": {func(subject string) error { _, err := db.CreateAPIToken(subject, token); return err }, false},
+		"grant":          {func(subject string) error { _, err := db.UpsertUserAccess(subject, grant, "admin"); return err }, true},
+		"suspend":        {func(subject string) error { _, err := db.UpsertUserAccess(subject, suspension, "admin"); return err }, true},
+		"remove":         {func(subject string) error { return db.DeleteUserAccess(subject, "admin") }, true},
 	}
-	locks := map[string]map[string]bool{}
+	shared, locks := map[string]bool{}, map[string]map[string]bool{}
 	for _, subject := range []string{"owner", "other"} {
 		locks[subject] = map[string]bool{}
 		for name, change := range changes {
 			server.taken()
-			if err := change(subject); err != nil {
+			if err := change.run(subject); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
 			statements := server.taken()
-			if len(statements) < 3 {
+			if len(statements) < 4 {
 				t.Fatalf("%s ran only %q", name, statements)
 			}
 			if statements[0] != "begin isolation level read committed" {
 				t.Errorf("%s started with %q, want a read committed transaction", name, statements[0])
 			}
-			if !strings.Contains(statements[1], "pg_advisory_xact_lock") {
-				t.Errorf("%s did not lock the subject before anything else: %q", name, statements[1])
-			}
 			if last := statements[len(statements)-1]; last != "commit" {
 				t.Errorf("%s ended with %q, want commit", name, last)
 			}
-			locks[subject][statements[1]] = true
-			for _, statement := range statements[2:] {
-				if strings.Contains(statement, "pg_advisory") {
-					t.Errorf("%s took a second advisory lock: %q", name, statement)
+			statements = statements[1:]
+			want := 1
+			if change.profile {
+				shared[statements[0]] = true
+				want = 2
+			}
+			locks[subject][statements[want-1]] = true
+			for i, statement := range statements {
+				if locking := strings.Contains(statement, "pg_advisory_xact_lock"); locking != (i < want) {
+					t.Errorf("%s: statement %d takes an advisory lock: %v, want exactly the first %d to: %q", name, i+1, locking, want, statement)
 				}
 			}
 		}
@@ -58,9 +65,120 @@ func TestPostgresAccessChangesLockTheSubjectFirst(t *testing.T) {
 			t.Errorf("the changes to %s take different locks: %v", subject, locks[subject])
 		}
 	}
+	if len(shared) != 1 {
+		t.Errorf("changes to different profiles do not share one lock: %v", shared)
+	}
 	for lock := range locks["owner"] {
-		if locks["other"][lock] {
-			t.Errorf("two people share the lock %q", lock)
+		if locks["other"][lock] || shared[lock] {
+			t.Errorf("the lock on one person is not their own: %q", lock)
+		}
+	}
+}
+
+// The checks see the profiles as read after the locks and before the write.
+// When they refuse, or the profiles cannot be read, nothing is written.
+func TestPostgresChecksProfilesUnderTheLocks(t *testing.T) {
+	refused := errors.New("the last one")
+	const broken = `{"role":7}`
+	profile := func(subject string) string { return `{"subject":"` + subject + `","role":"admin"}` }
+	for name, test := range map[string]struct {
+		single, list []string
+		failure      string
+		verdict      error
+		want         error
+		checked      bool
+	}{
+		"allowed":            {single: []string{profile("ada")}, list: []string{profile("ada"), profile("bea")}, checked: true},
+		"refused":            {single: []string{profile("ada")}, list: []string{profile("ada")}, verdict: refused, want: refused, checked: true},
+		"unreadable list":    {single: []string{profile("ada")}, failure: "the database system is shutting down", want: ErrUnavailable},
+		"unreadable subject": {single: []string{broken}, list: []string{profile("bea")}, want: ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, server := newScriptedPostgres(t, func(sql string) ([]string, string) {
+				switch {
+				case strings.Contains(sql, "jsonb_build_object"):
+					return test.list, test.failure
+				case strings.Contains(sql, "kind='user_access'") && strings.HasPrefix(sql, "SELECT"):
+					return test.single, ""
+				}
+				return nil, ""
+			})
+			for what, change := range map[string]func(AccessCheck) error{
+				"suspend": func(check AccessCheck) error {
+					_, err := db.UpsertUserAccess("ada", api.UpsertUserAccessRequest{Role: "admin", Disabled: true}, "bea", check)
+					return err
+				},
+				"remove": func(check AccessCheck) error { return db.DeleteUserAccess("ada", "bea", check) },
+			} {
+				server.taken()
+				calls, before := 0, []string{}
+				err := change(func(profiles []api.UserAccess) error {
+					calls++
+					before = server.taken()
+					if len(profiles) != len(test.list) {
+						t.Errorf("%s: the check got %+v, want %d profiles", what, profiles, len(test.list))
+					}
+					return test.verdict
+				})
+				after := server.taken()
+				if test.want == nil && err != nil || test.want != nil && !errors.Is(err, test.want) {
+					t.Errorf("%s: %v, want %v", what, err, test.want)
+				}
+				if test.verdict != nil && errors.Is(err, ErrUnavailable) {
+					t.Errorf("%s: a refusal looks like a storage failure: %v", what, err)
+				}
+				if calls == 1 != test.checked {
+					t.Errorf("%s: %d checks", what, calls)
+				}
+				if test.checked && (len(before) != 5 || !strings.Contains(before[1], "pg_advisory") || !strings.Contains(before[2], "pg_advisory") || !strings.Contains(before[4], "jsonb_build_object")) {
+					t.Errorf("%s: before the check ran %q, want both locks and then the profiles", what, before)
+				}
+				if test.checked {
+					before = nil
+				}
+				written := false
+				for _, statement := range append(before, after...) {
+					written = written || strings.HasPrefix(statement, "INSERT") || strings.HasPrefix(statement, "DELETE")
+				}
+				if last := after[len(after)-1]; written != (test.want == nil) || (last == "commit") != (test.want == nil) {
+					t.Errorf("%s: wrote %v and ended with %q", what, written, last)
+				}
+			}
+		})
+	}
+}
+
+// A rule over all documents of a kind holds because its check runs under a
+// lock that every change of the kind takes first.
+func TestPostgresChangeDocumentChecksUnderTheLock(t *testing.T) {
+	refused := errors.New("the last one")
+	for name, update := range map[string]func(json.RawMessage) (any, error){
+		"update": func(json.RawMessage) (any, error) { return map[string]string{"role": "author"}, nil },
+		"delete": nil,
+	} {
+		for _, verdict := range []error{nil, refused} {
+			db, server := newScriptedPostgres(t, nil)
+			var before []string
+			_, err := db.ChangeDocument("member", "ada", func([]json.RawMessage) error { before = server.taken(); return verdict }, update, "member.changed", "bea")
+			if !errors.Is(err, verdict) {
+				t.Errorf("%s: %v, want %v", name, err, verdict)
+			}
+			if len(before) != 3 || !strings.Contains(before[1], "pg_advisory_xact_lock") || !strings.HasPrefix(before[2], "SELECT payload") {
+				t.Errorf("%s: before the check ran %q", name, before)
+			}
+			after := server.taken()
+			if last := after[len(after)-1]; (last == "commit") != (verdict == nil) {
+				t.Errorf("%s: ended with %q for verdict %v", name, last, verdict)
+			}
+		}
+		db, _ := newScriptedPostgres(t, func(sql string) ([]string, string) {
+			if strings.HasPrefix(sql, "SELECT payload") {
+				return nil, "the database system is shutting down"
+			}
+			return nil, ""
+		})
+		if _, err := db.ChangeDocument("member", "ada", func([]json.RawMessage) error { t.Error("checked an unreadable list"); return nil }, update, "member.changed", "bea"); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s with an unreadable list: %v, want ErrUnavailable", name, err)
 		}
 	}
 }

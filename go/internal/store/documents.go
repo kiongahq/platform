@@ -29,6 +29,12 @@ type Documents interface {
 	ReadDocuments(kind string) ([]json.RawMessage, error)
 	// DeleteDocument removes a document or returns ErrNotFound.
 	DeleteDocument(kind, id, action, actor string) error
+	// ChangeDocument is UpdateDocument, or DeleteDocument when fn is nil, for
+	// a rule over all documents of a kind. check gets them as stored; its
+	// error is returned as it is and nothing is written. Changes of one kind
+	// made with ChangeDocument run one after the other, so every change that
+	// can break the rule has to use it. check must not call the store.
+	ChangeDocument(kind, id string, check func([]json.RawMessage) error, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error)
 }
 
 // DocumentUpdater permits only transactional read-modify-write operations.
@@ -134,6 +140,11 @@ func (s *Store) ReadDocuments(kind string) ([]json.RawMessage, error) {
 func (s *Store) ListDocuments(kind string) []json.RawMessage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.listDocuments(kind)
+}
+
+// listDocuments requires s.mu.
+func (s *Store) listDocuments(kind string) []json.RawMessage {
 	docs := make([]storedDocument, 0, len(s.data.Documents[kind]))
 	for _, doc := range s.data.Documents[kind] {
 		docs = append(docs, doc)
@@ -149,6 +160,23 @@ func (s *Store) ListDocuments(kind string) []json.RawMessage {
 func (s *Store) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.updateDocument(kind, id, fn, action, actor)
+}
+
+func (s *Store) ChangeDocument(kind, id string, check func([]json.RawMessage) error, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := check(s.listDocuments(kind)); err != nil {
+		return nil, err
+	}
+	if fn == nil {
+		return nil, s.deleteDocument(kind, id, action, actor)
+	}
+	return s.updateDocument(kind, id, fn, action, actor)
+}
+
+// updateDocument requires s.mu.
+func (s *Store) updateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
 	existing, ok := s.data.Documents[kind][id]
 	var current json.RawMessage
 	if ok {
@@ -228,6 +256,11 @@ func (s *Store) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, e
 func (s *Store) DeleteDocument(kind, id, action, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.deleteDocument(kind, id, action, actor)
+}
+
+// deleteDocument requires s.mu.
+func (s *Store) deleteDocument(kind, id, action, actor string) error {
 	if _, ok := s.data.Documents[kind][id]; !ok {
 		return ErrNotFound
 	}
@@ -277,7 +310,13 @@ func (p *Postgres) ListDocuments(kind string) []json.RawMessage {
 }
 
 func (p *Postgres) ReadDocuments(kind string) ([]json.RawMessage, error) {
-	rows, err := p.pool.Query(context.Background(), `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
+	return p.readDocuments(context.Background(), p.pool, kind)
+}
+
+func (p *Postgres) readDocuments(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, kind string) ([]json.RawMessage, error) {
+	rows, err := db.Query(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
 	if err != nil {
 		return nil, unavailable(err)
 	}
@@ -305,6 +344,37 @@ func (p *Postgres) UpdateDocument(kind, resourceID string, fn func(json.RawMessa
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	payload, err := p.updateDocumentTx(ctx, tx, kind, resourceID, fn, action, actor)
+	if err != nil {
+		return nil, err
+	}
+	return payload, classifyDocumentCommit(kind, tx.Commit(ctx))
+}
+
+// ChangeDocument takes the lock on the kind before the document's own lock
+// and rows. Nothing that holds a document waits for the lock on a kind.
+func (p *Postgres) ChangeDocument(kind, resourceID string, check func([]json.RawMessage) error, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	ctx := context.Background()
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := p.lockTx(ctx, tx, "/documents/"+kind); err != nil {
+		return nil, unavailable(err)
+	}
+	current, err := p.readDocuments(ctx, tx, kind)
+	if err != nil {
+		return nil, err
+	}
+	if err := check(current); err != nil {
+		return nil, err
+	}
+	var payload json.RawMessage
+	if fn == nil {
+		err = p.deleteDocumentTx(ctx, tx, kind, resourceID, action, actor)
+	} else {
+		payload, err = p.updateDocumentTx(ctx, tx, kind, resourceID, fn, action, actor)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -394,6 +464,13 @@ func (p *Postgres) DeleteDocument(kind, resourceID, action, actor string) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := p.deleteDocumentTx(ctx, tx, kind, resourceID, action, actor); err != nil {
+		return err
+	}
+	return classifyDocumentCommit(kind, tx.Commit(ctx))
+}
+
+func (p *Postgres) deleteDocumentTx(ctx context.Context, tx pgx.Tx, kind, resourceID, action, actor string) error {
 	tag, err := tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3`, p.tenant, kind, resourceID)
 	if err != nil {
 		return err
@@ -417,10 +494,7 @@ func (p *Postgres) DeleteDocument(kind, resourceID, action, actor string) error 
 			return ErrBaseInUse
 		}
 	}
-	if err = auditTx(ctx, tx, p.tenant, action, kind, resourceID, actor); err != nil {
-		return err
-	}
-	return classifyDocumentCommit(kind, tx.Commit(ctx))
+	return auditTx(ctx, tx, p.tenant, action, kind, resourceID, actor)
 }
 
 func classifyDocumentCommit(kind string, err error) error {

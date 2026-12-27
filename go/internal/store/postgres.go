@@ -189,7 +189,7 @@ func (p *Postgres) CreateAPIToken(subject string, req api.CreateAPITokenRequest)
 	}
 	now := time.Now().UTC()
 	token := api.APIToken{ID: tokenID, Subject: subject, Name: req.Name, Prefix: prefix, SecretHash: hash, Services: req.Services, ProjectIDs: req.ProjectIDs, CreatedAt: now, ExpiresAt: now.Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)}
-	err = p.changeAccess(subject, func(ctx context.Context, tx pgx.Tx) error {
+	err = p.changeAccess([]string{subjectLock(subject)}, func(ctx context.Context, tx pgx.Tx) error {
 		access, err := p.accessForTx(ctx, tx, subject)
 		found := err == nil
 		if err != nil && !errors.Is(err, ErrNotFound) {
@@ -209,22 +209,24 @@ func (p *Postgres) CreateAPIToken(subject string, req api.CreateAPITokenRequest)
 // changeAccess runs one change to what a person may reach in a transaction:
 // creating an API token for them, or writing or removing their access profile.
 //
-// It first takes a lock on the subject and holds it to the end of the
-// transaction, so for one person these changes run one after the other on
-// every gateway. A token is either committed before its owner is suspended or
-// removed, and revoked by that change, or checked after it and refused. The
-// lock is on the subject's name, not on the profile's row, because an
-// identity-provider administrator has no row until they are first suspended.
+// It first takes the given advisory locks, in order, and holds them to the end
+// of the transaction. Every change takes the lock on its subject, so for one
+// person these changes run one after the other on every gateway. A token is
+// either committed before its owner is suspended or removed, and revoked by
+// that change, or checked after it and refused. The lock is on the subject's
+// name, not on the profile's row, because an identity-provider administrator
+// has no row until they are first suspended.
 //
-// Lock order: this lock comes before every row the change touches, and a
-// change takes only one. A team run transaction may hold a profile's row
-// while this one waits for it, but never waits for this lock. The key has 64
-// bits, unlike the 32-bit hashtext keys used for documents and connections,
-// so it does not meet them.
+// Lock order: the lock on all profiles (changeProfile only), then the lock on
+// one subject, then rows. Nothing takes them the other way round, and a
+// change never holds two subjects. A team run transaction may hold a
+// profile's row while this one waits for it, but never waits for these locks.
+// The keys have 64 bits, unlike the 32-bit hashtext keys used for documents
+// and connections, so they do not meet them.
 //
 // Read committed, whatever the server's default is: each statement of change
 // must see what the previous holder of the lock committed.
-func (p *Postgres) changeAccess(subject string, change func(context.Context, pgx.Tx) error) (err error) {
+func (p *Postgres) changeAccess(locks []string, change func(context.Context, pgx.Tx) error) (err error) {
 	defer func() { err = unavailable(err) }()
 	ctx := context.Background()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -232,13 +234,75 @@ func (p *Postgres) changeAccess(subject string, change func(context.Context, pgx
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text || '/user_access/' || $2::text, 0))`, p.tenant, subject); err != nil {
-		return err
+	for _, name := range locks {
+		if err := p.lockTx(ctx, tx, name); err != nil {
+			return err
+		}
 	}
 	if err := change(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// lockTx takes an advisory lock for this tenant until the transaction ends.
+func (p *Postgres) lockTx(ctx context.Context, tx pgx.Tx, name string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text || $2::text, 0))`, p.tenant, name)
+	return err
+}
+
+// allProfilesLock covers every access profile of the tenant.
+const allProfilesLock = "/user_access"
+
+func subjectLock(subject string) string { return allProfilesLock + "/" + subject }
+
+// changeProfile writes or removes an access profile. All of these changes in
+// a tenant run one after the other, so what the checks see is still true when
+// the change commits: two administrators who suspend each other at the same
+// moment are two changes to different people, and the second one sees the
+// first. Creating a token does not take the lock on all profiles.
+//
+// mustExist answers ErrNotFound before the checks when there is no profile.
+func (p *Postgres) changeProfile(subject string, mustExist bool, checks []AccessCheck, change func(context.Context, pgx.Tx) error) error {
+	return p.changeAccess([]string{allProfilesLock, subjectLock(subject)}, func(ctx context.Context, tx pgx.Tx) error {
+		if len(checks) > 0 {
+			// A broken record of the person being changed is an error: the
+			// checks would take it for a missing one.
+			if _, err := p.accessForTx(ctx, tx, subject); err != nil && (mustExist || !errors.Is(err, ErrNotFound)) {
+				return err
+			}
+			profiles, err := p.profilesTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if err := runAccessChecks(profiles, checks); err != nil {
+				return err
+			}
+		}
+		return change(ctx, tx)
+	})
+}
+
+// profilesTx reads every profile inside changeProfile. The record's ID is
+// what sign-in looks up, so it is the subject. A record that does not decode
+// is left out: nobody may rely on that person.
+func (p *Postgres) profilesTx(ctx context.Context, tx pgx.Tx) ([]api.UserAccess, error) {
+	rows, err := tx.Query(ctx, `SELECT payload || jsonb_build_object('subject', id) FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' ORDER BY id`, p.tenant)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	profiles := []api.UserAccess{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if access, err := decodeStoredValue[api.UserAccess](raw); err == nil {
+			profiles = append(profiles, access)
+		}
+	}
+	return profiles, rows.Err()
 }
 
 // accessForTx reads a profile inside changeAccess.
@@ -337,16 +401,17 @@ func (p *Postgres) AccessFor(subject string) (api.UserAccess, error) {
 	return get[api.UserAccess](p, "user_access", subject)
 }
 
-func (p *Postgres) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest, actor string) (api.UserAccess, error) {
+func (p *Postgres) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest, actor string, checks ...AccessCheck) (api.UserAccess, error) {
 	access, err := validateAccess(subject, req)
 	if err != nil {
 		return api.UserAccess{}, err
 	}
-	err = p.changeAccess(subject, func(ctx context.Context, tx pgx.Tx) error {
+	subject = access.Subject
+	err = p.changeProfile(subject, false, checks, func(ctx context.Context, tx pgx.Tx) error {
 		now := time.Now().UTC()
 		access.CreatedAt, access.UpdatedAt = now, now
-		// Only the creation time is kept, so an unreadable record does not
-		// stop a suspension. A failed query aborts the transaction.
+		// Only the creation time is kept, so without checks an unreadable
+		// record is replaced. A failed query aborts the transaction.
 		if existing, err := p.accessForTx(ctx, tx, subject); err == nil {
 			access.CreatedAt = existing.CreatedAt
 		}
@@ -400,8 +465,8 @@ func (p *Postgres) revokeSubjectTokensTx(ctx context.Context, tx pgx.Tx, subject
 	return nil
 }
 
-func (p *Postgres) DeleteUserAccess(subject, actor string) error {
-	return p.changeAccess(subject, func(ctx context.Context, tx pgx.Tx) error {
+func (p *Postgres) DeleteUserAccess(subject, actor string, checks ...AccessCheck) error {
+	return p.changeProfile(subject, true, checks, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2`, p.tenant, subject)
 		if err != nil {
 			return err

@@ -18,8 +18,11 @@ type Repository interface {
 	// could not be read. An empty list means there are none.
 	UserAccess() ([]api.UserAccess, error)
 	AccessFor(string) (api.UserAccess, error)
-	UpsertUserAccess(string, api.UpsertUserAccessRequest, string) (api.UserAccess, error)
-	DeleteUserAccess(string, string) error
+	// UpsertUserAccess and DeleteUserAccess run the checks and the write as
+	// one step. The error of a check is returned as it is, and nothing is
+	// written. Every request that may take access away has to pass a check.
+	UpsertUserAccess(string, api.UpsertUserAccessRequest, string, ...AccessCheck) (api.UserAccess, error)
+	DeleteUserAccess(string, string, ...AccessCheck) error
 	AccessRequests() ([]api.AccessRequest, error)
 	AccessRequestsFor(string) ([]api.AccessRequest, error)
 	CreateAccessRequest(string, string, api.CreateAccessRequest) (api.AccessRequest, error)

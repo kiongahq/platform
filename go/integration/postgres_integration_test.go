@@ -136,6 +136,7 @@ func TestPostgresRevokesTokensWhenAccessIsWithdrawn(t *testing.T) {
 	}
 	defer repository.Close()
 	storetest.TokenRevocation(t, repository, fmt.Sprint(time.Now().UnixNano()))
+	storetest.AccessChecks(t, repository, fmt.Sprint(time.Now().UnixNano()))
 }
 
 func TestPostgresConnections(t *testing.T) {

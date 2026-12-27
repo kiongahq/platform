@@ -2,7 +2,10 @@ package storetest
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
@@ -79,5 +82,107 @@ func TokenRevocation(t *testing.T, repo store.Repository, suffix string) {
 	}
 	if revocations != 4 {
 		t.Errorf("api_token.revoked audit events = %d, want 4", revocations)
+	}
+}
+
+// AccessChecks checks that a check on a profile change gets the profiles as
+// stored, that its refusal comes back unchanged with nothing written, and
+// that of many people who each suspend the next one at the same moment, a
+// rule that one must remain is never broken.
+func AccessChecks(t *testing.T, repo store.Repository, suffix string) {
+	t.Helper()
+	const people = 6
+	names := make([]string, people)
+	grant := api.UpsertUserAccessRequest{Email: "admin@example.com", Role: "admin"}
+	for i := range names {
+		names[i] = fmt.Sprintf("ring-%d-%s", i, suffix)
+		if _, err := repo.UpsertUserAccess(names[i], grant, "setup"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enabled := func(profiles []api.UserAccess) int {
+		count := 0
+		for _, access := range profiles {
+			if slices.Contains(names, access.Subject) && !access.Disabled {
+				count++
+			}
+		}
+		return count
+	}
+	refused := errors.New("one must remain")
+	keepOne := func(profiles []api.UserAccess) error {
+		if enabled(profiles) < 2 {
+			return refused
+		}
+		return nil
+	}
+	suspension := grant
+	suspension.Disabled = true
+	// Another change waits until the checked one is written.
+	other := make(chan error, 1)
+	if _, err := repo.UpsertUserAccess(names[0], grant, "ring", func([]api.UserAccess) error {
+		go func() { _, err := repo.UpsertUserAccess(names[1], grant, "ring"); other <- err }()
+		select {
+		case err := <-other:
+			other <- err
+			t.Error("a profile changed between the check and the write of another change")
+		case <-time.After(50 * time.Millisecond):
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-other; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, people)
+	for _, name := range names {
+		go func() {
+			_, err := repo.UpsertUserAccess(name, suspension, "ring", keepOne)
+			done <- err
+		}()
+	}
+	refusals := 0
+	for range names {
+		if err := <-done; err == refused {
+			refusals++
+		} else if err != nil {
+			t.Errorf("suspend: %v", err)
+		}
+	}
+	profiles, err := repo.UserAccess()
+	if err != nil || enabled(profiles) != 1 || refusals != 1 {
+		t.Fatalf("%d enabled after %d refusals (%v), want 1 and 1", enabled(profiles), refusals, err)
+	}
+	for _, name := range names {
+		access, err := repo.AccessFor(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.DeleteUserAccess(name, "ring", func([]api.UserAccess) error { return refused }); err != refused {
+			t.Errorf("refused removal: %v", err)
+		}
+		if after, err := repo.AccessFor(name); err != nil || after.Disabled != access.Disabled || !after.UpdatedAt.Equal(access.UpdatedAt) {
+			t.Errorf("a refused removal changed %s: %+v %v", name, after, err)
+		}
+	}
+	missing := "missing-" + suffix
+	if err := repo.DeleteUserAccess(missing, "ring", func([]api.UserAccess) error { return refused }); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("remove a missing profile: %v, want ErrNotFound", err)
+	}
+	// The subject is stored trimmed, so it must be found trimmed.
+	if _, err := repo.UpsertUserAccess(" "+missing+" ", grant, "ring"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpsertUserAccess("  "+missing, suspension, "ring"); err != nil {
+		t.Fatal(err)
+	}
+	if access, err := repo.AccessFor(missing); err != nil || !access.Disabled {
+		t.Errorf("profile of a padded subject: %+v %v", access, err)
+	}
+	for _, name := range append(names, missing) {
+		if err := repo.DeleteUserAccess(name, "cleanup"); err != nil {
+			t.Error(err)
+		}
 	}
 }

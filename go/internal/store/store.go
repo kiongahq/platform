@@ -30,6 +30,10 @@ var ErrUnavailable = errors.New("storage is unavailable")
 // unavailable marks a storage failure. A missing record and a refused change
 // are answers, not failures, and keep their own error.
 func unavailable(err error) error {
+	var refused refusal
+	if errors.As(err, &refused) {
+		return refused.error
+	}
 	if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrAccessWithdrawn) {
 		return err
 	}
@@ -75,13 +79,17 @@ func (s *Store) AccessFor(subject string) (api.UserAccess, error) {
 	return api.UserAccess{}, ErrNotFound
 }
 
-func (s *Store) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest, actor string) (api.UserAccess, error) {
+func (s *Store) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest, actor string, checks ...AccessCheck) (api.UserAccess, error) {
 	access, err := validateAccess(subject, req)
 	if err != nil {
 		return api.UserAccess{}, err
 	}
+	subject = access.Subject
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := runAccessChecks(clone(s.data.UserAccess), checks); err != nil {
+		return api.UserAccess{}, unavailable(err)
+	}
 	now := time.Now().UTC()
 	access.UpdatedAt = now
 	for i := range s.data.UserAccess {
@@ -104,11 +112,14 @@ func (s *Store) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest
 	return access, s.persist()
 }
 
-func (s *Store) DeleteUserAccess(subject, actor string) error {
+func (s *Store) DeleteUserAccess(subject, actor string, checks ...AccessCheck) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.UserAccess {
 		if s.data.UserAccess[i].Subject == subject {
+			if err := runAccessChecks(clone(s.data.UserAccess), checks); err != nil {
+				return unavailable(err)
+			}
 			s.data.UserAccess = append(s.data.UserAccess[:i], s.data.UserAccess[i+1:]...)
 			s.record("access.deleted", "user_access", subject, actor, nil)
 			s.revokeSubjectTokens(subject, actor, "owner_removed")

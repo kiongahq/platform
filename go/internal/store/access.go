@@ -129,6 +129,28 @@ func applyResourceProfile(req *api.UpsertUserAccessRequest) error {
 // "service" role is an in-platform machine identity and is not in this list.
 var UserRoles = []string{"user", "viewer", "engineer", "operator", "admin"}
 
+// AccessCheck decides whether a change to an access profile may go ahead. It
+// gets every profile as stored at that moment. No other change to a profile
+// runs between the check and the write, on any gateway, so a rule over
+// several people ("one administrator must remain") holds. The check runs
+// under the store's locks: it must not call the store.
+type AccessCheck func(profiles []api.UserAccess) error
+
+// refusal carries the answer of a check out of a transaction unchanged, so it
+// is not mistaken for a storage failure.
+type refusal struct{ error }
+
+func (r refusal) Unwrap() error { return r.error }
+
+func runAccessChecks(profiles []api.UserAccess, checks []AccessCheck) error {
+	for _, check := range checks {
+		if err := check(profiles); err != nil {
+			return refusal{err}
+		}
+	}
+	return nil
+}
+
 func validateAccess(subject string, req api.UpsertUserAccessRequest) (api.UserAccess, error) {
 	subject = strings.TrimSpace(subject)
 	if subject == "" {
