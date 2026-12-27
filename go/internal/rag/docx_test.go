@@ -188,6 +188,7 @@ func TestDocxAlternateContent(t *testing.T) {
 		"several choices":      {block(choice(docxParagraph("one")), choice(docxParagraph("two")), fallback(docxParagraph("three"))), "one"},
 		"inside another":       {block(choice(block(choice(drawing), fallback(docxParagraph("inner")))), fallback(docxParagraph("outer"))), "inner"},
 		"after a closed block": {block(choice(docxParagraph("one"))) + block(choice(drawing), fallback(docxParagraph("two"))), "one two"},
+		"empty table first":    {block(choice("<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"), fallback(docxParagraph("words"))), "| words"},
 		"other namespace":      {"<a:Fallback>" + docxParagraph("kept") + "</a:Fallback>", "kept"},
 	} {
 		got, err := DocxText(docxWith(t, docxParagraph("start")+tc[0]+docxParagraph("end")))
@@ -261,5 +262,24 @@ func TestDocxMemory(t *testing.T) {
 		if err == nil || used > 4<<20 {
 			t.Errorf("%s: %d KiB, %v", name, used>>10, err)
 		}
+	}
+}
+
+// Blank text before many alternate versions must not be read again for each one.
+func TestDocxAlternateContentTime(t *testing.T) {
+	blank := strings.Repeat("<w:p><w:r><w:t>"+strings.Repeat(" ", 48<<10)+"</w:t></w:r></w:p>", 5)
+	var choices strings.Builder
+	for i := uint32(0); i < 150000; i++ {
+		fmt.Fprintf(&choices, `<mc:Choice Requires="%08x"/>`, i*2654435761)
+	}
+	versions := choices.String()
+	raw := docxWith(t, docxParagraph("x")+"<mc:AlternateContent>"+blank+versions+"<mc:Fallback>"+docxParagraph("words")+"</mc:Fallback></mc:AlternateContent>")
+	started := time.Now()
+	text, err := DocxText(raw)
+	if err != nil || !strings.HasSuffix(text, "words") {
+		t.Fatalf("%d characters, %v", len(text), err)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Errorf("took %v", took)
 	}
 }

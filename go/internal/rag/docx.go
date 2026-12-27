@@ -230,6 +230,8 @@ type docxBody struct {
 	reading bool
 	// Where the text of each open alternate-content block starts.
 	choices []int
+	// Where the last text that is not blank ends.
+	visible int
 }
 
 func (b *docxBody) token(token xml.Token) error {
@@ -255,7 +257,7 @@ func (b *docxBody) token(token xml.Token) error {
 		if alternate(item.Name) {
 			if last := len(b.choices) - 1; name == "AlternateContent" {
 				b.choices = append(b.choices, b.text.Len())
-			} else if last >= 0 && strings.TrimSpace(b.text.String()[b.choices[last]:]) != "" {
+			} else if last >= 0 && b.visible > b.choices[last] {
 				b.skip = 1
 			}
 			return nil
@@ -316,6 +318,9 @@ func (b *docxBody) token(token xml.Token) error {
 	case xml.CharData:
 		if b.reading && b.skip == 0 {
 			b.text.Write(item)
+			if len(bytes.TrimSpace(item)) > 0 {
+				b.visible = b.text.Len()
+			}
 		}
 	}
 	if b.text.Len() > maxSourceBytes {
