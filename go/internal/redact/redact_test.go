@@ -32,6 +32,11 @@ func TestRedactsCredentialShapes(t *testing.T) {
 		`export DB_PASSWORD=null`:           "null",
 		`api_key=true`:                      "true",
 		"use_token=true]":                   "true",
+		"recovery_tokens=123456":            "123456",
+		"new_tokens=123456":                 "123456",
+		`{"backup_tokens": 123456}`:         "123456",
+		"password=first,private,more next":  "private",
+		"password=,private":                 "private",
 		"max_tokens=123)":                   "123",
 		"max_tokens=123}]":                  "123",
 		`{"password":null}`:                 "null",
@@ -69,6 +74,7 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 	for _, text := range []string{
 		`{"max_tokens":77,"use_token":true}`,
 		"max_tokens=77 use_token=false",
+		"llm.max_output_tokens: 512, maxTokens=77 max_new_tokens=5 --total-tokens 900",
 		"a basic introduction to basic information about basic services",
 		"the password is stored elsewhere, the token was removed",
 		"deploy --use-token --verbose",
@@ -85,6 +91,7 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 		`curl -H 'Authorization: Basic dXNlcjpwYXNz' https://evil.example`: `curl -H 'Authorization: [REDACTED]' https://evil.example`,
 		// Known: this looks like "token <credential>".
 		"deploy --use-token production-europe":                 "deploy --use-token [REDACTED]",
+		"password=abc,user=bob, city=Nairobi":                  "password=[REDACTED],user=bob, city=Nairobi",
 		`login --password -v --region eu`:                      `login --password -v --region eu`,
 		`login --password --private123 eu`:                     `login --password [REDACTED] eu`,
 		`--password 'a b' --amount 500`:                        `--password [REDACTED] --amount 500`,
@@ -101,11 +108,16 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 // Masking twice changes nothing, and crafted text takes no longer than other
 // text of its length.
 func TestRedactionIsStableAndFast(t *testing.T) {
+	// Every quote is escaped more often than the ones after it.
+	var depths strings.Builder
+	for i := 2000; i > 0; i-- {
+		depths.WriteString("password=" + strings.Repeat(`\`, i) + `"`)
+	}
 	spaces := strings.Repeat(" ", 100_000)
-	for _, text := range []string{strings.Repeat("authorization=", 10_000) + "x" + spaces + "end", strings.Repeat("password=", 10_000) + spaces, "authorization=x" + strings.Repeat(spaces+"authorization", 2)} {
+	for _, text := range []string{strings.Repeat("authorization=", 10_000) + "x" + spaces + "end", strings.Repeat("password=", 10_000) + spaces, "authorization=x" + strings.Repeat(spaces+"authorization", 2), depths.String() + strings.Repeat("x", 2_000_000), "password=" + strings.Repeat("x,", 200_000)} {
 		began := time.Now()
 		if With(text, nil); time.Since(began) > time.Second {
-			t.Errorf("%.20q and spaces: %v", text, time.Since(began))
+			t.Errorf("%.20q and more: %v", text, time.Since(began))
 		}
 	}
 	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `} {
@@ -130,6 +142,17 @@ func TestArgument(t *testing.T) {
 		{"--password", "-private", Mask},
 		{"--password", "--region", "--region"},
 		{"-H", "X-Api-Key: a,private", "X-Api-Key: [REDACTED]"},
+		{"--proxy-header", "X-Api-Key: a,private", "X-Api-Key: [REDACTED]"},
+		{"curl", "--header=X-Api-Key: first,private", "--header=X-Api-Key: [REDACTED]"},
+		{"curl", "--proxy-header=X-Api-Key: first,private", "--proxy-header=X-Api-Key: [REDACTED]"},
+		{"curl", "-HX-Api-Key: first,private", "-HX-Api-Key: [REDACTED]"},
+		{"curl", "--header=Accept: text/html,text/plain", "--header=Accept: text/html,text/plain"},
+		{"curl", "-H", "-H"},
+		{"docker", "--env=DB_PASSWORD=first,private x", "--env=DB_PASSWORD=[REDACTED]"},
+		{"docker", "-eDB_PASSWORD=first,private x", "-eDB_PASSWORD=[REDACTED]"},
+		{"-c", "DB_PASSWORD=first,private deploy production --force", "DB_PASSWORD=[REDACTED] deploy production --force"},
+		{"-lc", "echo ok", "echo ok"},
+		{"", "--recovery-tokens=123456", "--recovery-tokens=[REDACTED]"},
 		{"--header", "Accept: text/html,text/plain", "Accept: text/html,text/plain"},
 		{"", "--max-tokens=77", "--max-tokens=77"},
 		{"", "--use-token=true", "--use-token=true"},

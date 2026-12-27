@@ -1063,13 +1063,15 @@ func TestTeamApprovalSaysWhenTheCallIsShortened(t *testing.T) {
 	}
 	// Text in one argument cannot hide the next one, and no argument is lost.
 	for given, want := range map[string]string{
-		`{"a":"password: '","amount":50000,"b":"'"}`:                         `{"a":"password: [REDACTED]","amount":50000,"b":"'"}`,
-		`{"hf_abcdefghijklmnopqrstuvwx":1,"hf_bbcdefghijklmnopqrstuvwx":2}`:  `{"[REDACTED]":1,"[REDACTED] 2":2}`,
-		`{"argv":["login","--password","-private123","--region","eu"]}`:      `{"argv":["login","--password","[REDACTED]","--region","eu"]}`,
-		`{"argv":["login","--password=first,private123","--region=eu"]}`:     `{"argv":["login","--password=[REDACTED]","--region=eu"]}`,
-		`{"argv":["deploy","--use-token","production","--password","-v"]}`:   `{"argv":["deploy","--use-token","production","--password","-v"]}`,
-		`{"password":"false","DB_PASSWORD":false,"command":"password=true"}`: `{"DB_PASSWORD":false,"command":"password=[REDACTED]","password":"[REDACTED]"}`,
-		`{"name":"max_tokens","value":77}`:                                   `{"name":"max_tokens","value":77}`,
+		`{"a":"password: '","amount":50000,"b":"'"}`:                                    `{"a":"password: [REDACTED]","amount":50000,"b":"'"}`,
+		`{"hf_abcdefghijklmnopqrstuvwx":1,"hf_bbcdefghijklmnopqrstuvwx":2}`:             `{"[REDACTED]":1,"[REDACTED] 2":2}`,
+		`{"argv":["login","--password","-private123","--region","eu"]}`:                 `{"argv":["login","--password","[REDACTED]","--region","eu"]}`,
+		`{"argv":["login","--password=first,private123","--region=eu"]}`:                `{"argv":["login","--password=[REDACTED]","--region=eu"]}`,
+		`{"argv":["curl","--header=X-Api-Key: first,private123"]}`:                      `{"argv":["curl","--header=X-Api-Key: [REDACTED]"]}`,
+		`{"argv":["sh","-c","DB_PASSWORD=first,private123 deploy production --force"]}`: `{"argv":["sh","-c","DB_PASSWORD=[REDACTED] deploy production --force"]}`,
+		`{"argv":["deploy","--use-token","production","--password","-v"]}`:              `{"argv":["deploy","--use-token","production","--password","-v"]}`,
+		`{"password":"false","DB_PASSWORD":false,"command":"password=true"}`:            `{"DB_PASSWORD":false,"command":"password=[REDACTED]","password":"[REDACTED]"}`,
+		`{"name":"max_tokens","value":77}`:                                              `{"name":"max_tokens","value":77}`,
 	} {
 		if got := string(redactArguments([]byte(given))); got != want || cutText(got, 2000) != previewArguments([]byte(given)) {
 			t.Errorf("%s became %s", given, got)
