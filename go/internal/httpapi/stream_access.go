@@ -32,12 +32,14 @@ func streamSender(w http.ResponseWriter) func(text string) bool {
 		return err == nil || errors.Is(err, http.ErrNotSupported)
 	}
 	return func(text string) bool {
-		defer deadline(time.Time{})
-		if !deadline(time.Now().Add(streamWriteTimeout)) {
-			return false
+		sent := deadline(time.Now().Add(streamWriteTimeout))
+		if sent {
+			_, err := io.WriteString(w, text)
+			sent = err == nil && controller.Flush() == nil
 		}
-		_, err := io.WriteString(w, text)
-		return err == nil && controller.Flush() == nil
+		// Clear it after a failure too. A deadline that stays set would break a
+		// later write, so failing to clear it also ends the stream.
+		return deadline(time.Time{}) && sent
 	}
 }
 

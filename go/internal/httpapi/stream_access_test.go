@@ -700,36 +700,87 @@ func TestPausedBatchesStillEnd(t *testing.T) {
 	}
 }
 
+// The same batches end when the client leaves or the gateway shuts down.
+func TestPausedBatchesStopOnCancelAndShutdown(t *testing.T) {
+	previous := streamAccessCheck
+	streamAccessCheck = time.Nanosecond
+	t.Cleanup(func() { streamAccessCheck = previous })
+	for name, kind := range map[string]string{"team run client leaves": "team run", "designer run client leaves": "designer run", "team run shutdown": "team run"} {
+		t.Run(name, func(t *testing.T) {
+			data := store.New()
+			stream := streamKinds(t, data)[kind]()
+			for range 20 {
+				stream.emit("later")
+			}
+			drain := make(chan struct{})
+			request := newTestRequest("GET", stream.path, nil)
+			request.Header.Set("Accept", "text/event-stream")
+			ctx, cancel := context.WithCancel(auth.WithPrincipal(request.Context(), auth.Principal{Subject: "admin", Roles: []string{auth.RoleAdmin}}))
+			defer cancel()
+			writer := &slowWriter{ResponseRecorder: httptest.NewRecorder()}
+			writer.onWrite = func() {
+				if writer.writes != 1 {
+					return
+				}
+				if strings.HasSuffix(name, "shutdown") {
+					close(drain)
+				} else {
+					cancel()
+				}
+			}
+			NewWithTeamDrain(data, nil, drain).ServeHTTP(writer, request.WithContext(ctx))
+			if writer.writes > 2 {
+				t.Fatalf("%d writes after the end", writer.writes)
+			}
+		})
+	}
+}
+
+// slowWriter records deadlines and can delay or fail each step of a write.
 type slowWriter struct {
 	*httptest.ResponseRecorder
 	delay     time.Duration
+	onWrite   func()
 	writes    int
 	deadlines []time.Time
-	fail      bool
+	fail      string // write, flush or clear
 }
 
 func (w *slowWriter) WriteString(text string) (int, error) {
 	w.writes++
 	time.Sleep(w.delay)
-	if w.fail {
+	if w.onWrite != nil {
+		w.onWrite()
+	}
+	if w.fail == "write" {
 		return 0, io.ErrClosedPipe
 	}
 	return w.ResponseRecorder.WriteString(text)
 }
 
+func (w *slowWriter) FlushError() error {
+	if w.fail == "flush" {
+		return io.ErrClosedPipe
+	}
+	return nil
+}
+
 func (w *slowWriter) SetWriteDeadline(at time.Time) error {
 	w.deadlines = append(w.deadlines, at)
+	if w.fail == "clear" && at.IsZero() {
+		return io.ErrClosedPipe
+	}
 	return nil
 }
 
 func TestStreamSenderAlwaysClearsItsDeadline(t *testing.T) {
-	for _, fail := range []bool{false, true} {
+	for _, fail := range []string{"", "write", "flush", "clear"} {
 		writer := &slowWriter{ResponseRecorder: httptest.NewRecorder(), fail: fail}
-		if sent := streamSender(writer)("data"); sent == fail {
-			t.Errorf("fail %v: sent %v", fail, sent)
+		if sent := streamSender(writer)("data"); sent != (fail == "") {
+			t.Errorf("failing %q: sent %v", fail, sent)
 		}
 		if len(writer.deadlines) != 2 || writer.deadlines[0].IsZero() || !writer.deadlines[1].IsZero() {
-			t.Errorf("fail %v: deadlines %v", fail, writer.deadlines)
+			t.Errorf("failing %q: deadlines %v", fail, writer.deadlines)
 		}
 	}
 }
