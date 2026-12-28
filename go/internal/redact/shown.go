@@ -17,7 +17,14 @@ const (
 // controls writes the characters that a pattern takes for a space and a shell for
 // a part of the word as signs that can be seen. A terminal would also use a
 // carriage return to write over the line. At the end of a line it changes nothing.
-var controls = strings.NewReplacer("\r\n", "\r\n", "\r", "\u240d", "\f", "\u240c", "\v", "\u240b")
+var controls = strings.NewReplacer("\r\n", "\r\n", "\r", "\u240d", "\f", "\u240c", "\v", "\u240b",
+	"\x01", "\u2401", "\x02", "\u2402", "\x03", "\u2403",
+	hiddenMore, "\x01", hiddenRest, "\x02", Mask, "\x03")
+
+// masked writes the masks back that a text had already. While it is read, each is
+// one character that nothing else can be, so a value can go on behind it as behind
+// any other: a[REDACTED]b is one word.
+var masked = strings.NewReplacer("\x01", hiddenMore, "\x02", hiddenRest, "\x03", Mask)
 
 // Shown is String for somebody who decides about a command. It has two rules: it
 // shows no part of a secret, and it says so where it may hide more than one.
@@ -38,7 +45,7 @@ func Shown(text string) string {
 		if to == from {
 			return
 		}
-		if out.WriteString(Mask); more {
+		if out.WriteString(Mask); more || strings.ContainsAny(text[from:to], "\x01\x02") {
 			out.WriteString(strings.TrimPrefix(hiddenMore, Mask))
 		}
 	}
@@ -52,7 +59,7 @@ func Shown(text string) string {
 		rest := text[start:]
 		word := rest[:len(rest)-len(strings.TrimLeft(rest, letters))]
 		sign, alone := ownSign(at[2] >= 0, separator)
-		if sign == 0 && (rest == "" || masks.MatchString(rest)) || Plain(name, word) && ends.MatchString(rest[len(word):]) {
+		if sign == 0 && rest == "" || Plain(name, word) && ends.MatchString(rest[len(word):]) {
 			continue
 		}
 		kind := strings.TrimSpace(separator)
@@ -105,7 +112,7 @@ func Shown(text string) string {
 	}
 	flush()
 	out.WriteString(text[to:])
-	shown := maskPatterns(out.String())
+	shown := maskPatterns(masked.Replace(out.String()))
 	if cut {
 		shown += hiddenMore
 	}
@@ -128,7 +135,6 @@ func nextName(text string, from int) []int {
 const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 var (
-	masks      = regexp.MustCompile(`^` + regexp.QuoteMeta(Mask) + `(?:$|[\s,;&|<>)}\]@]|(?:\\*["'])+(?:$|[\s,;:&|<>)}\]]))`)
 	ends       = regexp.MustCompile(`^(?:$|[\s"',;&|)}\]\\])`)
 	cookieName = regexp.MustCompile(`(?i)cookies?$`)
 	schemeOnly = regexp.MustCompile(`(?i)^(?:basic|bearer|token|apikey|negotiate|ntlm)[ \t]+[A-Za-z0-9._~+/=:-]+$`)
@@ -300,7 +306,7 @@ func hiddenOption(text string) int {
 		front, back := strings.TrimLeft(word, `$\"'`), strings.TrimRight(word, `\"'`)
 		quoted := strings.ContainsAny(strings.TrimRight(front, `\"'`), `\"'`) ||
 			strings.ContainsAny(word[len(back):], `"'`) && (front != word || len(word)-len(back) > 1)
-		if strings.HasPrefix(name, "-") && Key(name) && !switchName.MatchString(name) && rest != "" && !masks.MatchString(rest) &&
+		if strings.HasPrefix(name, "-") && Key(name) && !switchName.MatchString(name) && rest != "" &&
 			(redirected || quoted && optionValue(name, whole.nextWord(start, between[0] == ','))) {
 			return start
 		}
@@ -595,6 +601,8 @@ func word(text string, at int, field, hidden bool) (end int, more, ok bool) {
 			}
 			more = more || strings.ContainsAny(text[at+1:close], operators+`'"`)
 			at, afterQuote = close, true
+		case c <= '\x03':
+			afterQuote = true // a mask that was there before ends like a quote
 		case strings.IndexByte(",;&|<>)}]", c) >= 0:
 			behind := strings.TrimLeft(text[at:], ",;&|<>)}]")
 			run := text[at : len(text)-len(behind)]

@@ -204,6 +204,16 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`bash -xc 'set -- --api-key private',`:                   `bash -xc 'set -- --api-key ` + more,
 		`bash -xc 'set -- --api-key private'] next`:              `bash -xc 'set -- --api-key ` + more,
 		`bash -xc 'set -- --api-key private'}`:                   `bash -xc 'set -- --api-key ` + more,
+		// A value goes on behind something that was masked before.
+		`set -- --api-key [REDACTED]@private deploy`:         `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key [REDACTED],private deploy`:         `set -- --api-key [REDACTED] deploy`,
+		`bash -c "TOKEN=[REDACTED]private deploy" next`:      `bash -c "TOKEN=[REDACTED] deploy" next`,
+		`x "TOKEN=[REDACTED];private" deploy`:                `x "TOKEN=` + more + `" deploy`,
+		`password: [REDACTED] private`:                       `password: ` + more,
+		`TOKEN=[REDACTED] [more is hidden here]private next`: `TOKEN=` + more + ` next`,
+		"TOKEN=\x01private next \x03":                        "TOKEN=[REDACTED] next \u2403",
+
+		`TOKEN=[REDACTED];deploy`: `TOKEN=[REDACTED];deploy`,
 		// These can be no word at all, and then the next one is the value.
 		`set -- --api-key "$@" private deploy`:         `set -- --api-key ` + more,
 		`set -- --api-key "${list[@]}" private deploy`: `set -- --api-key ` + more,
@@ -293,7 +303,7 @@ func (c commands) behind(line string) string {
 }
 
 func (c commands) line(depth int) string {
-	bare := []string{"ss", "s\rs", "s,s", "s,", "'s',", `'ss'`, `'s s'`, `'s;s'`, `'s"s'`, `"ss"`, `"s s"`, `"s's"`, `'s',s`}
+	bare := []string{"ss", "s\rs", "s,s", "s,", "'s',", `'ss'`, `'s s'`, `'s;s'`, `'s"s'`, Mask, Mask + "@s", `"` + Mask + `;s"`, `"ss"`, `"s s"`, `"s's"`, `'s',s`}
 	hard := append([]string{`s\ s`, `s\;s`, `\'s`, `\"s`, `"s\"s"`, `"s\\"`, `s$(Dx s)s`, "s`Dx s`s", `"s$(Dx "s s")s"`, `${D:-s s}s`, `$'s\'s'`, "\\\ns", "$(Dx s\n)s", "${D:-s\n}s", `"s"}s`}, bare...)
 	var text strings.Builder
 	for i := range 1 + c.IntN(4) {
@@ -335,10 +345,13 @@ func TestShellCommandsShowNoSecretAndHideNothingSilently(t *testing.T) {
 		if strings.Contains(strings.NewReplacer(hiddenMore, "", Mask, "", "bash", "").Replace(got), "s") || strings.Contains(got, ",") {
 			t.Fatalf("%s\nshows a part of a secret:\n%s", command, got)
 		}
-		if !hiddenParts(got).MatchString(command) {
+		// A mask that was there before stands for a secret too.
+		if !hiddenParts(got).MatchString(strings.ReplaceAll(command, Mask, "s")) {
 			t.Fatalf("%s\nhides something without saying so:\n%s", command, got)
 		}
-		if again := Shown(got); again != got {
+		// Where the end was cut off, a quote can be left open. A second pass may then
+		// cut off more, and it says so. It never shows more.
+		if again := Shown(got); again != got && !(strings.HasSuffix(got, hiddenMore) && strings.HasSuffix(again, hiddenMore) && strings.HasPrefix(got, strings.TrimSuffix(again, hiddenMore))) {
 			t.Fatalf("%q became %q, and a second pass made %q", command, got, again)
 		}
 		if strings.Contains(got, Mask) && !strings.Contains(got, hiddenMore) {
