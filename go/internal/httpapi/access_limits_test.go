@@ -1352,6 +1352,31 @@ func TestQuotaIsNotWithinReachWhenItsRecordsCannotBeRead(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "db-7") {
 		t.Errorf("creating a project: %d %s", response.Code, response.Body)
 	}
+
+	// Nothing is deployed before the functions are counted.
+	deployed := 0
+	functions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			deployed++
+		}
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer functions.Close()
+	t.Setenv("OPENFAAS_URL", functions.URL)
+	for _, test := range []struct {
+		lost           []string
+		code, deployed int
+	}{{[]string{"functions"}, http.StatusServiceUnavailable, 0}, {nil, http.StatusAccepted, 1}} {
+		traced.fail(0, test.lost...)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/functions", strings.NewReader(`{"project_id":"prj-demo","name":"fresh","image":"example.com/fresh:1"}`))
+		r.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		server.deployFunction(response, r.WithContext(auth.WithPrincipal(r.Context(), person)))
+		_, err := f.repo.Function("fresh")
+		if response.Code != test.code || deployed != test.deployed || (err == nil) != (test.deployed == 1) || strings.Contains(response.Body.String(), "db-7") {
+			t.Errorf("deploying without %v: %d %s, %d deployed, %v", test.lost, response.Code, response.Body, deployed, err)
+		}
+	}
 }
 
 type brokenAgentStore struct{ *store.Store }

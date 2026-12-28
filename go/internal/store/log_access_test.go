@@ -179,6 +179,37 @@ func TestPostgresProjectOwnersAreAllOrAnError(t *testing.T) {
 	}
 }
 
+// A count without a damaged record would let somebody go over a quota.
+func TestPostgresCountsEveryRecordOrNone(t *testing.T) {
+	for name, test := range map[string]struct {
+		good, bad string
+		read      func(*Postgres) (int, error)
+	}{
+		`pipeline_run "run-2"`: {`{"id":"run-1","status":"running"}`, `{"id":"run-2","status":7}`, func(db *Postgres) (int, error) {
+			runs, err := db.RunsContext(t.Context())
+			return len(runs), err
+		}},
+		`function "score"`: {`{"name":"rank","owner_subject":"eve"}`, `{"name":"score","owner_subject":"eve","replicas":"two"}`, func(db *Postgres) (int, error) {
+			functions, err := db.FunctionsContext(t.Context())
+			return len(functions), err
+		}},
+		`agent "agt-2"`: {`{"id":"agt-1","replicas":1}`, `{"id":"agt-2","replicas":"two"}`, func(db *Postgres) (int, error) {
+			agents, err := db.AgentsContext(t.Context())
+			return len(agents), err
+		}},
+	} {
+		rows := []string{test.good}
+		db, _ := newScriptedPostgres(t, func(string) ([]string, string) { return rows, "" })
+		if found, err := test.read(db); found != 1 || err != nil {
+			t.Errorf("%s: %d, %v; want the one record", name, found, err)
+		}
+		rows = append(rows, test.bad)
+		if found, err := test.read(db); found != 0 || !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: %d, %v; want ErrUnavailable that names it", name, found, err)
+		}
+	}
+}
+
 func TestPostgresRunsThatCannotBeRead(t *testing.T) {
 	for name, answer := range map[string]func(string) ([]string, string){
 		"a failed query": func(string) ([]string, string) { return nil, "the database system is shutting down" },

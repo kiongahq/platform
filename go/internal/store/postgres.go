@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -122,13 +123,13 @@ func (p *Postgres) Agents() []api.Agent           { return list[api.Agent](p, "a
 func (p *Postgres) Tools() []api.Tool             { return list[api.Tool](p, "tool") }
 func (p *Postgres) Connections() []api.Connection { return list[api.Connection](p, "connection") }
 func (p *Postgres) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
-	return readList[api.PipelineRun](ctx, p, "pipeline_run")
+	return readAll[api.PipelineRun](ctx, p, "pipeline_run")
 }
 func (p *Postgres) FunctionsContext(ctx context.Context) ([]api.Function, error) {
-	return readList[api.Function](ctx, p, "function")
+	return readAll[api.Function](ctx, p, "function")
 }
 func (p *Postgres) AgentsContext(ctx context.Context) ([]api.Agent, error) {
-	return readList[api.Agent](ctx, p, "agent")
+	return readAll[api.Agent](ctx, p, "agent")
 }
 func (p *Postgres) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
 	return readList[api.Connection](ctx, p, "connection")
@@ -1068,6 +1069,26 @@ func readList[T any](ctx context.Context, p *Postgres, kind string) ([]T, error)
 		if value, err := decodeStoredValue[T](raw); err == nil {
 			result = append(result, value)
 		}
+	}
+	return result, nil
+}
+
+// readAll is readList for a count: a record that does not decode is an error that
+// names it, because nobody can tell whose it is.
+func readAll[T any](ctx context.Context, p *Postgres, kind string) ([]T, error) {
+	raws, err := p.readDocuments(ctx, p.pool, kind)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]T, 0, len(raws))
+	for _, raw := range raws {
+		value, err := decodeStoredValue[T](raw)
+		if err != nil {
+			var record struct{ ID, Name any }
+			_ = json.Unmarshal(raw, &record)
+			return nil, damaged(Document{Kind: kind, ID: fmt.Sprint(cmp.Or(record.ID, record.Name))}, err)
+		}
+		result = append(result, value)
 	}
 	return result, nil
 }
