@@ -422,7 +422,9 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
             .filter((service) =>
               ["workbench", "ide"].includes(service)
                 ? opensWorkspace(identity, service)
-                : has(identity, service),
+                : has(identity, service) &&
+                  // A service identity has no account settings to connect a repository in.
+                  !(service === "git" && identity.roles.includes("service")),
             )
             .map((service) =>
               ["workbench", "ide"].includes(service) ? (

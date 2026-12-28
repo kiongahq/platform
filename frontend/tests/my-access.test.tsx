@@ -74,8 +74,19 @@ test("My access uses the menu's page names and plain sentences", async () => {
   assert.deepEqual(opened, ["agent-definitions", "settings"]);
   for (const item of section(view, "Assigned services").querySelector(".button-row")!.children)
     assert.ok(item.matches("button, a.button-link"), `${item.textContent} looks different from the others`);
+  assert.match(readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8"), /(^|[\s,])\.button-link[^{}]*\{[^}]*min-height: 40px/m, "the links are smaller than the buttons");
   view.getByText("You are signed in with a local account. Your role is User.");
   view.getByText("Your access is active.");
+});
+
+test("Git repositories is offered to a viewer and not to a service identity, which has no account settings", async () => {
+  for (const [role, offered] of [["viewer", 1], ["service", 0]] as const) {
+    const view = screen("profile", { ...dana, roles: [role], services: [], provisioned: false, entitlements: null });
+    const assigned = within(section(view, "Assigned services"));
+    assert.ok(assigned.getAllByRole("button").length > 3, role);
+    assert.equal(assigned.queryAllByRole("button", { name: "Git repositories" }).length, offered, role);
+    cleanup();
+  }
 });
 
 test("every service grant has a name, and every page it opens is in the menu", () => {
