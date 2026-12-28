@@ -187,3 +187,71 @@ export function fromGraph(
     edges: graph.edges || [],
   };
 }
+
+const plain = (value: unknown): value is Entity =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const filled = (value: unknown) => typeof value === "string" && value.trim() !== "";
+const optional = (value: unknown, type: string) =>
+  value === undefined || value === null || (typeof value === type && value === value);
+
+/** Says why the canvas cannot open what a file holds, or "" when it can. */
+function importIssue(graph: unknown) {
+  if (!plain(graph) || !Array.isArray(graph.nodes)) return "it has no list of nodes";
+  if (!optional(graph.edges, "object") || (graph.edges && !Array.isArray(graph.edges)))
+    return "its connections are not a list";
+  if (graph.nodes.length > 100) return "it has more than 100 nodes";
+  if (graph.edges?.length > 300) return "it has more than 300 connections";
+  const ids = new Set<string>();
+  for (const [index, node] of graph.nodes.entries()) {
+    const which = `node ${index + 1}`;
+    if (!plain(node) || !filled(node.id)) return `${which} has no ID`;
+    if (!filled(node.kind)) return `${which} does not say which component it is`;
+    if (ids.has(node.id)) return `two nodes have the ID ${node.id}`;
+    ids.add(node.id);
+    if (!optional(node.name, "string") || !optional(node.group, "string"))
+      return `the name or group of ${which} is not text`;
+    if (!optional(node.x, "number") || !optional(node.y, "number"))
+      return `the position of ${which} is not a number`;
+    if (
+      !optional(node.config, "object") || Array.isArray(node.config) ||
+      Object.values(node.config || {}).some((value) => !["string", "number", "boolean"].includes(typeof value))
+    )
+      return `the configuration of ${which} has values that are not text`;
+  }
+  for (const [index, edge] of (graph.edges || []).entries()) {
+    const which = `connection ${index + 1}`;
+    if (!plain(edge) || !ids.has(edge.from) || !ids.has(edge.to))
+      return `${which} does not join two nodes of the graph`;
+    if (!optional(edge.from_port, "string") || !optional(edge.to_port, "string"))
+      return `the ports of ${which} are not text`;
+  }
+  if (!optional(graph.name, "string") || !optional(graph.description, "string"))
+    return "its name or description is not text";
+  if (
+    (graph.settings && (!plain(graph.settings) || Object.values(graph.settings).some((value) => !optional(value, "number")))) ||
+    (graph.output && (!plain(graph.output) || graph.output.format !== "json" ||
+      (graph.output.required_keys && !(Array.isArray(graph.output.required_keys) && graph.output.required_keys.every(filled)))))
+  )
+    return "its settings or reply format cannot be read";
+  return "";
+}
+
+/** Opens a graph file. A file that the canvas cannot draw is refused as a whole,
+ * in words for the person who chose it. Everything else is left to validation,
+ * which also knows the components of this Kionga. */
+export function importGraph(text: string, project: string): GraphDraft {
+  let value: any, issue = "";
+  try {
+    value = JSON.parse(text);
+  } catch {
+    issue = "it is not a JSON file";
+  }
+  const graph = plain(value) && value.graph ? value.graph : value;
+  issue ||= importIssue(graph);
+  if (issue) throw new Error(`This file cannot be imported: ${issue}. The open design is unchanged.`);
+  const draft = fromGraph(graph, project, filled(graph.name) ? graph.name : undefined);
+  return {
+    ...draft,
+    nodes: draft.nodes.map((node) => ({ ...node, name: filled(node.name) ? node.name : node.id })),
+  };
+}

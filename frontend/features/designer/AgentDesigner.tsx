@@ -18,6 +18,7 @@ import {
   blankGraph as starterGraph,
   connectionIssue,
   fromGraph,
+  importGraph,
   graphIssues,
   graphPayload,
   graphIdentity,
@@ -305,6 +306,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     return () => abort.abort();
   }, [identity.subject]);
   const chosenEdges = draft.edges.filter((edge, index) => selectedEdges.includes(edgeID(edge, index)));
+  const nodeName = (id: string) => draft.nodes.find((node) => node.id === id)?.name || id;
   function disconnect(removed: GraphEdge[]) {
     update({ ...draft, edges: draft.edges.filter((edge) => !removed.includes(edge)) });
     setSelectedEdges([]);
@@ -667,6 +669,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                   JSON.stringify(
                     {
                       schema_version: draft.schema_version || 2,
+                      name: draft.name,
+                      description: draft.description,
                       nodes: graphPayload(draft).nodes,
                       edges: draft.edges,
                       settings: draft.settings,
@@ -714,7 +718,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             try {
               const text = await upload.text();
               if (!file.current) return; // the person left the page
-              open(fromGraph(JSON.parse(text), latest.current.newProject), true);
+              open(importGraph(text, latest.current.newProject), true);
             } catch (e) {
               setError(errorMessage(e));
             }
@@ -1174,6 +1178,11 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               {selectedNode ? (
                 <>
                   <h2>Node settings</h2>
+                  {components.length > 0 && !component(selectedNode.kind) && (
+                    <p className="feedback error">
+                      This Kionga has no component {selectedNode.kind}. Remove the node, or the design cannot run.
+                    </p>
+                  )}
                   <label className="field">
                     Label
                     <input
@@ -1325,16 +1334,19 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                         e.from === selectedNode.id || e.to === selectedNode.id,
                     )
                     .map((edge, i) => (
-                      <p key={i}>
-                        {edge.from} {edge.from_port || "out"} → {edge.to}
+                      <div className="connection-row" key={i}>
+                        <span>
+                          {nodeName(edge.from)}
+                          {edge.from_port && edge.from_port !== "out" ? ` (${edge.from_port})` : ""} → {nodeName(edge.to)}
+                        </span>
                         <button
                           disabled={!writable}
-                          aria-label={`Remove connection ${edge.from} to ${edge.to}`}
+                          aria-label={`Remove connection ${nodeName(edge.from)} to ${nodeName(edge.to)}`}
                           onClick={() => disconnect([edge])}
                         >
                           Remove
                         </button>
-                      </p>
+                      </div>
                     ))}
                   <button
                     disabled={

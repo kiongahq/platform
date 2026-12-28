@@ -29,6 +29,7 @@ async function designer(projects: string[], { filter = "", resource = "", wait =
       saved.push({ ...JSON.parse(String(init.body)), id: `new-${saved.length + 1}`, revision: 1 });
       return Response.json(saved.at(-1), { status: 201 });
     }
+    if (path.endsWith("/components")) return Response.json({ components: ["input", "output", "condition"].map((kind) => ({ kind, label: kind, config: [] })) });
     if (path.endsWith("/project-options")) return Response.json({ items: projects.map((id) => ({ id, name: `Project ${id}` })) });
     if (path.endsWith("/templates")) return Response.json({ items: [{ id: "human-approval", name: "Human approval", graph }] });
     if (path === "/api/v1/agent-designs") await listed;
@@ -191,4 +192,109 @@ test("an import that takes long asks before it replaces what was done meanwhile"
   await finish();
   assert.match(location.href, /resource=a1$/);
   history.replaceState(null, "", address);
+});
+
+const file = (content: unknown) => new File([typeof content === "string" ? content : JSON.stringify(content)], "graph.json", { type: "application/json" });
+const edges = [{ from: "input", to: "output" }];
+
+test("a file that the canvas cannot open is refused in plain words and leaves the design alone", async () => {
+  const { view, starter } = await designer(["p1"]);
+  await starter();
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const node = nodes[0], bad = (change: object) => ({ nodes: [{ ...node, ...change }, nodes[1]], edges });
+  const long = Array.from({ length: 301 }, () => edges[0]);
+  for (const [content, issue] of [
+    ["this is not a graph", "it is not a JSON file"],
+    ["", "it is not a JSON file"],
+    ["null", "it has no list of nodes"],
+    [[], "it has no list of nodes"],
+    ["7", "it has no list of nodes"],
+    [{ graph: "text" }, "it has no list of nodes"],
+    [{ nodes: "three" }, "it has no list of nodes"],
+    [{ nodes, edges: "one" }, "its connections are not a list"],
+    [{ nodes, edges: { from: "input" } }, "its connections are not a list"],
+    [{ nodes: Array.from({ length: 101 }, (_, i) => ({ ...node, id: `n${i}` })) }, "it has more than 100 nodes"],
+    [{ nodes, edges: long }, "it has more than 300 connections"],
+    [{ nodes: [null], edges: [] }, "node 1 has no ID"],
+    [bad({ id: 7 }), "node 1 has no ID"],
+    [bad({ kind: undefined }), "node 1 does not say which component it is"],
+    [bad({ id: "output" }), "two nodes have the ID output"],
+    [bad({ name: 7 }), "the name or group of node 1 is not text"],
+    [bad({ group: {} }), "the name or group of node 1 is not text"],
+    [bad({ x: "left" }), "the position of node 1 is not a number"],
+    [bad({ config: ["a"] }), "the configuration of node 1 has values that are not text"],
+    [bad({ config: { template: { a: 1 } } }), "the configuration of node 1 has values that are not text"],
+    [{ nodes, edges: [edges[0], { from: "input" }] }, "connection 2 does not join two nodes of the graph"],
+    [{ nodes, edges: [null] }, "connection 1 does not join two nodes of the graph"],
+    [{ nodes, edges: [{ ...edges[0], from_port: {} }] }, "the ports of connection 1 are not text"],
+    [{ nodes, edges, description: {} }, "its name or description is not text"],
+    [{ nodes, edges, settings: { max_steps: "many" } }, "its settings or reply format cannot be read"],
+    [{ nodes, edges, output: "json" }, "its settings or reply format cannot be read"],
+    [{ nodes, edges, output: { format: "json", required_keys: "a" } }, "its settings or reply format cannot be read"],
+  ] as [unknown, string][]) {
+    fireEvent.change(input, { target: { files: [file(content)] } });
+    await view.findByText(`This file cannot be imported: ${issue}. The open design is unchanged.`);
+    assert.equal(view.container.querySelectorAll(".design-node").length, 2, issue);
+    assert.equal(view.container.querySelector<HTMLInputElement>("#design-name")!.value, "Human approval", issue);
+  }
+});
+
+test("a graph file opens with its name, and a node without a name gets its ID", async () => {
+  const { view, project } = await designer(["p1", "p2"]);
+  fireEvent.change(project(), { target: { value: "p2" } });
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const own = { id: "later", kind: "not_known_here", config: { limit: 4 } };
+  fireEvent.change(input, { target: { files: [file({ graph: { name: "Echo", description: "Repeats", nodes: [...nodes, own], edges } })] } });
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 3));
+  assert.equal(view.container.querySelector<HTMLInputElement>("#design-name")!.value, "Echo");
+  assert.equal(project().value, "p2");
+  fireEvent.click([...view.container.querySelectorAll(".design-node")].find((item) => item.textContent!.includes("later"))!);
+  await waitFor(() => assert.equal(view.container.querySelector<HTMLInputElement>("#design-node-name")?.value, "later"));
+  fireEvent.change(input, { target: { files: [file({ nodes })] } });
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 2));
+  assert.equal(view.container.querySelector<HTMLInputElement>("#design-name")!.value, "Imported agent");
+});
+
+test("an exported design comes back with its name and description", async () => {
+  const { view, starter } = await designer(["p1"]);
+  await starter();
+  fireEvent.change(view.container.querySelector("#design-name")!, { target: { value: "Harbor desk" } });
+  fireEvent.change(view.container.querySelector("#design-description")!, { target: { value: "Answers customers" } });
+  const { createObjectURL, revokeObjectURL } = URL, anchor = Object.getPrototypeOf(document.createElement("a")), click = anchor.click;
+  let written: Blob | undefined, name = "";
+  URL.createObjectURL = (blob) => { written = blob as Blob; return "blob:x"; };
+  URL.revokeObjectURL = () => {};
+  anchor.click = function (this: HTMLAnchorElement) { name = this.download; };
+  try {
+    fireEvent.click(view.getByRole("button", { name: "Export graph" }));
+  } finally {
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    anchor.click = click;
+  }
+  assert.equal(name, "Harbor desk.json");
+  const text = await written!.text();
+  fireEvent.click(view.getByRole("button", { name: "Start from scratch" }));
+  await waitFor(() => assert.notEqual(view.container.querySelector<HTMLInputElement>("#design-name")!.value, "Harbor desk"));
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file(text)] } });
+  await waitFor(() => assert.equal(view.container.querySelector<HTMLInputElement>("#design-name")!.value, "Harbor desk"));
+  assert.equal(view.container.querySelector<HTMLTextAreaElement>("#design-description")!.value, "Answers customers");
+});
+
+test("node settings name what is connected and say when this Kionga lacks the component", async () => {
+  const { view } = await designer(["p1"]);
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const middle = [{ id: "c1", kind: "condition", name: "Is it open?" }, { id: "x1", kind: "crystal_ball", name: "Oracle" }];
+  const joined = [{ from: "input", to: "c1" }, { from: "c1", to: "x1", from_port: "true" }, { from: "x1", to: "output" }];
+  fireEvent.change(input, { target: { files: [file({ nodes: [nodes[0], ...middle, nodes[1]], edges: joined })] } });
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 4));
+  const settings = () => view.container.querySelector(".graph-inspector")!.textContent!;
+  const select = (name: string) => fireEvent.click([...view.container.querySelectorAll(".design-node")].find((node) => node.textContent!.includes(name))!);
+  select("Is it open?");
+  await waitFor(() => assert.match(settings(), /Question → Is it open\?Remove/));
+  assert.match(settings(), /Is it open\? \(true\) → Oracle/);
+  assert.doesNotMatch(settings(), /has no component/);
+  select("Oracle");
+  await waitFor(() => assert.match(settings(), /This Kionga has no component crystal_ball\. Remove the node, or the design cannot run\./));
+  fireEvent.click(view.getByRole("button", { name: "Remove connection Oracle to Reply" }));
+  await waitFor(() => assert.doesNotMatch(settings(), /Oracle → Reply/));
 });
