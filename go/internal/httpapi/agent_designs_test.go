@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/pkg/api"
 	"net/http"
@@ -129,6 +130,65 @@ func TestDesignWithoutConnectionsAnswersWithAnEmptyList(t *testing.T) {
 	send("PUT", path, strings.Replace(loose, `"revision":0`, `"revision":1`, 1), 200, 2)
 	send("GET", path, "", 200, 2)
 	send("GET", "/api/v1/agent-designs", "", 200, 2)
+}
+
+// What can be saved can also be checked, exported and imported: a save fills in
+// ports and settings, and there is room for them.
+func TestDesignSizeLimitsFitTogether(t *testing.T) {
+	server, repo := accessServer(t)
+	if _, err := repo.UpsertUserAccess("user-1", api.UpsertUserAccessRequest{Email: "user@example.com", Role: "user", Services: []string{"agents"}, ProjectIDs: []string{"prj-demo"}, Storage: api.StorageGrant{SizeGB: 10}, Compute: api.ComputeGrant{VCPUs: 2, MemoryGB: 4, MaxVMs: 1, MaxProjects: 1, MaxRuns: 1}}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	// 100 nodes and 300 connections without ports, filled up to a size.
+	sized := func(bytes, revision int) string {
+		req := saveDesignRequest{ProjectID: "prj-demo", Name: "Large", Revision: revision, Nodes: []designNode{{ID: "input", Kind: "input", Name: "Question"}, {ID: "output", Kind: "output", Name: "Reply"}}}
+		for i := range 98 {
+			req.Nodes = append(req.Nodes, designNode{ID: fmt.Sprintf("n%d", i), Kind: "model", Name: "Answer", Config: map[string]string{"a": "", "b": ""}})
+		}
+		for i := range 98 {
+			for j := i + 1; j < 98 && len(req.Edges) < 300; j++ {
+				req.Edges = append(req.Edges, designEdge{From: fmt.Sprintf("n%d", i), To: fmt.Sprintf("n%d", j)})
+			}
+		}
+		room := bytes - len(mustJSON(t, req))
+		for _, node := range req.Nodes[2:] {
+			for key := range node.Config {
+				size := min(room, 16000)
+				node.Config[key], room = strings.Repeat("x", size), room-size
+			}
+		}
+		if body := mustJSON(t, req); len(body) == bytes {
+			return body
+		}
+		t.Fatalf("no design of %d bytes", bytes)
+		return ""
+	}
+	send := func(method, path, body string, code int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, designRequest(method, path, body, auth.RoleUser))
+		if w.Code != code {
+			t.Fatalf("%s %s: %d %.300s", method, path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	var saved agentDesign
+	if err := json.Unmarshal([]byte(send("POST", "/api/v1/agent-designs", sized(maxDesignBytes, 0), 201)), &saved); err != nil {
+		t.Fatal(err)
+	}
+	graph := mustJSON(t, map[string]any{"project_id": "prj-demo", "nodes": saved.Nodes, "edges": saved.Edges, "settings": saved.Settings})
+	if len(graph) <= maxDesignBytes {
+		t.Fatalf("the save filled in nothing: %d bytes", len(graph))
+	}
+	path := "/api/v1/agent-designs/" + saved.ID
+	send("POST", "/api/v1/agent-designs/validate", graph, 200)
+	send("POST", path+"/validate", graph, 200)
+	for _, refused := range []string{send("POST", "/api/v1/agent-designs", sized(maxDesignBytes+1, 0), 413), send("PUT", path, sized(maxDesignBytes+1, 1), 413)} {
+		if !strings.Contains(refused, "larger than 2 MiB") {
+			t.Errorf("the answer does not say why: %s", refused)
+		}
+	}
+	send("PUT", path, sized(maxDesignBytes, 1), 200)
 }
 
 // A connection without a port and one that names the default port are the same.

@@ -346,7 +346,7 @@ test("an exported file is never too large to import", () => {
   const full = exportGraph(sized(mostFileBytes));
   assert.equal(Buffer.byteLength(full), mostFileBytes);
   assert.equal(importGraph(full, "p1").nodes.length, 2);
-  assert.throws(() => exportGraph(sized(mostFileBytes + 1)), /larger than 2 MiB/);
+  assert.throws(() => exportGraph(sized(mostFileBytes + 1)), /larger than 3 MiB/);
 });
 
 test("a design that an import would refuse is not exported, and the message says why", async () => {

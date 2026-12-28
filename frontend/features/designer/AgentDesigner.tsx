@@ -713,7 +713,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             input.value = "";
             if (!upload) return;
             if (upload.size > mostFileBytes) {
-              setError("Graph imports can be at most 2 MiB.");
+              setError("Graph imports can be at most 3 MiB.");
               return;
             }
             try {

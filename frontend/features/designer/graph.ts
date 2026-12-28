@@ -307,8 +307,8 @@ function importIssue(graph: unknown) {
 const only = (value: Entity, fields: string[]) =>
   Object.fromEntries(fields.filter((field) => value[field] !== undefined && value[field] !== null).map((field) => [field, value[field]]));
 
-/** A graph file may be as large as this, in bytes. */
-export const mostFileBytes = 2097152;
+/** A graph file may be as large as this, in bytes. The gateway saves designs up to 2 MiB; the rest is room for the ports and settings that a save fills in. */
+export const mostFileBytes = 3 * 1024 * 1024;
 
 /** The text of a graph file that importGraph opens again, with line breaks when
  * there is room for them. A design whose file it would refuse is not written. */
@@ -325,7 +325,7 @@ export function exportGraph(draft: GraphDraft) {
     const text = JSON.stringify(graph, null, space);
     if (new TextEncoder().encode(text).length <= mostFileBytes) return text;
   }
-  throw new Error("This design is larger than 2 MiB, so its file could not be imported again. Shorten the texts in its nodes, then export it.");
+  throw new Error("This design is larger than 3 MiB, so its file could not be imported again. Shorten the texts in its nodes, then export it.");
 }
 
 /** Opens a graph file. A file that the canvas cannot draw is refused as a whole,

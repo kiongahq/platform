@@ -168,7 +168,7 @@ func (s *Server) validationResult(r *http.Request, projectID string, graph agent
 
 // validateUnsavedDesign checks a canvas that has not been saved yet.
 func (s *Server) validateUnsavedDesign(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, maxGraphBytes)
 	var req validateDesignRequest
 	if err := decode(r, &req); err != nil {
 		writeDecodeError(w, err)
@@ -190,7 +190,7 @@ func (s *Server) validateDesign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "design not found")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, maxGraphBytes)
 	var req validateDesignRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, 400, "invalid_request", err.Error())
