@@ -18,13 +18,15 @@ has it). `KIONGA_RUNTIME=compose` forces Compose mode.
 | --- | --- | --- |
 | `KIONGA_TARGET_NAMESPACE` | `default` | Namespace of the workload custom resources (the operator's namespace) |
 | `KIONGA_APPLICATIONS_BASE_DOMAIN` | empty | Applications are served at `https://<name>.<base domain>`; empty disables applications |
+| `KIONGA_BUILD_REGISTRY` | empty | Registry prefix the operator pushes builds to; empty disables [image builds](image-builds.md) |
 | `KIONGA_KEDA_INTERCEPTOR_URL` | `http://keda-add-ons-http-interceptor-proxy.keda:8080` | KEDA HTTP add-on interceptor used to invoke functions |
 | `KIONGA_EXECUTOR` | automatic | `kubernetes` in Kubernetes mode; any other value sends container flows to the pipeline runner |
 | `KIONGA_WEBSITE_URL` | empty | Link to the Kionga website in the console and on sign-in; empty hides it |
 
 The gateway's service account needs, in the target namespace: get, list,
 create, update and delete on `kiongaapplications`, `kiongafunctions` and
-`kiongamodeldeployments`; list on `pods`; get on `pods/log`; list on `events`; get on `secrets`
+`kiongamodeldeployments`; get, list, create, patch and delete on
+`kiongaimagebuilds`; list on `pods`; get on `pods/log`; list on `events`; get on `secrets`
 (named, to check `secret_refs`); get on `deployments`.
 
 `secret_refs` may name only Secrets labelled `kionga.dev/workload-secret=true`;
@@ -72,6 +74,10 @@ build is still serving or is deployed but not ready. A failed build is phase
 same note; the earlier build stays deployed and a function in that state can
 still be invoked. A first build that fails leaves nothing deployed. Changing a
 source workload to an image drops `status.lastBuild`.
+
+A source build belongs to its one application or function. To build an image
+once and run it in several places, or from a private repository, see
+[image builds](image-builds.md).
 
 ### Container user
 

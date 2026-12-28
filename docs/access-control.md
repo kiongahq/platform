@@ -60,6 +60,16 @@ so compare the actual user's effective-policy view when investigating a decision
 configuration, queries, model generation and specific knowledge bases.
 The console uses the same Langflow service assignment as knowledge bases.
 
+## Images
+
+[Image builds](image-builds.md) follow applications. The `images` service opens
+the Images page and its API for a provisioned user, limited to their projects.
+Creating, building, cancelling and deleting need the `images_write` permission,
+which administrators, operators, engineers and users with the service hold;
+viewers and service accounts read only. An administrator must
+add the service to existing users. Like applications, images have no
+actions of their own in the policy catalogue.
+
 ## Resource actions
 
 Use `GET /api/v1/iam/catalog` for the action list and examples. A direct
