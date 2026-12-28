@@ -252,6 +252,7 @@ form + label.field { margin-block: var(--space-4); }
 :where(.app-main, .panel, .dialog, .app-main section, .app-main article, .app-main fieldset, .app-main details, .dialog details, .tab-panel):where(:not(.stack, .toolbar, .graph-workbench, .action-form, .resource-detail, .team-transcript, .grid, .card-grid, .stat-grid)) > :where(button, .button):where(:has(+ :is(p, div, dl, ul, form, label, details, section, fieldset, table))) { margin-bottom: var(--space-4); }
 :where(.app-main details, .dialog details) > :where(summary + *) { margin-top: var(--space-3); }
 #pipeline-definition-form > :is(.issue-list, .button-row) { margin-block: 0; }
+.issue-list button { margin-inline-start: var(--space-3); }
 :where(.app-main, .app-main > section):where(:not(.stack, .resource-detail)) > :where(section:not(.panel)):where(:not(:last-child)) { margin-bottom: var(--space-6); }
 .field + label, label + .form-grid { margin-top: var(--space-4); }
 .execution-graph:not(:last-child) { margin-bottom: var(--space-4); }

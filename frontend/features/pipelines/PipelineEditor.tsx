@@ -61,16 +61,16 @@ const FIELD_NAMES: [RegExp, string][] = [
   [/^spec\.executionMode$/, "Execution"],
   [/^spec\.nodes$/, "Jobs"],
   [/^spec\.nodes\[\d+\]\.id$/, "Node ID"],
-  [/\.type$/, "Type"],
-  [/\.image$/, "Image"],
-  [/\.function$/, "Function"],
-  [/\.resources\.cpu$/, "CPU"],
-  [/\.resources\.memory$/, "Memory"],
-  [/\.resources\.gpu$/, "GPUs"],
-  [/\.retry\.max$/, "Retries"],
-  [/\.retry\.backoffSeconds$/, "Retry backoff"],
-  [/\.timeoutSeconds$/, "Timeout"],
-  [/\.dependsOn$/, "Runs after"],
+  [/^spec\.nodes\[\d+\]\.type$/, "Type"],
+  [/^spec\.nodes\[\d+\]\.image$/, "Image"],
+  [/^spec\.nodes\[\d+\]\.function$/, "Function"],
+  [/^spec\.nodes\[\d+\]\.resources\.cpu$/, "CPU"],
+  [/^spec\.nodes\[\d+\]\.resources\.memory$/, "Memory"],
+  [/^spec\.nodes\[\d+\]\.resources\.gpu$/, "GPUs"],
+  [/^spec\.nodes\[\d+\]\.retry\.max$/, "Retries"],
+  [/^spec\.nodes\[\d+\]\.retry\.backoffSeconds$/, "Retry backoff"],
+  [/^spec\.nodes\[\d+\]\.timeoutSeconds$/, "Timeout"],
+  [/^spec\.nodes\[\d+\]\.dependsOn$/, "Runs after"],
   [/^spec\.parameters\./, "Default parameters"],
   [/^spec\.overridable\.parameters$/, "Parameters overridable at run time"],
   [/^spec\.triggers\[\d+\]\.cron$/, "Cron expression"],
@@ -82,7 +82,7 @@ const issuePlace = (issue: Issue, mode: "form" | "yaml") => {
   return [
     issue.node && `Node ${issue.node}`,
     issue.line && `Line ${issue.line}`,
-    mode === "form" && field ? field : !issue.node && !issue.line && issue.path,
+    mode === "form" && field ? field : (mode === "yaml" || (!issue.node && !issue.line)) && issue.path,
   ]
     .filter(Boolean)
     .join(", ");
@@ -883,8 +883,11 @@ function FlowEditor({
                       <label>
                         Retry backoff (seconds)
                         <input
+                          data-field="retry_backoff_seconds"
+                          aria-invalid={wrong(`spec.nodes[${index}].retry.backoffSeconds`)}
                           type="number"
                           min={0}
+                          max={3600}
                           value={job.retry_backoff_seconds || 0}
                           onChange={(e) =>
                             patchJob(index, {

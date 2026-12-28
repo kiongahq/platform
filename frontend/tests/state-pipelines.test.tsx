@@ -1,6 +1,7 @@
 import "./setup-dom";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import React from "react";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { PipelineEditor } from "../features/pipelines/PipelineEditor";
@@ -132,6 +133,19 @@ test("one issue is counted as one, and says where it is", async () => {
   await view.findByText("1 issue: Line 3: Bad indent");
 });
 
+test("the YAML view gives the line and the address of an issue, the form view the name of its field", async () => {
+  const issues = [{ message: "is no image", path: "spec.nodes[0].image", node: "train", line: 9 }, { message: "is no value", path: "spec.parameters.foo.image" }];
+  gateway({ ...PROJECT, [VALIDATE]: (body: any) => ({ ...checked(body), valid: false, issues }) });
+  const view = render(<PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource="" onNavigate={() => {}} />);
+  const listed = () => [...view.container.querySelectorAll("#definition-issues strong")].map((place) => place.textContent);
+  await waitFor(() => assert.deepEqual(listed(), ["Node train, Line 9, Image:", "Default parameters:"]));
+  fireEvent.click(view.getByRole("tab", { name: "YAML" }));
+  await waitFor(() => assert.deepEqual(listed(), ["Node train, Line 9, spec.nodes[0].image:", "spec.parameters.foo.image:"]));
+  const jump = view.getByRole("button", { name: "Go to line" });
+  assert.ok(jump.matches(".issue-list button"));
+  assert.match(readFileSync(new URL("../app/globals.css", import.meta.url), "utf8"), /\.issue-list button \{ margin-inline-start: var\(--space-3\); \}/, "the button touches the message");
+});
+
 test("adding or removing a node with its button counts as an unsaved edit", async () => {
   const jobs = [{ name: "train", kind: "container", image: "train:1" }, { name: "check", kind: "container", image: "check:1" }];
   for (const act of ["Add node", "Remove"]) {
@@ -153,15 +167,15 @@ test("adding or removing a node with its button counts as an unsaved edit", asyn
 
 test("a refused save names the wrong field as the form does, and marks only that one", async () => {
   const issue = (path: string, message: string, node?: string) => ({ path, message, node });
-  let issues = [issue("spec.triggers[0].cron", "cron is invalid"), issue("spec.nodes[0].resources.cpu", "CPU is no quantity", "train")];
+  let issues = [issue("spec.triggers[0].cron", "cron is invalid"), issue("spec.nodes[0].resources.cpu", "CPU is no quantity", "train"), issue("spec.nodes[0].retry.backoffSeconds", "retry backoff must be between 0 and 3600 seconds", "train")];
   const { view } = await editor({ ...PROJECT, [VALIDATE]: (body: any) => ({ ...checked(body), valid: !issues.length, issues, yaml: "kind: Pipeline" }), [READ]: { ...saved(2), jobs: [{ name: "train", kind: "container", image: "train:1", depends_on: [] }] }, [SAVE]: { id: "a", revision: 3 } });
   const marked = () => [...view.container.querySelectorAll<HTMLElement>("[aria-invalid=true]")].map((field) => field.dataset.field || field.id);
   const listed = () => [...view.container.querySelectorAll("#definition-issues strong")].map((place) => place.textContent);
-  await waitFor(() => assert.deepEqual(listed(), ["Cron expression:", "Node train, CPU:"]));
+  await waitFor(() => assert.deepEqual(listed(), ["Cron expression:", "Node train, CPU:", "Node train, Retry backoff:"]));
   assert.equal(marked().length, 0, "nobody tried to save yet");
   fireEvent.click(view.getByRole("button", { name: "Save flow" }));
   await view.findByText("Fix the issues listed above before saving.");
-  assert.deepEqual(marked(), ["cpu", "definition-cron"]);
+  assert.deepEqual(marked(), ["cpu", "retry_backoff_seconds", "definition-cron"]);
   issues = [];
   fireEvent.input(view.getAllByLabelText("Cron expression")[0], { target: { value: "0 3 * * *" } });
   await waitFor(() => assert.equal(marked().length, 0), { timeout: 5000 });
