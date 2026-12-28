@@ -93,6 +93,10 @@ test("the talk, the request and the buttons of a run keep one distance", async (
   assert.match(css, /\.playground-chat > \* \{ margin-block: 0; \}/);
   // The form has a gap of its own, so its row of buttons adds none.
   assert.match(css, /\.action-form > \.button-row \{ margin-top: 0; \}/);
+  // Nor does the last paragraph of a message add its margin below the talk.
+  assert.match(css, /\.chat-log > \* > p:last-child \{ margin-bottom: 0; \}/);
+  const last = [...view.container.querySelectorAll("#design-chat-log > div")].at(-1)!.lastElementChild!;
+  assert.ok(last.matches(".chat-log > * > p:last-child"), last.outerHTML);
   assert.match(css, /\.approval-request fieldset > label \{ margin: 0; \}/, "Approve and Reject are on different lines");
 });
 
