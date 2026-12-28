@@ -314,6 +314,9 @@ func TestShortcutsMissNoSecret(t *testing.T) {
 	}
 	for _, name := range []string{"password", "PASSWD", "Passphrase", "client_secret", "token", "apikey", "API_KEY", "api-key", "accesskey", "ACCESS_KEY", "access-key",
 		"privatekey", "PRIVATE_KEY", "private-key", "credentials", "Authorization", "cookie", "Cookies", "pa\u017f\u017fword", "to\u212aen", "my_\u017fecret"} {
+		if !secretKey.MatchString(name) || !Key(name) {
+			t.Errorf("%q: the pattern matches: %v, Key says %v", name, secretKey.MatchString(name), Key(name))
+		}
 		for _, separator := range []string{"=", ":", " ", "\t", "\n", "\f", "\r", `"=`, `\" : `} {
 			if text := name + separator + "x"; !assignment.MatchString(text) || !mayName(text) {
 				t.Errorf("%q: the pattern matches: %v, the shortcut lets it: %v", text, assignment.MatchString(text), mayName(text))
@@ -339,6 +342,26 @@ func TestNextNameMissesNoName(t *testing.T) {
 		if !slices.EqualFunc(all, found, slices.Equal) {
 			t.Fatalf("%q: %v, one by one %v", text.String(), all, found)
 		}
+	}
+}
+
+func TestShortcutMissesNoAttachedHeader(t *testing.T) {
+	parts := []string{"-", "--", "H", "h", "=", " ", "header", "proxy-", "a", "9", ":", "\n"}
+	random := rand.New(rand.NewPCG(5, 6))
+	matches := 0
+	for range 50_000 {
+		var text strings.Builder
+		for range random.IntN(7) {
+			text.WriteString(parts[random.IntN(len(parts))])
+		}
+		if attachedHeader.MatchString(text.String()) {
+			if matches++; !mayAttachHeader(text.String()) {
+				t.Fatalf("%q is skipped", text.String())
+			}
+		}
+	}
+	if matches < 100 {
+		t.Fatalf("only %d texts have a header", matches)
 	}
 }
 

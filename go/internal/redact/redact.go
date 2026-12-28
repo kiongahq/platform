@@ -53,12 +53,15 @@ func (p pattern) possible(text string) bool {
 var nameParts = []string{"passw", "passphrase", "secret", "token", "api", "access", "private", "credential", "authorization", "cookie"}
 
 // mayName reports whether text may have the name of a secret in it, and behind
-// it what separates a name from a value. A pattern that ignores case also takes \u017f for s,
-// which has no other small letter; it is rare enough to read the text in full.
+// it what separates a name from a value.
 func mayName(text string) bool {
-	if !strings.ContainsAny(text, "=:"+spaces) {
-		return false
-	}
+	return strings.ContainsAny(text, "=:"+spaces) && hasNamePart(text)
+}
+
+// hasNamePart reports whether text may have the name of a secret in it. A
+// pattern that ignores case also takes \u017f for s, which has no other small
+// letter; it is rare enough to read the text in full.
+func hasNamePart(text string) bool {
 	if strings.Contains(text, "\u017f") {
 		return true
 	}
@@ -74,7 +77,7 @@ var secretKey = regexp.MustCompile(`(?i)` + secretNames + `|(?:authorization|coo
 
 // Key reports whether a field of this name holds a secret, for callers that
 // have the field's whole value and need no pattern to find its end.
-func Key(name string) bool { return secretKey.MatchString(name) }
+func Key(name string) bool { return hasNamePart(name) && secretKey.MatchString(name) }
 
 // Plain reports that the value of a field with a secret name is no secret: a
 // count with a known name such as max_tokens=77, or a switch such as
@@ -143,7 +146,7 @@ func hide(value string) string {
 // --header=X-Api-Key: a or --env=TOKEN=a.
 func argument(text string, isHeader bool) string {
 	for at := 0; ; {
-		if !isHeader && strings.HasPrefix(text[at:], "-") {
+		if !isHeader && mayAttachHeader(text[at:]) {
 			if option := attachedHeader.FindString(text[at:]); option != "" {
 				at, isHeader = at+len(option), true
 			}
@@ -162,6 +165,13 @@ func argument(text string, isHeader bool) string {
 			return text
 		}
 	}
+}
+
+// mayAttachHeader reports whether attachedHeader may match, for an argument with
+// very many options.
+func mayAttachHeader(text string) bool {
+	name, _, _ := strings.Cut(text, "=")
+	return strings.HasPrefix(text, "-H") || strings.HasPrefix(name, "--") && strings.HasSuffix(name, "header")
 }
 
 // inlineName returns the name that text starts with, when = or a colon with any
