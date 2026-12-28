@@ -83,12 +83,16 @@ type countedFor struct {
 }
 
 func newCountedFor(repository store.Repository, caller *authorizer) countedFor {
+	if caller.opensEveryProject() {
+		// Asking for each project could fail for one, and leave it out unsaid.
+		return countedFor{Repository: repository, opens: func(string) bool { return true }}
+	}
 	// With the tags that caller has read already, an answer about a hidden project
 	// would take one read less than one about a project that does not exist.
 	counting := *caller
 	counting.tags = map[string]map[string]string{}
 	known := map[string]bool{}
-	counted := countedFor{Repository: repository, opens: func(project string) bool {
+	return countedFor{Repository: repository, partly: true, opens: func(project string) bool {
 		opens, ok := known[project]
 		if !ok {
 			opens = counting.opensProject(project)
@@ -96,8 +100,6 @@ func newCountedFor(repository store.Repository, caller *authorizer) countedFor {
 		}
 		return opens
 	}}
-	counted.partly = !caller.opensEveryProject()
-	return counted
 }
 
 // opensEveryProject reports whether a is sure to open every project there will

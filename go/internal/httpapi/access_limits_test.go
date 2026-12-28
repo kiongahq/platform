@@ -1245,6 +1245,29 @@ func TestSimulatorDoesNotTellOfANewHiddenProject(t *testing.T) {
 	}
 }
 
+// A project that cannot be read is still counted for somebody who opens every
+// project. Everybody else is told that the count can be too low.
+func TestQuotasCountUnreadableProjectsOrSaySo(t *testing.T) {
+	repo := tagStore{newLimitsFixture(t).repo}
+	for name, test := range map[string]struct {
+		caller auth.Principal
+		partly bool
+	}{
+		"administrator": {auth.Principal{Subject: "root", Roles: []string{auth.RoleAdmin}}, false},
+		"operator":      {auth.Principal{Subject: "ops", Roles: []string{auth.RoleOperator}}, false},
+		"API token of an administrator": {auth.Principal{Subject: "root", Roles: []string{auth.RoleUser}, OwnerRoles: []string{auth.RoleAdmin},
+			Services: []string{"projects"}, Provisioned: true, ProjectIDs: []string{"prj-demo"}, Credential: "api_token"}, true},
+	} {
+		counted := newCountedFor(repo, newAuthorizer(repo, test.caller, policy.Context{}))
+		if counted.partly != test.partly {
+			t.Errorf("%s: the count is partial: %v, want %v", name, counted.partly, test.partly)
+		}
+		if all := len(repo.Projects()); !test.partly && (all == 0 || len(counted.Projects()) != all || len(counted.Runs()) != len(repo.Runs())) {
+			t.Errorf("%s: %d of %d projects are counted", name, len(counted.Projects()), all)
+		}
+	}
+}
+
 type brokenAgentStore struct{ *store.Store }
 
 func (s brokenAgentStore) Agents() []api.Agent {
