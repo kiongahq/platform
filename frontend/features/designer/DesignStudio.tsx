@@ -22,6 +22,7 @@ import {
   useRowKeys,
   type Field,
 } from "@/features/shared/View";
+import { Facts, RecordDetails } from "@/features/operations/shared";
 import { Speak } from "@/features/persona/Persona";
 import { PROFILES, type Voice } from "@/features/persona/profiles";
 import { AgentOperations } from "@/features/agents/AgentsView";
@@ -593,7 +594,7 @@ function Studio({
                 { key: "node_id", label: "Node" },
                 { key: "duration_ms", label: "Duration (ms)" },
               ]}
-              actions={(event) => <Detail value={event} />}
+              details={(event) => <RecordDetails value={event} />}
             />
           </>
         )}
@@ -990,9 +991,9 @@ function Studio({
                       onClick={() => setPendingDeploy(item)}>Deploy</button>
                     {notes.at("version:" + item.id)}
                     {requireEvaluation && !item.evaluation?.passed && <small>Publish with a passing evaluation to deploy with this gate.</small>}
-                    <Detail value={item} />
                   </>
                 )}
+                details={(item) => <RecordDetails value={item} />}
               />
             </DataState>
           </>
@@ -1234,10 +1235,13 @@ function EvaluationDetail({ evaluation, writable, onReviewed }: {
   return (
     <section>
       <h3>Evaluation {evaluation.id}</h3>
-      <p>
-        {evaluation.status} / {evaluation.completed} of {evaluation.case_count} cases /{" "}
-        {percent(evaluation.pass_rate)} passed
-      </p>
+      <Facts
+        value={{
+          status: evaluation.status,
+          cases_run: `${evaluation.completed} of ${evaluation.case_count}`,
+          passed: percent(evaluation.pass_rate),
+        }}
+      />
       <Detail value={evaluation.slices} />
       <ResourceTable
         rows={evaluation.cases || []}
@@ -1258,12 +1262,14 @@ function EvaluationDetail({ evaluation, writable, onReviewed }: {
           {
             key: "judge",
             label: "Judge",
-            render: (item) => JSON.stringify(item.judge || {}),
+            render: (item) =>
+              Object.entries(item.judge || {})
+                .map(([criterion, given]) => `${criterion} ${(given as Entity)?.score ?? "without a score"}`)
+                .join(", ") || "Not judged",
           },
         ]}
         actions={(item) => (
           <>
-            <Detail value={item} />
             {writable && (
               <Select
                 aria-label={`Review case ${item.id}`}
@@ -1281,6 +1287,7 @@ function EvaluationDetail({ evaluation, writable, onReviewed }: {
             {notes.at(item.id)}
           </>
         )}
+        details={(item) => <RecordDetails value={item} />}
       />
     </section>
   );

@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
+import { cost, duration } from "@/lib/measures";
 import { items, hasService, type Entity } from "@/lib/types";
 import {
   ActionForm,
@@ -19,6 +20,21 @@ import {
   type ViewProps,
   type Field,
 } from "@/features/shared/View";
+import { Facts, RecordDetails } from "@/features/operations/shared";
+/** How long each part of a flow took, where the trace recorded it. */
+const timings = (trace: Entity): Entity[] => {
+  const parts = trace.metadata?.lfx_timing?.component_timings;
+  return Array.isArray(parts) ? parts : [];
+};
+function ComponentTimings({ value }: { value: Entity }) {
+  const parts = timings(value);
+  return parts.length > 0 && (
+    <>
+      <h3>Component timing</h3>
+      <ul>{parts.map((part, index) => <li key={index}>{part.component || "Component"}: {duration(Number(part.duration || 0) * 1000)}</li>)}</ul>
+    </>
+  );
+}
 export function agentContractPayload(document: Entity) {
   if (!document || typeof document !== 'object' || Array.isArray(document)) throw new Error('The agent contract must be a JSON object.');
   if (document.kind !== 'KiongaAgent') return document;
@@ -169,10 +185,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
         <div>
           <dt>Measured cost</dt>
           <dd>
-            $
-            {measured
-              .reduce((sum, item) => sum + Number(item.cost_usd || 0), 0)
-              .toFixed(4)}
+            {cost(measured.reduce((sum, item) => sum + Number(item.cost_usd || 0), 0))}
             {unmetered ? " + unmetered sessions" : ""}
           </dd>
         </div>
@@ -270,10 +283,10 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
               render: (item) =>
                 item.usage_available === false
                   ? "Unavailable"
-                  : `$${Number(item.cost_usd || 0).toFixed(4)}`,
+                  : cost(item.cost_usd),
             },
           ]}
-          actions={(item) => <Detail value={item} />}
+          details={(item) => <RecordDetails value={item} />}
         />
       </section>
       <section>
@@ -285,13 +298,13 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
             { key: "created_at", label: "Time" },
             { key: "agent_id", label: "Agent" },
             { key: "status", label: "Status", render: (item) => <Status value={item.status} /> },
-            { key: "duration_ms", label: "Duration (ms)" },
+            { key: "duration_ms", label: "Duration", render: (item) => duration(item.duration_ms) },
             {
               key: "tokens", label: "Tokens", render: (item) => item.metadata?.usage_available === false ? "Unavailable" : (item.tokens ?? "Unavailable"),
             },
-            { key:"components", label:"Component timing", render:(item)=>{ const components=item.metadata?.lfx_timing?.component_timings; return Array.isArray(components) && components.length ? <details><summary>{components.length} components</summary><ul>{components.map((part:Entity,index:number)=><li key={index}>{part.component || 'Component'}: {Number(part.duration || 0).toFixed(3)} s</li>)}</ul></details> : 'Unavailable'; } },
+            { key:"components", label:"Component timing", render:(item)=>{ const { length } = timings(item); return length ? `${length} ${length === 1 ? 'component' : 'components'}` : 'Unavailable'; } },
           ]}
-          actions={(item) => <Detail value={item} />}
+          details={(item) => <><ComponentTimings value={item} /><RecordDetails value={item} /></>}
         />
       </section>
       {hasService(identity, "catalog") && (
@@ -414,11 +427,11 @@ export function DeployAgentForm({identity,project,projects,tools,toolError,exist
       <Feedback error={error}/>{!projects.length && <p role="alert">Ask your administrator to assign a project before deploying an agent.</p>}<button type="submit" className="primary" disabled={busy || !projects.length}>{busy?'Deploying…':'Deploy agent'}</button>
     </form></>;
 }
-function AgentDetails({agent}:{agent:Entity}) { return <section className="resource-detail"><h2>{agent.name} {agent.version}</h2><dl className="facts">{[['Agent ID',agent.id],['Project',agent.project_id],['Status',valueLabel(agent.status)],['Image',agent.image],['Graph factory',agent.graph_module],['Model backend',agent.llm_backend],['Canary',`${agent.canary_weight ?? 0}%`],['Tools',(agent.tools||[]).join(', ') || 'None']].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value || 'Unavailable'}</dd></div>)}</dl><Detail value={agent}/></section>; }
+function AgentDetails({agent}:{agent:Entity}) { return <section className="resource-detail"><h2>{agent.name} {agent.version}</h2><dl className="facts">{[['Agent ID',agent.id],['Project',agent.project_id],['Status',<Status key="status" value={agent.status}/>],['Image',agent.image],['Graph factory',agent.graph_module],['Model backend',agent.llm_backend],['Canary',`${agent.canary_weight ?? 0}%`],['Tools',(agent.tools||[]).join(', ') || 'None']].map(([label,value])=><div key={String(label)}><dt>{label}</dt><dd>{value || 'Unavailable'}</dd></div>)}</dl><Detail value={agent}/></section>; }
 function AgentChat({agent,onInvoked}:{agent:Entity;onInvoked:()=>void}) {
   const [turns,setTurns]=useState<Array<{role:string;text:string;meta?:string}>>([]),[session,setSession]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const onScreen=useOnScreen();
-  async function send(event:React.FormEvent<HTMLFormElement>){event.preventDefault();const text=message.trim();if(!text||busy)return;setBusy(true);setMessage('');setError('');setTurns(old=>[...old,{role:'You',text}]);try{const reply=await request<Entity>(`/api/v1/agents/${encodeURIComponent(agent.id)}/invoke`,{method:'POST',body:{message:text,session_id:session,user_id:'console'}});setSession(reply.session_id||session);setTurns(old=>[...old,{role:agent.name,text:String(reply.reply||reply.output||''),meta:`${reply.usage_available===false?'Usage unavailable':`${Number(reply.input_tokens||0)+Number(reply.output_tokens||0)} tokens`}; ${reply.duration_ms ?? 'unavailable'} ms`}]);onInvoked();}catch(failure){if(!onScreen.current)reportLateFailure(failure);const text=errorMessage(failure);setError(text);setTurns(old=>[...old,{role:agent.name,text}]);}finally{setBusy(false);}}
+  async function send(event:React.FormEvent<HTMLFormElement>){event.preventDefault();const text=message.trim();if(!text||busy)return;setBusy(true);setMessage('');setError('');setTurns(old=>[...old,{role:'You',text}]);try{const reply=await request<Entity>(`/api/v1/agents/${encodeURIComponent(agent.id)}/invoke`,{method:'POST',body:{message:text,session_id:session,user_id:'console'}});setSession(reply.session_id||session);setTurns(old=>[...old,{role:agent.name,text:String(reply.reply||reply.output||''),meta:`${reply.usage_available===false?'Usage unavailable':`${Number(reply.input_tokens||0)+Number(reply.output_tokens||0)} tokens`}; ${reply.duration_ms==null?'time unavailable':duration(reply.duration_ms)}`}]);onInvoked();}catch(failure){if(!onScreen.current)reportLateFailure(failure);const text=errorMessage(failure);setError(text);setTurns(old=>[...old,{role:agent.name,text}]);}finally{setBusy(false);}}
   return <><div className="chat-log" role="log" aria-live="polite">{!turns.length&&<p className="field-help">Send a message through the agent runtime. Each turn is traced.</p>}{turns.map((turn,index)=><article key={index}><strong>{turn.role}</strong><p>{turn.text}</p>{turn.meta&&<small>{turn.meta}</small>}</article>)}{busy&&<p role="status">Agent is responding…</p>}</div><form onSubmit={send} aria-busy={busy}><label className="field">Message<textarea value={message} onChange={event=>setMessage(event.target.value)} disabled={busy} required/></label><Feedback error={error}/><button type="submit" disabled={busy||!message.trim()}>{busy?'Sending…':'Send'}</button></form></>;
 }
 export function AgentOperations({agent,writable=false}:{agent:Entity;writable?:boolean}) {
@@ -428,7 +441,7 @@ export function AgentOperations({agent,writable=false}:{agent:Entity;writable?:b
   const onScreen=useOnScreen();
   const numeric=(value:unknown, digits=0)=>value===null||value===undefined?'Unavailable':Number(value).toLocaleString(undefined,{maximumFractionDigits:digits});
   async function traffic(event:React.FormEvent<HTMLFormElement>){event.preventDefault();const value=Number(weight);if(!Number.isInteger(value)||value<0||value>100){setError('Canary weight must be a whole percentage from 0 to 100.');return;}setBusy(true);setError('');try{await request(`/api/v1/agents/${encodeURIComponent(agent.id)}/traffic`,{method:'PUT',body:{canary_weight:value}});query.reload();}catch(failure){if(!onScreen.current)reportLateFailure(failure);setError(errorMessage(failure));}finally{setBusy(false);}}
-  return <section aria-label={`${agent.name} operations`} className="stack"><div className="toolbar"><h3>Runtime operations</h3><label className="field">Observation window<Select value={hours} onChange={event=>setHours(event.target.value)}>{[1,6,24,72,168].map(value=><option key={value} value={value}>{value} hours</option>)}</Select></label><button onClick={query.reload}>Refresh operations</button></div><DataState loading={query.loading && !query.data} error={query.error} onRetry={query.reload}>{data&&<><dl className="stat-row">{[['Requests',numeric(totals.requests)],['Errors',numeric(totals.errors)],['Success rate',data.success_rate==null?'Unavailable':`${(Number(data.success_rate)*100).toFixed(1)}%`],['p95 latency',totals.p95_ms==null?'Unavailable':`${numeric(totals.p95_ms,1)} ms`],['Measured tokens',numeric(Number(totals.input_tokens||0)+Number(totals.output_tokens||0))],['Measured cost',totals.cost_usd==null?'Unavailable':`$${Number(totals.cost_usd).toFixed(4)}`]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="field-help">Usage totals include recorded measurements. Unavailable provider usage is not estimated.</p><div className="operations-charts">{[{title:'Requests',fields:['requests','errors']},{title:'Latency (ms)',fields:['p50_ms','p95_ms','p99_ms']},{title:'Tokens',fields:['input_tokens','output_tokens']},{title:'Cost (USD)',fields:['cost_usd']}].map(chart=><SeriesChart key={chart.title} title={chart.title} series={series} fields={chart.fields}/>)}</div><details><summary>Recorded time buckets</summary><ResourceTable rows={series.map((item,index)=>({...item,id:String(index)}))} columns={[{key:'start',label:'Bucket start'},{key:'requests',label:'Requests'},{key:'errors',label:'Errors'},{key:'p95_ms',label:'p95 (ms)',render:item=>numeric(item.p95_ms,1)},{key:'input_tokens',label:'Input tokens'},{key:'output_tokens',label:'Output tokens'},{key:'cost_usd',label:'Cost (USD)',render:item=>numeric(item.cost_usd,6)}]}/></details><h4>Version traffic</h4><ResourceTable rows={siblings} columns={[{key:'version',label:'Version'},{key:'id',label:'Agent ID'},{key:'canary_weight',label:'Canary weight',render:item=>`${item.canary_weight ?? 0}%`},{key:'created_at',label:'Created'}]}/><h4>Recent traces</h4><ResourceTable rows={items(data.recent_traces)} columns={[{key:'id',label:'Trace'},{key:'created_at',label:'Time'},{key:'status',label:'Status',render:item=><Status value={item.status}/>},{key:'duration_ms',label:'Duration (ms)'},{key:'error',label:'Error'}]}/><h4>Rollout timeline</h4><ResourceTable rows={items(data.timeline).map((item,index)=>({...item,id:String(index)}))} columns={[{key:'at',label:'Time'},{key:'action',label:'Action'},{key:'actor',label:'Actor'},{key:'version',label:'Version'},{key:'details',label:'Details',render:item=>typeof item.details==='object'?JSON.stringify(item.details):item.details}]}/></>}</DataState>{writable&&<form onSubmit={traffic} className="action-form" aria-busy={busy}><label className="field">Canary weight (%)<input type="number" min="0" max="100" step="1" required value={weight} onChange={event=>setWeight(event.target.value)} disabled={busy}/></label><p className="field-help">Weight applies to this version within the agent’s version group.</p><Feedback error={error}/><button type="submit" disabled={busy}>{busy?'Updating traffic…':'Update canary traffic'}</button></form>}</section>;
+  return <section aria-label={`${agent.name} operations`} className="stack"><div className="toolbar"><h3>Runtime operations</h3><label className="field">Observation window<Select value={hours} onChange={event=>setHours(event.target.value)}>{[1,6,24,72,168].map(value=><option key={value} value={value}>{value} hours</option>)}</Select></label><button onClick={query.reload}>Refresh operations</button></div><DataState loading={query.loading && !query.data} error={query.error} onRetry={query.reload}>{data&&<><dl className="stat-row">{[['Requests',numeric(totals.requests)],['Errors',numeric(totals.errors)],['Success rate',data.success_rate==null?'Unavailable':`${(Number(data.success_rate)*100).toFixed(1)}%`],['P95 latency',totals.p95_ms==null?'Unavailable':duration(totals.p95_ms)],['Measured tokens',numeric(Number(totals.input_tokens||0)+Number(totals.output_tokens||0))],['Measured cost',totals.cost_usd==null?'Unavailable':cost(totals.cost_usd)]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="field-help">Usage totals include recorded measurements. Unavailable provider usage is not estimated.</p><div className="operations-charts">{[{title:'Requests',fields:['requests','errors']},{title:'Latency (ms)',fields:['p50_ms','p95_ms','p99_ms']},{title:'Tokens',fields:['input_tokens','output_tokens']},{title:'Cost (USD)',fields:['cost_usd']}].map(chart=><SeriesChart key={chart.title} title={chart.title} series={series} fields={chart.fields}/>)}</div><details><summary>Recorded time buckets</summary><ResourceTable rows={series.map((item,index)=>({...item,id:String(index)}))} columns={[{key:'start',label:'Bucket start'},{key:'requests',label:'Requests'},{key:'errors',label:'Errors'},{key:'p95_ms',label:'P95 latency',render:item=>duration(item.p95_ms)},{key:'input_tokens',label:'Input tokens'},{key:'output_tokens',label:'Output tokens'},{key:'cost_usd',label:'Cost',render:item=>cost(item.cost_usd)}]}/></details><h4>Version traffic</h4><ResourceTable rows={siblings} columns={[{key:'version',label:'Version'},{key:'id',label:'Agent ID'},{key:'canary_weight',label:'Canary weight',render:item=>`${item.canary_weight ?? 0}%`},{key:'created_at',label:'Created'}]}/><h4>Recent traces</h4><ResourceTable rows={items(data.recent_traces)} columns={[{key:'id',label:'Trace'},{key:'created_at',label:'Time'},{key:'status',label:'Status',render:item=><Status value={item.status}/>},{key:'duration_ms',label:'Duration',render:item=>duration(item.duration_ms)},{key:'error',label:'Error'}]}/><h4>Rollout timeline</h4><ResourceTable rows={items(data.timeline).map((item,index)=>({...item,id:String(index)}))} columns={[{key:'at',label:'Time'},{key:'action',label:'Action'},{key:'actor',label:'Actor'},{key:'version',label:'Version'}]} details={item=><Facts value={item.details&&typeof item.details==='object'?item.details:{details:item.details}}/>}/></>}</DataState>{writable&&<form onSubmit={traffic} className="action-form" aria-busy={busy}><label className="field">Canary weight (%)<input type="number" min="0" max="100" step="1" required value={weight} onChange={event=>setWeight(event.target.value)} disabled={busy}/></label><p className="field-help">Weight applies to this version within the agent’s version group.</p><Feedback error={error}/><button type="submit" disabled={busy}>{busy?'Updating traffic…':'Update canary traffic'}</button></form>}</section>;
 }
 function SeriesChart({title,series,fields}:{title:string;series:Entity[];fields:string[]}) {
   const max=Math.max(1,...series.flatMap(bucket=>fields.map(field=>Number(bucket[field]||0)))),labels=fields.map(field=>field.replaceAll('_',' '));

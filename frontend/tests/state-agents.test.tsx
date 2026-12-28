@@ -55,7 +55,7 @@ test("flows of a canvas that arrive late open nothing in another project", async
   assert.equal(view.queryAllByRole("dialog", { hidden: true }).length, 0);
 });
 
-test("a canvas that cannot be stopped says so in its own row, and leaves with the project", async () => {
+test("a canvas that cannot be stopped says so under its own row, and leaves with the project", async () => {
   const stop = held();
   gateway({ ...canvas, "POST /api/v1/langflow-workspaces/w1/stop": stop.answer });
   const view = render(flowsAt("p1"));
@@ -65,7 +65,7 @@ test("a canvas that cannot be stopped says so in its own row, and leaves with th
   assert.ok(within(row).getByRole("button", { name: "Stop" }).matches(":disabled"), "a second request waits for the first");
   stop.asked[0](refused("The canvas is busy", 409));
   const message = await view.findByText("The canvas is busy");
-  assert.ok(row.contains(message), "the message stands in the row it is about");
+  assert.ok(row.nextElementSibling?.contains(message), "the message stands under the row it is about");
   view.rerender(flowsAt("p2"));
   await view.findByText("canvas-2");
   assert.equal(view.queryAllByText("The canvas is busy").length, 0);
@@ -89,7 +89,7 @@ test("repositories chosen under one GitHub installation are not chosen under the
   fireEvent.change(view.getByLabelText("GitHub App installation"), { target: { value: "2" } });
   await waitFor(() => assert.ok(list.asked.length > 0, "the other list is asked for"));
   assert.equal(view.queryAllByText(/repository-1/).length, 0, "the repositories of the first installation are gone");
-  await view.findByText(/Installation 2/);
+  await waitFor(() => assert.equal([...view.container.querySelectorAll("dt")].find((term) => term.textContent === "installation")?.nextElementSibling?.textContent, "2"));
   await settle();
   for (const answer of list.asked) answer({ items: [repository(1), repository(2)] });
   const again = await view.findByRole("checkbox", { name: /repository-1/ });

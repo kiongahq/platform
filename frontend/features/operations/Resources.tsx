@@ -178,14 +178,16 @@ export function Functions({ identity, project }: OperationsProps) {
       </header>
       {action.feedback}
       <State {...query} retry={query.reload}>
-        <p className="feedback">
-          Runtime:{" "}
-          {query.data?.runtime === "kubernetes"
-            ? "Kubernetes"
-            : query.data?.configured
-              ? "Connected"
-              : "Not configured"}
-        </p>
+        <Facts
+          value={{
+            runtime:
+              query.data?.runtime === "kubernetes" ? (
+                "Kubernetes"
+              ) : (
+                <Status value={query.data?.configured ? "connected" : "not_configured"} />
+              ),
+          }}
+        />
         <Table
           rows={rows}
           note={(row) => action.feedbackAt(row.name)}

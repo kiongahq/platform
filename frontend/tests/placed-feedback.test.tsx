@@ -360,7 +360,8 @@ test("a schedule that cannot be paused says so under that schedule", async () =>
   fireEvent.click(button(dialog, "Pause", 0));
   const message = await view.findByText("The engine is offline");
   beside(message, button(dialog, "Pause", 0));
-  assert.ok(message.nextElementSibling?.contains(button(dialog, "Pause", 1)), "the message comes before the second schedule");
+  const second = message.nextElementSibling;
+  assert.ok(second?.matches(".facts") && second.nextElementSibling?.contains(button(dialog, "Pause", 1)), "the message comes before the second schedule");
 });
 
 test("the pipeline editor keeps a message with the flow it is about", async () => {

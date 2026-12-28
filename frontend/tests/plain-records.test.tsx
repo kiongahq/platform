@@ -107,7 +107,7 @@ test("the run dialog uses plain labels and the project name", async () => {
   const dialog = await view.findByRole("dialog", { hidden: true });
   await within(dialog).findByText("Churn prediction");
   const shown = facts(dialog);
-  assert.deepEqual(Object.keys(shown), ["run ID", "project", "owner", "trigger", "Engine run ID", "execution", "progress", "provenance"]);
+  assert.deepEqual(Object.keys(shown), ["status", "run ID", "project", "owner", "trigger", "Engine run ID", "execution", "progress", "provenance"]);
   assert.equal(shown.project, "Churn prediction");
   assert.equal(shown.execution, "Functions / OpenFaaS");
   assert.ok(!dialog.textContent?.includes(ID));

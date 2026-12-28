@@ -410,12 +410,11 @@ function ApplicationDetail({
       )}
       <State loading={detail.loading && !detail.data} error={detail.error} retry={detail.reload}>
         <section aria-labelledby="application-status">
-          <h3 id="application-status">
-            Status <Status value={app.status} />
-          </h3>
+          <h3 id="application-status">Status</h3>
           {app.message && <p className="feedback">{app.message}</p>}
           <Facts
             value={{
+              status: app.status || "unknown",
               url: app.url,
               ready_replicas: app.ready_replicas,
               replicas: `${app.replicas?.min ?? 0}–${app.replicas?.max ?? 0}`,

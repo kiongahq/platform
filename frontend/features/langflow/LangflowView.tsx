@@ -7,7 +7,6 @@ import { items, isAdministrator, hasService, opensWorkspace, type Entity } from 
 import {
   ActionForm,
   DataState,
-  Detail,
   Feedback,
   Modal,
   ResourceTable,
@@ -15,7 +14,7 @@ import {
   type ViewProps,
   type Field,
 } from "@/features/shared/View";
-import { useAction } from "@/features/operations/shared";
+import { RecordDetails, useAction } from "@/features/operations/shared";
 import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { StorageConnectionDialog } from "@/features/operations/StorageConnectionDialog";
 export function LangflowView({ identity, project, resource, onNavigate }: ViewProps) {
@@ -39,6 +38,7 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
     value.filter(
       (item) => !project || item.project_id === project || item.id === "local",
     );
+  const listed = scope(items(workspaces.data));
   const projectOptions = items(projects.data).map((item) => ({
     value: item.id,
     label: item.name,
@@ -114,8 +114,8 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
         onRetry={workspaces.reload}
       >
         <div id="langflow-list">
-          <ResourceTable
-            rows={scope(items(workspaces.data))}
+          {listed.length > 0 && <ResourceTable
+            rows={listed}
             columns={[
               { key: "name", label: "Workspace" },
               {
@@ -186,12 +186,12 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
                     </button>
                   </>
                 )}
-                {action.feedbackAt(item.id)}
               </>
             )}
-          />
+            note={(item) => action.feedbackAt(item.id)}
+          />}
         </div>
-        {!scope(items(workspaces.data)).length && (
+        {!listed.length && (
           <div className="empty-state">
             <h2>No Langflow workspaces</h2>
             <p>
@@ -285,10 +285,10 @@ export function LangflowView({ identity, project, resource, onNavigate }: ViewPr
                       Publish
                     </button>
                   )}
-                <Detail value={item} />
-                {action.feedbackAt(`snapshot:${item.id}`)}
               </>
             )}
+            details={(item) => <RecordDetails value={item} />}
+            note={(item) => action.feedbackAt(`snapshot:${item.id}`)}
           />
         </DataState>
       </section>
@@ -498,10 +498,13 @@ function LangflowResources({
     </>
   );
 }
-function DatasetCheck({ id }: { id: string }) {
-  const [status, setStatus] = useState("");
-  async function check() {
-    setStatus("Checking storage…");
+/** What a look at each dataset's location found. The table shows it under the row. */
+function useDatasetChecks() {
+  const [found, setFound] = useState<Record<string, { text: string; state?: "busy" | "failed" }>>({});
+  async function check(id: string) {
+    const setStatus = (text: string, state?: "busy" | "failed") =>
+      setFound((old) => ({ ...old, [id]: { text, state } }));
+    setStatus("Checking storage…", "busy");
     try {
       const listing = await request<Entity>(`/api/v1/datasets/${encodeURIComponent(id)}/objects`);
       if (listing?.objects?.length) setStatus("Objects listed. File contents have not been checked.");
@@ -509,13 +512,18 @@ function DatasetCheck({ id }: { id: string }) {
       else if (Array.isArray(listing?.objects) || Array.isArray(listing?.prefixes)) setStatus("No objects listed. Check the bucket and prefix.");
       else throw new Error();
     } catch {
-      setStatus("Could not verify this location. Check storage setup, bucket access and prefix.");
+      setStatus("Could not verify this location. Check storage setup, bucket access and prefix.", "failed");
     }
   }
-  return <>
-    <button disabled={status === "Checking storage…"} onClick={check}>Check location</button>
-    <span role="status">{status}</span>
-  </>;
+  return {
+    button: (id: string) => (
+      <button disabled={found[id]?.state === "busy"} onClick={() => void check(id)}>Check location</button>
+    ),
+    note: (id: string) =>
+      found[id] && (
+        <p role="status" className={`feedback${found[id].state === "failed" ? " error" : ""}`}>{found[id].text}</p>
+      ),
+  };
 }
 
 function ResourceSection({
@@ -532,10 +540,12 @@ function ResourceSection({
   const query = useQuery<Entity>(spec.path),
     [open, setOpen] = useState(false), [backend, setBackend] = useState("qdrant"),
     [storageOpen, setStorageOpen] = useState(false);
+  const checks = useDatasetChecks(),
+    datasets = spec.key === "datasets";
   return (
     <section>
       <header className="toolbar">
-        <h2 id={spec.key === "datasets" ? "project-datasets" : undefined} tabIndex={-1}>{spec.title}</h2>
+        <h2 id={datasets ? "project-datasets" : undefined} tabIndex={-1}>{spec.title}</h2>
         {admin && spec.admin && (
           <button aria-label={`Register ${spec.title.toLowerCase()}`} onClick={() => setOpen(!open)}>Register</button>
         )}
@@ -543,7 +553,7 @@ function ResourceSection({
           <button onClick={() => setStorageOpen(true)}>Register storage</button>
         )}
       </header>
-      {spec.key === "datasets" && (
+      {datasets && (
         <p>{admin
           ? "Registration saves a bucket and prefix without uploading or verifying files. Use Check location to list what is there."
           : "An administrator registers datasets. Project users also need a storage allocation and access to the dataset bucket."}</p>
@@ -568,10 +578,9 @@ function ResourceSection({
             { key: "id", label: "ID" },
             { key: "description", label: "Description" },
           ]}
-          actions={(item) => <>
-            {spec.key === "datasets" && <DatasetCheck key={item.id} id={item.id} />}
-            <Detail value={item} />
-          </>}
+          actions={datasets ? (item) => checks.button(item.id) : undefined}
+          details={(item) => <RecordDetails value={item} />}
+          note={datasets ? (item) => checks.note(item.id) : undefined}
         />
       </DataState>
       {storageOpen && (

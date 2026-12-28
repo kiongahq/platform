@@ -5,6 +5,7 @@ import type { MouseEvent } from "react";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { Revision } from "@/components/ui/Revision";
 import { valueLabel } from "@/lib/labels";
+import { duration } from "@/lib/measures";
 import { useEffect, useState } from "react";
 import {
   date,
@@ -397,10 +398,13 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
           <State {...preview} retry={preview.reload}>
             {preview.data && (
               <>
-                <p>
-                  {preview.data.content_type} · {preview.data.size} bytes{" "}
-                  {preview.data.truncated ? "· Preview truncated" : ""}
-                </p>
+                <Facts
+                  value={{
+                    content_type: preview.data.content_type,
+                    size: `${preview.data.size} bytes`,
+                    preview: preview.data.truncated ? "Truncated" : "Whole file",
+                  }}
+                />
                 <CodeBlock
                   filename={objectKey}
                   language={
@@ -540,7 +544,7 @@ export function Realtime() {
                 <Facts
                   value={{
                     events: stats.events,
-                    avg_latency_ms: stats.avg_latency_ms,
+                    average_latency: duration(stats.avg_latency_ms),
                     ...(demo.key === "fraud" ? { flagged: stats.flagged } : {}),
                     updated: date(stats.updated_at),
                   }}

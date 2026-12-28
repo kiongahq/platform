@@ -220,7 +220,7 @@ test("a read-only account gets no link to a workspace that the gateway refuses t
     [["user"], 1, { services: ["projects", "ide"] }],
   ] as [string[], number, object][]) {
     const view = shell("profile", { me: { ...ADMIN, provisioned: true, permissions: {}, roles, ...account } });
-    await view.findByRole("heading", { level: 2, name: ADMIN.email || ADMIN.subject });
+    await view.findByRole("heading", { level: 2, name: "Your account" });
     assert.equal(view.container.querySelectorAll(".workspace-links a[href^='/workspace']").length, count, JSON.stringify([roles, account]));
     cleanup();
   }

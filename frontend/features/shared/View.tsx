@@ -4,6 +4,7 @@ import { Icon } from "@/components/ui/Icon";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import {
+  Fragment,
   useEffect,
   useId,
   useLayoutEffect,
@@ -542,10 +543,48 @@ export function Modal({
     </dialog>
   );
 }
+/**
+ * The details of a table's rows. A button in the row opens them in a full-width row
+ * below it, so the row's own cells keep their place and size.
+ */
+export function useRowDetails() {
+  const id = useId(),
+    [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const domId = (key: string) => `${id}-${encodeURIComponent(key)}`;
+  return {
+    button: (key: string, label = "Details") => (
+      <button
+        type="button"
+        className="details-toggle"
+        aria-expanded={open.has(key)}
+        aria-controls={open.has(key) ? domId(key) : undefined}
+        onClick={() =>
+          setOpen((old) => {
+            const next = new Set(old);
+            if (!next.delete(key)) next.add(key);
+            return next;
+          })
+        }
+      >
+        {label}
+      </button>
+    ),
+    row: (key: string, columns: number, content: () => ReactNode) =>
+      open.has(key) && (
+        <tr>
+          <td id={domId(key)} className="row-details" colSpan={columns}>
+            <div>{content()}</div>
+          </td>
+        </tr>
+      ),
+  };
+}
 export function ResourceTable({
   rows,
   columns,
   actions,
+  details,
+  note,
   empty = "No items to show.",
 }: {
   rows: Entity[];
@@ -557,7 +596,14 @@ export function ResourceTable({
     render?: (row: Entity) => ReactNode;
   }>;
   actions?: (row: Entity) => ReactNode;
+  /** What the "Details" button of a row opens below it. */
+  details?: (row: Entity) => ReactNode;
+  /** Shown under a row, for what one of its actions reported. */
+  note?: (row: Entity) => ReactNode;
 }) {
+  const more = useRowDetails();
+  const last = actions || details,
+    span = columns.length + (last ? 1 : 0);
   // A name can occur twice, as with the versions of a prompt.
   const seen = new Map<string, number>();
   const keys = rows.map((row, index) => {
@@ -581,7 +627,7 @@ export function ResourceTable({
                 {column.label}
               </th>
             ))}
-            {actions && (
+            {last && (
               <th className="actions-column" scope="col">
                 Actions
               </th>
@@ -589,8 +635,10 @@ export function ResourceTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, i) => (
-            <tr key={keys[i]}>
+          {rows.map((row, i) => {
+            const under = note?.(row);
+            return <Fragment key={keys[i]}>
+            <tr>
               {columns.map((column) => (
                 <td key={column.key}>
                   {column.render
@@ -600,17 +648,27 @@ export function ResourceTable({
                       : String(row[column.key] ?? "—")}
                 </td>
               ))}
-              {actions && (
+              {last && (
                 <td>
-                  <div className="button-row">{actions(row)}</div>
+                  <div className="button-row">
+                    {actions?.(row)}
+                    {details && more.button(keys[i])}
+                  </div>
                 </td>
               )}
             </tr>
-          ))}
+            {under && (
+              <tr>
+                <td className="row-note" colSpan={span}>{under}</td>
+              </tr>
+            )}
+            {details && more.row(keys[i], span, () => details(row))}
+            </Fragment>;
+          })}
           {!rows.length && (
             <tr>
               <td
-                colSpan={columns.length + (actions ? 1 : 0)}
+                colSpan={span}
                 className="empty-state"
               >
                 {empty}

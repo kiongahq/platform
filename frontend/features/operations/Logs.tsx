@@ -325,15 +325,17 @@ export function ConsoleLogs({ identity, project, onNavigate }: OperationsProps) 
         <h2>Agent team events</h2>
         <State {...runs} error={runs.error} retry={runs.reload}>
           {!id ? <p>No team runs in this project.</p> : <>
-            <label>Team run
+            <label className="field">Team run
               <Select value={id} onChange={event => setSelected(event.target.value)}>
                 {list.map(run => <option key={run.id} value={run.id}>
                   {run.snapshot?.team?.name || run.team_id} · {date(run.created_at)} · {run.status} · {run.id}
                 </option>)}
               </Select>
             </label>
-            <p>First page of events. Open the run for the full timeline and worker transcripts.</p>
-            <button onClick={() => onNavigate("team-runs", id)}>Open team run</button>
+            <div className="button-row">
+              <p>First page of events. Open the run for the full timeline and worker transcripts.</p>
+              <button onClick={() => onNavigate("team-runs", id)}>Open team run</button>
+            </div>
             <State {...page} error={page.error} retry={page.reload}>
               <Table rows={page.data?.events || []} columns={[
                 { key: "seq", label: "Sequence" },

@@ -14,6 +14,7 @@ import {
   can,
   csv,
   date,
+  Facts,
   Form,
   has,
   items,
@@ -28,13 +29,25 @@ import {
   type RecordData,
 } from "./shared";
 const serviceOption = (value: string) => ({ value, label: serviceLabel(value) });
-/** How this person signed in and what they are, as a sentence. */
-export function signInSentence({ mode, roles = [] }: OperationsProps["identity"]) {
-  const how = mode === "local" ? "a local account" : "single sign-on";
-  const role = roles.length
-    ? `Your ${roles.length > 1 ? "roles are" : "role is"} ${roles.map(valueLabel).join(", ")}.`
-    : "You have no role yet.";
-  return `You are signed in with ${how}. ${role}`;
+/** Whether this person can use the console. Every role but "user" opens it without a
+ * stored profile. That is how someone who signs in through an identity provider can
+ * arrive. */
+const roleOpens = (identity: OperationsProps["identity"]) =>
+  admin(identity) ||
+  (identity.roles?.length > 0 && !identity.roles.includes("user"));
+/** Who is signed in, how, and what they are. */
+function AccountFacts({ identity }: Pick<OperationsProps, "identity">) {
+  const { mode, roles = [], provisioned } = identity;
+  return (
+    <Facts
+      value={{
+        account: identity.email || identity.subject,
+        signed_in_with: mode === "local" ? "Local account" : "Single sign-on",
+        [roles.length > 1 ? "roles" : "role"]: roles.map(valueLabel).join(", ") || "None yet",
+        access: <Status value={provisioned || roleOpens(identity) ? "active" : "not set up"} />,
+      }}
+    />
+  );
 }
 export function Settings({ identity }: OperationsProps) {
   const tokens = useResource("/api/v1/settings/tokens"),
@@ -90,8 +103,7 @@ export function Settings({ identity }: OperationsProps) {
       {action.feedback}
       <section className="panel">
         <h2>Profile and session</h2>
-        <p>{identity.email || identity.subject}</p>
-        <p>{signInSentence(identity)}</p>
+        <AccountFacts identity={identity} />
         <a className="standalone-link" href="/auth/logout">Sign out</a>
       </section>
       <section className="panel">
@@ -249,13 +261,17 @@ export function Settings({ identity }: OperationsProps) {
           )}
         </div>
         <State {...account} retry={account.reload}>
-          <p>
-            {account.data?.connected
-              ? `Connected as ${account.data.username}`
-              : account.data?.configured
+          {account.data?.connected ? (
+            <Facts
+              value={{ account: account.data.username, connection: <Status value="connected" /> }}
+            />
+          ) : (
+            <p>
+              {account.data?.configured
                 ? "Public discovery is available without an account. Connect to access private or gated models."
                 : connectionsOffMessage(admin(identity))}
-          </p>
+            </p>
+          )}
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -398,22 +414,15 @@ export function Settings({ identity }: OperationsProps) {
 
 export function Profile({ identity, onNavigate }: OperationsProps) {
   const requests = useResource("/api/v1/access-requests");
-  // Every role but "user" opens the console without a stored profile. That is
-  // how someone who signs in through an identity provider can arrive.
-  const roleOpens =
-    admin(identity) ||
-    (identity.roles.length > 0 && !identity.roles.includes("user"));
   const [open, setOpen] = useState(false);
   return (
     <>
       <section className="panel">
-        <h2>{identity.email || identity.subject}</h2>
-        <p>{signInSentence(identity)}</p>
-        <p>
-          {identity.provisioned || roleOpens
-            ? "Your access is active."
-            : "Your access has not been set up yet. Request access below."}
-        </p>
+        <h2>Your account</h2>
+        <AccountFacts identity={identity} />
+        {!identity.provisioned && !roleOpens(identity) && (
+          <p>Your access has not been set up yet. Request access below.</p>
+        )}
       </section>
       <section className="panel">
         <h2>Assigned services</h2>
@@ -449,7 +458,7 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
           <p>
             {admin(identity)
               ? "Administrators are not constrained by user workspace quotas."
-              : roleOpens
+              : roleOpens(identity)
                 ? identity.roles.includes("viewer")
                   ? "Your role is read-only. It does not open workspaces, so it needs no capacity."
                   : "No workspace capacity has been assigned. Your role works without it, except for starting a Langflow workspace."

@@ -6,6 +6,7 @@ import { CodeBlock } from "@/components/ui/CodeBlock";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import {
   Fragment,
+  isValidElement,
   useEffect,
   useId,
   useLayoutEffect,
@@ -16,7 +17,7 @@ import {
 } from "react";
 import { APIError, request } from "@/lib/api";
 import { fieldLabel, isStateField, statusText } from "@/lib/labels";
-import { FormLock, useHeldFocus, usePlacedFeedback } from "@/features/shared/View";
+import { FormLock, useHeldFocus, usePlacedFeedback, useRowDetails } from "@/features/shared/View";
 import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
@@ -165,6 +166,7 @@ export function Detail({ value }: { value: unknown }) {
     </CodeBlock>
   );
 }
+/** Labelled facts. A value is shown by what it is; give an element for anything else. */
 export function Facts({ value }: { value: RecordData }) {
   return (
     <dl className="facts">
@@ -172,17 +174,22 @@ export function Facts({ value }: { value: RecordData }) {
         const scalarArray =
           Array.isArray(v) &&
           v.every((item) => item === null || typeof item !== "object");
-        const structured = v !== null && typeof v === "object" && !scalarArray;
+        const structured =
+          v !== null && typeof v === "object" && !scalarArray && !isValidElement(v);
         const command =
           typeof v === "string" && /(?:command|script)$/.test(label);
+        // A paragraph needs the width. A cell of the grid would make a tall column of it.
+        const long = typeof v === "string" && (v.length > 160 || v.includes("\n"));
         return (
           <div
             key={label}
-            className={structured || command ? "fact-wide" : undefined}
+            className={structured || command || long ? "fact-wide" : undefined}
           >
             <dt>{fieldLabel(label)}</dt>
             <dd>
-              {command ? (
+              {isValidElement(v) ? (
+                v
+              ) : command ? (
                 <CodeBlock language="bash">{v}</CodeBlock>
               ) : scalarArray ? (
                 <ul className="fact-values">
@@ -202,7 +209,11 @@ export function Facts({ value }: { value: RecordData }) {
               ) : label === "progress" && typeof v === "number" ? (
                 `${v}%`
               ) : typeof v === "string" && isStateField(label) ? (
-                <span className="fact-state">{statusText(v)}</span>
+                v ? <Status value={v} /> : "—"
+              ) : typeof v === "boolean" ? (
+                v ? "Yes" : "No"
+              ) : long ? (
+                <span className="fact-text">{v}</span>
               ) : (
                 String(v ?? "") || "—"
               )}
@@ -255,6 +266,18 @@ export function Modal({
       </header>
       {children}
     </dialog>
+  );
+}
+/** A record in full: its facts, and the record as the gateway sent it one step further. */
+export function RecordDetails({ value }: { value: RecordData }) {
+  return (
+    <>
+      <Facts value={value} />
+      <details className="fact-structured">
+        <summary>View as JSON</summary>
+        <Detail value={value} />
+      </details>
+    </>
   );
 }
 export type Field = {
@@ -496,6 +519,7 @@ export function Table({
   note?: (row: RecordData) => ReactNode;
   rowKey?: (row: RecordData) => string;
 }) {
+  const more = useRowDetails();
   const occurrences = new Map<string, number>();
   const keys = rows.map((row, index) => {
     const identity =
@@ -543,10 +567,7 @@ export function Table({
                   ) : Array.isArray(row[column.key]) ? (
                     row[column.key].join(", ")
                   ) : row[column.key] && typeof row[column.key] === "object" ? (
-                    <details>
-                      <summary>View details</summary>
-                      <Detail value={row[column.key]} />
-                    </details>
+                    more.button(`${column.key} ${keys[index]}`, "View details")
                   ) : (
                     String(row[column.key] ?? "—")
                   )}
@@ -563,6 +584,16 @@ export function Table({
                 <td className="row-note" colSpan={span}>{under}</td>
               </tr>
             )}
+            {columns.map((column) => (
+              <Fragment key={column.key}>
+                {more.row(`${column.key} ${keys[index]}`, span, () => (
+                  <>
+                    <h3>{column.label}</h3>
+                    <RecordDetails value={row[column.key]} />
+                  </>
+                ))}
+              </Fragment>
+            ))}
             </Fragment>;
           })}
           {!rows.length && (

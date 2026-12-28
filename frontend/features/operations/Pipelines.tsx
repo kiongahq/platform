@@ -308,7 +308,6 @@ export function Pipelines({
           >
             {run.data && (
               <>
-                <Status value={run.data.status} />
                 {run.error && (
                   <p role="status" className="feedback">
                     Could not refresh this run: {run.error} Showing its last
@@ -318,6 +317,7 @@ export function Pipelines({
                 {waiting(run.data) && <p>{waiting(run.data)}</p>}
                 <Facts
                   value={{
+                    status: run.data.status,
                     run_id: run.data.id,
                     project: projectName(run.data.project_id),
                     owner: ownerLabel(
@@ -556,11 +556,15 @@ export function Pipelines({
             (trigger: RecordData, index: number) =>
               trigger.type === "schedule" && (
                 <Fragment key={index}>
-                <div className="toolbar">
-                  <code>{trigger.cron}</code>
-                  <span>{trigger.timezone || "UTC"}</span>
-                  <Status value={trigger.paused ? "paused" : "active"} />
-                  <span>Next {date(trigger.next_run_at)}</span>
+                <Facts
+                  value={{
+                    schedule: <code>{trigger.cron}</code>,
+                    time_zone: trigger.timezone || "UTC",
+                    status: trigger.paused ? "paused" : "active",
+                    next_run: trigger.paused ? "None while paused" : date(trigger.next_run_at),
+                  }}
+                />
+                <div className="button-row">
                   <button
                     disabled={!can(identity, "pipelines_write") || action.busy}
                     onClick={() =>

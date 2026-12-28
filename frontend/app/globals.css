@@ -96,6 +96,8 @@ form { display: grid; gap: var(--space-4); } fieldset { min-width: 0; border: 1p
 .page-header p { margin-bottom: 0; color: var(--color-muted); max-width: 70ch; }
 .panel { min-width: 0; padding: var(--space-5); border: 1px solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-key-face); color: var(--color-ink); box-shadow: var(--shadow-card); }
 .panel + .panel, .field + .panel, .section + .section { margin-top: var(--space-5); }
+/* These lay out their children with a gap of their own. */
+:is(.stack, .grid, .card-grid, .stat-grid, .resource-detail) > .panel + .panel { margin-top: 0; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }
 .panel-heading h2, .panel-heading h3 { margin: 0; }
 .grid, .card-grid, .stat-grid { display: grid; gap: var(--space-5); grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
@@ -112,8 +114,8 @@ th, td { border-bottom: 1px solid var(--color-rule); padding: var(--space-3); ve
 th { background: var(--color-paper-2); color: var(--color-muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
 tbody tr:hover { background: var(--color-accent-wash); } td .button-row { margin: 0; } td small { display: block; }
 .status { display: inline-flex; align-items: center; gap: var(--space-1); font-size: 13px; color: var(--color-muted); }
-.status[data-state], .fact-state { display: inline-block; }
-.status[data-state]::first-letter, .fact-state::first-letter, .facts dt::first-letter { text-transform: uppercase; }
+.status[data-state] { display: inline-block; }
+.status[data-state]::first-letter, .facts dt::first-letter { text-transform: uppercase; }
 .status.success, .status.ready, .status.published, .status.succeeded { color: var(--color-success); } .status.error, .status.failed { color: var(--color-danger); } .status.warning, .status.pending, .status.draft { color: var(--color-warning); }
 .feedback, .view-feedback, .notice { padding: var(--space-3) var(--space-4); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-paper-2); margin-block: var(--space-4); }
 /* Above the table cells and the top bar, below the open menu of a phone. A dialog covers it. */
@@ -240,8 +242,21 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 .stack { display: grid; gap: var(--space-5); }
 form.stack + .empty-state, form + .panel { margin-top: var(--space-5); }
 form + label.field { margin-block: var(--space-4); }
-.facts + p { margin-top: var(--space-4); }
+.facts:not(:last-child, .stack > *) { margin-bottom: var(--space-4); }
+/* What fills the width of a page, panel or dialog keeps a distance to what follows it.
+   :where() adds no weight, so a component's own margin still decides. */
+:where(.app-main, .panel, .dialog, .app-main section, .app-main article, .app-main fieldset, .app-main details, .dialog details, .tab-panel):where(:not(.stack, .toolbar, .graph-workbench, .action-form, .resource-detail, .team-transcript, .grid, .card-grid, .stat-grid)) > :where(form, fieldset, .form-grid, .code-frame, .table-wrap, .table-scroll, label, .field, .button-row, .resource-list, .agent-graph-workspace:not(.designer-expanded), details):where(:not(:last-child)) { margin-bottom: var(--space-4); }
+/* A single button too, before a block. Buttons and links beside it stay in its line. */
+:where(.app-main, .panel, .dialog, .app-main section, .app-main article, .app-main fieldset, .app-main details, .dialog details, .tab-panel):where(:not(.stack, .toolbar, .graph-workbench, .action-form, .resource-detail, .team-transcript, .grid, .card-grid, .stat-grid)) > :where(button, .button):where(:has(+ :is(p, div, dl, ul, form, label, details, section, fieldset, table))) { margin-bottom: var(--space-4); }
+:where(.app-main details, .dialog details) > :where(summary + *) { margin-top: var(--space-3); }
+#pipeline-definition-form > :is(.issue-list, .button-row) { margin-block: 0; }
+:where(.app-main, .app-main > section):where(:not(.stack, .resource-detail)) > :where(section:not(.panel)):where(:not(:last-child)) { margin-bottom: var(--space-6); }
 .field + label, label + .form-grid { margin-top: var(--space-4); }
+.execution-graph:not(:last-child) { margin-bottom: var(--space-4); }
+/* Fields in one line of a grid start at the same height. */
+.form-grid > label { margin-top: 0; }
+.stack > button { justify-self: start; }
+#definition-nodes { display: grid; gap: var(--space-4); }
 .facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: var(--space-4); }
 .facts > div { padding-block: var(--space-3); border-bottom: 1px solid var(--color-rule); min-width: 0; }
 .facts dd { margin-bottom: 0; }
@@ -325,7 +340,16 @@ button, .button, .button-link { white-space: nowrap; }
 .record-metadata { display: block; min-width: 140px; overflow-wrap: anywhere; }
 .revision .text-button { font-family: var(--font-mono); font-size: 13px; }
 .revision small, .run-name { display: block; min-width: 120px; overflow-wrap: anywhere; }
-.table-wrap table td.row-note { position: static; max-width: none; background: none; }
+:is(.table-wrap, .table-scroll) table td:is(.row-note, .row-details) { position: static; max-width: none; background: none; }
+/* A row's details: the full width below it, and on a narrow screen no wider than what
+   shows of the table, however far that scrolls. */
+:is(.table-wrap, .table-scroll):has(.row-details) { container-type: inline-size; }
+.row-details > div { position: sticky; left: var(--space-3); width: calc(100cqi - 2 * var(--space-3)); padding: var(--space-4); border: 1px solid var(--color-rule); border-radius: var(--radius-input); background: var(--color-paper-2); }
+.row-details > div > :first-child { margin-top: 0; }
+tbody tr:has(> .row-details, > .row-note):hover { background: none; }
+tbody tr:has(+ tr > .row-details, + tr > .row-note) > td { border-bottom: 0; }
+.details-toggle::after { content: ""; width: 6px; height: 6px; margin: 0 2px 3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.details-toggle[aria-expanded="true"]::after { margin: 3px 2px 0; transform: rotate(225deg); }
 .row-note > .feedback { position: sticky; left: 0; width: fit-content; max-width: min(100%, calc(100vw - 84px)); margin-block: 0; }
 @media (max-width: 640px) { th.actions-column { position: sticky; right: 0; z-index: 2; min-width: 144px; } }
 
@@ -420,6 +444,12 @@ button, .button, .button-link { white-space: nowrap; }
 .app-main .page-header:not(.console-page-header) { align-items: center; }
 .dialog > .toolbar, .dialog > .page-header { justify-content: space-between; }
 .dialog > .toolbar h2, .dialog > .page-header h2 { flex: 1; }
+/* On a phone too, a section's heading starts at the edge with its button after it, and a
+   dialog's close button stays in the corner. */
+@media (max-width: 640px) {
+  .page-header:not(.console-page-header) { flex-direction: row; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-4); }
+  .dialog > .page-header { flex-wrap: nowrap; align-items: flex-start; }
+}
 .search-label-short { display: none; }
 @media (max-width: 640px) {
   .app-main > .console-page-header { grid-template-columns: minmax(0,1fr); gap: var(--space-4); }
@@ -488,8 +518,13 @@ button, .button, .button-link { white-space: nowrap; }
 /* Resource details use readable facts, expandable structured data and explicit source blocks. */
 .dialog { width: min(1280px,calc(100% - 48px)); max-width: calc(100% - 32px); max-height: calc(100dvh - 48px); overflow-y: auto; overflow-x: clip; }
 .dialog > * { min-width: 0; }.dialog .form-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,280px),1fr)); }.dialog .table-wrap { max-width: 100%; }
-.facts { grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr)); align-items: start; }.facts dd { overflow-wrap: anywhere; }.facts .fact-wide { grid-column: 1 / -1; }.fact-wide .code-frame { margin-block: var(--space-3); }
+.facts { grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); }.facts dd { overflow-wrap: anywhere; }.facts .fact-wide { grid-column: 1 / -1; }.fact-wide .code-frame { margin-block: var(--space-3); }
 .fact-values { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0; margin: 0; list-style: none; }.fact-values li { padding: var(--space-1) var(--space-2); background: var(--color-paper-2); border: 1px solid var(--color-rule); border-radius: var(--radius-input); font-size: 13px; }
+/* Four facts stand in one line or two by two, never three and one. */
+@media (min-width: 641px) and (max-width: 1250px) { .facts:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+.fact-text { white-space: pre-wrap; }
+.facts .status { padding: 1px var(--space-3); border: 1px solid; border-radius: 999px; background: var(--color-paper-2); font-weight: 500; }
+.status[data-state="active"], .status[data-state="connected"] { color: var(--color-success); }
 .fact-structured summary { padding-block: var(--space-2); color: var(--color-accent-deep); }.fact-structured .code-frame { margin-top: var(--space-3); }
 .scaffold-result { margin-top: var(--space-6); padding-top: var(--space-5); border-top: 1px solid var(--color-rule); }.scaffold-error p { margin: var(--space-2) 0; }.scaffold-result > details { margin-block: var(--space-4); }.scaffold-result > .code-frame { margin-top: var(--space-4); }
 .file-tree { font-family: var(--font-mono); font-size: 13px; padding: var(--space-4); background: var(--color-paper-2); border: 1px solid var(--color-rule); border-radius: var(--radius-input); overflow-x: auto; }
@@ -654,7 +689,7 @@ button, .button, .button-link { white-space: nowrap; }
 .rag-source { display: grid; gap: var(--space-2); border-top: 1px solid var(--color-rule); padding-top: var(--space-3); }
 .rag-base { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 44px; }
 .rag-base .rag-option { flex: 1; min-width: 0; margin: 0; }
-.rag-view > .panel.toolbar { align-items: center; flex-wrap: nowrap; }
+.rag-view > .panel.toolbar { align-items: center; flex-wrap: nowrap; margin: 0; }
 .rag-view > .panel.toolbar > div { flex: 1; min-width: 0; }
 .rag-option, .rag-inline { display: flex; align-items: center; gap: var(--space-2); }
 .rag-option input { width: auto; min-height: auto; }
@@ -678,7 +713,7 @@ button, .button, .button-link { white-space: nowrap; }
 @media (max-width: 960px) { .health-heading { display: none; } }
 
 .toolbar:has(> p) { align-items: center; }
-.toolbar > p, .toolbar > .button-row { margin-block: 0; }
+.toolbar > p, .toolbar > .button-row, .button-row > p { margin-block: 0; }
 @supports (position-anchor: --health) {
   .health-trigger { anchor-name: --health; }
   #service-health {

@@ -1,6 +1,7 @@
 "use client";
 import { useOnScreen } from "@/lib/lateFailure";
 import { ExecutionGraph } from "@/features/operations/ExecutionGraph";
+import { Facts } from "@/features/operations/shared";
 import { DownloadButton } from "@/components/ui/DownloadButton";
 import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
@@ -1150,26 +1151,22 @@ function FlowEditor({
                 activeSchedules.map((schedule) => {
                   const place = `schedule:${schedule.index}`;
                   return <Fragment key={schedule.index}>
-                  <div className="toolbar">
-                    <span className="status">
-                      {schedule.paused ? "Paused" : "Active"}
-                    </span>
-                    <code>{schedule.cron}</code>
-                    <span>{schedule.timezone || "UTC"}</span>
-                    <span>
-                      Next:{" "}
-                      {schedule.paused
-                        ? "paused"
+                  <Facts
+                    value={{
+                      schedule: <code>{schedule.cron}</code>,
+                      time_zone: schedule.timezone || "UTC",
+                      status: schedule.paused ? "paused" : "active",
+                      next_run: schedule.paused
+                        ? "None while paused"
                         : schedule.next_run_at
                           ? new Date(schedule.next_run_at).toLocaleString()
-                          : "not yet scheduled"}
-                    </span>
-                    <span>
-                      Last:{" "}
-                      {schedule.last_run_at
+                          : "Not yet scheduled",
+                      last_run: schedule.last_run_at
                         ? new Date(schedule.last_run_at).toLocaleString()
-                        : "never"}
-                    </span>
+                        : "Never",
+                    }}
+                  />
+                  <div className="button-row">
                     <button
                       disabled={!writable || locked}
                       onClick={async () => {

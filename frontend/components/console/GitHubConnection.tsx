@@ -3,7 +3,9 @@ import { useState } from "react";
 import { request } from "@/lib/api";
 import { Select } from "@/components/ui/Select";
 import {
+  Facts,
   State,
+  Status,
   items,
   useResource,
   type RecordData,
@@ -131,12 +133,17 @@ export function GitHubConnection({ canImport, canConfigure = false }: { canImpor
       </div>
       <State {...account} retry={account.reload}>
         {account.data?.connected ? (
-          <p role="status">
-            Connected as <strong>{account.data.username}</strong>
-            {account.data.installation_id
-              ? ` · Installation ${account.data.installation_id}`
-              : ""}
-          </p>
+          <div role="status">
+            <Facts
+              value={{
+                account: account.data.username,
+                connection: <Status value="connected" />,
+                ...(account.data.installation_id
+                  ? { installation: account.data.installation_id }
+                  : {}),
+              }}
+            />
+          </div>
         ) : (
           <p>
             {account.data?.configured

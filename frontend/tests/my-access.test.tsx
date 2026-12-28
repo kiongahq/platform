@@ -70,8 +70,7 @@ test("My access uses the menu's page names and plain sentences", async () => {
   assert.deepEqual(pages, ["Reusable agents", "Agent teams", "Team runs", "Agent designer", "Container agents", "Storage", "Git repositories", "JupyterLab", "Browser IDE"]);
   view.getByRole("button", { name: "Reusable agents" }).click();
   assert.deepEqual(opened, ["agent-definitions"]);
-  view.getByText("You are signed in with a local account. Your role is User.");
-  view.getByText("Your access is active.");
+  assert.deepEqual(factsOf(section(view, "Your account")), { account: "dana@example.com", "signed in with": "Local account", role: "User", access: "active" });
 });
 
 test("every service grant has a name, and every page it opens is in the menu", () => {
@@ -120,13 +119,14 @@ test("a role that works without a stored profile is not told that access is miss
     ["viewer", "Your role is read-only. It does not open workspaces, so it needs no capacity.", []],
   ] as const) {
     const view = screen("profile", { ...arrived, roles: [role] });
-    view.getByText("Your access is active.");
+    assert.equal(factsOf(section(view, "Your account")).access, "active");
     view.getByText(capacity);
     assert.deepEqual(within(section(view, "Assigned services")).queryAllByRole("link").map((link) => link.textContent), tools);
     cleanup();
   }
   for (const roles of [["user"], []]) {
     const view = screen("profile", { ...arrived, roles });
+    assert.equal(factsOf(section(view, "Your account")).access, "not set up");
     view.getByText("Your access has not been set up yet. Request access below.");
     view.getByText("No workspace capacity has been assigned. Request access below.");
     cleanup();
