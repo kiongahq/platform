@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -352,12 +353,48 @@ func (s *Server) priorOutputs(run api.PipelineRun, jobs []api.PipelineJob) (map[
 	return out, err
 }
 
-// finishedSteps returns the outputs of the steps that succeeded in previous and
-// would do the same work again, and the names of those that would not: the step,
-// or one before it, has changed since. A rerunRefusal says why the rest cannot run.
-// A container step has the JSON it printed last (or its text) in its message. A
-// function step has only a note there, and its output in functionOutputs.
+// finishedStep is the result of a step of an earlier run.
+type finishedStep struct {
+	output any
+	// unkept says that the step succeeded and that nobody kept its output.
+	unkept bool
+	// earlier says that the previous run had it from a run before that one.
+	earlier bool
+}
+
+// finishedSteps returns the outputs that a rerun of previous takes over, and the
+// names of the finished steps that would do other work now: the step, or one before
+// it, has changed since. A rerunRefusal says why the rest cannot run.
 func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob, parameters map[string]any) (map[string]any, []string, error) {
+	finished, again, err := s.stepsOfRun(previous, jobs, parameters)
+	if err != nil {
+		return nil, nil, err
+	}
+	out, lost := map[string]any{}, map[string]bool{}
+	for name, step := range finished {
+		out[name] = step.output
+	}
+	for _, job := range jobs {
+		if _, done := finished[job.Name]; done {
+			continue
+		}
+		for _, name := range job.DependsOn {
+			if finished[name].unkept {
+				lost[name] = true
+			}
+		}
+	}
+	if len(lost) > 0 {
+		return nil, nil, rerunRefusal("The output of " + strings.Join(sortedNames(lost), ", ") + " was not kept, and a later step needs it. Run the whole flow instead.")
+	}
+	return out, sortedNames(again), nil
+}
+
+// stepsOfRun finds what previous finished and jobs would do in the same way, also
+// where previous had it from the run that it continued itself. A container step has
+// the JSON it printed last (or its text) in its message. A function step has only a
+// note there, and its output in functionOutputs.
+func (s *Server) stepsOfRun(previous api.PipelineRun, jobs []api.PipelineJob, parameters map[string]any) (map[string]finishedStep, map[string]bool, error) {
 	flow, err := s.executionDefinition(previous)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, nil, err
@@ -381,7 +418,7 @@ func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob,
 		}
 		changed = changedSteps(flow.Jobs, jobs, redeployed)
 	}
-	out, unkept, again := map[string]any{}, map[string]bool{}, map[string]bool{}
+	finished, again := map[string]finishedStep{}, map[string]bool{}
 	for _, step := range previous.Steps {
 		redo, exists := changed[step.Name]
 		if step.Status != "succeeded" || !exists {
@@ -393,7 +430,7 @@ func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob,
 		}
 		if functions {
 			output, ok := kept.Steps[step.Name]
-			out[step.Name], unkept[step.Name] = output, !ok
+			finished[step.Name] = finishedStep{output: output, unkept: !ok}
 			continue
 		}
 		var value any
@@ -403,23 +440,73 @@ func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob,
 				value = step.Message
 			}
 		}
-		out[step.Name] = value
+		finished[step.Name] = finishedStep{output: value}
 	}
-	lost := map[string]bool{}
-	for _, job := range jobs {
-		if _, finished := out[job.Name]; finished {
+	if err := s.addEarlierSteps(previous, jobs, parameters, finished, again); err != nil {
+		return nil, nil, err
+	}
+	dropUnfounded(jobs, parameters, finished, again)
+	return finished, again, nil
+}
+
+// addEarlierSteps adds the steps that previous did not do itself, from the run that
+// it continued. What cannot be used from there simply runs again.
+func (s *Server) addEarlierSteps(previous api.PipelineRun, jobs []api.PipelineJob, parameters map[string]any, finished map[string]finishedStep, again map[string]bool) error {
+	if previous.Provenance.Overrides == nil || previous.Provenance.Overrides.RerunFromRunID == "" {
+		return nil
+	}
+	before, err := s.store.Run(previous.Provenance.Overrides.RerunFromRunID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	earlier, changed, err := s.stepsOfRun(before, jobs, parameters)
+	var refusal rerunRefusal
+	if errors.As(err, &refusal) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, step := range previous.Steps {
+		if step.Status != "skipped" {
 			continue
 		}
-		for _, name := range job.DependsOn {
-			if unkept[name] {
-				lost[name] = true
+		if result, ok := earlier[step.Name]; ok {
+			result.earlier = true
+			finished[step.Name] = result
+		} else if changed[step.Name] {
+			again[step.Name] = true
+		}
+	}
+	return nil
+}
+
+// dropUnfounded leaves out each result that came from other input than the rerun
+// has: a step before it runs again, or did so after the result was there. A step
+// whose condition is not met has no result, and those after it do not wait for one.
+func dropUnfounded(jobs []api.PipelineJob, parameters map[string]any, finished map[string]finishedStep, again map[string]bool) {
+	idle := map[string]bool{}
+	for _, job := range jobs {
+		idle[job.Name] = !execution.ConditionMet(job, parameters)
+	}
+	for range jobs { // the list need not be in the order of the work
+		for _, job := range jobs {
+			for _, name := range job.DependsOn {
+				step, done := finished[job.Name]
+				input, there := finished[name]
+				if !done || idle[name] || there && (input.earlier || !step.earlier) {
+					continue
+				}
+				delete(finished, job.Name)
+				if there || again[name] {
+					again[job.Name] = true
+				}
 			}
 		}
 	}
-	if len(lost) > 0 {
-		return nil, nil, rerunRefusal("The output of " + strings.Join(sortedNames(lost), ", ") + " was not kept, and a later step needs it. Run the whole flow instead.")
-	}
-	return out, sortedNames(again), nil
 }
 
 // redeployedSteps names the steps that succeeded and look unchanged, but whose
@@ -477,22 +564,23 @@ func (s *Server) beginDeployment(w http.ResponseWriter, req api.DeployFunctionRe
 	return err == nil
 }
 
-// changedSteps tells for each of jobs whether it, or a step before it, is one of
+// changedSteps tells for each of jobs whether it, or one it depends on, is one of
 // redeployed or does other work than the step of that name in before.
 func changedSteps(before, jobs []api.PipelineJob, redeployed map[string]bool) map[string]bool {
 	old := map[string]api.PipelineJob{}
 	for _, job := range before {
 		old[job.Name] = work(job)
 	}
-	changed := map[string]bool{}
+	own := map[string]bool{}
 	for _, job := range jobs {
-		changed[job.Name] = redeployed[job.Name] || !sameJSON(old[job.Name], work(job))
+		own[job.Name] = redeployed[job.Name] || !sameJSON(old[job.Name], work(job))
 	}
-	for range jobs { // the list need not be in the order of the work
-		for _, job := range jobs {
-			for _, name := range job.DependsOn {
-				changed[job.Name] = changed[job.Name] || changed[name]
-			}
+	// A result was made from the one of a step that now does other work, or that no
+	// longer runs because its condition changed. dropUnfounded follows this further.
+	changed := maps.Clone(own)
+	for _, job := range jobs {
+		for _, name := range job.DependsOn {
+			changed[job.Name] = changed[job.Name] || own[name]
 		}
 	}
 	return changed

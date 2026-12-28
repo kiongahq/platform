@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -690,6 +691,164 @@ func TestRerunReusesOnlyWorkThatIsStillTheSame(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// rerunChain records runs that continue each other. Each step is "name status"; what
+// it returns says which run did it.
+func (f lostRecords) rerunChain(t *testing.T, flow api.PipelineDefinition, from string, steps ...string) api.PipelineRun {
+	t.Helper()
+	request := api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID}
+	if from != "" {
+		request.Overrides = &api.RunOverrides{RerunFromRunID: from}
+	}
+	run, err := f.repo.SubmitPipeline(request, "eve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range steps {
+		step, status, _ := strings.Cut(text, " ")
+		if status == "succeeded" && flow.ExecutionMode == "functions" {
+			function, err := f.repo.Function(step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			(&Server{store: f.repo}).keepOutput(run, step, run.ID, function.UpdatedAt)
+		}
+		if run, err = f.repo.UpdateRunStep(run.ID, api.UpdateRunStepRequest{Step: step, Status: status, Message: strconv.Quote(run.ID)}, "system"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return run
+}
+
+// unreadRun cannot read one run.
+type unreadRun struct {
+	*store.Store
+	id string
+}
+
+func (u unreadRun) Run(id string) (api.PipelineRun, error) {
+	if id == u.id {
+		return api.PipelineRun{}, store.ErrUnavailable
+	}
+	return u.Store.Run(id)
+}
+
+// What a rerun took over is still there for the next one, but never the result of a
+// step without the result that it was made from.
+func TestRerunOfARerunUsesResultsThatBelongTogether(t *testing.T) {
+	f := newLostRecords(t)
+	server := &Server{store: f.repo}
+	request := api.UpsertPipelineDefinitionRequest{ProjectID: f.p1, Name: "chain", Version: "1", Overridable: &api.Overridable{Nodes: true}, Jobs: []api.PipelineJob{
+		{Name: "c", Kind: "container", Image: "busybox", DependsOn: []string{"b"}}, {Name: "b", Kind: "container", Image: "busybox", DependsOn: []string{"a"}},
+		{Name: "a", Kind: "container", Image: "busybox"}, {Name: "idle", Kind: "container", Image: "busybox", When: &api.NodeCondition{Param: "day", Equals: "friday"}},
+		{Name: "d", Kind: "container", Image: "busybox", DependsOn: []string{"idle"}},
+	}}
+	save := func(id, description string) api.PipelineDefinition {
+		t.Helper()
+		saved := request
+		saved.Description, saved.Jobs = description, slices.Clone(request.Jobs) // the store keeps the list it gets
+		flow, err := f.repo.UpsertPipelineDefinition(id, saved, "eve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return flow
+	}
+	expect := func(name string, server *Server, previous api.PipelineRun, want map[string]any, changed ...string) {
+		t.Helper()
+		out, again, err := server.finishedSteps(previous, request.Jobs, nil)
+		if err != nil || !reflect.DeepEqual(out, want) || !slices.Equal(again, changed) {
+			t.Errorf("%s: %v, changed %v, %v; want %v, changed %v", name, out, again, err, want, changed)
+		}
+	}
+	flow := save("", "first")
+	first := f.rerunChain(t, flow, "", "a succeeded", "idle skipped", "d succeeded", "c skipped", "b failed")
+	if flow = save(flow.ID, "second"); flow.Revision != 2 { // the same work in another revision
+		t.Fatalf("revision %d", flow.Revision)
+	}
+	second := f.rerunChain(t, flow, first.ID, "a skipped", "idle skipped", "d skipped", "b succeeded", "c failed")
+	third := f.rerunChain(t, flow, second.ID, "a skipped", "b skipped", "idle skipped", "d skipped", "c failed")
+	all := map[string]any{"a": first.ID, "b": second.ID, "d": first.ID}
+	expect("the first rerun", server, second, all)
+	expect("the second rerun", server, third, all)
+	if result := server.preflight(f.person, api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID, Overrides: &api.RunOverrides{RerunFromRunID: third.ID}}); !result.Allowed || !slices.Equal(result.ReusedNodes, []string{"a", "b", "d"}) {
+		t.Errorf("Check run: %v %s", result.ReusedNodes, failures(result))
+	}
+
+	// A release that did not know this ran a again and kept the result of the old one.
+	mixed := f.rerunChain(t, flow, second.ID, "a succeeded", "b skipped", "idle skipped", "d skipped", "c failed")
+	expect("a result that is older than its input", server, mixed, map[string]any{"a": mixed.ID, "d": first.ID}, "b")
+
+	mixed = f.rerunChain(t, flow, second.ID, "a succeeded", "b skipped", "c succeeded", "idle skipped", "d failed")
+	expect("what came from such a result", server, mixed, map[string]any{"a": mixed.ID}, "b", "c")
+
+	gone := f.rerunChain(t, flow, "run-gone", "a skipped", "b succeeded", "idle skipped", "d succeeded", "c failed")
+	expect("the run before is gone", server, gone, map[string]any{"d": gone.ID})
+	for _, id := range []string{first.ID, second.ID} {
+		if out, _, err := (&Server{store: unreadRun{f.repo, id}}).finishedSteps(third, request.Jobs, nil); !errors.Is(err, store.ErrUnavailable) {
+			t.Errorf("a run before cannot be read: %v %v", out, err)
+		}
+	}
+
+	request.Jobs[2].Image = "other"
+	expect("the first step has changed", server, third, map[string]any{"d": first.ID}, "a", "b")
+	whole := f.rerunChain(t, flow, "", "a succeeded", "b succeeded", "c succeeded", "idle skipped", "d failed")
+	expect("everything behind the first step", server, whole, map[string]any{}, "a", "b", "c")
+	request.Jobs[2].Image = "busybox"
+	request.Jobs[2].When = &api.NodeCondition{Param: "day", Equals: "friday"}
+	expect("the first step no longer runs", server, third, map[string]any{"d": first.ID}, "a", "b")
+	expect("everything behind a step that no longer runs", server, whole, map[string]any{}, "a", "b", "c")
+	request.Jobs[2].When = nil
+	if err := f.repo.DeleteDocument(store.PipelineRevisionKind, flow.ID+"@1", "", "system"); err != nil {
+		t.Fatal(err)
+	}
+	expect("nobody recorded the flow of the first run", server, third, map[string]any{})
+}
+
+func TestFunctionRerunOfARerunFollowsADeployment(t *testing.T) {
+	f := newLostRecords(t)
+	server := &Server{store: f.repo}
+	deploy := func(name string) {
+		t.Helper()
+		if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: f.p1, Name: name, Image: "registry.example/x:1"}, "eve", "eve"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := []api.PipelineJob{{Name: "a", Kind: "function", Function: "a"}, {Name: "b", Kind: "function", Function: "b", DependsOn: []string{"a"}}, {Name: "c", Kind: "function", Function: "c", DependsOn: []string{"b"}}}
+	for _, job := range jobs {
+		deploy(job.Name)
+	}
+	flow, err := f.repo.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: f.p1, Name: "three", Version: "1", ExecutionMode: "functions", Jobs: jobs, Overridable: &api.Overridable{Nodes: true}}, "eve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := f.rerunChain(t, flow, "", "a succeeded", "c skipped", "b failed")
+	second := f.rerunChain(t, flow, first.ID, "a skipped", "b succeeded", "c failed")
+	if out, again, err := server.finishedSteps(second, jobs, nil); err != nil || len(again) != 0 || !reflect.DeepEqual(out, map[string]any{"a": first.ID, "b": second.ID}) {
+		t.Errorf("nothing was deployed: %v %v %v", out, again, err)
+	}
+	deploy("a")
+	if out, again, err := server.finishedSteps(second, jobs, nil); err != nil || len(out) != 0 || !slices.Equal(again, []string{"a", "b"}) {
+		t.Errorf("the first function was deployed: %v %v %v", out, again, err)
+	}
+
+	// An output that was lost two runs ago is missed as soon as a step needs it.
+	first = f.rerunChain(t, flow, "", "a succeeded", "c skipped", "b failed")
+	second = f.rerunChain(t, flow, first.ID, "a skipped", "b succeeded", "c failed")
+	if _, err := store.UpdateDoc(f.repo, functionOutputsKind, first.ID, func(kept functionOutputs, _ bool) (functionOutputs, error) {
+		delete(kept.Steps, "a")
+		return kept, nil
+	}, "", "system"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := server.finishedSteps(second, jobs, nil); err != nil || out["b"] != second.ID {
+		t.Errorf("no step needs the lost output: %v %v", out, err)
+	}
+	deploy("b")
+	var refusal rerunRefusal
+	if _, _, err := server.finishedSteps(second, jobs, nil); !errors.As(err, &refusal) || !strings.Contains(err.Error(), "The output of a was not kept") {
+		t.Errorf("a step needs the lost output: %v", err)
 	}
 }
 
