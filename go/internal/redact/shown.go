@@ -166,7 +166,7 @@ func brokenOption(text string) int {
 			behind = strings.TrimPrefix(behind, `"`) // the quote that opens in front of the name
 		}
 		// A switch takes no value, but --use-token\ and then =a is an assignment.
-		if !strings.HasPrefix(name, "-") || !switchName.MatchString(name) || behind != "" && strings.IndexByte(" \t\n", behind[0]) < 0 {
+		if !strings.HasPrefix(name, "-") || !switchName.MatchString(name) || behind != "" && strings.IndexByte(" \t\n;&|<>)", behind[0]) < 0 {
 			from = at[1]
 			break
 		}
@@ -208,10 +208,17 @@ func brokenOption(text string) int {
 // even number of backslashes a line ends, unless something takes a part of them
 // out first, as double quotes and backticks do.
 func lineBreaks(text string) (breaks [][]int) {
-	whole, ticks := &reading{text: text}, strings.Contains(text, "`")
+	whole := &reading{text: text}
+	// A break is behind the last of an even number of backticks, unless one of
+	// them is in quotes. Behind any other backslash nested says yes.
+	ticks, quotes, last := 0, false, 0
 	for _, at := range lineBreak.FindAllStringIndex(text, -1) {
+		before := text[last:at[0]]
+		ticks += strings.Count(before, "`")
+		quotes = quotes || strings.ContainsAny(before, `"'`)
+		last = at[0]
 		slashes := strings.Count(text[at[0]:at[1]], `\`)
-		if nested := whole.nested(at[0], at[1]); nested || ticks || slashes%2 == 1 {
+		if nested := whole.nested(at[0], at[1]); nested || ticks%2 == 1 || ticks > 0 && quotes || slashes%2 == 1 {
 			breaks = append(breaks, at)
 		}
 	}
@@ -562,6 +569,10 @@ func ownSign(option bool, separator string) (length int, alone bool) {
 	return len(separator) - at[0] - 1, at[2] < at[3]
 }
 
+// anyWords matches what stands for any number of words also in double quotes:
+// "$@" and "${list[@]}". Without quotes a dollar sign with these is unclear anyway.
+var anyWords = regexp.MustCompile(`\$(?:@|\{[^}]*@)`)
+
 // word returns the end of a word that has parts with and without quotes. An
 // operator between two parts can belong to a password, so the word goes on.
 func word(text string, at int, field, hidden bool) (end int, more, ok bool) {
@@ -578,6 +589,9 @@ func word(text string, at int, field, hidden bool) (end int, more, ok bool) {
 			close, _, ok := quotedPart(text, at)
 			if !ok {
 				return 0, false, false
+			}
+			if c == '"' && !field && anyWords.MatchString(text[at+1:close]) {
+				return 0, false, false // without any, the next word is the value
 			}
 			more = more || strings.ContainsAny(text[at+1:close], operators+`'"`)
 			at, afterQuote = close, true
