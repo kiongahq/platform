@@ -437,8 +437,22 @@ test("two nodes with one name are told apart where one of them is meant", async 
   }
   fireEvent.click(view.getByRole("button", { name: "Remove connection Question to Search (s2)" }));
   await waitFor(() => assert.deepEqual(rows(), ["Question → Search (s1)"]));
-  const label = nodeLabels([{ id: "a", name: "" }, { id: "b", name: "\u0085" }, { id: "c" }, { id: "d", name: "One" }] as any);
-  assert.deepEqual(["a", "b", "c", "d", "gone"].map(label), ["a", "b", "c", "One", "gone"]);
+  assert.equal(nodeLabels([{ id: "c" }] as any)("c"), "c");
+});
+
+// The same table is in go/internal/agentgraph/labels_test.go.
+test("no two nodes get the same label", () => {
+  for (const [names, want] of [
+    [[["a", ""], ["b", "\u0085"], ["c", " "], ["d", "One"]], ["a", "b", "c", "One"]],
+    [[["s1", "Search"], ["s2", " Search"], ["s3", "Search (s1)"]], ["Search (s1)", "Search (s2)", "Search (s1) (s3)"]],
+    [[["s3", "Search (s1)"], ["s1", "Search"], ["s2", "Search"]], ["Search (s1) (s3)", "Search (s1)", "Search (s2)"]],
+    [[["a", ""], ["b", "a"]], ["a (a)", "a (b)"]],
+    [[["x", "A"], ["y", "A"], ["v", "A (x)"], ["w", "A (x) (v)"]], ["A (x)", "A (y)", "A (x) (v)", "A (x) (v) (w)"]],
+  ] as [[string, string][], string[]][]) {
+    const label = nodeLabels(names.map(([id, name]) => ({ id, name })) as any);
+    assert.deepEqual(names.map(([id]) => label(id)), want);
+    assert.equal(label("gone"), "gone");
+  }
 });
 
 test("a node name counts as empty exactly where the gateway says so", () => {

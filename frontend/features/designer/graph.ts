@@ -123,15 +123,22 @@ export function connectionIssue(
     return "That connection would create a cycle.";
   return "";
 }
-/** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that two nodes share. */
+/** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that also names another node. */
 export function nodeLabels(nodes: GraphNode[]) {
-  const names = new Map(nodes.map((node) => [node.id, trimmed(node.name || "")]));
-  const uses = new Map<string, number>();
-  for (const name of names.values()) uses.set(name, (uses.get(name) || 0) + 1);
-  return (id: string) => {
-    const name = names.get(id);
-    return !name ? id : uses.get(name)! > 1 ? `${name} (${id})` : name;
-  };
+  const labels = new Map(nodes.map((node) => [node.id, trimmed(node.name || "") || node.id]));
+  const named = new Set<string>();
+  for (let again = true; again; ) {
+    again = false;
+    const uses = new Map<string, number>();
+    for (const label of labels.values()) uses.set(label, (uses.get(label) || 0) + 1);
+    for (const [id, label] of labels)
+      if (uses.get(label)! > 1 && !named.has(id)) {
+        labels.set(id, `${label} (${id})`);
+        named.add(id);
+        again = true;
+      }
+  }
+  return (id: string) => labels.get(id) || id;
 }
 
 export function graphIssues(draft: GraphDraft) {

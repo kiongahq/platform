@@ -1,6 +1,7 @@
 package agentgraph
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -39,25 +40,27 @@ func Runnable(issues []Issue) bool {
 }
 
 // NodeLabels returns how messages name a node: by the label the author sees
-// on the canvas. The ID is added when two nodes share a label, and stands
-// alone when there is no label.
+// on the canvas. The ID stands alone when there is no label, and is added when
+// that would also name another node: "Search" can be the name of two nodes, and
+// "Search (s1)" the name of a third.
 func NodeLabels(nodes []Node) func(id string) string {
-	names, uses := map[string]string{}, map[string]int{}
+	labels, named := map[string]string{}, map[string]bool{}
 	for _, node := range nodes {
-		name := strings.TrimSpace(node.Name)
-		names[node.ID] = name
-		uses[name]++
+		labels[node.ID] = cmp.Or(strings.TrimSpace(node.Name), node.ID)
 	}
-	return func(id string) string {
-		name := names[id]
-		switch {
-		case name == "":
-			return id
-		case uses[name] > 1:
-			return name + " (" + id + ")"
+	for again := true; again; {
+		again = false
+		uses := map[string]int{}
+		for _, label := range labels {
+			uses[label]++
 		}
-		return name
+		for id, label := range labels {
+			if uses[label] > 1 && !named[id] {
+				labels[id], named[id], again = label+" ("+id+")", true, true
+			}
+		}
 	}
+	return func(id string) string { return cmp.Or(labels[id], id) }
 }
 
 // settingName puts a setting's label inside a sentence, keeping acronyms.
