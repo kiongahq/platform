@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,19 +106,19 @@ func (p *Postgres) Models() []api.Model           { return list[api.Model](p, "m
 func (p *Postgres) Agents() []api.Agent           { return list[api.Agent](p, "agent") }
 func (p *Postgres) Tools() []api.Tool             { return list[api.Tool](p, "tool") }
 func (p *Postgres) Connections() []api.Connection { return list[api.Connection](p, "connection") }
-func (p *Postgres) UserAccess() []api.UserAccess  { return list[api.UserAccess](p, "user_access") }
-func (p *Postgres) AccessRequests() []api.AccessRequest {
-	return list[api.AccessRequest](p, "access_request")
+func (p *Postgres) UserAccess() ([]api.UserAccess, error) {
+	return readList[api.UserAccess](p, "user_access")
+}
+func (p *Postgres) AccessRequests() ([]api.AccessRequest, error) {
+	return readList[api.AccessRequest](p, "access_request")
 }
 
-func (p *Postgres) APITokensFor(subject string) []api.APIToken {
-	result := make([]api.APIToken, 0)
-	for _, token := range list[api.APIToken](p, "api_token") {
-		if token.Subject == subject {
-			result = append(result, token)
-		}
+func (p *Postgres) APITokensFor(subject string) ([]api.APIToken, error) {
+	tokens, err := readList[api.APIToken](p, "api_token")
+	if err != nil {
+		return nil, err
 	}
-	return result
+	return slices.DeleteFunc(tokens, func(token api.APIToken) bool { return token.Subject != subject }), nil
 }
 
 func (p *Postgres) BlogPosts() []api.BlogPost { return list[api.BlogPost](p, "blog_post") }
@@ -188,43 +189,207 @@ func (p *Postgres) CreateAPIToken(subject string, req api.CreateAPITokenRequest)
 	}
 	now := time.Now().UTC()
 	token := api.APIToken{ID: tokenID, Subject: subject, Name: req.Name, Prefix: prefix, SecretHash: hash, Services: req.Services, ProjectIDs: req.ProjectIDs, CreatedAt: now, ExpiresAt: now.Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)}
-	return api.CreatedAPIToken{Token: token, Secret: secret}, p.write("api_token", token.ID, token, "api_token.created", subject, map[string]any{"services": token.Services, "expires_at": token.ExpiresAt})
+	err = p.changeAccess([]string{subjectLock(subject)}, func(ctx context.Context, tx pgx.Tx) error {
+		access, err := p.accessForTx(ctx, tx, subject)
+		found := err == nil
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if err := tokenOwnerCurrent(access, found, req); err != nil {
+			return err
+		}
+		return p.writeTx(ctx, tx, "api_token", token.ID, token, "api_token.created", subject, map[string]any{"services": token.Services, "expires_at": token.ExpiresAt})
+	})
+	if err != nil {
+		return api.CreatedAPIToken{}, err
+	}
+	return api.CreatedAPIToken{Token: token, Secret: secret}, nil
+}
+
+// changeAccess runs one change to what a person may reach in a transaction:
+// creating an API token for them, or writing or removing their access profile.
+//
+// It first takes the given advisory locks, in order, and holds them to the end
+// of the transaction. Every change takes the lock on its subject, so for one
+// person these changes run one after the other on every gateway. A token is
+// either committed before its owner is suspended or removed, and revoked by
+// that change, or checked after it and refused. The lock is on the subject's
+// name, not on the profile's row, because an identity-provider administrator
+// has no row until they are first suspended.
+//
+// Lock order: the lock on all profiles (changeProfile only), then the lock on
+// one subject, then rows. Nothing takes them the other way round, and a
+// change never holds two subjects. A team run transaction may hold a
+// profile's row while this one waits for it, but never waits for these locks.
+// The keys have 64 bits, unlike the 32-bit hashtext keys used for documents
+// and connections, so they do not meet them.
+//
+// Read committed, whatever the server's default is: each statement of change
+// must see what the previous holder of the lock committed.
+func (p *Postgres) changeAccess(locks []string, change func(context.Context, pgx.Tx) error) (err error) {
+	defer func() { err = unavailable(err) }()
+	ctx := context.Background()
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, name := range locks {
+		if err := p.lockTx(ctx, tx, name); err != nil {
+			return err
+		}
+	}
+	if err := change(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// lockTx takes an advisory lock for this tenant until the transaction ends.
+func (p *Postgres) lockTx(ctx context.Context, tx pgx.Tx, name string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text || $2::text, 0))`, p.tenant, name)
+	return err
+}
+
+// allProfilesLock covers every access profile of the tenant.
+const allProfilesLock = "/user_access"
+
+func subjectLock(subject string) string { return allProfilesLock + "/" + subject }
+
+// changeProfile writes or removes an access profile, or removes the password
+// that its owner signs in with. All of these changes in
+// a tenant run one after the other, so what the checks see is still true when
+// the change commits: two administrators who suspend each other at the same
+// moment are two changes to different people, and the second one sees the
+// first. Creating a token does not take the lock on all profiles.
+//
+// mustExist answers ErrNotFound before the checks when there is no profile.
+func (p *Postgres) changeProfile(subject string, mustExist bool, checks []AccessCheck, change func(context.Context, pgx.Tx) error) error {
+	return p.changeAccess([]string{allProfilesLock, subjectLock(subject)}, func(ctx context.Context, tx pgx.Tx) error {
+		if len(checks) > 0 {
+			// A broken record of the person being changed is an error: the
+			// checks would take it for a missing one.
+			if _, err := p.accessForTx(ctx, tx, subject); err != nil && (mustExist || !errors.Is(err, ErrNotFound)) {
+				return err
+			}
+			profiles, err := p.profilesTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if err := runAccessChecks(profiles, checks); err != nil {
+				return err
+			}
+		}
+		return change(ctx, tx)
+	})
+}
+
+// profilesTx reads every profile and password inside changeProfile. The
+// record's ID is what sign-in looks up, so it is the subject.
+func (p *Postgres) profilesTx(ctx context.Context, tx pgx.Tx) (StoredProfiles, error) {
+	profiles := StoredProfiles{}
+	if err := p.eachRecordTx(ctx, tx, "user_access", func(subject string, payload json.RawMessage) {
+		access, err := decodeStoredValue[api.UserAccess](payload)
+		if err != nil {
+			profiles.Unreadable = append(profiles.Unreadable, subject)
+			return
+		}
+		access.Subject = subject
+		profiles.Access = append(profiles.Access, access)
+	}); err != nil {
+		return StoredProfiles{}, err
+	}
+	if err := p.eachRecordTx(ctx, tx, LocalAccountKind, func(subject string, payload json.RawMessage) {
+		if acceptsPassword(payload) {
+			profiles.Passwords = append(profiles.Passwords, subject)
+		}
+	}); err != nil {
+		return StoredProfiles{}, err
+	}
+	return profiles, nil
+}
+
+// eachRecordTx calls visit with the ID and the payload of every record of a
+// kind. The ID is selected next to the payload, so a record that does not
+// decode still says whose it is.
+func (p *Postgres) eachRecordTx(ctx context.Context, tx pgx.Tx, kind string, visit func(id string, payload json.RawMessage)) error {
+	rows, err := tx.Query(ctx, `SELECT jsonb_build_object('id', id, 'payload', payload) FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY id`, p.tenant, kind)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		record, err := decodeStoredValue[struct {
+			ID      string          `json:"id"`
+			Payload json.RawMessage `json:"payload"`
+		}](raw)
+		if err != nil {
+			return err
+		}
+		visit(record.ID, record.Payload)
+	}
+	return rows.Err()
+}
+
+// accessForTx reads a profile inside changeAccess.
+func (p *Postgres) accessForTx(ctx context.Context, tx pgx.Tx, subject string) (api.UserAccess, error) {
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2`, p.tenant, subject).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.UserAccess{}, ErrNotFound
+	}
+	if err != nil {
+		return api.UserAccess{}, err
+	}
+	return decodeStoredValue[api.UserAccess](raw)
 }
 
 func (p *Postgres) RevokeAPIToken(subject, tokenID string) error {
-	token, err := get[api.APIToken](p, "api_token", tokenID)
-	if err != nil || token.Subject != subject {
-		return ErrNotFound
-	}
-	if token.RevokedAt == nil {
-		now := time.Now().UTC()
-		token.RevokedAt = &now
-	}
-	return p.write("api_token", token.ID, token, "api_token.revoked", subject, nil)
+	_, err := mutate(p, "api_token", tokenID, func(token *api.APIToken) error {
+		if token.Subject != subject {
+			return ErrNotFound
+		}
+		if token.RevokedAt == nil {
+			now := time.Now().UTC()
+			token.RevokedAt = &now
+		}
+		return nil
+	}, "api_token.revoked", subject, nil)
+	return unavailable(err)
 }
 
 func (p *Postgres) ResolveAPIToken(secret string) (api.APIToken, error) {
+	tokens, err := readList[api.APIToken](p, "api_token")
+	if err != nil {
+		return api.APIToken{}, err
+	}
 	now := time.Now().UTC()
-	for _, token := range list[api.APIToken](p, "api_token") {
+	for _, token := range tokens {
 		if strings.HasPrefix(secret, token.Prefix+"_") && token.RevokedAt == nil && now.Before(token.ExpiresAt) && tokenMatches(token, secret) {
-			token.LastUsedAt = &now
-			if payload, err := json.Marshal(token); err == nil {
-				_, _ = p.pool.Exec(context.Background(), `UPDATE platform_resources SET payload=$4,updated_at=now() WHERE tenant_id=$1 AND kind=$2 AND id=$3`, p.tenant, "api_token", token.ID, payload)
+			// Write only the last use, and only while the token is active: it
+			// may have been revoked since it was read.
+			tag, err := p.pool.Exec(context.Background(), `UPDATE platform_resources SET payload=jsonb_set(payload,'{last_used_at}',to_jsonb($3::text)),updated_at=now()
+ WHERE tenant_id=$1 AND kind='api_token' AND id=$2 AND payload->>'revoked_at' IS NULL`, p.tenant, token.ID, now.Format(time.RFC3339Nano))
+			if err == nil && tag.RowsAffected() == 0 {
+				return api.APIToken{}, ErrNotFound
 			}
+			token.LastUsedAt = &now
 			return token, nil
 		}
 	}
 	return api.APIToken{}, ErrNotFound
 }
 
-func (p *Postgres) AccessRequestsFor(subject string) []api.AccessRequest {
-	result := make([]api.AccessRequest, 0)
-	for _, request := range p.AccessRequests() {
-		if request.Subject == subject {
-			result = append(result, request)
-		}
+func (p *Postgres) AccessRequestsFor(subject string) ([]api.AccessRequest, error) {
+	requests, err := p.AccessRequests()
+	if err != nil {
+		return nil, err
 	}
-	return result
+	return slices.DeleteFunc(requests, func(request api.AccessRequest) bool { return request.Subject != subject }), nil
 }
 
 func (p *Postgres) CreateAccessRequest(subject, email string, req api.CreateAccessRequest) (api.AccessRequest, error) {
@@ -232,7 +397,11 @@ func (p *Postgres) CreateAccessRequest(subject, email string, req api.CreateAcce
 	if err != nil {
 		return api.AccessRequest{}, err
 	}
-	for _, existing := range p.AccessRequestsFor(subject) {
+	requests, err := p.AccessRequestsFor(subject)
+	if err != nil {
+		return api.AccessRequest{}, err
+	}
+	for _, existing := range requests {
 		if existing.Status == "pending" {
 			return api.AccessRequest{}, errors.New("a pending access request already exists")
 		}
@@ -262,33 +431,32 @@ func (p *Postgres) AccessFor(subject string) (api.UserAccess, error) {
 	return get[api.UserAccess](p, "user_access", subject)
 }
 
-func (p *Postgres) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest, actor string) (api.UserAccess, error) {
+func (p *Postgres) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest, actor string, checks ...AccessCheck) (api.UserAccess, error) {
 	access, err := validateAccess(subject, req)
 	if err != nil {
 		return api.UserAccess{}, err
 	}
-	now := time.Now().UTC()
-	access.UpdatedAt = now
-	if existing, getErr := p.AccessFor(subject); getErr == nil {
-		access.CreatedAt = existing.CreatedAt
-	} else {
-		access.CreatedAt = now
-	}
-	ctx := context.Background()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	subject = access.Subject
+	err = p.changeProfile(subject, false, checks, func(ctx context.Context, tx pgx.Tx) error {
+		now := time.Now().UTC()
+		access.CreatedAt, access.UpdatedAt = now, now
+		// Only the creation time is kept, so without checks an unreadable
+		// record is replaced. A failed query aborts the transaction.
+		if existing, err := p.accessForTx(ctx, tx, subject); err == nil {
+			access.CreatedAt = existing.CreatedAt
+		}
+		if err := p.writeTx(ctx, tx, "user_access", subject, access, "access.upserted", actor, nil); err != nil {
+			return err
+		}
+		if access.Disabled {
+			return p.revokeSubjectTokensTx(ctx, tx, subject, actor, "owner_suspended")
+		}
+		return nil
+	})
 	if err != nil {
 		return api.UserAccess{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := p.writeTx(ctx, tx, "user_access", subject, access, "access.upserted", actor, nil); err != nil {
-		return api.UserAccess{}, err
-	}
-	if access.Disabled {
-		if err := p.revokeSubjectTokensTx(ctx, tx, subject, actor, "owner_suspended"); err != nil {
-			return api.UserAccess{}, err
-		}
-	}
-	return access, tx.Commit(ctx)
+	return access, nil
 }
 
 // revokeSubjectTokensTx revokes every live API token of subject inside tx,
@@ -327,38 +495,33 @@ func (p *Postgres) revokeSubjectTokensTx(ctx context.Context, tx pgx.Tx, subject
 	return nil
 }
 
-func (p *Postgres) DeleteUserAccess(subject, actor string) error {
-	ctx := context.Background()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
+func (p *Postgres) DeleteUserAccess(subject, actor string, checks ...AccessCheck) error {
+	subject = CanonicalSubject(subject)
+	return p.changeProfile(subject, true, checks, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2`, p.tenant, subject)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		if err := p.revokeSubjectTokensTx(ctx, tx, subject, actor, "owner_removed"); err != nil {
+			return err
+		}
+		event := api.AuditEvent{ID: id("evt"), Action: "access.deleted", Resource: "user_access", ResourceID: subject, Actor: actorOrAnonymous(actor), CreatedAt: time.Now().UTC()}
+		_, err = tx.Exec(ctx, `INSERT INTO audit_events (tenant_id,id,action,resource,resource_id,actor,metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+			p.tenant, event.ID, event.Action, event.Resource, event.ResourceID, event.Actor, event.Metadata, event.CreatedAt)
+		if err != nil {
+			return err
+		}
+		commandPayload, _ := json.Marshal(map[string]any{
+			"id": subject, "kind": "user_access", "action": event.Action,
+			"resource": map[string]any{"subject": subject}, "actor": event.Actor, "tenant": p.tenant, "occurred_at": event.CreatedAt,
+		})
+		_, err = tx.Exec(ctx, `INSERT INTO outbox_events (tenant_id,id,topic,event_key,payload) VALUES ($1,$2,$3,$4,$5)`,
+			p.tenant, id("out"), "kionga.workspace.commands", subject, commandPayload)
 		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind='user_access' AND id=$2`, p.tenant, subject)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	if err := p.revokeSubjectTokensTx(ctx, tx, subject, actor, "owner_removed"); err != nil {
-		return err
-	}
-	event := api.AuditEvent{ID: id("evt"), Action: "access.deleted", Resource: "user_access", ResourceID: subject, Actor: actorOrAnonymous(actor), CreatedAt: time.Now().UTC()}
-	_, err = tx.Exec(ctx, `INSERT INTO audit_events (tenant_id,id,action,resource,resource_id,actor,metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		p.tenant, event.ID, event.Action, event.Resource, event.ResourceID, event.Actor, event.Metadata, event.CreatedAt)
-	if err != nil {
-		return err
-	}
-	commandPayload, _ := json.Marshal(map[string]any{
-		"id": subject, "kind": "user_access", "action": event.Action,
-		"resource": map[string]any{"subject": subject}, "actor": event.Actor, "tenant": p.tenant, "occurred_at": event.CreatedAt,
 	})
-	if _, err = tx.Exec(ctx, `INSERT INTO outbox_events (tenant_id,id,topic,event_key,payload) VALUES ($1,$2,$3,$4,$5)`,
-		p.tenant, id("out"), "kionga.workspace.commands", subject, commandPayload); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 func (p *Postgres) Audit() []api.AuditEvent {
@@ -836,24 +999,30 @@ func (p *Postgres) MarkFailed(ctx context.Context, sequence int64, publishErr er
 	return err
 }
 
+// list returns the records of a kind for display. A failed read looks like an
+// empty list, so nothing that decides access may use it: see readList.
 func list[T any](p *Postgres, kind string) []T {
-	rows, err := p.pool.Query(context.Background(), `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
+	values, err := readList[T](p, kind)
 	if err != nil {
 		return []T{}
 	}
-	defer rows.Close()
-	result := make([]T, 0)
-	for rows.Next() {
-		var raw []byte
-		if rows.Scan(&raw) != nil {
-			continue
-		}
-		value, decodeErr := decodeStoredValue[T](raw)
-		if decodeErr == nil {
+	return values
+}
+
+// readList returns the records of a kind, or ErrUnavailable when they could not
+// all be read. A record that does not decode is left out.
+func readList[T any](p *Postgres, kind string) ([]T, error) {
+	raws, err := p.ReadDocuments(kind)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]T, 0, len(raws))
+	for _, raw := range raws {
+		if value, err := decodeStoredValue[T](raw); err == nil {
 			result = append(result, value)
 		}
 	}
-	return result
+	return result, nil
 }
 
 func get[T any](p *Postgres, kind, resourceID string) (T, error) {

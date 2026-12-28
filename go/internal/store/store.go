@@ -19,6 +19,27 @@ import (
 var ErrNotFound = errors.New("resource not found")
 var ErrConflict = errors.New("resource already exists")
 
+// ErrAccessWithdrawn refuses an API token whose owner was removed or suspended
+// after the request for it was checked.
+var ErrAccessWithdrawn = errors.New("your access was removed or suspended")
+
+// ErrUnavailable reports that stored records could not be read or written. It
+// says nothing about whether a record exists. The wrapped cause is for logs.
+var ErrUnavailable = errors.New("storage is unavailable")
+
+// unavailable marks a storage failure. A missing record and a refused change
+// are answers, not failures, and keep their own error.
+func unavailable(err error) error {
+	var refused refusal
+	if errors.As(err, &refused) {
+		return refused.error
+	}
+	if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrAccessWithdrawn) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnavailable, err)
+}
+
 type state struct {
 	HubAccounts    map[string]HubAccount    `json:"hub_accounts,omitempty"`
 	UserAccess     []api.UserAccess         `json:"user_access"`
@@ -41,10 +62,10 @@ type state struct {
 	Documents map[string]map[string]storedDocument `json:"documents,omitempty"`
 }
 
-func (s *Store) UserAccess() []api.UserAccess {
+func (s *Store) UserAccess() ([]api.UserAccess, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return clone(s.data.UserAccess)
+	return clone(s.data.UserAccess), nil
 }
 
 func (s *Store) AccessFor(subject string) (api.UserAccess, error) {
@@ -58,13 +79,17 @@ func (s *Store) AccessFor(subject string) (api.UserAccess, error) {
 	return api.UserAccess{}, ErrNotFound
 }
 
-func (s *Store) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest, actor string) (api.UserAccess, error) {
+func (s *Store) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest, actor string, checks ...AccessCheck) (api.UserAccess, error) {
 	access, err := validateAccess(subject, req)
 	if err != nil {
 		return api.UserAccess{}, err
 	}
+	subject = access.Subject
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := runAccessChecks(s.storedProfiles(), checks); err != nil {
+		return api.UserAccess{}, unavailable(err)
+	}
 	now := time.Now().UTC()
 	access.UpdatedAt = now
 	for i := range s.data.UserAccess {
@@ -87,11 +112,15 @@ func (s *Store) UpsertUserAccess(subject string, req api.UpsertUserAccessRequest
 	return access, s.persist()
 }
 
-func (s *Store) DeleteUserAccess(subject, actor string) error {
+func (s *Store) DeleteUserAccess(subject, actor string, checks ...AccessCheck) error {
+	subject = CanonicalSubject(subject)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.UserAccess {
 		if s.data.UserAccess[i].Subject == subject {
+			if err := runAccessChecks(s.storedProfiles(), checks); err != nil {
+				return unavailable(err)
+			}
 			s.data.UserAccess = append(s.data.UserAccess[:i], s.data.UserAccess[i+1:]...)
 			s.record("access.deleted", "user_access", subject, actor, nil)
 			s.revokeSubjectTokens(subject, actor, "owner_removed")
@@ -99,6 +128,17 @@ func (s *Store) DeleteUserAccess(subject, actor string) error {
 		}
 	}
 	return ErrNotFound
+}
+
+// storedProfiles requires s.mu.
+func (s *Store) storedProfiles() StoredProfiles {
+	profiles := StoredProfiles{Access: clone(s.data.UserAccess)}
+	for subject, account := range s.data.Documents[LocalAccountKind] {
+		if acceptsPassword(account.Payload) {
+			profiles.Passwords = append(profiles.Passwords, subject)
+		}
+	}
+	return profiles
 }
 
 type Store struct {

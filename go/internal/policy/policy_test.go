@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,91 @@ func TestMatchResource(t *testing.T) {
 	}
 	if PipelineResource("p/1", "a b") != "kionga:project/p%2F1/pipeline/a%20b" {
 		t.Fatalf("segments must be escaped: %s", PipelineResource("p/1", "a b"))
+	}
+}
+
+// Every action accepts the resources that the catalog documents for it, and no
+// resource of another kind, however similar the name.
+func TestAsksAbout(t *testing.T) {
+	for _, info := range Catalog() {
+		if !strings.ContainsAny(info.Resource, "<*") {
+			t.Errorf("%s documents no resource shape: %q", info.Action, info.Resource)
+		}
+	}
+	// The kinds here are written down apart from the catalog's text.
+	kinds := map[string]string{
+		"project": ProjectResource("p"), "pipeline": PipelineResource("p", "x"), "model": ModelResource("p", "x"), "agent": AgentResource("p", "x"),
+		"function": FunctionResource("p", "x"), "rag": RAGResource("p", "x"), "knowledge": KnowledgeResource("p", "x"),
+		"workspace": WorkspaceResource("", "x"), "project workspace": WorkspaceResource("p", "x"), "bucket": BucketResource("x"), "catalog": CatalogResource("x", "x"),
+		"feature": FeatureResource("x"), "connection": ConnectionResource("x"), "blog": BlogResource("x"), "policy": PolicyResource("x"), "group": GroupResource("x"), "user": UserResource("x"),
+	}
+	used := map[string][]string{
+		ModelRead: {"model"}, ModelRegister: {"model"}, ModelPromote: {"model"}, ModelDeploy: {"model"}, ModelPredict: {"model"},
+		RAGRead: {"rag"}, RAGWrite: {"rag"}, RAGQuery: {"rag"}, RAGGenerate: {"rag"}, RAGUseKnowledge: {"knowledge"},
+		AgentRead: {"agent"}, AgentDeploy: {"agent"}, AgentTraffic: {"agent"}, AgentInvoke: {"agent"},
+		FunctionRead: {"function"}, FunctionDeploy: {"function"}, FunctionDelete: {"function"}, FunctionInvoke: {"function"},
+		StorageList: {"bucket"}, StorageRead: {"bucket"}, CatalogRead: {"catalog"}, ProjectRead: {"project"}, ProjectCreate: {"project"},
+		PipelineRead: {"pipeline"}, PipelineWrite: {"pipeline"}, PipelineRun: {"pipeline"}, LogsRead: {"pipeline"},
+		PipelineOverrideParameters: {"pipeline"}, PipelineOverrideResources: {"pipeline"}, PipelineOverrideImage: {"pipeline"},
+		WorkspaceOpen: {"workspace", "project workspace"}, FeatureRead: {"feature"}, FeatureWrite: {"feature"},
+		SecretRead: {"connection"}, InfraProvision: {"connection"}, BlogWrite: {"blog"}, BlogPublish: {"blog"},
+		PolicyRead: {"policy", "group", "user"}, PolicyWrite: {"policy", "group"}, PolicyAttach: {"policy"}, UserManage: {"user"},
+	}
+	for _, info := range Catalog() {
+		if len(used[info.Action]) == 0 {
+			t.Errorf("%s is not in this test", info.Action)
+		}
+		for kind, resource := range kinds {
+			every := resource[:strings.LastIndex(resource, "/")+1] + "*"
+			if want := slices.Contains(used[info.Action], kind); AsksAbout(info.Action, resource) != want || want && !AsksAbout(info.Action, every) {
+				t.Errorf("AsksAbout(%s) of a %s is %v, of every one %v; want %v", info.Action, kind, AsksAbout(info.Action, resource), AsksAbout(info.Action, every), want)
+			}
+			if AsksAbout(info.Action, resource+"/x/x/x") {
+				t.Errorf("%s accepts more than a %s: %s", info.Action, kind, resource+"/x/x/x")
+			}
+		}
+		if !AsksAbout(info.Action, "*") {
+			t.Errorf("%s does not accept every resource", info.Action)
+		}
+	}
+	for _, test := range []struct {
+		action, resource string
+		want             bool
+	}{
+		{FunctionDeploy, FunctionResource("p1", "score"), true},
+		{FunctionDeploy, FunctionResource("p1", "*"), true},
+		{FunctionDeploy, FunctionResource("*", "score"), true},
+		{FunctionDeploy, ProjectResource("p1") + "/*", true},
+		{FunctionDeploy, "kionga:*", true},
+		{FunctionDeploy, "*", true},
+		{FunctionDeploy, ModelResource("p1", "score"), false},
+		{FunctionDeploy, ProjectResource("p1") + "/*/score", false},
+		{FunctionDeploy, FunctionResource("p1", "score") + "/score", false},
+		{FunctionDeploy, FunctionResource("p1", "score") + "/*", false},
+		{FunctionDeploy, ProjectResource("p1"), false},
+		{FunctionDeploy, "kionga:feature/score", false},
+		{ModelRegister, ModelResource("p1", "m1"), true},
+		{ModelRegister, AgentResource("p1", "m1"), false},
+		{ProjectCreate, ProjectResource("p1"), true},
+		{ProjectCreate, FunctionResource("p1", "score"), false},
+		{WorkspaceOpen, WorkspaceResource("", "ide"), true},
+		{WorkspaceOpen, WorkspaceResource("p1", "ide"), true},
+		{WorkspaceOpen, ModelResource("p1", "ide"), false},
+		{StorageRead, BucketResource("b"), true},
+		{StorageRead, CatalogResource("bucket", "b"), false},
+		{CatalogRead, CatalogResource("model", "b"), true},
+		{CatalogRead, "kionga:storage/bucket/b", false},
+		{PolicyRead, UserResource("ada"), true},
+		{PolicyRead, GroupResource("g"), true},
+		{PolicyRead, PolicyResource("p"), true},
+		{PolicyWrite, UserResource("ada"), false},
+		{UserManage, GroupResource("ada"), false},
+		{"function:Fly", FunctionResource("p1", "score"), false},
+		{FunctionDeploy, "project/p1/function/score", false},
+	} {
+		if got := AsksAbout(test.action, test.resource); got != test.want {
+			t.Errorf("AsksAbout(%s, %s) = %v, want %v", test.action, test.resource, got, test.want)
+		}
 	}
 }
 
@@ -318,5 +404,24 @@ func TestNewResourceBaselines(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCanonicalResource(t *testing.T) {
+	for resource, want := range map[string]string{
+		"*":                        "*",
+		"kionga:*":                 "kionga:*",
+		"kionga:user/*":            "kionga:user/*",
+		"kionga:user/%61da":        UserResource("ada"),
+		"kionga:user/%20ada":       UserResource(" ada"),
+		"kionga:user/ada%2fbea":    UserResource("ada/bea"),
+		"kionga:user/100%":         UserResource("100%"),
+		"kionga:project/%70/rag/*": RAGResource("p", "*"),
+	} {
+		if got := CanonicalResource(resource); got != want {
+			t.Errorf("%s = %s, want %s", resource, got, want)
+		} else if again := CanonicalResource(got); again != got {
+			t.Errorf("%s changes again to %s", got, again)
+		}
 	}
 }

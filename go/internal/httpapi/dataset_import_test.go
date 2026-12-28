@@ -383,7 +383,7 @@ type importRepo struct {
 }
 
 // UserAccess answers like PostgreSQL does when the query fails.
-func (r *importRepo) UserAccess() []api.UserAccess { return nil }
+func (r *importRepo) UserAccess() ([]api.UserAccess, error) { return nil, r.accessErr }
 
 func (r *importRepo) AccessFor(subject string) (api.UserAccess, error) {
 	if r.accessErr != nil {

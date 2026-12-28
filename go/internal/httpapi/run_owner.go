@@ -118,7 +118,9 @@ func (o *ownerLabels) subjectForEmail(email string) string {
 	if o.byEmail == nil {
 		o.byEmail = map[string]string{}
 		ambiguous := map[string]bool{}
-		for _, access := range o.store.UserAccess() {
+		// Without the list nobody matches, which shows less, never more.
+		profiles, _ := o.store.UserAccess()
+		for _, access := range profiles {
 			key := strings.ToLower(strings.TrimSpace(access.Email))
 			if key == "" || access.Subject == "" {
 				continue

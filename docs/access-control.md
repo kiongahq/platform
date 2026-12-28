@@ -11,7 +11,7 @@ authority; hiding a UI action is not an authorization boundary.
 2. Create a group containing user subjects. IDs use 2–63 lowercase letters, digits or hyphens. Groups do not nest.
 3. Create a policy containing named statements with `effect`, `actions`, `resources` and optional `conditions`.
 4. Attach the policy to a user or group. A policy without an attachment does not grant anything.
-5. Simulate the actual subject/action/resource request before applying broad changes. Inspect evaluated policies, matched statements and the decision reason.
+5. Simulate the actual subject/action/resource request before applying broad changes. Inspect evaluated policies, matched statements, the decision reason and the limits outside the policies.
 
 Resources use `kionga:project/<project-id>/pipeline/<definition-id>` for pipelines.
 Use `*` only where a scoped pattern is intended. Actions are namespaced, for
@@ -41,6 +41,81 @@ Policy authorization does not bypass independent service grants, assigned projec
 boundaries, compute/storage quotas, pipeline override limits or workspace
 isolation. The applicable API also checks those constraints.
 
+### Accounts that cannot sign in
+
+A profile grants access but does not create a sign-in. Without single sign-on the
+user list tells administrators when a profile has no local password, because
+nobody can sign in with that account until one is set. A stored password hash
+that cannot be verified, for example after a damaged restore, counts as no
+password, here and for the last administrator. With single sign-on
+configured the gateway cannot know which subjects the identity provider has, so
+the list says nothing.
+
+`DELETE /api/v1/admin/users/{subject}/local-password` removes a password. It is
+refused when nobody could sign in as an administrator afterwards, see
+[The last administrator](#the-last-administrator).
+
+### Reading the Access simulator
+
+The simulator (`GET /api/v1/iam/explain`) answers in two parts. `decision` is the
+answer of the policies alone. `access` adds the limits outside the policies for
+that person and resource, per route that uses the action: whether the limit
+passes and why. It calls the same functions as the routes.
+
+| `access.outcome` | Meaning |
+| --- | --- |
+| `allowed` | The policies and every limit allow it on every route |
+| `denied` | The policies refuse it |
+| `limited` | The policies allow it on this resource, but every route is refused by a limit or needs more |
+| `partly` | It depends on the route, for example when the Storage page refuses a bucket that a registered store serves |
+| `not_enforced` | No route asks the policies about this action, or about this action on such a resource |
+
+The Storage page needs the storage service and the bucket in the person's granted
+buckets. A registered store goes by the projects it is open to instead. Registered
+stores that the person asking cannot open are left out of the answer, unless
+they are an administrator or operator. `on_request` names what depends on the
+request itself, such as the CPU and memory asked for, and is not simulated.
+
+Some routes always ask about the same resource. Registering a model asks about
+every model of the project (`kionga:project/<project>/model/*`), deploying an
+agent about every agent, and creating a project about every project. A grant on
+one model does not open the registration. The answer then follows the route:
+`resource` names what the route asks about, `limits` has the policy answer for
+it, and `note` says so.
+
+The answer says whether a catalog item or a function exists only to someone who
+can see it on its own page at that moment. This goes by the real request of the
+person asking: their own access, address and time. The simulated `ip`, `at` and
+`resource_profile` change the answer about the access, never what the person
+asking is shown. The same holds for a question about oneself, and for
+administrators. Otherwise the answer is the same whether or not the item exists.
+
+A resource of another kind than the action uses, such as `function:Deploy` on
+`kionga:project/prj-demo/model/score`, is not looked up at all. The answer is
+`not_enforced` and names the resource of the action.
+
+A policy can have a condition on the tags of a project (`resource_tags`). The
+simulator uses the tags only for someone who can open that project now. For
+anyone else the condition counts as not met, both in `decision` and in `access`,
+and `note` says that the real answer can differ. This includes the projects of
+the models and agents in the catalog.
+
+Which projects a person reaches is part of their access. `principal.project_scope`
+lists the ones assigned to them and the ones they own, so whoever may read that
+access learns the ids of those projects, also of one they cannot open. The answer
+tells nothing else about such a project.
+
+The quotas in an answer count projects, runs, functions and agents. They count
+only what is in the projects that the asking person can open, and the reason of
+the limit says that the real answer can differ. It says so whether or not
+anything is left out, because the difference would tell that a hidden project
+exists. An administrator or operator without attached policies gets the full
+count without that note, and so does the person when they really ask for
+capacity: the routes always count everything.
+
+A resource is read as the routes read it. `kionga:user/%20ada%20` and
+`kionga:user/%61da` are both `kionga:user/ada`, and `decision` names that one.
+
 ## Changes and propagation
 
 An active policy update affects all its attached users and current group members.
@@ -50,10 +125,106 @@ request. Use an explicit deny when the intent is to prohibit an action regardles
 of another allow. Deleting a grant alone does not implement a deny.
 
 Policies retain revisions and changes are audited. Group membership and policy
-attachments do not create nested inheritance. The last administrator cannot be
-removed through access management. Simulating another user's identity uses its
-provisioned profile; identity-provider-only roles may be absent from that preview,
-so compare the actual user's effective-policy view when investigating a decision.
+attachments do not create nested inheritance. Simulating another user's identity
+uses its provisioned profile; identity-provider-only roles may be absent from
+that preview, so compare the actual user's effective-policy view when
+investigating a decision.
+
+### The last administrator
+
+Suspending, demoting or removing the last administrator is refused with status
+409. The gateway makes one change to an access profile at a time in the whole
+installation, and decides on the profiles as they are stored at that moment.
+After the change, at least one administrator that the gateway knows, and who can
+sign in, must remain, whoever makes the change. Removing a local password is
+such a change too. These are known administrators:
+
+- everyone with an access profile that has the administrator role and is not
+  suspended
+- the local administrator from the gateway's settings, while local sign-in is on
+  and that account has no access profile. Next to single sign-on it needs
+  `KIONGA_LOCAL_PASSWORD` too.
+- the person making the change, if the identity provider makes them an
+  administrator and they have no access profile
+
+Who can sign in depends on the installation:
+
+- Without single sign-on, an administrator with an access profile counts only
+  while they also have a local password. The local administrator from the
+  settings signs in with the configured password and needs no other.
+- With single sign-on, the identity provider signs people in. An administrator
+  profile counts without a local password, also when local sign-in is on next to
+  it, and removing a password is never refused for this reason.
+
+Without single sign-on, two changes are therefore refused with status 409: the
+removal of the password of the last administrator who can sign in, and the
+suspension, demotion or removal of an administrator when those who remain have
+no password. Set a password for another administrator first.
+
+The gateway does not know which other people the identity provider makes
+administrators. With single sign-on, someone without an access profile may be
+one. Giving them a profile that is suspended or has another role is therefore
+refused too while no other known administrator remains. The message says what to
+do: give someone an administrator profile first. Without a known administrator,
+an operator cannot provision new people either. An identity-provider
+administrator can, and so can open sign-up, because the sign-in has just said
+that the person is a user.
+
+A profile that cannot be read counts for nobody. Its owner is not an
+administrator, and is not a person without a profile.
+
+Two administrators may act on each other at the same moment. The first change
+goes through. The second is refused with status 403, because the person making
+it no longer has the access they signed in with. If you rely on
+identity-provider administrators, give at least one of them an administrator
+profile as well.
+
+Subjects are stored without spaces around them, and the administration routes
+read them the same way. A sign-in whose subject starts or ends with a space is
+refused: it is not the person whose name is left without the space.
+
+The rule goes by role. A policy that denies an administrator an action does not
+change the count.
+
+### When access records cannot be read
+
+A failed read never gives access. While the gateway cannot read a profile,
+group, policy, access request or API key that decides a request, it refuses the
+request and changes nothing. The answer is normally status 503: send the same
+request again later. The cause is in the gateway log only. A workspace session
+stays valid, and open sign-up creates no profile until it can check for an
+earlier one. A change that could remove the last administrator is refused too.
+
+Published blog articles (`GET /api/v1/blogs` and `GET /api/v1/blogs/{slug}`)
+are open to everyone and do not depend on the reader's profile.
+
+## Personal API keys
+
+A key made in **Settings > API keys** can do only what all of these allow:
+
+- the services and projects chosen for the key
+- the owner's current services and projects
+- the owner's current role
+
+The gateway checks the owner's access profile on every request, and refuses
+the request with status 503 when the profile or the keys cannot be read; 401
+means the key itself is unknown, expired or revoked. A viewer's key
+can read, and can submit an access request as the viewer can, but it cannot
+change anything else. When someone becomes a viewer, their existing keys stop
+writing at once and keep reading. If they get a writing role back, the same
+keys can write again. A key never gains rights from its owner's role: a key
+of an engineer or administrator still reaches only its own services, and no
+key can open workspaces, account settings or access administration.
+
+Suspending a user or removing their access profile revokes their keys, and
+stops a key they are making at that moment. This also holds the first time an
+administrator without an access profile is suspended. Revoked keys do not work
+again when the account is restored.
+
+An administrator whose role comes only from the identity provider has no access
+profile, so the gateway cannot see a later role change there. Their keys keep
+the chosen services until they expire or are revoked. To limit or stop those
+keys, give that person an access profile or suspend them.
 
 Responses that stay open apply changes too. Event streams for team runs,
 designer runs, logs, application logs and the activity digest check the caller

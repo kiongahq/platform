@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -38,6 +40,16 @@ type authorizer struct {
 	bindings  []policy.Binding
 	base      policy.Context
 	tags      map[string]map[string]string
+	// viewer is set when the decisions are not for the person themself but for
+	// an answer to viewer, as they really are now. Decisions by the tags of a
+	// project tell that it exists, so the tags of one that viewer cannot open
+	// are left out, and tagsLeftOut says so.
+	viewer      *authorizer
+	tagsLeftOut bool
+	// unavailable is set when something a decision depends on could not be
+	// read: the caller's profile, groups, attached policies or a resource's
+	// tags. A deny may be among them, so nothing is allowed.
+	unavailable bool
 }
 
 type contextOption func(*policy.Context)
@@ -58,15 +70,26 @@ func newAuthorizer(repository store.Repository, value auth.Principal, base polic
 	a := &authorizer{store: repository, principal: value, base: base, groups: []string{}, tags: map[string]map[string]string{}}
 	a.bindings = baselineBindings(repository, value)
 	if value.Subject != "" && !slices.Contains(value.Roles, auth.RoleService) {
-		groups, attached := store.AttachedBindings(repository, value.Subject)
+		groups, attached, err := store.AttachedBindings(repository, value.Subject)
 		a.groups, a.bindings = groups, append(a.bindings, attached...)
+		a.markUnavailable("the caller's policies", err)
 	}
 	if a.base.ResourceProfile == "" && value.Provisioned && !privileged(value) {
-		if access, err := repository.AccessFor(value.Subject); err == nil {
-			a.base.ResourceProfile = access.Compute.Profile
-		}
+		access, err := repository.AccessFor(value.Subject)
+		a.base.ResourceProfile = access.Compute.Profile
+		a.markUnavailable("the caller's access profile", err)
 	}
 	return a
+}
+
+// markUnavailable records a failed read. A record that is certainly missing is
+// not a failure.
+func (a *authorizer) markUnavailable(what string, err error) {
+	if err == nil || errors.Is(err, store.ErrNotFound) {
+		return
+	}
+	log.Printf("access: reading %s failed, refusing the request: %q", what, err.Error())
+	a.unavailable = true
 }
 
 // projectScope returns the projects a principal is limited to, or nil when
@@ -91,7 +114,38 @@ func baselineBindings(repository store.Repository, value auth.Principal) []polic
 	out := []policy.Binding{}
 	for _, role := range value.Roles {
 		if p, ok := policy.Baseline(role, subject); ok {
+			if value.OwnerRoles != nil {
+				p.Statements = withinOwnerRoles(p.Statements, value.OwnerRoles, subject)
+			}
 			out = append(out, policy.Binding{Policy: p, Source: "role:" + role})
+		}
+	}
+	return out
+}
+
+// withinOwnerRoles keeps only the baseline actions of an API token that its
+// owner's current roles also grant. Both baselines use the token's project
+// scope, so comparing actions is enough.
+func withinOwnerRoles(statements []policy.Statement, roles []string, subject policy.BaselineSubject) []policy.Statement {
+	granted := []string{}
+	for _, role := range roles {
+		if p, ok := policy.Baseline(role, subject); ok {
+			for _, statement := range p.Statements {
+				granted = append(granted, statement.Actions...)
+			}
+		}
+	}
+	out := []policy.Statement{}
+	for _, statement := range statements {
+		actions := []string{}
+		for _, action := range statement.Actions {
+			if slices.ContainsFunc(granted, func(pattern string) bool { return policy.MatchAction(pattern, action) }) {
+				actions = append(actions, action)
+			}
+		}
+		if len(actions) > 0 {
+			statement.Actions = actions
+			out = append(out, statement)
 		}
 	}
 	return out
@@ -104,6 +158,9 @@ func (a *authorizer) check(action, resource string, options ...contextOption) po
 	}
 	ctx := a.base
 	ctx.ResourceTags = a.resourceTags(resource)
+	if a.unavailable {
+		return policy.Decision{Action: action, Resource: resource, DecidedBy: decidedUnavailable, Reason: "Your access could not be checked. Try again.", MatchedStatements: []policy.StatementRef{}, EvaluatedPolicies: []policy.PolicyRef{}}
+	}
 	for _, option := range options {
 		option(&ctx)
 	}
@@ -117,23 +174,42 @@ func (a *authorizer) allowed(action, resource string, options ...contextOption) 
 // resourceTags derives tags for project resources from project metadata so
 // resource_tags conditions work without a separate tagging API.
 func (a *authorizer) resourceTags(resource string) map[string]string {
-	rest, ok := strings.CutPrefix(resource, policy.ResourcePrefix+"project/")
-	if !ok {
-		return nil
-	}
-	id, _, _ := strings.Cut(rest, "/")
-	if id == "" || id == "*" {
+	id := taggedProjectID(resource)
+	if id == "" {
 		return nil
 	}
 	if tags, ok := a.tags[id]; ok {
 		return tags
 	}
 	tags := map[string]string{}
-	if project, err := a.store.Project(id); err == nil {
+	project, err := a.store.Project(id)
+	if err == nil {
 		tags = projectTags(project)
+	}
+	a.markUnavailable("a project's tags", err)
+	// viewer is asked first, so that a missing project takes the same reads.
+	if a.viewer != nil && (!a.viewer.opensProject(id) || err != nil) {
+		tags, a.tagsLeftOut = map[string]string{}, true
 	}
 	a.tags[id] = tags
 	return tags
+}
+
+// opensProject reports whether this person may open the page of a project,
+// if there is one with this ID.
+func (a *authorizer) opensProject(id string) bool {
+	resource := policy.ProjectResource(id)
+	return auth.Allowed(a.principal, http.MethodGet, "/api/v1/projects/"+id) && a.allowed(policy.ProjectRead, resource)
+}
+
+// taggedProjectID returns the project whose tags count for resource: its own,
+// or that of the project it is in. It is "" when resource names none.
+func taggedProjectID(resource string) string {
+	rest, ok := strings.CutPrefix(resource, policy.ResourcePrefix+"project/")
+	if id, _, _ := strings.Cut(rest, "/"); ok && id != "*" {
+		return id
+	}
+	return ""
 }
 
 func projectTags(project api.Project) map[string]string {
@@ -188,9 +264,18 @@ func (a *authorizer) gate(r *http.Request, action, resource string, options ...c
 	return a.check(action, resource, options...)
 }
 
+// decidedUnavailable marks a decision that could not be made.
+const decidedUnavailable = "access-unavailable"
+
 // writeDenied answers 403 with the decision that denied, so clients can
-// show which statement (or the default) was responsible.
+// show which statement (or the default) was responsible. A decision that
+// could not be made is 503: the same request may succeed later.
 func writeDenied(w http.ResponseWriter, decision policy.Decision) {
+	if decision.DecidedBy == decidedUnavailable {
+		w.Header().Set("Cache-Control", "no-store")
+		writeError(w, http.StatusServiceUnavailable, "unavailable", decision.Reason)
+		return
+	}
 	writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "message": decision.Reason, "decision": decision})
 }
 
@@ -246,7 +331,7 @@ func (a *authorizer) visibleProjects(items []api.Project) []api.Project {
 		// The list already holds each project: derive its tags here rather
 		// than one store lookup per project (an N+1 that made listing
 		// hundreds of projects take seconds under load).
-		if _, cached := a.tags[item.ID]; !cached {
+		if _, cached := a.tags[item.ID]; !cached && a.viewer == nil {
 			a.tags[item.ID] = projectTags(item)
 		}
 		if a.allowed(policy.ProjectRead, policy.ProjectResource(item.ID)) {

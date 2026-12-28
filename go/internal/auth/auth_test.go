@@ -45,6 +45,16 @@ func TestVerifierAndRBAC(t *testing.T) {
 	if Allowed(principal, http.MethodPost, "/api/v1/connections") {
 		t.Fatal("engineer must not manage connections")
 	}
+	// Profiles are stored without surrounding spaces, so these are nobody's.
+	for _, subject := range []string{" user-1", "user-1 ", "\tuser-1\n", " "} {
+		claims.Subject = subject
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = "key-1"
+		raw, _ := token.SignedString(privateKey)
+		if principal, err := verifier.Verify(context.Background(), raw); err == nil {
+			t.Errorf("subject %q is accepted: %#v", subject, principal)
+		}
+	}
 }
 
 func TestTenantMismatchFails(t *testing.T) {

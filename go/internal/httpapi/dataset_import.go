@@ -66,9 +66,9 @@ var datasetRecordTime = 10 * time.Second
 
 var errRecordTime = errors.New("the record was not saved in time")
 
-// within waits for run up to a limit. The store has no way to cancel a write, so
+// withinTime waits for run up to a limit. The store has no way to cancel a write, so
 // run may still finish later.
-func within(limit time.Duration, run func() error) error {
+func withinTime(limit time.Duration, run func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- run() }()
 	timer := time.NewTimer(limit)
@@ -183,7 +183,7 @@ func (s *Server) importDatasetFile(w http.ResponseWriter, r *http.Request) {
 	save := func(state, action string) error {
 		record.State = state
 		entry := record // A write that outlives its limit keeps its own copy.
-		return within(datasetRecordTime, func() error {
+		return withinTime(datasetRecordTime, func() error {
 			_, err := store.UpdateDoc(s.store, datasetImportKind, entry.ID, func(datasetImport, bool) (datasetImport, error) { return entry, nil }, action, entry.Actor)
 			return err
 		})

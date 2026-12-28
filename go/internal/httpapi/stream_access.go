@@ -79,8 +79,12 @@ func (s *Server) livePrincipal(r *http.Request, method, path string) (p auth.Pri
 	}
 	switch {
 	case p.Credential == "api_token":
-		if !s.tokenActive(p) || (found && access.Disabled) {
+		active, err := s.tokenActive(p)
+		if err != nil || !active || (found && access.Disabled) || (!found && p.OwnerRoles != nil) {
 			return p, false
+		}
+		if found {
+			p.OwnerRoles = []string{access.Role}
 		}
 		// The owner's profile only narrows a token, as in the sign-in
 		// middleware. Projects are narrowed on each lookup.
@@ -105,15 +109,4 @@ func (s *Server) liveRequest(r *http.Request) (*http.Request, bool) {
 	}
 	p, ok := s.livePrincipal(r, r.Method, r.URL.Path)
 	return r.WithContext(auth.WithPrincipal(r.Context(), p)), ok
-}
-
-// tokenActive looks the verified token up by its record. Resolving the secret
-// again would write its last use on every check.
-func (s *Server) tokenActive(p auth.Principal) bool {
-	for _, token := range s.store.APITokensFor(p.Subject) {
-		if token.ID == p.TokenID {
-			return token.RevokedAt == nil && time.Now().Before(token.ExpiresAt)
-		}
-	}
-	return false
 }

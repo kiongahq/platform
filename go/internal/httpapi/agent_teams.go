@@ -224,6 +224,11 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 	coordinatorID := hashedID("atw-", runID, agentteam.ReservedName)
 	now := time.Now().UTC()
 	_, profileErr := s.store.AccessFor(caller.Subject)
+	if profileErr != nil && !errors.Is(profileErr, store.ErrNotFound) {
+		// HadProfile decides whether the run stops when the profile is removed.
+		writeError(w, 503, "unavailable", "Your access could not be checked. Try again.")
+		return
+	}
 	run := agentteam.Run{
 		ID: runID, ProjectID: team.ProjectID, TeamID: team.ID, Input: redact.String(req.Input), AllowSideEffects: req.AllowSideEffects,
 		IdempotencyKey: req.IdempotencyKey, Subject: caller.Subject, Roles: caller.Roles, HadProfile: profileErr == nil,

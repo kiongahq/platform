@@ -47,7 +47,7 @@ func newEndingRuns(t *testing.T) *endingRuns {
 	t.Helper()
 	f := &endingRuns{designerKnowledge: newDesignerKnowledge(t)}
 	f.server = &Server{store: f.faults}
-	person, _ := f.server.principalForSubject(f.userName)
+	person, _, _ := f.server.principalForSubject(f.userName)
 	f.caller = runCaller{principal: person, actor: f.userName}
 	var err error
 	f.design, err = store.GetDoc[agentDesign](f.repo, agentDesignKind, strings.TrimPrefix(f.save(f.designerKnowledge.design(f.p1, f.ref)), "/api/v1/agent-designs/"))

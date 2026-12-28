@@ -646,12 +646,12 @@ func TestLivePrincipalKeepsTokenScope(t *testing.T) {
 
 type samePrefix struct{ store.Repository }
 
-func (r samePrefix) APITokensFor(subject string) []api.APIToken {
-	tokens := r.Repository.APITokensFor(subject)
+func (r samePrefix) APITokensFor(subject string) ([]api.APIToken, error) {
+	tokens, err := r.Repository.APITokensFor(subject)
 	for i := range tokens {
 		tokens[i].Prefix = "nxs_same"
 	}
-	return tokens
+	return tokens, err
 }
 
 // Checking access between chunks of a reply must not lose any of its text.

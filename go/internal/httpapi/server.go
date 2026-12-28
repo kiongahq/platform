@@ -177,12 +177,27 @@ func NewWithTeamDrain(data store.Repository, static fs.FS, drain <-chan struct{}
 		register(server, mux)
 	}
 	mux.Handle("/", frontendHandler(static))
-	resolver := func(subject string) (roles, services, projectIDs []string, disabled bool, ok bool) {
-		access, err := data.AccessFor(subject)
-		if err != nil {
-			return nil, nil, nil, false, false
+	resolver := func(value auth.Principal) (roles, services, projectIDs []string, disabled bool, ok bool, err error) {
+		access, err := data.AccessFor(value.Subject)
+		if errors.Is(err, store.ErrNotFound) {
+			// Removing a profile revokes its owner's tokens in the same change,
+			// so a token that is still active never had an owner profile to lose.
+			// One that is not was read just before the removal.
+			if value.Credential == "api_token" {
+				active, err := server.tokenActive(value)
+				if err != nil {
+					return nil, nil, nil, false, false, err
+				}
+				if !active {
+					return nil, nil, nil, false, false, auth.ErrTokenWithdrawn
+				}
+			}
+			return nil, nil, nil, false, false, nil
 		}
-		return []string{access.Role}, access.Services, access.ProjectIDs, access.Disabled, true
+		if err != nil {
+			return nil, nil, nil, false, false, err
+		}
+		return []string{access.Role}, access.Services, access.ProjectIDs, access.Disabled, true, nil
 	}
 	return logging(securityHeaders(blogGate(cors(crossOriginGuard(auth.RBACWithResolver(mux, resolver))))))
 }
@@ -211,7 +226,12 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	// The latest access request lets the console tell someone who signed up
 	// that their account is waiting for approval (or was declined).
 	var accessRequest any
-	if requests := s.store.AccessRequestsFor(principal.Subject); len(requests) > 0 && principal.Subject != "" {
+	requests, err := s.store.AccessRequestsFor(principal.Subject)
+	if err != nil {
+		writeUnavailable(w, "reading the caller's access requests", err)
+		return
+	}
+	if len(requests) > 0 && principal.Subject != "" {
 		latest := requests[0]
 		for _, request := range requests[1:] {
 			if request.CreatedAt.After(latest.CreatedAt) {
@@ -240,8 +260,30 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) userAccess(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.UserAccess()})
+func (s *Server) userAccess(w http.ResponseWriter, r *http.Request) {
+	profiles, err := s.store.UserAccess()
+	if err != nil {
+		writeUnavailable(w, "listing access profiles", err)
+		return
+	}
+	withoutPassword, err := s.withoutPassword(principal(r))
+	if err != nil {
+		writeUnavailable(w, "reading local accounts", err)
+		return
+	}
+	type entry struct {
+		api.UserAccess
+		SignIn string `json:"sign_in,omitempty"`
+	}
+	items := make([]entry, 0, len(profiles))
+	for _, profile := range profiles {
+		item := entry{UserAccess: profile}
+		if withoutPassword(profile.Subject) {
+			item.SignIn = "no_password"
+		}
+		items = append(items, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (s *Server) resourceProfiles(w http.ResponseWriter, _ *http.Request) {
@@ -249,54 +291,56 @@ func (s *Server) resourceProfiles(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": profiles, "total": len(profiles), "default_services": DefaultSignupServices})
 }
 
+// pathSubject is the person an administration route is about, spelled as the
+// store does, so that every rule decides on the person who is changed.
+func pathSubject(r *http.Request) string { return store.CanonicalSubject(r.PathValue("subject")) }
+
 func (s *Server) upsertUserAccess(w http.ResponseWriter, r *http.Request) {
 	var req api.UpsertUserAccessRequest
 	if err := decode(r, &req); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
-	if decision := s.authorize(r, policy.UserManage, policy.UserResource(r.PathValue("subject"))); !decision.Allowed {
+	subject, removes := pathSubject(r), req.Role != auth.RoleAdmin || req.Disabled
+	if decision := s.authorize(r, policy.UserManage, policy.UserResource(subject)); !decision.Allowed {
 		writeDenied(w, decision)
 		return
 	}
-	if r.PathValue("subject") == principal(r).Subject && (req.Role != auth.RoleAdmin || req.Disabled) {
+	if subject == principal(r).Subject && removes {
 		writeError(w, http.StatusBadRequest, "invalid_request", "administrators cannot demote or suspend themselves")
 		return
 	}
-	if (req.Role != auth.RoleAdmin || req.Disabled) && s.wouldRemoveLastAdmin(r, r.PathValue("subject")) {
-		writeError(w, http.StatusConflict, "last_admin", errLastAdmin.Error())
-		return
-	}
-	access, err := s.store.UpsertUserAccess(r.PathValue("subject"), req, actor(r))
+	access, err := s.store.UpsertUserAccess(subject, req, actor(r), administratorCheck(profileChange{caller: principal(r), target: subject, removes: removes}))
 	if err != nil {
-		writeMutation(w, access, err, http.StatusOK)
+		writeAccessError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, access)
 }
 
 func (s *Server) deleteUserAccess(w http.ResponseWriter, r *http.Request) {
-	if decision := s.authorize(r, policy.UserManage, policy.UserResource(r.PathValue("subject"))); !decision.Allowed {
+	subject := pathSubject(r)
+	if decision := s.authorize(r, policy.UserManage, policy.UserResource(subject)); !decision.Allowed {
 		writeDenied(w, decision)
 		return
 	}
-	if r.PathValue("subject") == principal(r).Subject {
+	if subject == principal(r).Subject {
 		writeError(w, http.StatusBadRequest, "invalid_request", "administrators cannot remove their own access")
 		return
 	}
-	if s.wouldRemoveLastAdmin(r, r.PathValue("subject")) {
-		writeError(w, http.StatusConflict, "last_admin", errLastAdmin.Error())
-		return
-	}
-	if err := s.store.DeleteUserAccess(r.PathValue("subject"), actor(r)); err != nil {
-		writeMutation(w, struct{}{}, err, http.StatusNoContent)
+	if err := s.store.DeleteUserAccess(subject, actor(r), administratorCheck(profileChange{caller: principal(r), target: subject, removes: true})); err != nil {
+		writeAccessError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) myAccessRequests(w http.ResponseWriter, r *http.Request) {
-	items := s.store.AccessRequestsFor(principal(r).Subject)
+	items, err := s.store.AccessRequestsFor(principal(r).Subject)
+	if err != nil {
+		writeUnavailable(w, "listing the caller's access requests", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
@@ -312,7 +356,11 @@ func (s *Server) createAccessRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) accessRequests(w http.ResponseWriter, _ *http.Request) {
-	items := s.store.AccessRequests()
+	items, err := s.store.AccessRequests()
+	if err != nil {
+		writeUnavailable(w, "listing access requests", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
@@ -322,7 +370,13 @@ func (s *Server) reviewAccessRequest(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	for _, pending := range s.store.AccessRequests() {
+	// An unread list would skip the check below.
+	requests, err := s.store.AccessRequests()
+	if err != nil {
+		writeUnavailable(w, "listing access requests", err)
+		return
+	}
+	for _, pending := range requests {
 		if pending.ID == r.PathValue("id") {
 			if decision := s.authorize(r, policy.UserManage, policy.UserResource(pending.Subject)); !decision.Allowed {
 				writeDenied(w, decision)
@@ -335,7 +389,11 @@ func (s *Server) reviewAccessRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiTokens(w http.ResponseWriter, r *http.Request) {
-	items := s.store.APITokensFor(principal(r).Subject)
+	items, err := s.store.APITokensFor(principal(r).Subject)
+	if err != nil {
+		writeUnavailable(w, "listing API tokens", err)
+		return
+	}
 	for i := range items {
 		items[i].SecretHash = ""
 	}
@@ -353,7 +411,12 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "invalid_scope", "token scope exceeds your effective access")
 		return
 	}
+	req.OwnerHasProfile = value.Provisioned
 	created, err := s.store.CreateAPIToken(value.Subject, req)
+	if errors.Is(err, store.ErrAccessWithdrawn) {
+		writeError(w, http.StatusForbidden, "access_withdrawn", err.Error())
+		return
+	}
 	created.Token.SecretHash = ""
 	writeMutation(w, created, err, http.StatusCreated)
 }
@@ -364,6 +427,22 @@ func (s *Server) revokeAPIToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// tokenActive looks the verified token up by its record. Resolving the secret
+// again would write its last use on every check. An error means the tokens
+// could not be read, which says nothing about this one.
+func (s *Server) tokenActive(p auth.Principal) (bool, error) {
+	tokens, err := s.store.APITokensFor(p.Subject)
+	if err != nil {
+		return false, err
+	}
+	for _, token := range tokens {
+		if token.ID == p.TokenID {
+			return token.RevokedAt == nil && time.Now().Before(token.ExpiresAt), nil
+		}
+	}
+	return false, nil
 }
 
 func tokenScopesAllowed(repository store.Repository, value auth.Principal, services, projectIDs []string) bool {
@@ -921,10 +1000,14 @@ func (s *Server) pipelineEngineState() (status, description string) {
 	return status, ""
 }
 
+// catalogItems is the catalog within a person's projects, before catalog:Read.
+func (s *Server) catalogItems(a *authorizer) []api.CatalogItem {
+	return append(platform.Catalog(scopeCatalog(s.store, s.store, a)), s.datasetCatalog(a)...)
+}
+
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 	a := s.authorizerFor(r)
-	items, kind := platform.Catalog(scopedCatalog{s.store, allowedProjectIDs(s.store, principal(r)), a}), r.URL.Query().Get("kind")
-	items = append(items, s.datasetCatalog(a)...)
+	items, kind := s.catalogItems(a), r.URL.Query().Get("kind")
 	items = slices.DeleteFunc(items, func(item api.CatalogItem) bool {
 		return !a.allowed(policy.CatalogRead, policy.CatalogResource(item.Kind, item.Name))
 	})
@@ -1079,7 +1162,11 @@ func (s *Server) storageProxy(path string) http.HandlerFunc {
 			restricted := slices.Contains(principal(r).Roles, auth.RoleUser)
 			var assigned []string
 			if restricted {
-				access, _ := s.store.AccessFor(principal(r).Subject)
+				access, err := s.store.AccessFor(principal(r).Subject)
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					writeUnavailable(w, "reading the caller's access profile", err)
+					return
+				}
 				assigned = access.Storage.Buckets
 			}
 			filtered := make([]map[string]any, 0)
@@ -2188,6 +2275,10 @@ func writeMutation[T any](w http.ResponseWriter, value T, err error, success int
 		writeJSON(w, success, value)
 		return
 	}
+	if errors.Is(err, store.ErrUnavailable) {
+		writeUnavailable(w, "changing a record", err)
+		return
+	}
 	status, code := http.StatusUnprocessableEntity, "validation_error"
 	if errors.Is(err, store.ErrNotFound) {
 		status, code = http.StatusNotFound, "not_found"
@@ -2240,6 +2331,15 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, api.APIError{Error: code, Message: message})
+}
+
+// writeUnavailable answers a request that failed because the platform's own
+// records could not be read or written, so the caller may try again. The cause
+// can name hosts and tables: it goes to the log, never to the caller.
+func writeUnavailable(w http.ResponseWriter, what string, err error) {
+	log.Printf("%s failed: %q", what, err.Error())
+	w.Header().Set("Cache-Control", "no-store")
+	writeError(w, http.StatusServiceUnavailable, "unavailable", "The platform could not read or save its records. Try again.")
 }
 
 // securityHeaders applies the browser hardening every response needs:

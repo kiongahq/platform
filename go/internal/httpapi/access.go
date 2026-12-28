@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/platform"
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
@@ -67,7 +68,7 @@ func allowedProjectIDs(repository store.Repository, value auth.Principal) map[st
 		allowed[id] = true
 	}
 	if value.Credential == "api_token" {
-		return tokenOwnerProjects(repository, value.Subject, allowed)
+		return tokenOwnerProjects(repository, value, allowed)
 	}
 	for _, project := range repository.Projects() {
 		if project.OwnerSubject == value.Subject {
@@ -80,10 +81,12 @@ func allowedProjectIDs(repository store.Repository, value auth.Principal) map[st
 // tokenOwnerProjects narrows the projects frozen into an API token to those
 // its owner can still reach: projects in the owner's current profile or owned
 // by them. Administrators and operators keep the token's own list; owners
-// without a profile (identity-provider administrators) do too.
-func tokenOwnerProjects(repository store.Repository, owner string, scoped map[string]bool) map[string]bool {
+// without a profile (identity-provider administrators) do too, unless the
+// profile was there when the request started.
+func tokenOwnerProjects(repository store.Repository, value auth.Principal, scoped map[string]bool) map[string]bool {
+	owner := value.Subject
 	access, err := repository.AccessFor(owner)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && (access.Role == auth.RoleAdmin || access.Role == auth.RoleOperator)) {
+	if (errors.Is(err, store.ErrNotFound) && value.OwnerRoles == nil) || (err == nil && (access.Role == auth.RoleAdmin || access.Role == auth.RoleOperator)) {
 		return scoped
 	}
 	if err != nil {
@@ -200,10 +203,15 @@ func filterAgents(items []api.Agent, allowed map[string]bool) []api.Agent {
 	return result
 }
 
+// scopedCatalog is the part of a catalog source that one person may discover.
 type scopedCatalog struct {
-	repository store.Repository
+	repository platform.CatalogSource
 	allowed    map[string]bool
 	authz      *authorizer
+}
+
+func scopeCatalog(repository store.Repository, source platform.CatalogSource, a *authorizer) scopedCatalog {
+	return scopedCatalog{source, allowedProjectIDs(repository, a.principal), a}
 }
 
 func (s scopedCatalog) Models() []api.Model {
@@ -395,6 +403,17 @@ func enforceFunctionResources(repository store.Repository, value auth.Principal,
 	return nil
 }
 
+// storedAgentError is about an agent that is already there, not the new one.
+type storedAgentError struct {
+	id  string
+	err error
+}
+
+func (e storedAgentError) Error() string {
+	return "existing agent " + e.id + " has invalid resources: " + e.err.Error()
+}
+func (e storedAgentError) Unwrap() error { return e.err }
+
 func enforceAgentResources(repository store.Repository, value auth.Principal, req api.DeployAgentRequest) error {
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
@@ -425,7 +444,7 @@ func enforceAgentResources(repository store.Repository, value auth.Principal, re
 		}
 		used, capacityErr := agentCapacity(agent.Autoscaling, agent.Resources, agent.Replicas)
 		if capacityErr != nil {
-			return fmt.Errorf("existing agent %s has invalid resources: %w", agent.ID, capacityErr)
+			return storedAgentError{agent.ID, capacityErr}
 		}
 		if agent.FlowJSON != "" {
 			used.cpuMilli += agentSidecarCPUMilli * int64(used.replicas)
@@ -536,7 +555,11 @@ func pipelineQuantity(value, kind string) (int64, error) {
 // workloads this process is still stopping, so cancel-and-resubmit cannot
 // exceed the concurrency grant while the old Jobs still hold resources.
 func (s *Server) enforceRunQuota(value auth.Principal) error {
-	repository := s.store
+	return s.runQuota(s.store, value)
+}
+
+// runQuota is enforceRunQuota over the runs and projects of repository.
+func (s *Server) runQuota(repository store.Repository, value auth.Principal) error {
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}

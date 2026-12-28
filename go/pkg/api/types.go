@@ -98,6 +98,9 @@ type CreateAPITokenRequest struct {
 	Services      []string `json:"services"`
 	ProjectIDs    []string `json:"project_ids,omitempty"`
 	ExpiresInDays int      `json:"expires_in_days"`
+	// OwnerHasProfile is set by the gateway when the caller had an access
+	// profile. The key is refused if that profile is gone when it is stored.
+	OwnerHasProfile bool `json:"-"`
 }
 
 type CreatedAPIToken struct {

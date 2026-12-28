@@ -26,7 +26,7 @@ func IAM(t *testing.T, repo store.Repository) {
 	if _, err := store.SaveGroup(repo, store.Group{ID: "missing", Name: "x"}, false, "admin"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("update missing group: %v", err)
 	}
-	if got := store.GroupsFor(repo, "bob"); len(got) != 1 || got[0] != "ml-team" {
+	if got, err := store.GroupsFor(repo, "bob"); err != nil || len(got) != 1 || got[0] != "ml-team" {
 		t.Fatalf("membership: %v", got)
 	}
 
@@ -77,11 +77,11 @@ func IAM(t *testing.T, repo store.Repository) {
 	if _, err := store.Attach(repo, "read-p1", "robot", "x", "admin"); err == nil {
 		t.Fatal("unknown principal type must fail")
 	}
-	groups, bindings := store.AttachedBindings(repo, "alice")
-	if len(groups) != 1 || len(bindings) != 1 || bindings[0].Source != "group:ml-team" || bindings[0].Policy.Version != 9 {
+	groups, bindings, err := store.AttachedBindings(repo, "alice")
+	if err != nil || len(groups) != 1 || len(bindings) != 1 || bindings[0].Source != "group:ml-team" || bindings[0].Policy.Version != 9 {
 		t.Fatalf("bindings: %v %+v", groups, bindings)
 	}
-	if _, bindings := store.AttachedBindings(repo, "carol"); len(bindings) != 0 {
+	if _, bindings, err := store.AttachedBindings(repo, "carol"); err != nil || len(bindings) != 0 {
 		t.Fatalf("non-member must have no bindings: %+v", bindings)
 	}
 	if err := store.DeletePolicy(repo, "read-p1", "admin"); !errors.Is(err, store.ErrConflict) {
