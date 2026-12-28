@@ -15,9 +15,12 @@ package k8sexec
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,10 +75,12 @@ func (e *Executor) sleep(ctx context.Context, d time.Duration) error {
 
 var nameUnsafe = regexp.MustCompile(`[^a-z0-9-]+`)
 
-// JobName is a DNS-1123 name unique per run, node and attempt (≤63 chars).
+// JobName is a DNS-1123 name unique per run, node and attempt (≤63 chars). The
+// readable part is cut and cleaned, so the hash tells two similar nodes apart.
 func JobName(runID, node string, attempt int) string {
 	base := nameUnsafe.ReplaceAllString(strings.ToLower(fmt.Sprintf("kn-%s-%s", lastPart(runID, 20), node)), "-")
-	suffix := fmt.Sprintf("-a%d", attempt)
+	sum := sha256.Sum256([]byte(runID + "\x00" + node))
+	suffix := fmt.Sprintf("-%x-a%d", sum[:5], attempt)
 	if len(base)+len(suffix) > 63 {
 		base = base[:63-len(suffix)]
 	}
@@ -177,9 +182,15 @@ func sortedKeys(values map[string]string) []string {
 	return keys
 }
 
-// Run executes a run's container nodes with ready-set scheduling.
-func (e *Executor) Run(ctx context.Context, run api.PipelineRun, jobs []api.PipelineJob, reporter Reporter, maxParallel int) map[string]error {
+// Run executes a run's container nodes with ready-set scheduling. A node in
+// reused succeeded in the run that this one continues: it creates no Job, and
+// its step says what reused has for it.
+func (e *Executor) Run(ctx context.Context, run api.PipelineRun, jobs []api.PipelineJob, reused map[string]string, reporter Reporter, maxParallel int) map[string]error {
 	start := func(ctx context.Context, job api.PipelineJob, dependencies map[string]any) (any, error) {
+		if message, ok := reused[job.Name]; ok {
+			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "skipped", Message: message})
+			return nil, nil
+		}
 		return e.runNode(ctx, run, job, dependencies, reporter)
 	}
 	_, failures := execution.Run(ctx, jobs, run.Parameters, start, func(step, status, message string) {
@@ -197,8 +208,9 @@ func (e *Executor) runNode(ctx context.Context, run api.PipelineRun, job api.Pip
 		env[key] = value
 	}
 	attempts := job.Retries + 1
+	attempt := 1
 	var lastErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
+	for ; ; attempt++ {
 		if ctx.Err() != nil {
 			return nil, e.cancelled(ctx, job, attempt, "", reporter)
 		}
@@ -207,39 +219,107 @@ func (e *Executor) runNode(ctx context.Context, run api.PipelineRun, job api.Pip
 			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: attempt})
 			return nil, err
 		}
-		created, err := e.Client.BatchV1().Jobs(spec.Namespace).Create(ctx, spec, metav1.CreateOptions{})
-		if apierrors.IsAlreadyExists(err) {
-			created, err = e.Client.BatchV1().Jobs(spec.Namespace).Get(ctx, spec.Name, metav1.GetOptions{})
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				// The run was cancelled while the Job was being created; make
-				// sure a Job that did get created does not keep running.
-				e.deleteJob(spec.Namespace, spec.Name)
-				return nil, e.cancelled(ctx, job, attempt, spec.Namespace+"/"+spec.Name, reporter)
+		workload := spec.Namespace + "/" + spec.Name
+		if err := e.create(ctx, spec); err != nil {
+			// Make sure that a Job that did get created does not keep running.
+			if !e.deleteJob(spec) {
+				workload = ""
 			}
-			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: "Kubernetes rejected the Job: " + err.Error(), Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: spec.Name})
+			if ctx.Err() != nil {
+				return nil, e.cancelled(ctx, job, attempt, workload, reporter)
+			}
+			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: spec.Name})
 			return nil, err
 		}
-		reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "running", Message: "Job " + created.Namespace + "/" + created.Name + " created", Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: created.Namespace + "/" + created.Name})
-		outcome, err := e.wait(ctx, run, job, created, attempt, reporter)
+		reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "running", Message: "Job " + workload + " created", Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: workload})
+		outcome, err := e.wait(ctx, run, job, spec, attempt, reporter)
 		if err == nil {
-			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "succeeded", Message: outcome, Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: created.Namespace + "/" + created.Name, ExitCode: intPtr(0)})
+			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "succeeded", Message: outcome, Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: workload, ExitCode: intPtr(0)})
 			return nil, nil
 		}
 		if ctx.Err() != nil {
-			return nil, e.cancelled(ctx, job, attempt, created.Namespace+"/"+created.Name, reporter)
+			if !e.deleteJob(spec) {
+				workload = ""
+			}
+			return nil, e.cancelled(ctx, job, attempt, workload, reporter)
 		}
 		lastErr = err
-		if attempt < attempts && job.RetryBackoffSeconds > 0 {
+		// Only a Job that failed may run again. One that nobody can ask about
+		// may have done its work.
+		if attempt >= attempts || errors.Is(err, errOutcomeUnknown) {
+			break
+		}
+		if job.RetryBackoffSeconds > 0 {
 			if e.sleep(ctx, time.Duration(job.RetryBackoffSeconds)*time.Second) != nil {
 				return nil, e.cancelled(ctx, job, attempt, "", reporter)
 			}
 		}
 	}
-	reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: lastErr.Error(), Attempt: attempts, WorkloadKind: "k8s-job", WorkloadID: e.Namespace(run.ProjectID) + "/" + JobName(run.ID, job.Name, attempts), ExitCode: exitCode(lastErr)})
+	reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: lastErr.Error(), Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: e.Namespace(run.ProjectID) + "/" + JobName(run.ID, job.Name, attempt), ExitCode: exitCode(lastErr)})
 	return nil, lastErr
 }
+
+// createTries is how often a Job is sent to a Kubernetes that does not answer.
+const createTries = 5
+
+// create returns nil once the Job of this attempt exists. It may exist although
+// the answer got lost, so asking again is safe. When the answer stays away, the Job
+// may even have done its work. The error is meant for the run's readers. The UID
+// of the Job goes into spec, since a name alone does not say whose Job it is.
+func (e *Executor) create(ctx context.Context, spec *batchv1.Job) error {
+	for try := 1; ; try++ {
+		made, err := e.Client.BatchV1().Jobs(spec.Namespace).Create(ctx, spec, metav1.CreateOptions{})
+		exists := apierrors.IsAlreadyExists(err)
+		if exists {
+			if made, err = e.Client.BatchV1().Jobs(spec.Namespace).Get(ctx, spec.Name, metav1.GetOptions{}); err == nil && !sameAttempt(made, spec) {
+				return fmt.Errorf("Kubernetes already has another Job named %s/%s. Remove it, then retry the run", spec.Namespace, spec.Name)
+			}
+		}
+		if err == nil {
+			spec.UID = made.UID
+			return nil
+		}
+		log.Printf("create Job %s/%s: %v", spec.Namespace, spec.Name, err)
+		if !unanswered(err) && !exists {
+			return errors.New(refusal(err))
+		}
+		if try == createTries || e.sleep(ctx, e.poll()) != nil {
+			return fmt.Errorf("Kubernetes did not answer about Job %s/%s, so %w", spec.Namespace, spec.Name, errOutcomeUnknown)
+		}
+	}
+}
+
+// sameAttempt reports whether found carries every label that wanted has: the
+// tenant, project, run, node and attempt.
+func sameAttempt(found, wanted *batchv1.Job) bool {
+	for name, value := range wanted.Labels {
+		if found.Labels[name] != value {
+			return false
+		}
+	}
+	return true
+}
+
+// unanswered reports whether Kubernetes neither took nor refused a request.
+func unanswered(err error) bool {
+	switch apierrors.ReasonForError(err) {
+	case metav1.StatusReasonUnknown, metav1.StatusReasonInternalError, metav1.StatusReasonServerTimeout, metav1.StatusReasonTimeout,
+		metav1.StatusReasonTooManyRequests, metav1.StatusReasonServiceUnavailable:
+		return true
+	}
+	return false
+}
+
+// refusal says why there is no Job. The error itself can name hosts and
+// accounts of the cluster, so it stays in the log.
+func refusal(err error) string {
+	if quotaUsedUp(err.Error()) {
+		return "Kubernetes refused the Job: the quota of its namespace is used up."
+	}
+	return fmt.Sprintf("Kubernetes refused the Job (%s). Check the gateway log.", apierrors.ReasonForError(err))
+}
+
+func quotaUsedUp(message string) bool { return strings.Contains(message, "exceeded quota") }
 
 // cancelled reports a node stopped by run cancellation as skipped (the run
 // itself is already cancelled) and returns the context error.
@@ -255,18 +335,43 @@ func (e *Executor) cancelled(ctx context.Context, job api.PipelineJob, attempt i
 // deleteJob removes a Job and, with background propagation, its pods. A
 // delete without a propagation policy orphans the pods, which keeps GPUs
 // and CPUs busy after cancellation. It uses its own context because the
-// run's context is already cancelled.
-func (e *Executor) deleteJob(namespace, name string) {
+// run's context is already cancelled. It removes only the Job of this attempt:
+// one with the UID that create found or, when create got no answer, one with
+// this attempt's labels. It reports whether it deleted one.
+func (e *Executor) deleteJob(spec *batchv1.Job) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	background := metav1.DeletePropagationBackground
-	err := e.Client.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &background})
-	if err != nil && !apierrors.IsNotFound(err) {
-		log.Printf("delete Job %s/%s after cancellation: %v", namespace, name, err)
+	jobs, uid := e.Client.BatchV1().Jobs(spec.Namespace), spec.UID
+	if uid == "" {
+		found, err := jobs.Get(ctx, spec.Name, metav1.GetOptions{})
+		if err != nil {
+			log.Printf("look for Job %s/%s to delete it: %v", spec.Namespace, spec.Name, err)
+			return false
+		}
+		if !sameAttempt(found, spec) {
+			return false
+		}
+		uid = found.UID
 	}
+	background := metav1.DeletePropagationBackground
+	err := jobs.Delete(ctx, spec.Name, metav1.DeleteOptions{PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &uid}})
+	if err != nil && !apierrors.IsNotFound(err) {
+		log.Printf("delete Job %s/%s: %v", spec.Namespace, spec.Name, err)
+	}
+	return err == nil
 }
 
 func intPtr(value int) *int { return &value }
+
+func (e *Executor) poll() time.Duration {
+	if e.Poll == 0 {
+		return 2 * time.Second
+	}
+	return e.Poll
+}
+
+// errOutcomeUnknown is a Job that may have succeeded, may have failed and may still run.
+var errOutcomeUnknown = errors.New("nobody can tell whether it finished. Check what it did before you run this step again")
 
 // nodeError carries the container exit code when Kubernetes reported one.
 type nodeError struct {
@@ -283,23 +388,39 @@ func exitCode(err error) *int {
 	return nil
 }
 
-// wait polls the Job until it finishes, reporting new pod events.
+// wait polls the Job until it finishes, reporting new pod events. When Kubernetes
+// does not answer it goes on asking about the same Job, until that must have ended.
 func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.PipelineJob, created *batchv1.Job, attempt int, reporter Reporter) (string, error) {
-	poll := e.Poll
-	if poll == 0 {
-		poll = 2 * time.Second
-	}
+	workload := created.Namespace + "/" + created.Name
 	seenEvents := map[string]bool{}
+	var silentSince time.Time
 	for {
 		current, err := e.Client.BatchV1().Jobs(created.Namespace).Get(ctx, created.Name, metav1.GetOptions{})
 		if err != nil {
 			if ctx.Err() != nil {
-				e.deleteJob(created.Namespace, created.Name)
 				return "", ctx.Err()
 			}
-			return "", fmt.Errorf("lost Job %s/%s: %w", created.Namespace, created.Name, err)
+			if apierrors.IsNotFound(err) {
+				return "", fmt.Errorf("Job %s no longer exists, so %w", workload, errOutcomeUnknown)
+			}
+			if silentSince.IsZero() {
+				silentSince = e.now()
+				log.Printf("read Job %s: %v", workload, err)
+				reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "running", Message: "Kubernetes does not answer. Asking again about Job " + workload, Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: workload})
+			}
+			if e.now().Sub(silentSince) > time.Duration(*created.Spec.ActiveDeadlineSeconds)*time.Second+time.Minute {
+				return "", fmt.Errorf("Kubernetes no longer answers about Job %s, so %w", workload, errOutcomeUnknown)
+			}
+			if err := e.sleep(ctx, e.poll()); err != nil {
+				return "", err
+			}
+			continue
 		}
-		pods, _ := e.Client.CoreV1().Pods(created.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + created.Name})
+		if current.UID != created.UID {
+			return "", fmt.Errorf("another Job has taken the name %s, so %w", workload, errOutcomeUnknown)
+		}
+		silentSince = time.Time{}
+		pods := e.podsOf(ctx, created)
 		e.reportEvents(ctx, run, job, attempt, created, pods, seenEvents, reporter)
 		for _, condition := range current.Status.Conditions {
 			if condition.Status != corev1.ConditionTrue {
@@ -313,23 +434,29 @@ func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.Pipeli
 				return "", &nodeError{message: message, code: code}
 			}
 		}
-		if err := e.sleep(ctx, poll); err != nil {
-			e.deleteJob(created.Namespace, created.Name)
+		if err := e.sleep(ctx, e.poll()); err != nil {
 			return "", err
 		}
 	}
 }
 
+// podsOf returns the pods of exactly this Job. A pod of an earlier Job of the same
+// name can still be there and has the same label.
+func (e *Executor) podsOf(ctx context.Context, job *batchv1.Job) []corev1.Pod {
+	found, err := e.Client.CoreV1().Pods(job.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + job.Name})
+	if err != nil {
+		return nil // what there is to say about them can wait for the next time
+	}
+	return slices.DeleteFunc(found.Items, func(pod corev1.Pod) bool { return !metav1.IsControlledBy(&pod, job) })
+}
+
 // failureDetail explains a failed Job from its pod's container state.
-func failureDetail(pods *corev1.PodList, condition batchv1.JobCondition) (string, *int) {
+func failureDetail(pods []corev1.Pod, condition batchv1.JobCondition) (string, *int) {
 	message := fmt.Sprintf("Job failed: %s %s", condition.Reason, condition.Message)
 	if condition.Reason == "DeadlineExceeded" {
 		message = "Job exceeded its timeout (activeDeadlineSeconds) and was stopped"
 	}
-	if pods == nil {
-		return strings.TrimSpace(message), nil
-	}
-	for _, pod := range pods.Items {
+	for _, pod := range pods {
 		for _, status := range pod.Status.ContainerStatuses {
 			if terminated := status.State.Terminated; terminated != nil {
 				code := int(terminated.ExitCode)
@@ -347,21 +474,21 @@ func failureDetail(pods *corev1.PodList, condition batchv1.JobCondition) (string
 	return strings.TrimSpace(message), nil
 }
 
-func (e *Executor) reportEvents(ctx context.Context, run api.PipelineRun, job api.PipelineJob, attempt int, created *batchv1.Job, pods *corev1.PodList, seen map[string]bool, reporter Reporter) {
-	objects := []string{created.Name}
-	if pods != nil {
-		for _, pod := range pods.Items {
-			objects = append(objects, pod.Name)
-		}
+func (e *Executor) reportEvents(ctx context.Context, run api.PipelineRun, job api.PipelineJob, attempt int, created *batchv1.Job, pods []corev1.Pod, seen map[string]bool, reporter Reporter) {
+	objects := []metav1.ObjectMeta{created.ObjectMeta}
+	for _, pod := range pods {
+		objects = append(objects, pod.ObjectMeta)
 	}
-	for _, name := range objects {
+	for _, object := range objects {
+		name := object.Name
 		events, err := e.Client.CoreV1().Events(created.Namespace).List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.name=" + name})
 		if err != nil {
 			continue
 		}
 		for _, event := range events.Items {
 			key := string(event.UID) + fmt.Sprint(event.Count)
-			if seen[key] {
+			// Events outlive what they are about, so the name alone is not enough.
+			if seen[key] || event.InvolvedObject.UID != object.UID {
 				continue
 			}
 			seen[key] = true
@@ -373,9 +500,26 @@ func (e *Executor) reportEvents(ctx context.Context, run api.PipelineRun, job ap
 			if at.IsZero() {
 				at = e.now()
 			}
+			kind, message := "k8s-pod", event.Reason+": "+event.Message
+			if event.InvolvedObject.Kind != "Pod" {
+				kind, message = "k8s-job", jobEvent(created.Namespace+"/"+name, event)
+			}
 			reporter.Event(api.LogEntry{Timestamp: at.UTC(), ProjectID: run.ProjectID, PipelineID: run.DefinitionID, RunID: run.ID, Node: job.Name, Attempt: attempt,
-				WorkloadKind: "k8s-pod", WorkloadID: created.Namespace + "/" + name, Source: "k8s", Severity: severity,
-				Message: event.Reason + ": " + event.Message, Context: map[string]any{"object": event.InvolvedObject.Kind + "/" + name, "count": event.Count}})
+				WorkloadKind: kind, WorkloadID: created.Namespace + "/" + name, Source: "k8s", Severity: severity,
+				Message: message, Context: map[string]any{"object": event.InvolvedObject.Kind + "/" + name, "count": event.Count}})
 		}
 	}
+}
+
+// jobEvent says what happened to a Job. Kubernetes' own words about it can quote
+// admission rules and service accounts, so they stay in the log.
+func jobEvent(workload string, event corev1.Event) string {
+	if event.Type != corev1.EventTypeWarning {
+		return event.Reason
+	}
+	log.Printf("Job %s: %s: %s", workload, event.Reason, event.Message)
+	if quotaUsedUp(event.Message) {
+		return event.Reason + ": the quota of the namespace is used up."
+	}
+	return event.Reason + ". Check the gateway log."
 }

@@ -509,6 +509,38 @@ test("project deep links preserve the resource and scaffold sends only server-ap
   assert.deepEqual(navigate.at(-1), { view: "projects", resource: "" });
 });
 
+test("a rerun starts with the parameters of the run that it continues", async () => {
+  const jobs = [{ name: "extract" }, { name: "train", depends_on: ["extract"] }];
+  const flow = (id: string, more: object) => ({ id, name: id, version: "1", project_id: "p1", jobs, overridable: { nodes: true, parameters: ["day", "size", "tag", "note"] }, ...more });
+  const run = (id: string, parameters?: object) => ({
+    id, name: id, definition_id: id, project_id: "p1", status: "failed", parameters, created_at: "2026-12-28T09:00:00Z", updated_at: "2026-12-28T09:05:00Z",
+    steps: [{ name: "extract", status: "succeeded" }, { name: "train", status: "failed", depends_on: ["extract"] }],
+  });
+  const runs = [run("declared", { day: "monday", size: 9, tag: "7", note: "", region: "north" }), run("open", { any: 1 }), run("older")];
+  const definitions = [flow("declared", { parameters: { day: "monday", size: 7, tag: "x", note: "y", region: "south" } }), flow("open", {}), flow("older", { parameters: { day: "monday" } })];
+  setup({
+    "/api/v1/pipelines/runs": { items: runs },
+    "/api/v1/pipelines/definitions": { items: definitions },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+    ...Object.fromEntries(runs.map((item) => [`/api/v1/pipelines/runs/${item.id}`, item])),
+    "POST /api/v1/pipelines/preflight": { allowed: true, checks: [{ status: "pass", message: "Capacity available" }] },
+  });
+  const asked = async (id: string) => {
+    const view = app("pipelines", { resource: id });
+    fireEvent.click(await view.findByRole("button", { name: "Rerun from failure" }));
+    fireEvent.click(await view.findByRole("button", { name: "Check run" }));
+    await view.findByText("Capacity available");
+    const body = calls.filter((call) => call.path === "/api/v1/pipelines/preflight").at(-1)!.body;
+    view.unmount();
+    return body;
+  };
+  const declared = await asked("declared");
+  // region cannot be changed for one run, and day is the default.
+  assert.deepEqual(declared.overrides, { parameters: { size: 9, tag: "7", note: "" }, rerun_from_run_id: "declared" });
+  assert.deepEqual((await asked("open")).parameters, { any: 1 });
+  assert.deepEqual((await asked("older")).overrides, { rerun_from_run_id: "older" });
+});
+
 test("successful preflight is invalidated when run inputs change", async () => {
   setup({
     "/api/v1/pipelines/runs": [],

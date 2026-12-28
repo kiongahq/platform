@@ -128,7 +128,10 @@ func TestRerunFromFailureReusesSucceededNodes(t *testing.T) {
 		t.Fatalf("rerun: %v %s", result.ReusedNodes, failures(result))
 	}
 	run, _ := s.store.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID, Overrides: &api.RunOverrides{RerunFromRunID: previous.ID}}, "admin")
-	reuse := s.priorOutputs(run)
+	reuse, err := s.priorOutputs(run, definition.Jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if rows, _ := reuse["extract"].(map[string]any)["rows"].(float64); rows != 12 || len(reuse) != 1 {
 		t.Fatalf("prior outputs: %#v", reuse)
 	}

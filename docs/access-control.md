@@ -353,9 +353,22 @@ projects, grant, runs or agents cannot be read, the gateway answers 503 and star
 nothing. "Check run" then says which check to try again.
 
 The same holds for the flow, the previous run of a rerun, the owner of each function
-and the connection that says which engine runs it. A schedule whose owner's access
-cannot be read starts nothing for that time. It never runs with the roles of the local
-administrator instead.
+and the connection that says which engine runs it. If the previous run can no longer
+be read once the rerun is recorded, the rerun ends as failed: without it nobody can
+tell which steps succeeded, and they would run again. The gateway keeps what the
+functions of a run return, up to 1 MiB for one run, until every step has succeeded. A
+rerun continues with those outputs, and is refused when a step needs one that was not
+kept. A step whose function was deployed again since runs again, with every step after
+it, because the same name can now do other work. That also holds for a deployment that
+began and failed. The gateway records that one begins before it changes the function; if
+it cannot, it answers 503 and changes nothing.
+
+A rerun of a rerun also takes over what the first one had from the run before it. It
+uses a result only when it uses the result of every step before that one too. If such a
+step has to run again, the steps after it run again as well.
+
+A schedule whose owner's access cannot be read starts nothing for that time. It never
+runs with the roles of the local administrator instead.
 
 If the policies, groups, access profile, projects, runs or entries that decide a
 page cannot be read, a log query answers 503 and an open stream ends with an `error`

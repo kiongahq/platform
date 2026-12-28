@@ -270,6 +270,7 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 			result.add("node selection", "fail", fmt.Sprintf("Selected node %q does not exist.", name))
 		}
 	}
+	effective := ApplyNodeOverrides(definition.Jobs, &overrides)
 	if overrides.RerunFromRunID != "" {
 		previous, err := s.store.Run(overrides.RerunFromRunID)
 		switch {
@@ -282,12 +283,28 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		case previous.Status != "failed" && previous.Status != "cancelled":
 			result.add("rerun from failure", "fail", "Only failed or cancelled runs can be resumed.")
 		default:
-			result.ReusedNodes = reusableNodes(previous)
-			result.add("rerun from failure", "pass", fmt.Sprintf("%d succeeded node(s) are reused from %s; the rest run again.", len(result.ReusedNodes), previous.ID))
+			finished, changed, err := s.finishedSteps(previous, effective, result.Parameters)
+			var refusal rerunRefusal
+			if errors.As(err, &refusal) {
+				result.add("rerun from failure", "fail", refusal.Error())
+				break
+			}
+			if err != nil {
+				result.unread("rerun from failure", "The platform could not read what the previous run left.", err)
+				break
+			}
+			for name := range finished {
+				result.ReusedNodes = append(result.ReusedNodes, name)
+			}
+			sort.Strings(result.ReusedNodes)
+			message := fmt.Sprintf("%d succeeded node(s) are reused from %s; the rest run again.", len(result.ReusedNodes), previous.ID)
+			if len(changed) > 0 {
+				message += " Changed since that run, themselves or a step before them: " + strings.Join(changed, ", ") + "."
+			}
+			result.add("rerun from failure", "pass", message)
 		}
 	}
 
-	effective := ApplyNodeOverrides(definition.Jobs, &overrides)
 	result.Nodes = effective
 	for _, job := range definition.Jobs {
 		if override, ok := overrides.Nodes[job.Name]; ok {
@@ -362,19 +379,6 @@ func hasRegistryPrefix(image string, registries []string) bool {
 		}
 	}
 	return false
-}
-
-// reusableNodes are nodes that succeeded in the previous run; their recorded
-// outputs are passed to the new run instead of re-executing them.
-func reusableNodes(previous api.PipelineRun) []string {
-	var out []string
-	for _, step := range previous.Steps {
-		if step.Status == "succeeded" {
-			out = append(out, step.Name)
-		}
-	}
-	sort.Strings(out)
-	return out
 }
 
 func sortedNames(set map[string]bool) []string {
