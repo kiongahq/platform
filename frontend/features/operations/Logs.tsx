@@ -47,8 +47,20 @@ export function Logs({
   const asked = useRef(0),
     answered = useRef(0),
     lastEarlier = useRef(0),
+    reading = useRef(0),
     first = useRef(before);
   first.current = before;
+  // The live tail stops while the newest lines are read, and starts again behind
+  // the last line of the answer. So a line that it brought never outlives an
+  // answer without it, and nothing arrives after a refusal.
+  const tail = useRef<EventSource | null>(null),
+    tailing = useRef(live);
+  tailing.current = live;
+  const [round, setRound] = useState(0);
+  function stopTail() {
+    tail.current?.close();
+    tail.current = null;
+  }
   function params(extra: RecordData = {}) {
     const { window: time, ...values } = filters;
     const query = new URLSearchParams(
@@ -73,7 +85,10 @@ export function Logs({
       replaced = () => earlier && lastEarlier.current !== turn,
       outdated = () => gone() || replaced() || turn < answered.current;
     if (earlier) lastEarlier.current = turn;
-    const seen = new Set(lines.map((line) => line.sequence));
+    else {
+      reading.current = turn;
+      stopTail();
+    }
     setLoading(true);
     setError("");
     try {
@@ -87,29 +102,32 @@ export function Logs({
         return;
       }
       if (!earlier) answered.current = turn;
-      const next = [...(answer.items || [])].reverse(),
-        last = next.at(-1)?.sequence || 0;
+      const next = [...(answer.items || [])].reverse();
       setPage((old) => {
         const known = old.of === key ? old.lines : [];
         return {
           of: key,
           before: answer.next_before || 0,
-          // Lines that the live tail brought while this page loaded stay below it.
-          lines: earlier
-            ? [...next, ...known]
-            : [...next, ...known.filter((line) => line.tailed && line.sequence > last && !seen.has(line.sequence))],
+          lines: earlier ? [...next, ...known] : next,
         };
       });
-      newest.current = Math.max(newest.current, last);
+      // A page that was withheld as a whole still says how far it reached.
+      if (!earlier) newest.current = next.at(-1)?.sequence || answer.next_before || 0;
     } catch (error) {
       if (outdated()) return;
       if (isRefusal(error)) {
         answered.current = turn;
+        stopTail();
+        setLive(false);
         setPage({ of: key, lines: [], before: 0 });
       }
       setError((error as Error).message);
     } finally {
       if (!gone() && !replaced()) setLoading(false);
+      if (!gone() && reading.current === turn) {
+        reading.current = 0;
+        setRound((value) => value + 1);
+      }
     }
   }
   useEffect(() => {
@@ -148,7 +166,8 @@ export function Logs({
     }
     const controller = new AbortController(),
       turn = ++asked.current;
-    const outdated = () => controller.signal.aborted || shown.current !== key || turn < answered.current;
+    // The live tail may have brought newer lines than an answer asked for before it.
+    const outdated = () => controller.signal.aborted || tailing.current || shown.current !== key || turn < answered.current;
     request<RecordData>(`/api/v1/logs?${params({ order: "desc", limit: 200 })}`, { signal: controller.signal })
       .then((answer) => {
         if (outdated()) return;
@@ -185,11 +204,13 @@ export function Logs({
     return () => window.removeEventListener("kionga:refresh", refresh);
   }, [run]);
   useEffect(() => {
-    if (!live) return;
+    if (!live || reading.current) return;
     const stream = new EventSource(
       `/api/v1/logs/stream?${params({ after: newest.current })}`,
     );
+    tail.current = stream;
     stream.addEventListener("logs", (event) => {
+      if (tail.current !== stream) return;
       try {
         const next = JSON.parse((event as MessageEvent).data);
         setPage((old) => {
@@ -198,12 +219,7 @@ export function Logs({
           return {
             of: key,
             before: old.of === key ? old.before : 0,
-            lines: [
-              ...known,
-              ...next
-                .filter((entry: RecordData) => !seen.has(entry.sequence))
-                .map((entry: RecordData) => ({ ...entry, tailed: true })),
-            ],
+            lines: [...known, ...next.filter((entry: RecordData) => !seen.has(entry.sequence))],
           };
         });
         newest.current = next.at(-1)?.sequence || newest.current;
@@ -211,10 +227,17 @@ export function Logs({
         setError("A log update could not be read.");
       }
     });
-    stream.onerror = () => setError("Live tail is reconnecting.");
-    stream.onopen = () => setError("");
-    return () => stream.close();
-  }, [live, key]);
+    stream.onerror = () => {
+      if (tail.current === stream) setError("Live tail is reconnecting.");
+    };
+    stream.onopen = () => {
+      if (tail.current === stream) setError("");
+    };
+    return () => {
+      stream.close();
+      if (tail.current === stream) tail.current = null;
+    };
+  }, [live, key, round]);
   const change = (field: string, value: string) => {
     setFilters((old) => ({ ...old, [field]: value }));
     const url = new URL(location.href);
