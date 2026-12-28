@@ -86,12 +86,11 @@ test("the talk, the request and the buttons of a run keep one distance", async (
   const request = await box(view);
   const chat = request.parentElement!;
   assert.equal(chat.className, "playground-chat");
-  for (const part of [view.container.querySelector("#design-chat-log"), view.getByRole("button", { name: "Run agent" }).closest("form"), view.getByRole("button", { name: "Cancel run" })])
+  for (const part of [view.container.querySelector("#design-chat-log"), view.getByRole("button", { name: "Run agent" }).closest("form")])
     assert.equal(part!.parentElement, chat, "a part has a distance of its own");
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
   assert.match(css, /\.playground-chat \{ display: grid; gap: var\(--space-4\)/);
   assert.match(css, /\.playground-chat > \* \{ margin-block: 0; \}/);
-  assert.match(css, /\.playground-chat > button \{ justify-self: start; \}/, "a button is as wide as the talk");
   assert.match(css, /\.approval-request fieldset > label \{ margin: 0; \}/, "Approve and Reject are on different lines");
 });
 
@@ -198,4 +197,18 @@ test("saving the last run as a test case suggests words of its reply", async () 
   fireEvent.click(save);
   assert.equal((await view.findByLabelText("Contains") as HTMLInputElement).value, "refund, arrives, Thursday");
   assert.equal((view.getByLabelText("Input") as HTMLTextAreaElement).value, "Where is my refund?");
+});
+
+test("the buttons of a run stand in one row", async () => {
+  const view = start();
+  await box(view);
+  const row = view.getByRole("button", { name: "Run agent" }).parentElement!;
+  assert.equal(row.className, "button-row");
+  const cancel = view.getByRole("button", { name: "Cancel run" }) as HTMLButtonElement;
+  assert.equal(cancel.parentElement, row);
+  assert.equal(cancel.type, "button", "Cancel run would also send the form");
+  events.push({ type: "run.completed", seq: 3, output: "Your refund arrives Thursday." });
+  const save = await view.findByRole("button", { name: "Save last run as test case" }, { timeout: 5000 }) as HTMLButtonElement;
+  assert.equal(save.parentElement, view.getByRole("button", { name: "Run agent" }).parentElement);
+  assert.equal(save.type, "button");
 });

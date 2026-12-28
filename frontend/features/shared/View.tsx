@@ -116,6 +116,7 @@ export function ActionForm({
   onCancel,
   id,
   children,
+  actions,
 }: {
   title?: string;
   fields: Field[];
@@ -127,6 +128,8 @@ export function ActionForm({
   onCancel?: () => void;
   id?: string;
   children?: ReactNode;
+  /** Buttons beside the submit button. Each needs type="button". */
+  actions?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -280,6 +283,7 @@ export function ActionForm({
         >
           {busy ? "Saving…" : submit}
         </button>
+        {actions}
       </div>
     </form>
   );

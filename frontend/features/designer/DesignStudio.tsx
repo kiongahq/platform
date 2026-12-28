@@ -572,45 +572,49 @@ function StudioPanels({
               }
               submit="Run agent"
               onSubmit={start}
+              actions={<>
+                {run && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void execute(() =>
+                        request(`${path}/runs/${run.id}/cancel`, {
+                          method: "POST",
+                          body: {},
+                        }),
+                      )
+                    }
+                  >
+                    Cancel run
+                  </button>
+                )}
+                {last && (
+                  <button
+                    type="button"
+                    disabled={!ready || !writable}
+                    onClick={() => {
+                      const current = caseDraft || { revision: 0, cases: [] };
+                      setCaseDraft({
+                        ...current,
+                        cases: [
+                          ...(current.cases || []),
+                          {
+                            id: `case-${crypto.randomUUID().slice(0, 8)}`,
+                            input: last.input,
+                            expected: {
+                              contains: telling(last.output),
+                            },
+                          },
+                        ],
+                      });
+                      setTab("tests");
+                    }}
+                  >
+                    Save last run as test case
+                  </button>
+                )}
+              </>}
             />
-            {run && (
-              <button
-                onClick={() =>
-                  void execute(() =>
-                    request(`${path}/runs/${run.id}/cancel`, {
-                      method: "POST",
-                      body: {},
-                    }),
-                  )
-                }
-              >
-                Cancel run
-              </button>
-            )}
-            {last && (
-              <button
-                disabled={!ready || !writable}
-                onClick={() => {
-                  const current = caseDraft || { revision: 0, cases: [] };
-                  setCaseDraft({
-                    ...current,
-                    cases: [
-                      ...(current.cases || []),
-                      {
-                        id: `case-${crypto.randomUUID().slice(0, 8)}`,
-                        input: last.input,
-                        expected: {
-                          contains: telling(last.output),
-                        },
-                      },
-                    ],
-                  });
-                  setTab("tests");
-                }}
-              >
-                Save last run as test case
-              </button>
-            )}
             </div>
             {runGraph && <RunGraph graph={runGraph} activity={nodeStatus} />}
             </div>
