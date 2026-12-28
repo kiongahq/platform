@@ -172,7 +172,7 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 			return failed
 		}
 		payload := map[string]any{"id": definition.ID, "revision": definition.Revision, "sha256": definition.SHA256, "jobs": definition.Jobs}
-		reuse, err := s.priorOutputs(run)
+		reuse, err := s.priorOutputs(run, definition.Jobs)
 		if err != nil {
 			return s.failWithoutPrevious(run, err)
 		}
@@ -230,7 +230,7 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 	if run.Provenance != nil && run.Provenance.Overrides != nil {
 		maxParallel = run.Provenance.Overrides.MaxParallelism
 	}
-	reuse, err := s.priorOutputs(run)
+	reuse, err := s.priorOutputs(run, definition.Jobs)
 	if err != nil {
 		s.failWithoutPrevious(run, err)
 		return
@@ -292,6 +292,7 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 					if json.Unmarshal(raw, &output) != nil {
 						output = string(raw)
 					}
+					s.keepOutput(run, job.Name, output)
 					report(api.UpdateRunStepRequest{Step: job.Name, Status: "succeeded", Message: fmt.Sprintf("function %s completed (%d bytes)", job.Function, len(raw)), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
 					return output, nil
 				}
@@ -323,14 +324,17 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 	if err, ok := failures["orchestrator"]; ok {
 		report(api.UpdateRunStepRequest{Step: "orchestrator", Status: "failed", Message: err.Error()})
 	}
+	if len(failures) == 0 && ctx.Err() == nil {
+		if err := s.store.DeleteDocument(functionOutputsKind, run.ID, "pipeline.outputs_deleted", "system"); err != nil && !errors.Is(err, store.ErrNotFound) {
+			log.Printf("pipelines: run %s: deleting the kept outputs failed: %v", run.ID, err)
+		}
+	}
 }
 
-// priorOutputs returns, for a rerun-from-failure, the recorded output of
-// every node that succeeded in the previous run. Outputs are the JSON a node
-// printed last (or its text), as recorded in the step message. With an error
-// nobody knows what succeeded, and the run must not start: it would do finished
-// work again.
-func (s *Server) priorOutputs(run api.PipelineRun) (map[string]any, error) {
+// priorOutputs returns, for a rerun-from-failure, the recorded output of every
+// node that succeeded in the previous run. With an error the run must not start:
+// it would do finished work again, or do the rest with wrong data.
+func (s *Server) priorOutputs(run api.PipelineRun, jobs []api.PipelineJob) (map[string]any, error) {
 	if run.Provenance == nil || run.Provenance.Overrides == nil || run.Provenance.Overrides.RerunFromRunID == "" {
 		return nil, nil
 	}
@@ -338,9 +342,34 @@ func (s *Server) priorOutputs(run api.PipelineRun) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{}
+	out, lost, err := s.finishedSteps(previous, jobs)
+	if err == nil && len(lost) > 0 {
+		err = lostOutputs(lost)
+	}
+	return out, err
+}
+
+// finishedSteps returns the outputs of the steps that succeeded in previous, and
+// the steps whose output one of the jobs still needs although nobody kept it.
+// A container step has the JSON it printed last (or its text) in its message. A
+// function step has only a note there, and its output in functionOutputs.
+func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob) (map[string]any, []string, error) {
+	var kept functionOutputs
+	functions := previous.ExecutionMode == "functions"
+	if functions {
+		var err error
+		if kept, err = store.GetDoc[functionOutputs](s.store, functionOutputsKind, previous.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, nil, err
+		}
+	}
+	out, unkept := map[string]any{}, map[string]bool{}
 	for _, step := range previous.Steps {
 		if step.Status != "succeeded" {
+			continue
+		}
+		if functions {
+			output, ok := kept.Steps[step.Name]
+			out[step.Name], unkept[step.Name] = output, !ok
 			continue
 		}
 		var value any
@@ -352,7 +381,56 @@ func (s *Server) priorOutputs(run api.PipelineRun) (map[string]any, error) {
 		}
 		out[step.Name] = value
 	}
-	return out, nil
+	lost := map[string]bool{}
+	for _, job := range jobs {
+		if _, finished := out[job.Name]; finished {
+			continue
+		}
+		for _, name := range job.DependsOn {
+			if unkept[name] {
+				lost[name] = true
+			}
+		}
+	}
+	return out, sortedNames(lost), nil
+}
+
+// functionOutputs are what the functions of an unfinished run returned, so that a
+// rerun can continue with them. They are deleted once every step has succeeded.
+type functionOutputs struct {
+	ProjectID string         `json:"project_id"`
+	Steps     map[string]any `json:"steps"`
+}
+
+const (
+	functionOutputsKind    = "function_outputs"
+	maxFunctionOutputBytes = 1 << 20 // of one run
+)
+
+// keepOutput stores what a step returned. When that fails the run goes on, and a
+// rerun that needs the output says that it is missing.
+func (s *Server) keepOutput(run api.PipelineRun, step string, output any) {
+	_, err := store.UpdateDoc(s.store, functionOutputsKind, run.ID, func(kept functionOutputs, _ bool) (functionOutputs, error) {
+		if kept.Steps == nil {
+			kept = functionOutputs{ProjectID: run.ProjectID, Steps: map[string]any{}}
+		}
+		kept.Steps[step] = output
+		text, err := json.Marshal(kept)
+		if err == nil && len(text) > maxFunctionOutputBytes {
+			err = errors.New("the outputs of the run are larger than 1 MiB")
+		}
+		return kept, err
+	}, "", "system")
+	if err != nil {
+		log.Printf("pipelines: run %s: the output of step %s was not kept: %v", run.ID, step, err)
+	}
+}
+
+// lostOutputs names steps that succeeded, but whose output nobody has.
+type lostOutputs []string
+
+func (l lostOutputs) Error() string {
+	return "The output of " + strings.Join(l, ", ") + " was not kept, and a later step needs it. Run the whole flow instead."
 }
 
 func reusedFrom(run api.PipelineRun) string {
@@ -365,6 +443,10 @@ func (s *Server) failWithoutPrevious(run api.PipelineRun, err error) api.Pipelin
 	message := "The platform could not read the run that this one continues, so nothing started. Retry the run."
 	if errors.Is(err, store.ErrNotFound) {
 		message = "The run that this one continues no longer exists, so nothing started. Run the whole flow instead."
+	}
+	var lost lostOutputs
+	if errors.As(err, &lost) {
+		message = lost.Error()
 	}
 	failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: message}, "system")
 	return failed

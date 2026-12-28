@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -318,6 +319,145 @@ func TestDamagedRevisionStaysOutOfTheRun(t *testing.T) {
 	text, _ := json.Marshal(run)
 	if err != nil || run.Status != "failed" || !strings.Contains(string(text), "Retry the run.") || strings.Contains(string(text), "json:") {
 		t.Errorf("%v: %s", err, text)
+	}
+}
+
+func TestRollbackToARevisionThatCannotBeReadIsNotMissing(t *testing.T) {
+	handler, data, projectID := definitionServer(t)
+	definition, err := data.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: projectID, Name: "nightly", Version: "1", Jobs: []api.PipelineJob{{Name: "a", Kind: "container", Image: "busybox"}}}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/pipelines/definitions/" + definition.ID + "/revisions/"
+	if _, err = data.UpdateDocument(store.PipelineRevisionKind, definition.ID+"@1", func(json.RawMessage) (any, error) {
+		return map[string]any{"revision": "one"}, nil
+	}, "", "system"); err != nil {
+		t.Fatal(err)
+	}
+	if response := do(t, handler, "POST", path+"1/rollback", ""); response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "json:") {
+		t.Errorf("a damaged revision: %d %s", response.Code, response.Body)
+	}
+	if response := do(t, handler, "POST", path+"9/rollback", ""); response.Code != http.StatusNotFound {
+		t.Errorf("no such revision: %d %s", response.Code, response.Body)
+	}
+}
+
+// A rerun continues with what the functions returned, not with the note about it. When
+// nobody kept that and a step needs it, nothing starts.
+func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
+	f := newLostRecords(t)
+	var mu sync.Mutex
+	invoked, broken := map[string][]any{}, true
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Dependencies any `json:"dependencies"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		name := strings.TrimPrefix(r.URL.Path, "/function/")
+		mu.Lock()
+		defer mu.Unlock()
+		invoked[name] = append(invoked[name], payload.Dependencies)
+		if name == "score" && broken {
+			http.Error(w, "no", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"rows":7}`))
+	}))
+	defer engine.Close()
+	t.Setenv("OPENFAAS_URL", engine.URL)
+	jobs := []api.PipelineJob{{Name: "a", Kind: "function", Function: "extract"}, {Name: "b", Kind: "function", Function: "score", DependsOn: []string{"a"}}}
+	for _, job := range jobs {
+		if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: f.p1, Name: job.Function, Image: "registry.example/x:1"}, "eve", "eve"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flow, err := f.repo.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: f.p1, Name: "two", Version: "1", ExecutionMode: "functions", Jobs: jobs, Overridable: &api.Overridable{Nodes: true}}, "eve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{store: f.repo}
+	request := func(from string) api.SubmitPipelineRequest {
+		request := api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID}
+		if from != "" {
+			request.Overrides = &api.RunOverrides{RerunFromRunID: from}
+		}
+		return request
+	}
+	run := func(from string) (api.PipelineRun, map[string][]any) {
+		t.Helper()
+		mu.Lock()
+		clear(invoked)
+		mu.Unlock()
+		run, err := f.repo.SubmitPipeline(request(from), "eve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		definition, err := server.executionDefinition(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.executeFunctionPipeline(t.Context(), run, definition)
+		if run, err = f.repo.Run(run.ID); err != nil {
+			t.Fatal(err)
+		}
+		return run, invoked
+	}
+	kept := func(id string) functionOutputs {
+		outputs, err := store.GetDoc[functionOutputs](f.repo, functionOutputsKind, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+		return outputs
+	}
+	rows := map[string]any{"a": map[string]any{"rows": 7.0}}
+
+	previous, calls := run("")
+	if previous.Status != "failed" || len(calls["extract"]) != 1 || !reflect.DeepEqual(kept(previous.ID), functionOutputs{ProjectID: f.p1, Steps: rows}) {
+		t.Fatalf("the first run: %+v %v, kept %+v", previous, calls, kept(previous.ID))
+	}
+	server.keepOutput(previous, "large", strings.Repeat("x", maxFunctionOutputBytes))
+	if !reflect.DeepEqual(kept(previous.ID).Steps, rows) {
+		t.Error("an output that is too large replaced what was kept")
+	}
+	mu.Lock()
+	broken = false
+	mu.Unlock()
+	if result := server.preflight(f.person, request(previous.ID)); !result.Allowed || !slices.Equal(result.ReusedNodes, []string{"a"}) {
+		t.Errorf("Check run: %v %s", result.ReusedNodes, failures(result))
+	}
+	rerun, calls := run(previous.ID)
+	if rerun.Status != "succeeded" || len(calls) != 1 || !reflect.DeepEqual(calls["score"], []any{rows}) {
+		t.Errorf("the rerun: %+v, calls %v", rerun, calls)
+	}
+	if kept(rerun.ID).Steps != nil || kept(previous.ID).Steps == nil {
+		t.Error("only the outputs of a run that succeeded go away")
+	}
+
+	lost := func(want string) {
+		t.Helper()
+		result := server.preflight(f.person, request(previous.ID))
+		checks, _ := json.Marshal(result.Checks)
+		if result.Allowed || !strings.Contains(string(checks), want) || strings.Contains(string(checks), "json:") {
+			t.Errorf("Check run: %s", checks)
+		}
+		rerun, calls := run(previous.ID)
+		if text, _ := json.Marshal(rerun); rerun.Status != "failed" || len(calls) != 0 || strings.Contains(string(text), "json:") {
+			t.Errorf("the rerun: %s, calls %v", text, calls)
+		}
+	}
+	if _, err = store.UpdateDoc(f.repo, functionOutputsKind, previous.ID, func(any, bool) (any, error) { return "damaged", nil }, "", "system"); err != nil {
+		t.Fatal(err)
+	}
+	lost("The platform could not read what the previous run left.")
+	if err = f.repo.DeleteDocument(functionOutputsKind, previous.ID, "", "system"); err != nil {
+		t.Fatal(err)
+	}
+	lost("The output of a was not kept, and a later step needs it. Run the whole flow instead.")
+
+	// Where no step needs it, the missing output is no reason to refuse.
+	flow.Jobs[1].DependsOn = nil
+	if out, missing, err := server.finishedSteps(previous, flow.Jobs); err != nil || len(missing) != 0 || len(out) != 1 {
+		t.Errorf("%v %v %v", out, missing, err)
 	}
 }
 

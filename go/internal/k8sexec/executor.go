@@ -15,6 +15,7 @@ package k8sexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -203,8 +204,9 @@ func (e *Executor) runNode(ctx context.Context, run api.PipelineRun, job api.Pip
 		env[key] = value
 	}
 	attempts := job.Retries + 1
+	attempt := 1
 	var lastErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
+	for ; ; attempt++ {
 		if ctx.Err() != nil {
 			return nil, e.cancelled(ctx, job, attempt, "", reporter)
 		}
@@ -213,38 +215,82 @@ func (e *Executor) runNode(ctx context.Context, run api.PipelineRun, job api.Pip
 			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: attempt})
 			return nil, err
 		}
-		created, err := e.Client.BatchV1().Jobs(spec.Namespace).Create(ctx, spec, metav1.CreateOptions{})
-		if apierrors.IsAlreadyExists(err) {
-			created, err = e.Client.BatchV1().Jobs(spec.Namespace).Get(ctx, spec.Name, metav1.GetOptions{})
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				// The run was cancelled while the Job was being created; make
-				// sure a Job that did get created does not keep running.
+		workload := spec.Namespace + "/" + spec.Name
+		if err := e.create(ctx, spec); err != nil {
+			if ctx.Err() != nil || unanswered(err) {
+				// Make sure that a Job that did get created does not keep running.
 				e.deleteJob(spec.Namespace, spec.Name)
-				return nil, e.cancelled(ctx, job, attempt, spec.Namespace+"/"+spec.Name, reporter)
 			}
-			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: "Kubernetes rejected the Job: " + err.Error(), Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: spec.Name})
+			if ctx.Err() != nil {
+				return nil, e.cancelled(ctx, job, attempt, workload, reporter)
+			}
+			err = errors.New(refusal(err))
+			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: spec.Name})
 			return nil, err
 		}
-		reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "running", Message: "Job " + created.Namespace + "/" + created.Name + " created", Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: created.Namespace + "/" + created.Name})
-		outcome, err := e.wait(ctx, run, job, created, attempt, reporter)
+		reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "running", Message: "Job " + workload + " created", Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: workload})
+		outcome, err := e.wait(ctx, run, job, spec, attempt, reporter)
 		if err == nil {
-			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "succeeded", Message: outcome, Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: created.Namespace + "/" + created.Name, ExitCode: intPtr(0)})
+			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "succeeded", Message: outcome, Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: workload, ExitCode: intPtr(0)})
 			return nil, nil
 		}
 		if ctx.Err() != nil {
-			return nil, e.cancelled(ctx, job, attempt, created.Namespace+"/"+created.Name, reporter)
+			return nil, e.cancelled(ctx, job, attempt, workload, reporter)
 		}
 		lastErr = err
-		if attempt < attempts && job.RetryBackoffSeconds > 0 {
+		// Only a Job that failed may run again. One that nobody can ask about
+		// may have done its work.
+		if attempt >= attempts || errors.Is(err, errOutcomeUnknown) {
+			break
+		}
+		if job.RetryBackoffSeconds > 0 {
 			if e.sleep(ctx, time.Duration(job.RetryBackoffSeconds)*time.Second) != nil {
 				return nil, e.cancelled(ctx, job, attempt, "", reporter)
 			}
 		}
 	}
-	reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: lastErr.Error(), Attempt: attempts, WorkloadKind: "k8s-job", WorkloadID: e.Namespace(run.ProjectID) + "/" + JobName(run.ID, job.Name, attempts), ExitCode: exitCode(lastErr)})
+	reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: lastErr.Error(), Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: e.Namespace(run.ProjectID) + "/" + JobName(run.ID, job.Name, attempt), ExitCode: exitCode(lastErr)})
 	return nil, lastErr
+}
+
+// createTries is how often a Job is sent to a Kubernetes that does not answer.
+const createTries = 5
+
+// create returns nil once the Job exists. The Job may exist although the answer
+// got lost. Its name belongs to this attempt alone, so asking again is safe.
+func (e *Executor) create(ctx context.Context, spec *batchv1.Job) error {
+	for try := 1; ; try++ {
+		_, err := e.Client.BatchV1().Jobs(spec.Namespace).Create(ctx, spec, metav1.CreateOptions{})
+		if err == nil || apierrors.IsAlreadyExists(err) {
+			return nil
+		}
+		log.Printf("create Job %s/%s: %v", spec.Namespace, spec.Name, err)
+		if !unanswered(err) || try == createTries || e.sleep(ctx, e.poll()) != nil {
+			return err
+		}
+	}
+}
+
+// unanswered reports whether Kubernetes neither took nor refused a request.
+func unanswered(err error) bool {
+	switch apierrors.ReasonForError(err) {
+	case metav1.StatusReasonUnknown, metav1.StatusReasonInternalError, metav1.StatusReasonServerTimeout, metav1.StatusReasonTimeout,
+		metav1.StatusReasonTooManyRequests, metav1.StatusReasonServiceUnavailable:
+		return true
+	}
+	return false
+}
+
+// refusal says why there is no Job. The error itself can name hosts and
+// accounts of the cluster, so it stays in the log.
+func refusal(err error) string {
+	switch {
+	case unanswered(err):
+		return "Kubernetes did not answer, so the Job did not start. Retry the run."
+	case strings.Contains(err.Error(), "exceeded quota"):
+		return "Kubernetes refused the Job: the quota of its namespace is used up."
+	}
+	return fmt.Sprintf("Kubernetes refused the Job (%s). Check the gateway log.", apierrors.ReasonForError(err))
 }
 
 // cancelled reports a node stopped by run cancellation as skipped (the run
@@ -268,11 +314,21 @@ func (e *Executor) deleteJob(namespace, name string) {
 	background := metav1.DeletePropagationBackground
 	err := e.Client.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &background})
 	if err != nil && !apierrors.IsNotFound(err) {
-		log.Printf("delete Job %s/%s after cancellation: %v", namespace, name, err)
+		log.Printf("delete Job %s/%s: %v", namespace, name, err)
 	}
 }
 
 func intPtr(value int) *int { return &value }
+
+func (e *Executor) poll() time.Duration {
+	if e.Poll == 0 {
+		return 2 * time.Second
+	}
+	return e.Poll
+}
+
+// errOutcomeUnknown is a Job that may have succeeded, may have failed and may still run.
+var errOutcomeUnknown = errors.New("nobody can tell whether it finished. Check what it did before you run this step again")
 
 // nodeError carries the container exit code when Kubernetes reported one.
 type nodeError struct {
@@ -289,13 +345,12 @@ func exitCode(err error) *int {
 	return nil
 }
 
-// wait polls the Job until it finishes, reporting new pod events.
+// wait polls the Job until it finishes, reporting new pod events. When Kubernetes
+// does not answer it goes on asking about the same Job, until that must have ended.
 func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.PipelineJob, created *batchv1.Job, attempt int, reporter Reporter) (string, error) {
-	poll := e.Poll
-	if poll == 0 {
-		poll = 2 * time.Second
-	}
+	workload := created.Namespace + "/" + created.Name
 	seenEvents := map[string]bool{}
+	var silentSince time.Time
 	for {
 		current, err := e.Client.BatchV1().Jobs(created.Namespace).Get(ctx, created.Name, metav1.GetOptions{})
 		if err != nil {
@@ -303,8 +358,24 @@ func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.Pipeli
 				e.deleteJob(created.Namespace, created.Name)
 				return "", ctx.Err()
 			}
-			return "", fmt.Errorf("lost Job %s/%s: %w", created.Namespace, created.Name, err)
+			if apierrors.IsNotFound(err) {
+				return "", fmt.Errorf("Job %s no longer exists, so %w", workload, errOutcomeUnknown)
+			}
+			if silentSince.IsZero() {
+				silentSince = e.now()
+				log.Printf("read Job %s: %v", workload, err)
+				reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "running", Message: "Kubernetes does not answer. Asking again about Job " + workload, Attempt: attempt, WorkloadKind: "k8s-job", WorkloadID: workload})
+			}
+			if e.now().Sub(silentSince) > time.Duration(*created.Spec.ActiveDeadlineSeconds)*time.Second+time.Minute {
+				return "", fmt.Errorf("Kubernetes no longer answers about Job %s, so %w", workload, errOutcomeUnknown)
+			}
+			if err := e.sleep(ctx, e.poll()); err != nil {
+				e.deleteJob(created.Namespace, created.Name)
+				return "", err
+			}
+			continue
 		}
+		silentSince = time.Time{}
 		pods, _ := e.Client.CoreV1().Pods(created.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + created.Name})
 		e.reportEvents(ctx, run, job, attempt, created, pods, seenEvents, reporter)
 		for _, condition := range current.Status.Conditions {
@@ -319,7 +390,7 @@ func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.Pipeli
 				return "", &nodeError{message: message, code: code}
 			}
 		}
-		if err := e.sleep(ctx, poll); err != nil {
+		if err := e.sleep(ctx, e.poll()); err != nil {
 			e.deleteJob(created.Namespace, created.Name)
 			return "", err
 		}

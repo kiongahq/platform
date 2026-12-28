@@ -2,6 +2,7 @@ package k8sexec
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -9,9 +10,11 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	kubetesting "k8s.io/client-go/testing"
 
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -183,6 +186,81 @@ func TestReusedNodesCreateNoJob(t *testing.T) {
 	created, err := c.client.BatchV1().Jobs("").List(ctx, metav1.ListOptions{})
 	if err != nil || len(created.Items) != 1 || created.Items[0].Labels["kionga.dev/node"] != "train" {
 		t.Fatalf("jobs: %+v %v", created.Items, err)
+	}
+}
+
+// A Kubernetes that does not answer says nothing about the Job: the step goes on with
+// the one it has, and never does the work twice. What the error says stays in the log.
+func TestAnUnansweredRequestStartsNoSecondJob(t *testing.T) {
+	jobs := batchv1.SchemeGroupVersion.WithResource("jobs")
+	noAnswer := errors.New("dial tcp 10.0.0.7:6443: connect: connection refused")
+	missing := apierrors.NewNotFound(jobs.GroupResource(), "x")
+	forbidden := apierrors.NewForbidden(jobs.GroupResource(), "x", errors.New("system:serviceaccount:secret-name"))
+	quota := apierrors.NewForbidden(jobs.GroupResource(), "x", errors.New("exceeded quota: secret-name"))
+	always := func(int) bool { return true }
+	first := func(n int) func(int) bool { return func(call int) bool { return call <= n } }
+	for name, test := range map[string]struct {
+		verb    string
+		err     error
+		fails   func(call int) bool
+		creates bool // Kubernetes made the Job, and only its answer is lost
+		status  string
+		message string
+		asked   int // requests that create a Job
+		left    int // Jobs afterwards
+	}{
+		"status, for a while":   {"get", noAnswer, first(3), false, "succeeded", "completed", 1, 1},
+		"status, for good":      {"get", noAnswer, always, false, "failed", "no longer answers about Job", 1, 1},
+		"a Job that is gone":    {"get", missing, always, false, "failed", "no longer exists", 1, 1},
+		"creation, for a while": {"create", noAnswer, first(2), false, "succeeded", "completed", 3, 1},
+		"creation, only lost":   {"create", noAnswer, first(1), true, "succeeded", "completed", 2, 1},
+		"creation, for good":    {"create", noAnswer, always, true, "failed", "did not answer, so the Job did not start", 5, 0},
+		"creation, forbidden":   {"create", forbidden, always, false, "failed", "refused the Job (Forbidden). Check the gateway log.", 1, 0},
+		"creation, no quota":    {"create", quota, always, false, "failed", "the quota of its namespace is used up", 1, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(func(string, string) (bool, int32, string) { return true, 0, "Completed" })
+			calls, asked := 0, 0 // of the one node, one after another
+			c.client.PrependReactor(test.verb, "jobs", func(action kubetesting.Action) (bool, runtime.Object, error) {
+				calls++
+				if !test.fails(calls) {
+					return false, nil, nil
+				}
+				if create, ok := action.(kubetesting.CreateAction); ok && test.creates {
+					_ = c.client.Tracker().Create(jobs, create.GetObject(), action.GetNamespace())
+				}
+				return true, nil, test.err
+			})
+			c.client.PrependReactor("create", "jobs", func(kubetesting.Action) (bool, runtime.Object, error) {
+				asked++
+				return false, nil, nil
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go c.finish(ctx)
+			e, clock := executorFor(c), time.Now()
+			if test.status == "failed" { // time passes between two polls
+				e.Now = func() time.Time { clock = clock.Add(time.Minute); return clock }
+			}
+			rec := &recorder{}
+			failures := e.Run(ctx, api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}, []api.PipelineJob{{Name: "charge", Kind: "container", Image: "img", Retries: 2, TimeoutSeconds: 300}}, nil, rec, 1)
+			last := rec.steps[len(rec.steps)-1]
+			left, err := c.client.BatchV1().Jobs("").List(ctx, metav1.ListOptions{})
+			if err != nil || last.Status != test.status || last.Attempt != 1 || !strings.Contains(last.Message, test.message) || (len(failures) == 0) != (test.status == "succeeded") {
+				t.Errorf("%v %v %+v", err, failures, last)
+			}
+			if asked != test.asked || len(left.Items) != test.left {
+				t.Errorf("%d requests for a Job, %d Jobs left; want %d and %d", asked, len(left.Items), test.asked, test.left)
+			}
+			for _, step := range rec.steps {
+				if strings.Contains(step.Message, "10.0.0.7") || strings.Contains(step.Message, "secret-name") {
+					t.Errorf("the step says %q", step.Message)
+				}
+			}
+			if name == "status, for a while" && !strings.Contains(rec.steps[1].Message, "Kubernetes does not answer. Asking again about Job kionga-prj-1/") {
+				t.Errorf("steps: %+v", rec.steps)
+			}
+		})
 	}
 }
 

@@ -180,7 +180,10 @@ nothing. "Check run" then says which check to try again.
 The same holds for the flow, the previous run of a rerun, the owner of each function
 and the connection that says which engine runs it. If the previous run can no longer
 be read once the rerun is recorded, the rerun ends as failed: without it nobody can
-tell which steps succeeded, and they would run again. A schedule whose owner's access
+tell which steps succeeded, and they would run again. The gateway keeps what the
+functions of a run return, up to 1 MiB for one run, until every step has succeeded. A
+rerun continues with those outputs, and is refused when a step needs one that was not
+kept. A schedule whose owner's access
 cannot be read starts nothing for that time. It never runs with the roles of the local
 administrator instead.
 
