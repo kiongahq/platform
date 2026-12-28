@@ -44,7 +44,7 @@ afterEach(() => {
   cleanup();
   globalThis.fetch = originalFetch;
 });
-function start() {
+function start(send = true) {
   const view = render(
     <>
       <input aria-label="Elsewhere" />
@@ -52,6 +52,7 @@ function start() {
         onSettingsChange={() => {}} onOutputChange={() => {}} onNodeStatus={() => {}} />
     </>,
   );
+  if (!send) return view;
   const input = view.getByRole("textbox", { name: "Message" });
   fireEvent.change(input, { target: { value: "Where is my refund?" } });
   fireEvent.submit(input.closest("form")!);
@@ -79,6 +80,15 @@ test("an approval shows the step and the whole text as plain text, beside the wa
   assert.match(css, /\.approval-text \{[^}]*white-space: pre-wrap/);
   assert.match(css, /\.approval-request \{[^}]*overflow-wrap: anywhere/);
   assert.match(css, /\.resource-detail \{[^}]*grid-template-columns: minmax\(0,1fr\)/, "a long JSON line widens the page");
+});
+
+test("a talk that has not begun leaves no gap above the form, and is still announced", () => {
+  const log = start(false).container.querySelector("#design-chat-log")!;
+  assert.ok(log.matches(".playground-chat > .chat-log:empty"), log.outerHTML);
+  assert.equal(log.getAttribute("role"), "log");
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  // display: none would take it from a screen reader, which then misses the first message.
+  assert.match(css, /\.playground-chat > \.chat-log:empty \{ position: absolute; \}/);
 });
 
 test("the talk, the request and the buttons of a run keep one distance", async () => {
