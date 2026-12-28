@@ -205,6 +205,7 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
   const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
   const node = nodes[0], bad = (change: object) => ({ nodes: [{ ...node, ...change }, nodes[1]], edges });
   const long = Array.from({ length: 301 }, () => edges[0]);
+  const huge = (content: object) => JSON.stringify(content).replace("12345", "1e999"); // more than a number can hold
   for (const [content, issue] of [
     ["this is not a graph", "it is not a JSON file"],
     ["", "it is not a JSON file"],
@@ -224,10 +225,10 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
     [bad({ id: "output" }), "two nodes have the ID output"],
     [bad({ name: 7 }), "the name or group of node 1 is not text"],
     [bad({ group: {} }), "the name or group of node 1 is not text"],
-    [bad({ x: "left" }), "the position of node 1 is not a number"],
-    [JSON.stringify(bad({ x: 12345 })).replace("12345", "1e999"), "the position of node 1 is not a number"],
-    [bad({ config: ["a"] }), "the configuration of node 1 has a value that is not text, a number, or true or false"],
-    [bad({ config: { template: { a: 1 } } }), "the configuration of node 1 has a value that is not text, a number, or true or false"],
+    [bad({ x: "left" }), "the position of node 1 is not a usable number"],
+    [huge(bad({ x: 12345 })), "the position of node 1 is not a usable number"],
+    [bad({ config: ["a"] }), "the configuration of node 1 has a value that is not text, a usable number, or true or false"],
+    [bad({ config: { template: { a: 1 } } }), "the configuration of node 1 has a value that is not text, a usable number, or true or false"],
     [{ nodes, edges: [edges[0], { from: "input" }] }, "connection 2 does not join two nodes of the graph"],
     [{ nodes, edges: [null] }, "connection 1 does not join two nodes of the graph"],
     [{ nodes, edges: [{ ...edges[0], from_port: {} }] }, "the ports of connection 1 are not text"],
@@ -236,6 +237,9 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
     [{ nodes, edges, schema_version: 1.5 }, "its schema version is not a whole number"],
     [{ nodes, edges, schema_version: 1e20 }, "its schema version is out of range"],
     [{ nodes, edges, settings: { max_tokens: 1e20 } }, "its maximum tokens is out of range"],
+    [huge({ nodes, edges, settings: { max_tokens: 12345 } }), "its maximum tokens is out of range"],
+    [huge({ nodes, edges, settings: { max_tokens: -12345 } }), "its maximum tokens is out of range"],
+    [huge(bad({ config: { limit: 12345 } })), "the configuration of node 1 has a value that is not text, a usable number, or true or false"],
     [{ nodes, edges, settings: { max_steps: "many" } }, "its maximum execution steps is not a whole number"],
     [{ nodes, edges, settings: { max_steps: 1.5 } }, "its maximum execution steps is not a whole number"],
     [{ nodes, edges, settings: "fast" }, "its settings or reply format cannot be read"],
@@ -245,6 +249,9 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
     [{ nodes, edges, output: "json" }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: { format: "json", required_keys: "a" } }, "its settings or reply format cannot be read"],
   ] as [unknown, string][]) {
+    // The page may still show the same words about the file before, so each file is read here as well.
+    const text = await file(content).text();
+    assert.throws(() => importGraph(text, "p1"), (failure: Error) => failure.message.includes(`${issue}.`), text.slice(0, 200));
     fireEvent.change(input, { target: { files: [file(content)] } });
     await view.findByText(`This file cannot be imported: ${issue}. The open design is unchanged.`);
     assert.equal(view.container.querySelectorAll(".design-node").length, 2, issue);
@@ -427,6 +434,10 @@ test("a design without a name for itself or a node is not exported, because it w
   const back = importGraph(exportGraph({ ...draft, name, nodes: [{ ...first, name }, ...others] }), "p1");
   assert.deepEqual([back.name, back.nodes[0].name], [name, name]);
   assert.deepEqual(graphIssues(back), []);
+  // A name with many spaces in it takes no longer than any other.
+  const spaced = `a${" ".repeat(200000)}b`, start = performance.now();
+  assert.equal(graphPayload(importGraph(exportGraph({ ...draft, name: spaced }), "p1")).name, spaced);
+  assert.ok(performance.now() - start < 2000, `${performance.now() - start} ms`);
   // It is saved as the server would keep it: only what the server calls a space goes.
   for (const [given, saved] of [["\ufeffDesk\ufeff", "\ufeffDesk\ufeff"], ["\u0085 Desk\u00a0\n", "Desk"], ["a  b", "a  b"]]) {
     const payload = graphPayload(importGraph(exportGraph({ ...draft, name: given, description: given }), "p1"));

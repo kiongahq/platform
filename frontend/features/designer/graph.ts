@@ -191,14 +191,25 @@ export function fromGraph(
 const plain = (value: unknown): value is Entity =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 /** Text without the spaces around it, by the server's rules: they differ from trim() in two characters. */
-const trimmed = (text: string) => text.replace(/^(?:[^\S\ufeff]|\u0085)+|(?:[^\S\ufeff]|\u0085)+$/g, "");
+const space = /[^\S\ufeff]|\u0085/;
+function trimmed(text: string) {
+  let from = 0,
+    to = text.length;
+  while (from < to && space.test(text[from])) from++;
+  while (from < to && space.test(text[to - 1])) to--;
+  return text.slice(from, to);
+}
 const filled = (value: unknown) => typeof value === "string" && trimmed(value) !== "";
 const none = (value: unknown) => value === undefined || value === null;
 const optional = (value: unknown, type: string) =>
   none(value) || (typeof value === type && (type !== "number" || Number.isFinite(value)));
 /** The server reads these as whole numbers and refuses any other. Says what is wrong, or "". */
 const wholeIssue = (value: unknown) =>
-  none(value) || Number.isSafeInteger(value) ? "" : Number.isInteger(value) ? "is out of range" : "is not a whole number";
+  none(value) || Number.isSafeInteger(value)
+    ? ""
+    : Number.isInteger(value) || value === Infinity || value === -Infinity // as JSON.parse reads 1e999
+      ? "is out of range"
+      : "is not a whole number";
 const limitNames: Record<string, string> = {
   max_steps: "maximum execution steps", timeout_seconds: "timeout", max_tokens: "maximum tokens",
 };
@@ -224,12 +235,12 @@ function importIssue(graph: unknown) {
     if (!optional(node.name, "string") || !optional(node.group, "string"))
       return `the name or group of ${which} is not text`;
     if (!optional(node.x, "number") || !optional(node.y, "number"))
-      return `the position of ${which} is not a number`;
+      return `the position of ${which} is not a usable number`;
     if (
       !optional(node.config, "object") || Array.isArray(node.config) ||
-      Object.values(node.config || {}).some((value) => value !== null && !["string", "number", "boolean"].includes(typeof value))
+      Object.values(node.config || {}).some((value) => !["string", "number", "boolean"].some((type) => optional(value, type)))
     )
-      return `the configuration of ${which} has a value that is not text, a number, or true or false`;
+      return `the configuration of ${which} has a value that is not text, a usable number, or true or false`;
   }
   for (const [index, edge] of (graph.edges || []).entries()) {
     const which = `connection ${index + 1}`;
