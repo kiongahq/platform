@@ -52,6 +52,8 @@ type Validation = {
   sha256?: string;
   layers?: string[][];
   issues: Issue[];
+  /** The content of the form that was checked. */
+  about?: Definition;
 };
 /** What the form calls the parts that the gateway names by their address in the YAML. */
 const FIELD_NAMES: [RegExp, string][] = [
@@ -76,11 +78,25 @@ const FIELD_NAMES: [RegExp, string][] = [
   [/^spec\.triggers\[\d+\]\.cron$/, "Cron expression"],
   [/^spec\.triggers\[\d+\]\.timezone$/, "Timezone"],
 ];
+const schedulesOf = (triggers: Entity[] = []) =>
+  triggers
+    .map(
+      (trigger, index) => ({ ...trigger, index }) as Entity & { index: number },
+    )
+    .filter((trigger) => trigger.type === "schedule");
+/** Tells the schedules of a flow with several apart, by their order in the form. */
+const scheduleName = (triggers: Entity[] | undefined, index: number) => {
+  const schedules = schedulesOf(triggers),
+    position = schedules.findIndex((schedule) => schedule.index === index);
+  return schedules.length > 1 && position >= 0 ? `Schedule ${position + 1}` : "";
+};
 /** The part of the flow that an issue is about. The YAML has lines and addresses, the form has fields. */
-const issuePlace = (issue: Issue, mode: "form" | "yaml") => {
-  const field = FIELD_NAMES.find(([address]) => address.test(issue.path || ""))?.[1];
+const issuePlace = (issue: Issue, mode: "form" | "yaml", triggers?: Entity[]) => {
+  const field = FIELD_NAMES.find(([address]) => address.test(issue.path || ""))?.[1],
+    trigger = /^spec\.triggers\[(\d+)\]/.exec(issue.path || "");
   return [
     issue.node && `Node ${issue.node}`,
+    mode === "form" && trigger && scheduleName(triggers, Number(trigger[1])),
     issue.line && `Line ${issue.line}`,
     mode === "form" && field ? field : (mode === "yaml" || (!issue.node && !issue.line)) && issue.path,
   ]
@@ -88,13 +104,13 @@ const issuePlace = (issue: Issue, mode: "form" | "yaml") => {
     .join(", ");
 };
 /** Says what is wrong with a flow, not only how much. The full list is under the form. */
-function issueSummary(issues: Issue[] = [], mode: "form" | "yaml") {
+function issueSummary(issues: Issue[] = [], mode: "form" | "yaml", triggers?: Entity[]) {
   if (!issues.length) return "Not valid";
   // Every new flow starts here. It is the next step rather than a mistake.
   if (issues.length === 1 && issues[0].path === "metadata.project" && !issues[0].line)
     return "Choose a project for this flow.";
   const [first] = issues,
-    place = issuePlace(first, mode);
+    place = issuePlace(first, mode, triggers);
   return `${issues.length === 1 ? "1 issue" : `${issues.length} issues. The first`}: ${place && `${place}: `}${first.message}`;
 }
 const DISCARD =
@@ -392,7 +408,7 @@ function FlowEditor({
         body,
       });
       if (order === sequence.current) {
-        setValidation(result);
+        setValidation({ ...result, about: definition });
         setError("");
       }
       return result;
@@ -511,16 +527,13 @@ function FlowEditor({
   }
   const graphJobs = validation?.request?.jobs || definition.jobs;
   const selectedNode = graphJobs.find((job) => job.name === selectedName);
-  const schedulesOf = (triggers: Entity[] = []) =>
-    triggers
-      .map(
-        (trigger, index) => ({ ...trigger, index }) as Entity & { index: number },
-      )
-      .filter((trigger) => trigger.type === "schedule");
   const schedules = schedulesOf(definition.triggers);
-  // Pause and resume act on the saved flow by position, so they list what is saved.
+  const numbered = (index: number, label: string) =>
+    [scheduleName(definition.triggers, index), label].filter(Boolean).join(", ");
+  // An answer marks no field once the flow has changed: the field may be right by now.
   const wrong = (path: string) =>
-    (refused && validation?.issues?.some((issue) => issue.path === path)) || undefined;
+    (refused && validation?.about === definition && validation.issues?.some((issue) => issue.path === path)) || undefined;
+  // Pause and resume act on the saved flow by position, so they list what is saved.
   const activeSchedules = schedulesOf(definitionQuery.data?.triggers);
   return (
     <>
@@ -564,7 +577,7 @@ function FlowEditor({
               {validation
                 ? validation.valid
                   ? `${validation.request.jobs?.length || 0} nodes, ${validation.layers?.length || 0} stages, valid`
-                  : issueSummary(validation.issues, mode)
+                  : issueSummary(validation.issues, mode, validation.request?.triggers)
                 : "Validating…"}
             </span>
             <button type="button" onClick={() => void validate()}>
@@ -1028,7 +1041,7 @@ function FlowEditor({
               {schedules.map((schedule, i) => (
                 <div className="form-grid" key={schedule.index}>
                   <label>
-                    Cron expression
+                    {numbered(schedule.index, "Cron expression")}
                     <input
                       id={i === 0 ? "definition-cron" : undefined}
                       aria-invalid={wrong(`spec.triggers[${schedule.index}].cron`)}
@@ -1046,7 +1059,7 @@ function FlowEditor({
                     />
                   </label>
                   <label>
-                    Timezone
+                    {numbered(schedule.index, "Timezone")}
                     <input
                       id={i === 0 ? "definition-timezone" : undefined}
                       aria-invalid={wrong(`spec.triggers[${schedule.index}].timezone`)}
@@ -1085,9 +1098,10 @@ function FlowEditor({
           </div>
           </TabPanel>
           <ul id="definition-issues" className="issue-list" role="list">
-            {validation?.issues?.map((issue, index) => (
-              <li key={index}>
-                {issuePlace(issue, mode) && <><strong>{issuePlace(issue, mode)}:</strong>{" "}</>}
+            {validation?.issues?.map((issue, index) => {
+              const place = issuePlace(issue, mode, validation.request?.triggers);
+              return <li key={index}>
+                {place && <><strong>{place}:</strong>{" "}</>}
                 {issue.message}
                 {issue.line && mode === "yaml" && (
                   <button
@@ -1108,8 +1122,8 @@ function FlowEditor({
                     Go to line
                   </button>
                 )}
-              </li>
-            ))}
+              </li>;
+            })}
           </ul>
           <Feedback error={error} />
           <PageNotice message={notice} onDismiss={() => setNotice("")} />

@@ -103,7 +103,7 @@ test("the schedules that can be paused are those of the saved flow", async () =>
   const { view } = await editor();
   const active = within(view.getByRole("heading", { name: "Active schedules" }).closest("section")!);
   active.getByText("0 1 * * *");
-  fireEvent.change(view.getAllByLabelText("Cron expression")[0], { target: { value: "5 5 * * *" } });
+  fireEvent.change(view.getByLabelText("Schedule 1, Cron expression"), { target: { value: "5 5 * * *" } });
   active.getByText("0 1 * * *");
   assert.equal(active.queryAllByText("5 5 * * *").length, 0, "an edit that is not saved does not run yet");
 });
@@ -171,16 +171,53 @@ test("a refused save names the wrong field as the form does, and marks only that
   const { view } = await editor({ ...PROJECT, [VALIDATE]: (body: any) => ({ ...checked(body), valid: !issues.length, issues, yaml: "kind: Pipeline" }), [READ]: { ...saved(2), jobs: [{ name: "train", kind: "container", image: "train:1", depends_on: [] }] }, [SAVE]: { id: "a", revision: 3 } });
   const marked = () => [...view.container.querySelectorAll<HTMLElement>("[aria-invalid=true]")].map((field) => field.dataset.field || field.id);
   const listed = () => [...view.container.querySelectorAll("#definition-issues strong")].map((place) => place.textContent);
-  await waitFor(() => assert.deepEqual(listed(), ["Cron expression:", "Node train, CPU:", "Node train, Retry backoff:"]));
+  await waitFor(() => assert.deepEqual(listed(), ["Schedule 1, Cron expression:", "Node train, CPU:", "Node train, Retry backoff:"]));
   assert.equal(marked().length, 0, "nobody tried to save yet");
   fireEvent.click(view.getByRole("button", { name: "Save flow" }));
   await view.findByText("Fix the issues listed above before saving.");
   assert.deepEqual(marked(), ["cpu", "retry_backoff_seconds", "definition-cron"]);
   issues = [];
-  fireEvent.input(view.getAllByLabelText("Cron expression")[0], { target: { value: "0 3 * * *" } });
+  fireEvent.input(view.getByLabelText("Schedule 1, Cron expression"), { target: { value: "0 3 * * *" } });
   await waitFor(() => assert.equal(marked().length, 0), { timeout: 5000 });
   fireEvent.click(view.getByRole("button", { name: "Save flow" }));
   await view.findByText("Saved as revision 3.");
+});
+
+test("with several schedules an issue says which one, as the form numbers them", async () => {
+  const cron = (cron: string) => ({ type: "schedule", cron, timezone: "UTC" });
+  const triggers = [cron("0 1 * * *"), { type: "event", topic: "t" }, cron("bad")];
+  const issues = [{ path: "spec.triggers[2].cron", message: "cron is invalid" }, { path: "spec.triggers[0].timezone", message: "is no timezone" }, { path: "spec.triggers[1].topic", message: "is no topic" }];
+  const { view } = await editor({ ...PROJECT, [VALIDATE]: (body: any) => ({ ...checked(body), valid: false, issues }), [READ]: { ...saved(2), triggers } });
+  const listed = () => [...view.container.querySelectorAll("#definition-issues strong")].map((place) => place.textContent);
+  await waitFor(() => assert.deepEqual(listed(), ["Schedule 2, Cron expression:", "Schedule 1, Timezone:", "spec.triggers[1].topic:"]));
+  view.getByText("3 issues. The first: Schedule 2, Cron expression: cron is invalid");
+  assert.equal((view.getByLabelText("Schedule 2, Cron expression") as HTMLInputElement).value, "bad");
+  assert.equal((view.getByLabelText("Schedule 1, Timezone") as HTMLInputElement).value, "UTC");
+  assert.equal(view.queryAllByLabelText("Cron expression").length, 0);
+  view.unmount();
+  const { view: one } = await editor({ ...PROJECT, [VALIDATE]: (body: any) => ({ ...checked(body), valid: false, issues: issues.slice(1, 2) }), [READ]: { ...saved(2), triggers: triggers.slice(0, 2) } });
+  await one.findByText("1 issue: Timezone: is no timezone");
+  assert.equal((one.getByLabelText("Cron expression") as HTMLInputElement).value, "0 1 * * *", "a single schedule needs no number");
+});
+
+test("a corrected field loses its mark at once, and gets it back when it is still wrong", async () => {
+  let answer: (() => void) | undefined, slow = false;
+  const issues = [{ path: "metadata.name", message: "is no name" }];
+  const { view, name } = await editor({ ...PROJECT, [VALIDATE]: async (body: any) => {
+    if (slow) await new Promise<void>((done) => { answer = done; });
+    return { ...checked(body), valid: false, issues };
+  } });
+  const mark = () => name().getAttribute("aria-invalid");
+  fireEvent.click(view.getByRole("button", { name: "Save flow" }));
+  await view.findByText("Fix the issues listed above before saving.");
+  assert.equal(mark(), "true");
+  slow = true;
+  fireEvent.input(name(), { target: { value: "edited" } });
+  assert.equal(mark(), null, "the mark is about the old name");
+  await waitFor(() => assert.ok(answer), { timeout: 5000 });
+  assert.equal(mark(), null, "the new name is still being checked");
+  answer!();
+  await waitFor(() => assert.equal(mark(), "true"), { timeout: 5000 });
 });
 
 test("the message of a saved flow goes with the next edit", async () => {
