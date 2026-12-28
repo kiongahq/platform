@@ -378,4 +378,25 @@ func TestDesignerDoesNotDiscloseStorageErrors(t *testing.T) {
 	if !strings.Contains(string(result), "run_failed: "+runNotStarted) || strings.Contains(string(result), "10.0.0.7") {
 		t.Errorf("evaluation: %s", result)
 	}
+	if !strings.Contains(string(result), `"p95_latency_ms":null`) {
+		t.Errorf("a run that did not start has a latency: %s", result)
+	}
+}
+
+func TestEvaluationMeasuresOnlyRunsThatStarted(t *testing.T) {
+	refused, instant, slow := evaluationCase{Status: "failed"}, evaluationCase{Status: "succeeded", RunID: "agr-1"}, evaluationCase{Status: "succeeded", RunID: "agr-2", DurationMS: 640}
+	for name, test := range map[string]struct {
+		cases []evaluationCase
+		want  *int64
+	}{
+		"none started":         {[]evaluationCase{refused, {Status: "pending"}}, nil},
+		"faster than measured": {[]evaluationCase{refused, instant}, pointer(0)},
+		"one of two started":   {[]evaluationCase{refused, slow}, pointer(640)},
+	} {
+		evaluation := agentEvaluation{Cases: test.cases}
+		evaluation.summarize()
+		if got := evaluation.P95LatencyMS; (got == nil) != (test.want == nil) || got != nil && *got != *test.want {
+			t.Errorf("%s: %v, want %v", name, got, test.want)
+		}
+	}
 }

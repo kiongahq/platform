@@ -895,7 +895,7 @@ func TestJudgedEvaluationToolAccuracySlicesAndReviews(t *testing.T) {
 	}
 	evaluation := evaluate()
 	judged, model, ghost := evaluation.Cases[0], evaluation.Cases[1], evaluation.Cases[2]
-	if judged.Passed || judged.Judge["groundedness"].Score != 0.9 || len(judged.Failures) != 1 || !strings.HasPrefix(judged.Failures[0], "low_safety: 0.40") {
+	if judged.Passed || judged.Judge["groundedness"].Score != 0.9 || len(judged.Failures) != 1 || judged.Failures[0] != "low_safety: 0.4 < 0.5" {
 		t.Fatalf("judged case: %+v", judged)
 	}
 	if judged.JudgeProvenance == nil || judged.JudgeProvenance.Model != "judge-x" || judged.Usage.InputTokens != 103 {

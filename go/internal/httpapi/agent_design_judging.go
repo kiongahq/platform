@@ -226,7 +226,7 @@ func judgeCase(ctx context.Context, item fixtureCase, run designRun, result *eva
 	result.Usage.CostUSD += verdict.Usage.CostUSD
 	for _, criterion := range judge.Criteria {
 		if score := verdict.Scores[criterion].Score; score < judge.minScore() {
-			result.Failures = append(result.Failures, fmt.Sprintf("low_%s: %.2f < %.2f", criterion, score, judge.minScore()))
+			result.Failures = append(result.Failures, fmt.Sprintf("low_%s: %v < %v", criterion, score, judge.minScore()))
 		}
 	}
 }

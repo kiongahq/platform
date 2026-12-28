@@ -58,7 +58,7 @@ type agentEvaluation struct {
 	Completed        int                `json:"completed"`
 	PassRate         float64            `json:"pass_rate"`
 	Passed           bool               `json:"passed"`
-	P95LatencyMS     int64              `json:"p95_latency_ms"`
+	P95LatencyMS     *int64             `json:"p95_latency_ms"` // null when no case has run
 	CostUSD          float64            `json:"cost_usd"`
 	InputTokens      int                `json:"input_tokens"`
 	OutputTokens     int                `json:"output_tokens"`
@@ -155,7 +155,10 @@ func (e *agentEvaluation) summarize() {
 		if item.Passed {
 			passed++
 		}
-		durations = append(durations, item.DurationMS)
+		// A run that did not start took no time that could be measured.
+		if item.RunID != "" {
+			durations = append(durations, item.DurationMS)
+		}
 		e.CostUSD += item.Usage.CostUSD
 		e.InputTokens += item.Usage.InputTokens
 		e.OutputTokens += item.Usage.OutputTokens
@@ -173,7 +176,7 @@ func (e *agentEvaluation) summarize() {
 	if e.Status == "completed" && e.missedFormat() {
 		e.Passed, e.Error = false, missedFormatMessage
 	}
-	e.P95LatencyMS = percentile(durations, 0.95)
+	_, e.P95LatencyMS, _ = percentiles(durations)
 	e.summarizeJudging()
 }
 

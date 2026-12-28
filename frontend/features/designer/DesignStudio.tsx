@@ -41,7 +41,7 @@ type StudioProps = {
 const LATENCY = "p95_latency_ms";
 /** What evaluations and their comparison measure. */
 const MEASURED = [
-  // Before its first case an evaluation holds 0, which nobody measured.
+  // Evaluations from before this was null hold a 0 that nobody measured.
   { key: LATENCY, label: "P95 latency", render: (item: Entity) => duration(item.completed === 0 ? undefined : item[LATENCY]) },
   { key: "cost_usd", label: "Cost", render: (item: Entity) => cost(item.cost_usd) },
 ];
@@ -50,8 +50,9 @@ const finished = (evaluation: Entity) => evaluation.status === "completed";
 const soFar = (evaluation: Entity, text: string) => (finished(evaluation) ? text : `${text} so far`);
 const inWords = (parts: Record<string, unknown> | undefined, word: (name: string, value: any) => string) =>
   Object.entries(parts || {}).map(([name, value]) => word(name, value)).join(", ");
-// Rounded to two places, 0.699 would read as the 0.7 that it missed.
-const score = (value: number) => Number(value.toPrecision(6));
+// Rounded, 0.699 would read as the 0.7 that it missed. Fifteen digits hold every
+// score as the judge gave it, and only drop what adding up binary numbers leaves.
+const score = (value: number) => Number(value.toPrecision(15));
 /** Each design gets its own panels, so an answer that arrives after another design was opened changes nothing there. */
 export function DesignStudio(props: StudioProps) {
   const { draft } = props;
