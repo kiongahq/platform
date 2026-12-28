@@ -4,6 +4,7 @@ import {CodeEditor} from "@/components/ui/CodeEditor";
 import { useEffect, useRef, useState } from "react";
 import { request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import { cost, duration } from "@/lib/measures";
 import { items, type Entity } from "@/lib/types";
 import {
   ActionForm,
@@ -37,6 +38,12 @@ type StudioProps = {
   onNodeStatus: (id: string, status: string, port?: string) => void;
   nodeStatus?: NodeActivity;
 };
+const LATENCY = "p95_latency_ms";
+/** What evaluations and their comparison measure. */
+const MEASURED = [
+  { key: LATENCY, label: "P95 latency", render: (item: Entity) => duration(item[LATENCY]) },
+  { key: "cost_usd", label: "Cost", render: (item: Entity) => cost(item.cost_usd) },
+];
 /** Each design gets its own panels, so an answer that arrives after another design was opened changes nothing there. */
 export function DesignStudio(props: StudioProps) {
   const { draft } = props;
@@ -208,7 +215,7 @@ function StudioPanels({
       }
       if (["run.completed", "run.failed", "run.cancelled"].includes(event.type)) onNodeStatus("", "end");
       if (event.type === "run.completed") {
-        succeeded = `Succeeded${event.duration_ms !== undefined ? ` in ${event.duration_ms} ms` : ""}.`;
+        succeeded = `Succeeded${event.duration_ms !== undefined ? ` in ${duration(event.duration_ms)}` : ""}.`;
         setMessage(run.output_requirement ? "Reply received. Checking its format…" : succeeded);
         const output = event.output || "";
         setDelta("");
@@ -377,24 +384,24 @@ function StudioPanels({
     (runGraph?.nodes || draft.nodes).find((node) => node.id === id)?.name || id;
   return (
     <section className="designer-studio">
-      <dl className="stat-row" id="design-kpis">
-        {[
+      <dl id="design-kpis">
+        {([
           ["Designs", "designs"],
           ["Published versions", "versions"],
           ["Deployments", "deployments"],
           ["Runs", "runs"],
-          ["Success rate", "success_rate"],
-          ["P95 latency (ms)", "p95_latency_ms"],
-          ["Measured cost", "cost_usd"],
-        ].map(([label, key]) => (
+          ["Success rate", "success_rate", percent],
+          ["P95 latency", LATENCY, duration],
+          ["Measured cost", "cost_usd", cost],
+        ] as [string, string, ((value: unknown) => string)?][]).map(([label, key, shown]) => (
           <div key={key}>
             <dt>{label}</dt>
             <dd>
               {overview.data?.[key] === null ||
               overview.data?.[key] === undefined
                 ? "Unavailable"
-                : key === "success_rate"
-                  ? percent(overview.data[key])
+                : shown
+                  ? shown(overview.data[key])
                   : overview.data[key]}
             </dd>
           </div>
@@ -620,7 +627,7 @@ function StudioPanels({
                 { key: "seq", label: "Sequence" },
                 { key: "type", label: "Event" },
                 { key: "node_id", label: "Node" },
-                { key: "duration_ms", label: "Duration (ms)" },
+                { key: "duration_ms", label: "Duration", render: (event) => event.duration_ms == null ? "—" : duration(event.duration_ms) },
               ]}
               actions={(event) => <Detail value={event} />}
             />
@@ -836,18 +843,22 @@ function StudioPanels({
                     render: (item) =>
                       `${percent(item.gate)} ${item.passed ? "passed" : "failed"}`,
                   },
-                  { key: "p95_latency_ms", label: "P95 (ms)" },
-                  { key: "cost_usd", label: "Cost" },
+                  ...MEASURED,
                   {
                     key: "judge_scores",
                     label: "Judge scores",
-                    render: (item) => JSON.stringify(item.judge_scores || {}),
+                    render: (item) =>
+                      Object.entries(item.judge_scores || {})
+                        .map(([criterion, score]) => `${criterion} ${score}`)
+                        .join(", ") || "Not judged",
                   },
                   {
                     key: "failure_reasons",
                     label: "Failure reasons",
                     render: (item) =>
-                      JSON.stringify(item.failure_reasons || {}),
+                      Object.entries(item.failure_reasons || {})
+                        .map(([reason, count]) => `${reason.replaceAll("_", " ")}: ${count}`)
+                        .join(", ") || "None",
                   },
                 ]}
                 actions={(item) => (
@@ -896,8 +907,7 @@ function StudioPanels({
                       label: "Pass rate",
                       render: (item) => percent(item.pass_rate),
                     },
-                    { key: "p95_latency_ms", label: "P95 (ms)" },
-                    { key: "cost_usd", label: "Cost" },
+                    ...MEASURED,
                   ]}
                 />
                 <ResourceTable
@@ -908,16 +918,16 @@ function StudioPanels({
                       key: "before",
                       label: "Before",
                       render: (item) =>
-                        String(
+                        outcome(
                           (comparison[0].cases || []).find(
                             (old: Entity) => old.id === item.id,
-                          )?.passed ?? "New",
+                          )?.passed,
                         ),
                     },
                     {
                       key: "passed",
                       label: "After",
-                      render: (item) => String(item.passed),
+                      render: (item) => outcome(item.passed),
                     },
                   ]}
                 />
@@ -1198,6 +1208,8 @@ function percent(value: any) {
     ? `${Math.round(value * 1000) / 10}%`
     : "Unavailable";
 }
+/** A case that the older evaluation did not have has no result there. */
+const outcome = (passed?: boolean) => (passed === undefined ? "New" : passed ? "Passed" : "Failed");
 const entries = (text: string) =>
   text
     .split(",")

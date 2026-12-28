@@ -509,7 +509,7 @@ test("a validation answers only for the design it was asked about", async () => 
   await save(4, design.nodes.filter((node) => node.id !== "chat"));
   await replaced.answer(about("The model is missing."));
   assert.equal(view.queryAllByText(/The model is missing/).length, 0, "findings about a replaced graph appeared");
-  assert.match(view.container.textContent!, /2 nodes \/ 0 connections/);
+  assert.match(view.container.textContent!, /2 nodes, 0 connections /);
 
   // The message is about this design, so it goes away with it.
   await view.findByText(/The graph changed while it was being checked/);

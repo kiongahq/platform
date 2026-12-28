@@ -490,6 +490,17 @@ button, .button, .button-link { white-space: nowrap; }
 .access-guide { margin-bottom: var(--space-5); }.access-guide > summary { cursor: pointer; font-weight: 500; }.access-guide > .stack { margin-top: var(--space-5); }.access-guide li + li { margin-top: var(--space-3); }.access-guide p { max-width: 75ch; }
 #pipeline-definition-form > section, #pipeline-definition-form > .panel { margin-top: var(--space-6); }
 /* The status row keeps the height of a one-line message, so saving never moves the canvas. */
+/* The state first, then the size, then what to do. On a narrow screen each takes its own line. */
+#design-graph-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin-block: var(--space-4); font-size: 14px; }
+#design-graph-summary strong { padding: 1px var(--space-3); border: 1px solid; border-radius: 999px; background: var(--color-paper-2); font-size: 13px; font-weight: 500; color: var(--color-accent); }
+#design-graph-summary .blocked { color: var(--color-warning); } #design-graph-summary .saved { color: var(--color-success); }
+#design-graph-summary strong + span { color: var(--color-muted); }
+/* Seven counters: one line, or three above four, or one above three pairs. Every line is full. */
+#design-kpis { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 1px; margin-block: var(--space-5) var(--space-6); overflow: hidden; border: 1px solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-rule); }
+#design-kpis > div { padding: var(--space-3); background: var(--color-key-face); }
+#design-kpis dt { font-size: 12px; } #design-kpis dd { margin: 0; font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
+@media (max-width: 1280px) { #design-kpis { grid-template-columns: repeat(12,minmax(0,1fr)); } #design-kpis > div { grid-column: span 3; } #design-kpis > div:nth-child(-n+3) { grid-column: span 4; } }
+@media (max-width: 640px) { #design-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); } #design-kpis > div:nth-child(n) { grid-column: auto; } #design-kpis > div:first-child { grid-column: 1 / -1; } }
 .designer-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-height: 56px; margin-block: var(--space-3); }.designer-status p { margin: 0; }.designer-status .feedback { padding-block: var(--space-2); }
 /* The playground shows the graph beside the conversation, because the canvas is a screen away. */
 .approval-request { overflow-wrap: anywhere; border-color: var(--color-accent); }.approval-request h3, .approval-request h4 { margin: 0 0 var(--space-3); }.approval-request form { margin-block: var(--space-4); }.approval-request fieldset { display: flex; flex-wrap: wrap; gap: var(--space-5); }

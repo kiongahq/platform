@@ -29,6 +29,7 @@ import {
 import { DesignStudio } from "./DesignStudio";
 import { Portrait } from "@/features/persona/Persona";
 import { ModelPersonality } from "./ModelPersonality";
+const counted = (count: number, thing: string) => `${count} ${thing}${count === 1 ? "" : "s"}`;
 function blankGraph(project = ""): GraphDraft {
   return { ...starterGraph(project), nodes: [], edges: [] };
 }
@@ -392,9 +393,12 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     setConnecting(null);
     setError("");
   }
+  /** What keeps the design from being saved. */
+  const issues = graphIssues(draft),
+    saved = !!draft.id && !dirty;
   async function save() {
-    if (graphIssues(draft).length) {
-      setError(graphIssues(draft).join(" "));
+    if (issues.length) {
+      setError(issues.join(" "));
       return;
     }
     const started = generation.current;
@@ -1393,11 +1397,15 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             </ul>
           </details>
         )}
-        <p id="design-graph-summary" role="status">
-          {draft.nodes.length} nodes / {draft.edges.length} connections /{" "}
-          {graphIssues(draft).join(" ") ||
-            `${draft.id && !dirty ? "Saved" : "Can be saved"}. ${runState(validation, validated === identical.of(draft))}`}
-        </p>
+        <div id="design-graph-summary" role="status">
+          <strong className={issues.length ? "blocked" : saved ? "saved" : undefined}>
+            {issues.length ? "Cannot be saved yet" : saved ? "Saved" : "Can be saved"}
+          </strong>{" "}
+          <span>
+            {counted(draft.nodes.length, "node")}, {counted(draft.edges.length, "connection")}
+          </span>{" "}
+          <span>{issues.join(" ") || runState(validation, validated === identical.of(draft))}</span>
+        </div>
         <DesignStudio
           draft={draft}
           dirty={dirty}
