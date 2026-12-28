@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
-import { blankGraph, exportGraph, importGraph, mostFileBytes } from "../features/designer/graph";
+import { blankGraph, exportGraph, graphIssues, importGraph, mostFileBytes } from "../features/designer/graph";
 
 const originalFetch = globalThis.fetch, originalConfirm = window.confirm;
 afterEach(() => {
@@ -381,4 +381,10 @@ test("node settings name what is connected and say when this Kionga lacks the co
   await waitFor(() => assert.match(settings(), /This Kionga has no component crystal_ball\. Remove the node, or the design cannot run\./));
   fireEvent.click(view.getByRole("button", { name: "Remove connection Oracle to Reply" }));
   await waitFor(() => assert.doesNotMatch(settings(), /Oracle → Reply/));
+});
+
+test("a node name counts as empty exactly where the gateway says so", () => {
+  const named = (name: string) => graphIssues({ project_id: "p1", name: "Support", nodes: [{ id: "a", kind: "input", name, x: 0, y: 0, config: {} }], edges: [] } as any);
+  for (const name of ["a", "\ufeff"]) assert.deepEqual(named(name), [], JSON.stringify(name));
+  for (const name of ["", " \n", "\u0085", "\u00a0"]) assert.deepEqual(named(name), ["Give every node a name."], JSON.stringify(name));
 });

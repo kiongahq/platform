@@ -131,7 +131,7 @@ export function graphIssues(draft: GraphDraft) {
     draft.edges.length > 300
       ? "A design can have at most 300 connections."
       : "",
-    draft.nodes.some((n) => !n.name.trim()) ? "Give every node a name." : "",
+    draft.nodes.some((n) => !filled(n.name)) ? "Give every node a name." : "",
   ].filter(Boolean);
 }
 /** The parts of a draft that validation checks, as text to compare. */

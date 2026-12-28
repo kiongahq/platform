@@ -172,9 +172,10 @@ test("the designer pauses activity during approval and resumes on resolution", a
   fireEvent.submit(input.closest("form")!);
   const status = () => view.container.querySelector('[data-design-node="chat"] .node-activity')?.textContent;
   await view.findByText("Waiting for approval");
-  assert.equal(status(), "waiting");
+  // The canvas draws its nodes a moment after the page around it.
+  await waitFor(() => assert.equal(status(), "waiting"));
   assert.equal(view.queryByText("Working…"), null);
   await view.findByText("Working…", {}, {timeout:3000});
-  assert.equal(status(), "running");
+  await waitFor(() => assert.equal(status(), "running"));
   await waitFor(() => assert.equal(status(), undefined), {timeout:3000});
 });
