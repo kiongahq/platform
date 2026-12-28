@@ -483,6 +483,7 @@ test("no two nodes get the same label", () => {
     [[["s3", "Search (s1)"], ["s1", "Search"], ["s2", "Search"]], ["Search (s1) (s3)", "Search (s1)", "Search (s2)"]],
     [[["a", "Route A"], ["b", "Route \t\n A"], ["c", "Route\u00a0A"], ["d", " Route  B "]], ["Route A (a)", "Route \t\n A (b)", "Route\u00a0A (c)", "Route  B"]],
     [[["a", "Route A"], ["b", "Route\ufeff A"], ["c", "Route \u200b\u00ad A"], ["d", "\u200b"], ["e", "\u{1f469}\u200d\u{1f4bb}"]], ["Route A (a)", "Route\ufeff A (b)", "Route \u200b\u00ad A (c)", "d", "\u{1f469}\u200d\u{1f4bb}"]],
+    [[["a", "Caf\u00e9"], ["b", "Cafe\u0301"], ["c", "Cafe\u200b\u0301"], ["d", "Cafe"]], ["Caf\u00e9 (a)", "Cafe\u0301 (b)", "Cafe\u200b\u0301 (c)", "Cafe"]],
     [[["a", ""], ["b", "a"]], ["a (a)", "a (b)"]],
     [[["x", "A"], ["y", "A"], ["v", "A (x)"], ["w", "A (x) (v)"]], ["A (x)", "A (y)", "A (x) (v)", "A (x) (v) (w)"]],
   ] as [[string, string][], string[]][]) {

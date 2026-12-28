@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Issue severities. Errors block running and publishing; warnings do not.
@@ -68,14 +70,15 @@ func NodeLabels(nodes []Node) func(id string) string {
 }
 
 // visible is what a page shows of a text: several spaces are one, and characters
-// such as a zero-width space are nothing.
+// such as a zero-width space are nothing. An accent can be stored on its own or
+// with its letter (NFC).
 func visible(text string) string {
-	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+	return norm.NFC.String(strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		if unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
 			return -1
 		}
 		return r
-	}, text)), " ")
+	}, text)), " "))
 }
 
 // settingName puts a setting's label inside a sentence, keeping acronyms.

@@ -10,6 +10,7 @@ func TestNoTwoNodesGetTheSameLabel(t *testing.T) {
 		{[][2]string{{"s3", "Search (s1)"}, {"s1", "Search"}, {"s2", "Search"}}, [][2]string{{"s3", "Search (s1) (s3)"}, {"s1", "Search (s1)"}, {"s2", "Search (s2)"}}},
 		{[][2]string{{"a", "Route A"}, {"b", "Route \t\n A"}, {"c", "Route\u00a0A"}, {"d", " Route  B "}}, [][2]string{{"a", "Route A (a)"}, {"b", "Route \t\n A (b)"}, {"c", "Route\u00a0A (c)"}, {"d", "Route  B"}}},
 		{[][2]string{{"a", "Route A"}, {"b", "Route\ufeff A"}, {"c", "Route \u200b\u00ad A"}, {"d", "\u200b"}, {"e", "\U0001f469\u200d\U0001f4bb"}}, [][2]string{{"a", "Route A (a)"}, {"b", "Route\ufeff A (b)"}, {"c", "Route \u200b\u00ad A (c)"}, {"d", "d"}, {"e", "\U0001f469\u200d\U0001f4bb"}}},
+		{[][2]string{{"a", "Caf\u00e9"}, {"b", "Cafe\u0301"}, {"c", "Cafe\u200b\u0301"}, {"d", "Cafe"}}, [][2]string{{"a", "Caf\u00e9 (a)"}, {"b", "Cafe\u0301 (b)"}, {"c", "Cafe\u200b\u0301 (c)"}, {"d", "Cafe"}}},
 		{[][2]string{{"a", ""}, {"b", "a"}}, [][2]string{{"a", "a (a)"}, {"b", "a (b)"}}},
 		{[][2]string{{"x", "A"}, {"y", "A"}, {"v", "A (x)"}, {"w", "A (x) (v)"}}, [][2]string{{"x", "A (x)"}, {"y", "A (y)"}, {"v", "A (x) (v)"}, {"w", "A (x) (v) (w)"}}},
 	} {

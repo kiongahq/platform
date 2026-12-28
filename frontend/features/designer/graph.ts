@@ -230,8 +230,8 @@ const plain = (value: unknown): value is Entity =>
 /** Text without the spaces around it, by the server's rules: they differ from trim() in two characters. */
 const space = /[^\S\ufeff]|\u0085/;
 const spaces = new RegExp(`(?:${space.source})+`, "g");
-/** What a page shows of a text, as visible does in the gateway: several spaces are one, and characters such as a zero-width space are nothing. */
-const visible = (text: string) => trimmed(text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(spaces, " "));
+/** What a page shows of a text, as visible does in the gateway: several spaces are one, and characters such as a zero-width space are nothing. An accent can be stored on its own or with its letter (NFC). */
+const visible = (text: string) => trimmed(text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(spaces, " ")).normalize("NFC");
 function trimmed(text: string) {
   let from = 0,
     to = text.length;
