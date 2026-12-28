@@ -426,11 +426,12 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
             )
             .map((service) =>
               ["workbench", "ide"].includes(service) ? (
-                <a key={service} href={`/workspace?tool=${service}`}>
+                <a key={service} className="button-link" href={`/workspace?tool=${service}`}>
                   {serviceLabel(service)}
                 </a>
               ) : service === "git" ? (
-                <span key={service}>{serviceLabel(service)}</span>
+                // Repositories are connected with the account in Settings.
+                <button key={service} onClick={() => onNavigate("settings")}>{serviceLabel(service)}</button>
               ) : (
                 pagesOf(service).map((page) => (
                   <button key={page} onClick={() => onNavigate(page)}>
