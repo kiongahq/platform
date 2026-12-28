@@ -105,7 +105,7 @@ const studio = () => render(<DesignStudio draft={DESIGN} dirty={false} writable 
 test("an evaluation that still runs has no verdict and no measurements of 0", async () => {
   const running = { status: "running", passed: false, gate: 0.8, pass_rate: 0, p95_latency_ms: 0, cost_usd: 0, case_count: 4, failure_reasons: {} };
   const full = { ...running, id: "e2", completed: 1, p95_latency_ms: 640, pass_rate: 0.25, cases: [
-    { id: "c1", status: "succeeded", passed: true, judge: { accuracy: { score: 0.9, reason: "Names the right day" }, tone: { score: 0.666667 } } },
+    { id: "c1", status: "succeeded", passed: true, judge: { accuracy: { score: 0.9, reason: "Names the right day" }, tone: { score: 0.699 }, style: { score: 0.1 + 0.2 } } },
     { id: "c2", status: "failed", passed: false },
     { id: "c3", status: "pending", passed: false },
   ] };
@@ -129,7 +129,7 @@ test("an evaluation that still runs has no verdict and no measurements of 0", as
   const opened = heading.parentElement!;
   assert.equal(opened.querySelector("p")!.textContent, "running / 1 of 4 cases");
   const cases = [...opened.querySelectorAll("tbody > tr")].map((row) => [row.children[3].textContent!.toLowerCase(), row.children[5].textContent]);
-  assert.deepEqual(cases, [["passed", "accuracy 0.9 (Names the right day), tone 0.67"], ["failed", "Not judged"], ["pending", "Not judged"]]);
+  assert.deepEqual(cases, [["passed", "accuracy 0.9 (Names the right day), tone 0.699, style 0.3"], ["failed", "Not judged"], ["pending", "Not judged"]]);
 });
 
 test("the counters tell loading, a failure and a second reading apart", async () => {
@@ -155,9 +155,20 @@ test("the counters tell loading, a failure and a second reading apart", async ()
   await waitFor(() => assert.equal(kpis(view).Runs, "5"));
 });
 
-test("a graph that somebody may only look at does not say that it can be saved", async () => {
-  answers();
-  const reader = { ...identity, roles: ["user"], permissions: {} };
-  const view = render(<AgentDesigner identity={reader} view="agent-designer" project="p1" resource="" onNavigate={() => {}} />);
-  await waitFor(() => assert.equal(view.container.querySelector("#design-graph-summary > strong")?.textContent, "View only"));
+test("a graph that somebody may only look at reads View only, whatever its state", async () => {
+  const node = (id: string, kind: string) => ({ id, kind, name: id, x: 0, y: 0, config: {} });
+  const design = { id: "d1", project_id: "p1", name: "Support", description: "", revision: 1, nodes: [node("input", "input"), node("output", "output")], edges: [{ from: "input", to: "output" }] };
+  const chip = async (writable: boolean, item: object, resource: string) => {
+    answers({ "/api/v1/agent-designs": { items: [item] } });
+    const who = writable ? identity : { ...identity, roles: ["user"], permissions: {} };
+    const view = render(<AgentDesigner identity={who} view="agent-designer" project="p1" resource={resource} onNavigate={() => {}} />);
+    await waitFor(() => assert.ok(view.container.querySelector(resource ? '[data-design-select="input"]' : "#design-graph-summary")));
+    const found = view.container.querySelector("#design-graph-summary > strong")!, shown = [found.textContent, found.className];
+    view.unmount();
+    return shown;
+  };
+  const unnamed = { ...design, name: "" };
+  assert.deepEqual(await chip(true, design, "d1"), ["Saved", "saved"]);
+  assert.deepEqual(await chip(true, unnamed, "d1"), ["Cannot be saved yet", "blocked"]);
+  for (const [item, resource] of [[design, "d1"], [unnamed, "d1"], [design, ""]] as const) assert.deepEqual(await chip(false, item, resource), ["View only", ""]);
 });

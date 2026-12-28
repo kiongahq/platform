@@ -50,7 +50,8 @@ const finished = (evaluation: Entity) => evaluation.status === "completed";
 const soFar = (evaluation: Entity, text: string) => (finished(evaluation) ? text : `${text} so far`);
 const inWords = (parts: Record<string, unknown> | undefined, word: (name: string, value: any) => string) =>
   Object.entries(parts || {}).map(([name, value]) => word(name, value)).join(", ");
-const score = (value: number) => Math.round(value * 100) / 100;
+// Rounded to two places, 0.699 would read as the 0.7 that it missed.
+const score = (value: number) => Number(value.toPrecision(6));
 /** Each design gets its own panels, so an answer that arrives after another design was opened changes nothing there. */
 export function DesignStudio(props: StudioProps) {
   const { draft } = props;

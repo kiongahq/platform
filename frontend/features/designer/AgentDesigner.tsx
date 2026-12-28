@@ -1398,8 +1398,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           </details>
         )}
         <div id="design-graph-summary" role="status">
-          <strong className={issues.length ? "blocked" : saved ? "saved" : undefined}>
-            {issues.length ? "Cannot be saved yet" : saved ? "Saved" : writable ? "Can be saved" : "View only"}
+          <strong className={!writable ? undefined : issues.length ? "blocked" : saved ? "saved" : undefined}>
+            {!writable ? "View only" : issues.length ? "Cannot be saved yet" : saved ? "Saved" : "Can be saved"}
           </strong>{" "}
           <span>
             {counted(draft.nodes.length, "node")}, {counted(draft.edges.length, "connection")}
