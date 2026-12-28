@@ -792,7 +792,7 @@ func (s *Server) designerOverview(w http.ResponseWriter, r *http.Request) {
 		p95 = percentile(durations, 0.95)
 	}
 	writeJSON(w, 200, map[string]any{"window_hours": hours, "designs": designs, "versions": versions, "deployments": deployments,
-		"runs": runs, "success_rate": successRate, "p95_latency_ms": p95, "cost_usd": math.Round(cost*1e6) / 1e6, "deployment_blocker": designDeploymentBlocker()})
+		"runs": runs, "success_rate": successRate, "p95_latency_ms": p95, "cost_usd": totalCost(cost), "deployment_blocker": designDeploymentBlocker()})
 }
 
 // percentile uses the nearest-rank method.

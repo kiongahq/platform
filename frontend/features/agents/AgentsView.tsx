@@ -5,6 +5,7 @@ import {AGENT_LLM_BACKENDS,DEFAULT_AGENT_LLM_BACKEND} from "./agentBackends";
 import { useEffect, useState } from "react";
 import { request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import { cost } from "@/lib/measures";
 import { items, hasService, type Entity } from "@/lib/types";
 import {
   ActionForm,
@@ -112,7 +113,8 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
     return () => abort.abort();
   }, [agents.data, project]);
   const measured = sessions.filter((item) => item.usage_available !== false),
-    unmetered = sessions.length - measured.length;
+    unmetered = sessions.length - measured.length,
+    spent = measured.reduce((sum, item) => sum + Number(item.cost_usd || 0), 0);
   const projectOptions = items(projects.data).map((item) => ({
     value: item.id,
     label: item.name,
@@ -150,11 +152,8 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
         <div>
           <dt>Measured cost</dt>
           <dd>
-            $
-            {measured
-              .reduce((sum, item) => sum + Number(item.cost_usd || 0), 0)
-              .toFixed(4)}
-            {unmetered ? " + unmetered sessions" : ""}
+            {cost(spent)}
+            {spent > 0 && unmetered ? " + unmetered sessions" : ""}
           </dd>
         </div>
       </dl>
@@ -249,7 +248,7 @@ export function AgentsView({ identity, project, resource, onNavigate }: ViewProp
               render: (item) =>
                 item.usage_available === false
                   ? "Unavailable"
-                  : `$${Number(item.cost_usd || 0).toFixed(4)}`,
+                  : cost(item.cost_usd),
             },
           ]}
           actions={(item) => <Detail value={item} />}
@@ -403,7 +402,7 @@ export function AgentOperations({agent,writable=false}:{agent:Entity;writable?:b
   useEffect(()=>setWeight(String(agent.canary_weight ?? 0)),[agent.id,agent.canary_weight]);
   const numeric=(value:unknown, digits=0)=>value===null||value===undefined?'Unavailable':Number(value).toLocaleString(undefined,{maximumFractionDigits:digits});
   async function traffic(event:React.FormEvent<HTMLFormElement>){event.preventDefault();const value=Number(weight);if(!Number.isInteger(value)||value<0||value>100){setError('Canary weight must be a whole percentage from 0 to 100.');return;}setBusy(true);setError('');try{await request(`/api/v1/agents/${encodeURIComponent(agent.id)}/traffic`,{method:'PUT',body:{canary_weight:value}});query.reload();}catch(failure){setError(errorMessage(failure));}finally{setBusy(false);}}
-  return <section aria-label={`${agent.name} operations`} className="stack"><div className="toolbar"><h3>Runtime operations</h3><label className="field">Observation window<Select value={hours} onChange={event=>setHours(event.target.value)}>{[1,6,24,72,168].map(value=><option key={value} value={value}>{value} hours</option>)}</Select></label><button onClick={query.reload}>Refresh operations</button></div><DataState loading={query.loading} error={query.error} onRetry={query.reload}>{data&&<><dl className="stat-row">{[['Requests',numeric(totals.requests)],['Errors',numeric(totals.errors)],['Success rate',data.success_rate==null?'Unavailable':`${(Number(data.success_rate)*100).toFixed(1)}%`],['p95 latency',totals.p95_ms==null?'Unavailable':`${numeric(totals.p95_ms,1)} ms`],['Measured tokens',numeric(Number(totals.input_tokens||0)+Number(totals.output_tokens||0))],['Measured cost',totals.cost_usd==null?'Unavailable':`$${Number(totals.cost_usd).toFixed(4)}`]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="field-help">Usage totals include recorded measurements. Unavailable provider usage is not estimated.</p><div className="operations-charts">{[{title:'Requests',fields:['requests','errors']},{title:'Latency (ms)',fields:['p50_ms','p95_ms','p99_ms']},{title:'Tokens',fields:['input_tokens','output_tokens']},{title:'Cost (USD)',fields:['cost_usd']}].map(chart=><SeriesChart key={chart.title} title={chart.title} series={series} fields={chart.fields}/>)}</div><details><summary>Recorded time buckets</summary><ResourceTable rows={series.map((item,index)=>({...item,id:String(index)}))} columns={[{key:'start',label:'Bucket start'},{key:'requests',label:'Requests'},{key:'errors',label:'Errors'},{key:'p95_ms',label:'p95 (ms)',render:item=>numeric(item.p95_ms,1)},{key:'input_tokens',label:'Input tokens'},{key:'output_tokens',label:'Output tokens'},{key:'cost_usd',label:'Cost (USD)',render:item=>numeric(item.cost_usd,6)}]}/></details><h4>Version traffic</h4><ResourceTable rows={siblings} columns={[{key:'version',label:'Version'},{key:'id',label:'Agent ID'},{key:'canary_weight',label:'Canary weight',render:item=>`${item.canary_weight ?? 0}%`},{key:'created_at',label:'Created'}]}/><h4>Recent traces</h4><ResourceTable rows={items(data.recent_traces)} columns={[{key:'id',label:'Trace'},{key:'created_at',label:'Time'},{key:'status',label:'Status',render:item=><Status value={item.status}/>},{key:'duration_ms',label:'Duration (ms)'},{key:'error',label:'Error'}]}/><h4>Rollout timeline</h4><ResourceTable rows={items(data.timeline).map((item,index)=>({...item,id:String(index)}))} columns={[{key:'at',label:'Time'},{key:'action',label:'Action'},{key:'actor',label:'Actor'},{key:'version',label:'Version'},{key:'details',label:'Details',render:item=>typeof item.details==='object'?JSON.stringify(item.details):item.details}]}/></>}</DataState>{writable&&<form onSubmit={traffic} className="action-form" aria-busy={busy}><label className="field">Canary weight (%)<input type="number" min="0" max="100" step="1" required value={weight} onChange={event=>setWeight(event.target.value)} disabled={busy}/></label><p className="field-help">Weight applies to this version within the agent’s version group.</p><Feedback error={error}/><button type="submit" disabled={busy}>{busy?'Updating traffic…':'Update canary traffic'}</button></form>}</section>;
+  return <section aria-label={`${agent.name} operations`} className="stack"><div className="toolbar"><h3>Runtime operations</h3><label className="field">Observation window<Select value={hours} onChange={event=>setHours(event.target.value)}>{[1,6,24,72,168].map(value=><option key={value} value={value}>{value} hours</option>)}</Select></label><button onClick={query.reload}>Refresh operations</button></div><DataState loading={query.loading} error={query.error} onRetry={query.reload}>{data&&<><dl className="stat-row">{[['Requests',numeric(totals.requests)],['Errors',numeric(totals.errors)],['Success rate',data.success_rate==null?'Unavailable':`${(Number(data.success_rate)*100).toFixed(1)}%`],['p95 latency',totals.p95_ms==null?'Unavailable':`${numeric(totals.p95_ms,1)} ms`],['Measured tokens',numeric(Number(totals.input_tokens||0)+Number(totals.output_tokens||0))],['Measured cost',totals.cost_usd==null?'Unavailable':cost(totals.cost_usd)]].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="field-help">Usage totals include recorded measurements. Unavailable provider usage is not estimated.</p><div className="operations-charts">{[{title:'Requests',fields:['requests','errors']},{title:'Latency (ms)',fields:['p50_ms','p95_ms','p99_ms']},{title:'Tokens',fields:['input_tokens','output_tokens']},{title:'Cost (USD)',fields:['cost_usd']}].map(chart=><SeriesChart key={chart.title} title={chart.title} series={series} fields={chart.fields}/>)}</div><details><summary>Recorded time buckets</summary><ResourceTable rows={series.map((item,index)=>({...item,id:String(index)}))} columns={[{key:'start',label:'Bucket start'},{key:'requests',label:'Requests'},{key:'errors',label:'Errors'},{key:'p95_ms',label:'p95 (ms)',render:item=>numeric(item.p95_ms,1)},{key:'input_tokens',label:'Input tokens'},{key:'output_tokens',label:'Output tokens'},{key:'cost_usd',label:'Cost (USD)',render:item=>numeric(item.cost_usd,12)}]}/></details><h4>Version traffic</h4><ResourceTable rows={siblings} columns={[{key:'version',label:'Version'},{key:'id',label:'Agent ID'},{key:'canary_weight',label:'Canary weight',render:item=>`${item.canary_weight ?? 0}%`},{key:'created_at',label:'Created'}]}/><h4>Recent traces</h4><ResourceTable rows={items(data.recent_traces)} columns={[{key:'id',label:'Trace'},{key:'created_at',label:'Time'},{key:'status',label:'Status',render:item=><Status value={item.status}/>},{key:'duration_ms',label:'Duration (ms)'},{key:'error',label:'Error'}]}/><h4>Rollout timeline</h4><ResourceTable rows={items(data.timeline).map((item,index)=>({...item,id:String(index)}))} columns={[{key:'at',label:'Time'},{key:'action',label:'Action'},{key:'actor',label:'Actor'},{key:'version',label:'Version'},{key:'details',label:'Details',render:item=>typeof item.details==='object'?JSON.stringify(item.details):item.details}]}/></>}</DataState>{writable&&<form onSubmit={traffic} className="action-form" aria-busy={busy}><label className="field">Canary weight (%)<input type="number" min="0" max="100" step="1" required value={weight} onChange={event=>setWeight(event.target.value)} disabled={busy}/></label><p className="field-help">Weight applies to this version within the agent’s version group.</p><Feedback error={error}/><button type="submit" disabled={busy}>{busy?'Updating traffic…':'Update canary traffic'}</button></form>}</section>;
 }
 function SeriesChart({title,series,fields}:{title:string;series:Entity[];fields:string[]}) {
   const max=Math.max(1,...series.flatMap(bucket=>fields.map(field=>Number(bucket[field]||0)))),labels=fields.map(field=>field.replaceAll('_',' '));

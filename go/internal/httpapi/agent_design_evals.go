@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -167,7 +166,7 @@ func (e *agentEvaluation) summarize() {
 			e.FailureReasons[reason]++
 		}
 	}
-	e.CostUSD = math.Round(e.CostUSD*1e6) / 1e6
+	e.CostUSD = totalCost(e.CostUSD)
 	e.PassRate = 0
 	if len(e.Cases) > 0 {
 		e.PassRate = float64(passed) / float64(len(e.Cases))

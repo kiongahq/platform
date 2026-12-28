@@ -387,6 +387,50 @@ func TestDesignerDoesNotDiscloseStorageErrors(t *testing.T) {
 	}
 }
 
+// A cost of 0 means that nothing was priced, so a small cost must not become 0.
+func TestATinyCostIsKept(t *testing.T) {
+	const tiny = 0.0000004
+	evaluation := agentEvaluation{Cases: []evaluationCase{{Status: "succeeded", Usage: designRunUsage{CostUSD: tiny}}, {Status: "succeeded"}}}
+	if evaluation.summarize(); evaluation.CostUSD != tiny {
+		t.Errorf("the evaluation: %v", evaluation.CostUSD)
+	}
+	sum := 0.0
+	for _, usd := range []float64{0.1, 0.2, tiny} { // added as the server does, not by the compiler
+		sum += usd
+	}
+	if got := totalCost(sum); sum == 0.3000004 || got != 0.3000004 {
+		t.Errorf("a sum of %v: %v", sum, got)
+	}
+
+	s := newStudio(t)
+	run := designRun{ID: "agr-tiny", ProjectID: "prj-demo", DesignID: s.create(runnableDesign).ID, Status: "succeeded", CreatedAt: time.Now().UTC(), Usage: designRunUsage{CostUSD: tiny}}
+	if _, err := store.UpdateDoc(s.repo, designRunKind, run.ID, func(designRun, bool) (designRun, error) { return run, nil }, "", "test"); err != nil {
+		t.Fatal(err)
+	}
+	overview := decodeInto[struct {
+		Runs    int     `json:"runs"`
+		CostUSD float64 `json:"cost_usd"`
+	}](t, s.do("GET", "/api/v1/agent-designs/overview?project_id=prj-demo", ""))
+	if overview.Runs != 1 || overview.CostUSD != tiny {
+		t.Errorf("the overview: %+v", overview)
+	}
+
+	agent, err := s.repo.DeployAgent(api.DeployAgentRequest{ProjectID: "prj-demo", Name: "tiny", Version: "1", Image: "registry.example/agent:1", GraphModule: "agent:build", LLMBackend: "mock"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.repo.RecordTrace(api.RecordTraceRequest{AgentID: agent.ID, SessionID: "s", Status: "succeeded", CostUSD: tiny}); err != nil {
+		t.Fatal(err)
+	}
+	operations := decodeInto[struct {
+		Totals opsBucket   `json:"totals"`
+		Series []opsBucket `json:"series"`
+	}](t, s.do("GET", "/api/v1/agents/"+agent.ID+"/operations?hours=6", ""))
+	if operations.Totals.CostUSD != tiny || len(operations.Series) != 24 || operations.Series[23].CostUSD != tiny {
+		t.Errorf("the operations: %+v", operations)
+	}
+}
+
 func TestEvaluationMeasuresOnlyRunsThatStarted(t *testing.T) {
 	refused, instant, slow := evaluationCase{Status: "failed"}, evaluationCase{Status: "succeeded", RunID: "agr-1"}, evaluationCase{Status: "succeeded", RunID: "agr-2", DurationMS: 640}
 	for name, test := range map[string]struct {

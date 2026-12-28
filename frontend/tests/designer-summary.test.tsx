@@ -6,6 +6,7 @@ import React from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
 import { DesignStudio } from "../features/designer/DesignStudio";
+import { AgentOperations, AgentsView } from "../features/agents/AgentsView";
 import { cost, duration } from "../lib/measures";
 
 Object.assign(globalThis, { FormData: window.FormData });
@@ -183,4 +184,30 @@ test("a graph that somebody may only look at reads View only, whatever its state
   assert.deepEqual(await chip(true, design, "d1"), ["Saved", "saved"]);
   assert.deepEqual(await chip(true, unnamed, "d1"), ["Cannot be saved yet", "blocked"]);
   for (const [item, resource] of [[design, "d1"], [unnamed, "d1"], [design, ""]] as const) assert.deepEqual(await chip(false, item, resource), ["View only", ""]);
+});
+
+test("the agents page words a cost as the designer does", async () => {
+  const costOf = (container: HTMLElement) => [...container.querySelectorAll("dl > div")].find((part) => part.querySelector("dt")!.textContent === "Measured cost")!.querySelector("dd")!.textContent;
+  const sessions = [{ id: "s1", cost_usd: 0.0000004 }, { id: "s2", cost_usd: 0 }, { id: "s3", usage_available: false }];
+  for (const [items, total, cells] of [
+    [sessions, "Under $0.0001 + unmetered sessions", ["Under $0.0001", "Not measured", "Unavailable"]],
+    [sessions.slice(1), "Not measured", ["Not measured", "Unavailable"]],
+    [[{ id: "s4", cost_usd: 0.0123 }], "$0.0123", ["$0.0123"]],
+  ] as const) {
+    answers({ "/api/v1/agents": { items: [{ id: "a1", name: "Support" }] }, "/api/v1/agents/a1/sessions": { items } });
+    const view = render(<AgentsView view="agents" identity={identity} project="" resource="" onNavigate={() => {}} />);
+    await view.findByText(items[0].id);
+    assert.equal(costOf(view.container), total);
+    const table = [...view.container.querySelectorAll("table")].find((table) => [...table.querySelectorAll("th")].some((head) => head.textContent === "Cost"))!;
+    const column = [...table.querySelectorAll("th")].findIndex((head) => head.textContent === "Cost");
+    assert.deepEqual([...table.querySelectorAll("tbody tr")].map((row) => row.children[column].textContent), cells);
+    view.unmount();
+  }
+  for (const [usd, text, bucket] of [[0.0000004, "Under $0.0001", "0.0000004"], [0, "Not measured", "0"]] as const) {
+    answers({ "/api/v1/agents/a1/operations": { totals: { cost_usd: usd }, series: [{ start: "2026-12-28T01:00:00Z", cost_usd: usd }] } });
+    const view = render(<AgentOperations agent={{ id: "a1", name: "Support" }} />);
+    await waitFor(() => assert.equal(costOf(view.container), text));
+    assert.equal([...view.container.querySelectorAll("details tbody td")].at(-1)!.textContent, bucket);
+    view.unmount();
+  }
 });
