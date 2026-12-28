@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,12 +194,26 @@ func TestPreflightSaysWhetherARunnerIsConnected(t *testing.T) {
 	t.Cleanup(func() { runnerCheckTimeout = previous })
 	runnerCheckTimeout = 200 * time.Millisecond
 	s, definition := preflightFixture(t, nil)
-	var asked []string
-	answer := func(w http.ResponseWriter, r *http.Request) {}
+	// The engine answers in its own goroutine, and a silent one is still busy
+	// when the gateway has stopped waiting.
+	var lock sync.Mutex
+	var questions []string
+	var answer func(http.ResponseWriter, *http.Request)
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked = append(asked, r.Method+" "+r.URL.Path)
-		answer(w, r)
+		lock.Lock()
+		questions = append(questions, r.Method+" "+r.URL.Path)
+		reply := answer
+		lock.Unlock()
+		reply(w, r)
 	}))
+	// asked is what the engine was asked since the last call.
+	asked := func() []string {
+		lock.Lock()
+		defer lock.Unlock()
+		since := questions
+		questions = nil
+		return since
+	}
 	defer engine.Close()
 	t.Setenv("PREFECT_API_URL", engine.URL+"/api")
 	say := func(status int, body string) func(http.ResponseWriter, *http.Request) {
@@ -243,39 +260,59 @@ func TestPreflightSaysWhetherARunnerIsConnected(t *testing.T) {
 			}
 		}},
 	} {
+		lock.Lock()
 		answer = test.answer
+		lock.Unlock()
 		for id, path := range map[string]string{definition.ID: "/api/deployments/name/pipeline-definition/kionga", "": "/api/deployments/name/training-pipeline/kionga"} {
-			asked = nil
 			check := summary(id)
 			if check.Status != test.status || !strings.Contains(check.Message, test.message) || strings.Contains(check.Message, "secret") || strings.Contains(check.Message, engine.URL) {
 				t.Fatalf("%s: %+v", test.name, check)
 			}
-			if len(asked) != 1 || asked[0] != "GET "+path {
-				t.Fatalf("%s: asked %v, want one read of %s", test.name, asked, path)
+			if got := asked(); !slices.Equal(got, []string{"GET " + path}) {
+				t.Fatalf("%s: asked %v, want one read of %s", test.name, got, path)
 			}
 		}
 	}
 	// Kubernetes runs saved flows itself, and nobody without access learns about the engine.
-	asked = nil
 	t.Setenv("KIONGA_EXECUTOR", "kubernetes")
-	if check := summary(definition.ID); check.Status != "pass" || len(asked) != 0 {
-		t.Fatalf("a flow on Kubernetes needs no Prefect runner: %+v, asked %v", check, asked)
+	check := summary(definition.ID)
+	if got := asked(); check.Status != "pass" || len(got) != 0 {
+		t.Fatalf("a flow on Kubernetes needs no Prefect runner: %+v, asked %v", check, got)
 	}
 	t.Setenv("KIONGA_EXECUTOR", "")
 	stranger := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"project_id":"`+definition.ProjectID+`","definition_id":"`+definition.ID+`"}`))
 	answered := httptest.NewRecorder()
 	s.preflightRun(answered, stranger.WithContext(auth.WithPrincipal(stranger.Context(), auth.Principal{Subject: "eve", Roles: []string{auth.RoleUser}})))
-	if len(asked) != 0 || !strings.Contains(answered.Body.String(), `"allowed":false`) {
-		t.Fatalf("a refused person made the gateway ask %v: %s", asked, answered.Body.String())
+	if got := asked(); len(got) != 0 || !strings.Contains(answered.Body.String(), `"allowed":false`) {
+		t.Fatalf("a refused person made the gateway ask %v: %s", got, answered.Body.String())
 	}
 }
 
 func TestPreflightRefusesWhatSubmissionRefuses(t *testing.T) {
 	f := newIAMFixture(t)
-	f.provision(f.userName, "user", []string{f.p1}, "pipelines")
-	asked := 0
+	grant := func(runs int) {
+		t.Helper()
+		if _, err := f.repo.UpsertUserAccess(f.userName, api.UpsertUserAccessRequest{Email: "user-1@example.com", Role: "user", Services: []string{"pipelines"},
+			ProjectIDs: []string{f.p1}, Compute: api.ComputeGrant{VCPUs: 4, MemoryGB: 8, MaxVMs: 1, MaxRuns: runs}}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant(5)
+	flow := func(id, name, cpu string) string {
+		t.Helper()
+		saved, err := f.repo.UpsertPipelineDefinition(id, api.UpsertPipelineDefinitionRequest{ProjectID: f.p1, Name: name, Version: "2", ExecutionMode: "prefect",
+			Parameters: map[string]any{"epochs": 1, "seed": 7}, Overridable: &api.Overridable{Parameters: []string{"epochs"}},
+			Jobs: []api.PipelineJob{{Name: "a", Kind: "container", Image: "busybox", Resources: api.JobResources{CPU: cpu}}}}, "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved.ID
+	}
+	flow(f.def1, "flow", "1")
+	wide := flow("", "wide", "16")
+	var asked atomic.Int32
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		asked++
+		asked.Add(1)
 		_, _ = w.Write([]byte(`{"id":"d","status":"READY"}`))
 	}))
 	defer engine.Close()
@@ -292,25 +329,65 @@ func TestPreflightRefusesWhatSubmissionRefuses(t *testing.T) {
 		return decodeBody[PreflightResult](t, answer), text
 	}
 	for _, body := range []string{saved, built, parameters} {
-		asked = 0
-		if _, text := check(body); asked != 1 || strings.Contains(text, "pipeline access") {
-			t.Fatalf("without a denial the engine is asked once, not %d times: %s", asked, text)
+		asked.Store(0)
+		if _, text := check(body); asked.Load() != 1 || strings.Contains(text, "pipeline access") {
+			t.Fatalf("without a denial the engine is asked once, not %d times: %s", asked.Load(), text)
 		}
 	}
 	for project, want := range map[string]string{"": "Choose a project.", "prj-gone": "This project does not exist."} {
 		body := `{"project_id":"` + project + `","name":"training"}`
 		for path, status := range map[string]int{"preflight": 200, "submit": 422} {
-			asked = 0
+			asked.Store(0)
 			answer := f.admin("POST", "/api/v1/pipelines/"+path, body)
 			expectStatus(t, answer, status, path+" for project "+project)
-			if text := answer.Body.String(); !strings.Contains(text, want) || strings.Contains(text, "You can open") || strings.Contains(text, `"allowed":true`) || asked != 0 {
-				t.Fatalf("%s for project %q asked %d times: %s", path, project, asked, text)
+			if text := answer.Body.String(); !strings.Contains(text, want) || strings.Contains(text, "You can open") || strings.Contains(text, `"allowed":true`) || asked.Load() != 0 {
+				t.Fatalf("%s for project %q asked %d times: %s", path, project, asked.Load(), text)
 			}
 		}
 	}
-	asked = 0
-	if result, text := check(`{"project_id":"` + f.p1 + `","definition_id":"gone"}`); result.Allowed || asked != 0 || !strings.Contains(text, `"name":"project access","status":"pass"`) {
-		t.Fatalf("for a flow that is not there the engine is asked %d times: %s", asked, text)
+	// A project that is not there and one of somebody else look the same.
+	for _, body := range []string{`{"project_id":"%s","name":"training"}`, `{"project_id":"%s","definition_id":"` + f.def1 + `"}`} {
+		var seen []string
+		for _, project := range []string{f.p2, "prj-gone"} {
+			asked.Store(0)
+			result, text := check(strings.Replace(body, "%s", project, 1))
+			if result.Allowed || !strings.Contains(text, "This project is not assigned to you.") || strings.Contains(text, `"name":"engine"`) || asked.Load() != 0 {
+				t.Fatalf("project %s, asked %d times: %s", project, asked.Load(), text)
+			}
+			answer := f.user("POST", "/api/v1/pipelines/submit", strings.Replace(body, "%s", project, 1))
+			expectStatus(t, answer, 403, "submission for "+project)
+			seen = append(seen, text+strings.ReplaceAll(answer.Body.String(), project, "it"))
+		}
+		if seen[0] != seen[1] {
+			t.Fatalf("the answers tell which project exists:\n%s\n%s", seen[0], seen[1])
+		}
+	}
+	for path, status := range map[string]int{"preflight": 200, "submit": 422} {
+		answer := f.user("POST", "/api/v1/pipelines/"+path, `{"name":"training"}`)
+		expectStatus(t, answer, status, path+" without a project")
+		if text := answer.Body.String(); !strings.Contains(text, "Choose a project.") {
+			t.Fatalf("%s without a project: %s", path, text)
+		}
+	}
+	// A run that would be refused anyway is no reason to ask the engine.
+	for name, body := range map[string]string{
+		"parameters":      strings.Replace(parameters, "epochs", "seed", 1),
+		"capacity":        `{"project_id":"` + f.p1 + `","definition_id":"` + wide + `"}`,
+		"concurrent runs": saved,
+	} {
+		if name == "concurrent runs" {
+			grant(1) // the project has a queued run
+		}
+		asked.Store(0)
+		result, text := check(body)
+		if failed := failures(result); !strings.HasPrefix(failed, name+": ") || strings.Contains(failed, " | ") || asked.Load() != 0 {
+			t.Fatalf("%s: asked %d times: %s", name, asked.Load(), text)
+		}
+		grant(5)
+	}
+	asked.Store(0)
+	if result, text := check(`{"project_id":"` + f.p1 + `","definition_id":"gone"}`); result.Allowed || asked.Load() != 0 || !strings.Contains(text, `"name":"project access","status":"pass"`) {
+		t.Fatalf("for a flow that is not there the engine is asked %d times: %s", asked.Load(), text)
 	}
 	deny := func(name, action, pipeline string) {
 		t.Helper()
@@ -319,10 +396,10 @@ func TestPreflightRefusesWhatSubmissionRefuses(t *testing.T) {
 	}
 	refused := func(body string) {
 		t.Helper()
-		asked = 0
+		asked.Store(0)
 		result, text := check(body)
-		if result.Allowed || !strings.Contains(text, "pipeline access") || strings.Contains(text, "runner is connected") || asked != 0 {
-			t.Fatalf("asked %d times: %s", asked, text)
+		if result.Allowed || !strings.Contains(text, "pipeline access") || strings.Contains(text, `"name":"engine"`) || asked.Load() != 0 {
+			t.Fatalf("asked %d times: %s", asked.Load(), text)
 		}
 		expectStatus(t, f.user("POST", "/api/v1/pipelines/submit", body), 403, "submission")
 	}

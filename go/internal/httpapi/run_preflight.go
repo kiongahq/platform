@@ -391,8 +391,10 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 	if result.Checks[0].Status == "fail" {
 		// Without the project there is nothing to decide about.
 	} else if deny := a.deniedRun(req); deny != nil {
+		// The engine is not the business of somebody who may not run this.
+		result.Checks = slices.DeleteFunc(result.Checks, func(check PreflightCheck) bool { return check.Name == "engine" })
 		result.add("pipeline access", "fail", deny.Reason)
-	} else {
+	} else if result.Allowed {
 		s.checkRunner(r.Context(), req, &result)
 	}
 	result.Definition = nil
