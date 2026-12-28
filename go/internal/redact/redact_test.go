@@ -128,6 +128,26 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 	}
 }
 
+// The pattern finds the same names in the part of a text that it reads.
+func TestNamesEndHidesNoName(t *testing.T) {
+	random := rand.New(rand.NewPCG(5, 6))
+	parts := []string{"token", "API_KEY", "api", "key", "Cookie", "x-authorization", "passwd", "to\u212aen", "pa\u017fsword", "\u023a", "--", "-", "_", ".", "a", `\`, `"`, "'", " ", "\t", "\r\n", "=", ":", ",", ";"}
+	for range 60_000 {
+		var made strings.Builder
+		for range 1 + random.IntN(9) {
+			made.WriteString(parts[random.IntN(len(parts))])
+		}
+		text := made.String()
+		whole, part := assignment.FindAllStringSubmatchIndex(text, -1), assignment.FindAllStringSubmatchIndex(text[:namesEnd(text)], -1)
+		if !slices.EqualFunc(whole, part, slices.Equal) {
+			t.Fatalf("%q: %v, want %v", text, part, whole)
+		}
+	}
+	if end := namesEnd("token=" + strings.Repeat("x", 1000)); end != len("token=") {
+		t.Errorf("the pattern reads up to %d", end)
+	}
+}
+
 // Masking twice changes nothing, and crafted text takes no longer than other
 // text of its length.
 func TestRedactionIsStableAndFast(t *testing.T) {

@@ -69,6 +69,28 @@ func hasNamePart(text string) bool {
 	return slices.ContainsFunc(nameParts, func(part string) bool { return strings.Contains(small, part) })
 }
 
+// namesEnd returns a position that no match of assignment goes past: the end of
+// the last part of a name, with what can separate it from a value. The pattern is
+// slow, and a long text often has its only name at the start.
+func namesEnd(text string) int {
+	if strings.ContainsFunc(text, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		return len(text) // small letters can have another length
+	}
+	small, last := strings.ToLower(text), -1
+	for _, part := range nameParts {
+		last = max(last, strings.LastIndex(small, part))
+	}
+	if last < 0 {
+		return 0
+	}
+	rest := strings.TrimLeft(text[last:], letters+"_.-")
+	rest = strings.TrimLeft(strings.TrimLeft(rest, `\"'`), spaces)
+	if rest != "" && (rest[0] == '=' || rest[0] == ':') {
+		rest = strings.TrimLeft(rest[1:], spaces)
+	}
+	return len(text) - len(rest)
+}
+
 const secretNames = `password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential`
 
 // secretKey matches the names of fields that hold a secret. A name that ends
@@ -241,7 +263,7 @@ func maskAssignments(text string) string {
 			out.WriteString(Mask)
 		}
 	}
-	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
+	for _, at := range assignment.FindAllStringSubmatchIndex(text[:namesEnd(text)], -1) {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
 		flag := strings.Trim(separator, " \t\r\n\f\v\\\"'") == "" // also "--key" value
 		if flag {
@@ -293,13 +315,22 @@ func wordEnd(text string) int {
 		case text[from] == '"' || text[from] == '\'':
 			return from
 		case from > 0 && text[from-1] == '\\':
-		case text[from] != ',' || afterComma.MatchString(text[from+1:]):
+		case text[from] != ',' || startsNew(text[from+1:]):
 			return from
 		}
 	}
 }
 
-var afterComma = regexp.MustCompile(`^(?:\s|$|[\\"'{\[]|-{0,2}[A-Za-z0-9_.-]+[=:])`)
+// startsNew reports whether text, which follows a comma, is something new: a
+// name and its value, or what cannot go on with a word. A value can have very
+// many commas, so this is no pattern.
+func startsNew(text string) bool {
+	if text == "" || strings.IndexByte(spaces+"\\\"'{[", text[0]) >= 0 {
+		return true
+	}
+	name, _ := inlineName(text)
+	return name != ""
+}
 
 // maxDepth is how many backslashes a quote may have: quoted text inside quoted
 // text has 1, 3, 7 and 15.

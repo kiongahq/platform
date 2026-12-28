@@ -138,11 +138,64 @@ var (
 	keyBlock    = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
 )
 
-// brokenName is a secret name that goes on in the next line: --api-key\ and
-// then the value. A quote can also open at the end of a line, with nothing but
-// the name of an option behind it: "\ and then --api-key" and the value.
-var brokenName = regexp.MustCompile(`(?i)(?:` + secretNames + `|authorization|cookies?)[a-z0-9_.-]*\\\r?\n` +
-	`|"\\\r?\n--?[a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*"[ \t]*`)
+var (
+	// brokenName is a secret name that goes on in the next line: --api-key\ and
+	// then the value.
+	brokenName = regexp.MustCompile(`(?i)[a-z0-9_.-]*(?:` + secretNames + `|authorization|cookies?)[a-z0-9_.-]*\\+\r?\n`)
+	// lineBreak is what a shell takes out of a command to put two lines together.
+	// A command in quotes has more backslashes.
+	lineBreak = regexp.MustCompile(`\\+\r?\n`)
+)
+
+// brokenOption returns where the text behind the first secret name starts that a
+// line break is in, or that is in quotes with one. It looks at the text as a
+// shell puts it together.
+func brokenOption(text string) int {
+	breaks := lineBreak.FindAllStringIndex(text, -1)
+	if breaks == nil {
+		return len(text)
+	}
+	from := len(text)
+	for _, at := range brokenName.FindAllStringIndex(text, -1) {
+		name := text[at[0] : strings.IndexByte(text[at[0]:], '\\')+at[0]]
+		// A switch takes no value, but --use-token\ and then =a is an assignment.
+		if !strings.HasPrefix(name, "-") || !switchName.MatchString(name) || at[1] < len(text) && strings.IndexByte(" \t\n", text[at[1]]) < 0 {
+			from = at[1]
+			break
+		}
+	}
+	var out strings.Builder
+	places := make([]int, len(breaks)) // where each break was in the joined text
+	last := 0
+	for i, at := range breaks {
+		out.WriteString(text[last:at[0]])
+		places[i], last = out.Len(), at[1]
+	}
+	out.WriteString(text[last:])
+	joined := out.String()
+	origin := func(at int) int {
+		if i, _ := slices.BinarySearch(places, at+1); i > 0 {
+			return breaks[i-1][1] + at - places[i-1]
+		}
+		return at
+	}
+	from = min(from, origin(hiddenOption(joined)))
+	if !mayName(joined) {
+		return from
+	}
+	whole := &reading{text: joined}
+	for at := nextName(joined, 0); at != nil && origin(at[1]) < from; at = nextName(joined, at[1]) {
+		first, _ := slices.BinarySearch(places, at[0]+1)
+		if first == len(places) || places[first] >= at[5] || at[1] == len(joined) {
+			continue // no break in this name, or nothing behind it
+		}
+		kind := strings.Trim(joined[at[8]:at[9]], " \t\r\n\\\"'")
+		if kind != "" || at[2] >= 0 && optionValue(joined[at[4]:at[5]], whole.nextWord(at[1], false)) {
+			return origin(at[1])
+		}
+	}
+	return from
+}
 
 // cutPatterns ends the text before a login or a private key that has something
 // in it that a shell would act on, and behind a name that is broken in two.
@@ -167,12 +220,7 @@ func cutPatterns(text string) (string, bool) {
 			break
 		}
 	}
-	if strings.Contains(text, "\\\n") || strings.Contains(text, "\\\r\n") {
-		if at := brokenName.FindStringIndex(text); at != nil {
-			from = min(from, at[1])
-		}
-	}
-	from = min(from, hiddenOption(text))
+	from = min(from, hiddenOption(text), brokenOption(text))
 	return text[:from], from < len(text)
 }
 
@@ -374,8 +422,9 @@ func quotedPart(text string, open int) (close int, runs, ok bool) {
 }
 
 // stops matches what can follow a value in quotes. Commas and brackets belong to
-// the word in a shell, so nothing may come after them.
-var stops = regexp.MustCompile(`^(?:[;&|<>)]|[,:}\]]*(?:$|\s))`)
+// the word in a shell, so nothing may come after them. They stay readable, because
+// they end the parts of a list: ["TOKEN=a", "deploy"]. A colon does not.
+var stops = regexp.MustCompile(`^(?:[;&|<>)]|[,}\]]*(?:$|\s))`)
 
 // valueEnd returns the end of a value outside quotes.
 func (r *reading) valueEnd(v value) (end int, more, ok bool) {

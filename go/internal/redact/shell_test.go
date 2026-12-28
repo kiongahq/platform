@@ -143,6 +143,30 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		"x \"\\\n--api-key\"":                "x \"\\\n--api-key\"",
 		"x \"\\\n--region\" eu next":         "x \"\\\n--region\" eu next",
 
+		// A name that a line break is in, or in front of, or behind.
+		"x \"\\\n\\\n--api-key\" private next":       "x \"\\\n\\\n--api-key\" " + more,
+		"x \"\\\n--cookie\" private next":            "x \"\\\n--cookie\" " + more,
+		"x \"\\\n--use-token\" --region eu":          "x \"\\\n--use-token\" --region eu",
+		"x \"\\\n--api-key\" --region eu":            "x \"\\\n--api-key\" --region eu",
+		"x --api-key private \\\n  next --a\\\nb":    "x --api-key [REDACTED] \\\n  next --a\\\nb",
+		"x --api\\\n-key private next":               "x --api\\\n-key " + more,
+		"x --api\\\r\n-key private next":             "x --api\\\r\n-key " + more,
+		"x --api\\\n\"-key\" private next":           "x --api\\\n\"-key\" " + more,
+		"x --api\\\n-key --region eu":                "x --api\\\n-key --region eu",
+		"TOK\\\nEN=private next":                     "TOK\\\nEN=" + more,
+		"bash -c \"x --api\\\\\n-key private\" next": "bash -c \"x --api\\\\\n-key " + more,
+		"x --use-token\\\n --region eu":              "x --use-token\\\n --region eu",
+		"x --use-token\\\n=private next":             "x --use-token\\\n" + more,
+		"x --use-token\\\n\"=private\" next":         "x --use-token\\\n" + more,
+		"x --use-token\\\n'='private next":           "x --use-token\\\n" + more,
+		"x --use-token\\\n\\=private next":           "x --use-token\\\n" + more,
+		"x --use-token\\\n-id private next":          "x --use-token\\\n" + more,
+		"x --use-token\\\n\\\n=private next":         "x --use-token\\\n" + more,
+		"x --use\\\n-token deploy next":              "x --use\\\n-token " + more,
+		"x \\\n--token private next":                 "x \\\n--token " + more,
+		"x --reg\\\nion eu --api-key private next":   "x --reg\\\nion eu --api-key " + more,
+		"x --api\\\n-key":                            "x --api\\\n-key",
+
 		// The quotes in the text of a command are its syntax, and a word can go on behind it.
 		`bash -c "set -- --api-key \"--region\" deploy"`:         `bash -c "set -- --api-key \"--region\" deploy"`,
 		`bash -c "set -- \"--api-key\" \"--region\" deploy"`:     `bash -c "set -- \"--api-key\" \"--region\" deploy"`,
@@ -155,6 +179,8 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`bash -c "x --api-key '--region=a;b'" next`:              `bash -c "x --api-key '--region=a;b'" next`,
 		`bash -c "set -- --api-key --region" next`:               `bash -c "set -- --api-key --region" next`,
 		`bash -c "bash -c 'set -- --api-key --region'"\ private`: `bash -c "bash -c 'set -- --api-key ` + more,
+		`bash -xc 'set -- --api-key private':`:                   `bash -xc 'set -- --api-key ` + more,
+		`bash -c "bash -c 'TOKEN=a':"`:                           `bash -c "bash -c 'TOKEN=` + more,
 		`bash -c "bash -c 'TOKEN=a'"private`:                     `bash -c "bash -c 'TOKEN=` + more,
 		`bash -c "bash -c 'TOKEN=a deploy'"next`:                 `bash -c "bash -c 'TOKEN=[REDACTED] deploy'"next`,
 		`bash -c "bash -c 'TOKEN=a'" next`:                       `bash -c "bash -c 'TOKEN=[REDACTED]'" next`,
@@ -210,7 +236,8 @@ func (c commands) secret(parts ...string) string {
 		parts = append(parts, `=ss`, `:s`, `"--ss s"`, `'--ss s'`, `--ss" s"`, `"--ss"' s'`)
 	}
 	if c.IntN(5) == 0 { // everything behind most of these is hidden
-		text = c.pick(`"--api-key" `, `'--api-key' `, `--api-"key" `, `"--api-key"=`, `$'--api-key' `, `"--api-key" ,`, `"--api-key" =`, "--api-key 2>D ", "--api-key 2> D ", "--api-key >D ", "--api-key&>D ", "--api-key <D 2>&1 ")
+		text = c.pick(`"--api-key" `, `'--api-key' `, `--api-"key" `, `"--api-key"=`, `$'--api-key' `, `"--api-key" ,`, `"--api-key" =`, "--api-key 2>D ", "--api-key 2> D ", "--api-key >D ", "--api-key&>D ", "--api-key <D 2>&1 ",
+			"\"\\\n--api-key\" ", "\"\\\n\\\n--api-key\" ", "--api\\\n-key ", "--api\\\n\"-key\" ", "--api-key\\\n ", "TOK\\\nEN=")
 	}
 	for range 1 + c.IntN(4) {
 		text += c.pick(parts...)
