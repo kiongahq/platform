@@ -123,15 +123,15 @@ export function connectionIssue(
     return "That connection would create a cycle.";
   return "";
 }
-/** Makes every label the only one of its kind: the key follows a label that something else has as well, until none is left. */
+/** Makes every label the only one of its kind, as somebody sees them: the key follows a label that something else has as well, until none is left. */
 function distinct(labels: Map<string, string>) {
   const named = new Set<string>();
   for (let again = true; again; ) {
     again = false;
     const uses = new Map<string, number>();
-    for (const label of labels.values()) uses.set(label, (uses.get(label) || 0) + 1);
+    for (const label of labels.values()) uses.set(visible(label), (uses.get(visible(label)) || 0) + 1);
     for (const [id, label] of labels)
-      if (uses.get(label)! > 1 && !named.has(id)) {
+      if (uses.get(visible(label))! > 1 && !named.has(id)) {
         labels.set(id, `${label} (${id})`);
         named.add(id);
         again = true;
@@ -139,9 +139,9 @@ function distinct(labels: Map<string, string>) {
   }
   return labels;
 }
-/** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that also names another node. A page shows several spaces as one, so a label has only single ones. */
+/** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that also names another node. */
 export function nodeLabels(nodes: GraphNode[]) {
-  const labels = distinct(new Map(nodes.map((node) => [node.id, trimmed(node.name || "").replace(spaces, " ") || node.id])));
+  const labels = distinct(new Map(nodes.map((node) => [node.id, visible(node.name || "") ? trimmed(node.name!) : node.id])));
   return (id: string) => labels.get(id) || id;
 }
 /** How a connection is named. Names can hold a port or the word between two of them, so whole labels are compared. */
@@ -224,6 +224,8 @@ const plain = (value: unknown): value is Entity =>
 /** Text without the spaces around it, by the server's rules: they differ from trim() in two characters. */
 const space = /[^\S\ufeff]|\u0085/;
 const spaces = new RegExp(`(?:${space.source})+`, "g");
+/** What a page shows of a text, as visible does in the gateway: several spaces are one, and characters such as a zero-width space are nothing. */
+const visible = (text: string) => trimmed(text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(spaces, " "));
 function trimmed(text: string) {
   let from = 0,
     to = text.length;

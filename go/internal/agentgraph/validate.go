@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Issue severities. Errors block running and publishing; warnings do not.
@@ -42,26 +43,39 @@ func Runnable(issues []Issue) bool {
 // NodeLabels returns how messages name a node: by the label the author sees
 // on the canvas. The ID stands alone when there is no label, and is added when
 // that would also name another node: "Search" can be the name of two nodes, and
-// "Search (s1)" the name of a third. A page shows several spaces as one, so a
-// label has only single ones.
+// "Search (s1)" the name of a third. Labels are compared as somebody sees them.
 func NodeLabels(nodes []Node) func(id string) string {
 	labels, named := map[string]string{}, map[string]bool{}
 	for _, node := range nodes {
-		labels[node.ID] = cmp.Or(strings.Join(strings.Fields(node.Name), " "), node.ID)
+		labels[node.ID] = node.ID
+		if visible(node.Name) != "" {
+			labels[node.ID] = strings.TrimSpace(node.Name)
+		}
 	}
 	for again := true; again; {
 		again = false
 		uses := map[string]int{}
 		for _, label := range labels {
-			uses[label]++
+			uses[visible(label)]++
 		}
 		for id, label := range labels {
-			if uses[label] > 1 && !named[id] {
+			if uses[visible(label)] > 1 && !named[id] {
 				labels[id], named[id], again = label+" ("+id+")", true, true
 			}
 		}
 	}
 	return func(id string) string { return cmp.Or(labels[id], id) }
+}
+
+// visible is what a page shows of a text: several spaces are one, and characters
+// such as a zero-width space are nothing.
+func visible(text string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
+			return -1
+		}
+		return r
+	}, text)), " ")
 }
 
 // settingName puts a setting's label inside a sentence, keeping acronyms.
