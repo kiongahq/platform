@@ -185,6 +185,12 @@ func TestPrivateGitImageBuildHandsTheTokenOverAsAFile(t *testing.T) {
 			t.Fatalf("the token must stay in its Secret: %v %s", err, raw)
 		}
 	}
+	// The gateway shows the log only while this Secret is as it was checked.
+	var secret corev1.Secret
+	get(t, c, "github-read", &secret)
+	if version := job.Spec.Template.Annotations[kiongav1.GitSecretVersionAnnotation]; secret.ResourceVersion == "" || version != kiongav1.GitSecretVersion(&secret) {
+		t.Fatalf("the pod names the Secret's version: %q", version)
+	}
 	for _, volume := range job.Spec.Template.Spec.Volumes {
 		if volume.Name == "git-token" && (volume.Secret == nil || len(volume.Secret.Items) != 1 || volume.Secret.Items[0].Key != "token") {
 			t.Fatalf("only the token key is mounted: %+v", volume)
@@ -210,7 +216,7 @@ func TestImageBuildRefusesUnusableGitSecretsWithoutSayingWhichExist(t *testing.T
 	if missing.Phase != kiongav1.ImageBuildFailed || missing.Message != unlabelled.Message || condition(unlabelled.Conditions, ConditionBuild).Reason != "GitSecretUnavailable" {
 		t.Fatalf("missing: %+v\nunlabelled: %+v", missing, unlabelled)
 	}
-	for _, token := range []string{"", "tok-very-secret\n", "tok very"} {
+	for _, token := range []string{"", "tok-very-secret\n", "tok-very secret", "tok-abc"} {
 		status := run(gitSecret(true, token))
 		if condition(status.Conditions, ConditionBuild).Reason != "GitSecretInvalid" || (token != "" && strings.Contains(status.Message, strings.TrimSpace(token))) {
 			t.Errorf("token %q: %+v", token, status)
@@ -259,6 +265,9 @@ func TestImageBuildSpecIsCheckedAgainByTheOperator(t *testing.T) {
 		"credentials in URL": func(s *kiongav1.ImageBuildSpec) {
 			*s = gitBuild("x", "https://me:tok-very-secret@github.com/a/b.git").Spec
 		},
+		"token in a query": func(s *kiongav1.ImageBuildSpec) {
+			*s = gitBuild("x", "https://github.com/a/b.git?access_token=tok-very-secret").Spec
+		},
 		"ref option": func(s *kiongav1.ImageBuildSpec) {
 			*s = gitBuild("x", "https://github.com/a/b.git").Spec
 			s.Source.Ref = "main --opt x"
@@ -271,7 +280,7 @@ func TestImageBuildSpecIsCheckedAgainByTheOperator(t *testing.T) {
 	for name, change := range cases {
 		build := inlineBuild("checked-1", 0)
 		change(&build.Spec)
-		c := testClient(testScheme(t), build, gitSecret(true, "t"))
+		c := testClient(testScheme(t), build, gitSecret(true, "tok-very-secret"))
 		reconcileOnce(t, imageReconciler(c, 1), "checked-1")
 		status := storedBuild(t, c, "checked-1").Status
 		if status.Phase != kiongav1.ImageBuildFailed || status.Message == "" || status.CompletedAt == nil || strings.Contains(status.Message, "tok-very-secret") {
@@ -345,14 +354,13 @@ func TestImageBuildThatMayHaveRunIsNeverStartedAgain(t *testing.T) {
 	cases := map[string]struct {
 		status kiongav1.ImageBuildStatus
 		phase  string
-		job    bool
 	}{
-		"running, Job gone":         {kiongav1.ImageBuildStatus{Phase: "Running", JobName: "again-1-image", StartedAt: at(time.Minute)}, "Failed", false},
-		"claimed long ago":          {kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "again-1-image", StartedAt: at(13 * time.Hour)}, "Failed", false},
-		"claimed, no time":          {kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "again-1-image"}, "Failed", false},
-		"claimed a moment ago":      {kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "again-1-image", StartedAt: at(time.Second)}, "Running", true},
-		"succeeded, Job cleaned up": {kiongav1.ImageBuildStatus{Phase: "Succeeded", Image: "r/x@sha256:1", JobName: "again-1-image"}, "Succeeded", false},
-		"cancelled":                 {kiongav1.ImageBuildStatus{Phase: "Cancelled"}, "Cancelled", false},
+		"running, Job gone":         {kiongav1.ImageBuildStatus{Phase: "Running", JobName: "again-1-image", StartedAt: at(time.Minute)}, "Failed"},
+		"claimed a minute ago":      {kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "again-1-image", StartedAt: at(time.Minute)}, "Failed"},
+		"claimed, no time":          {kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "again-1-image"}, "Failed"},
+		"claimed a moment ago":      {kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "again-1-image", StartedAt: at(time.Second)}, "Pending"},
+		"succeeded, Job cleaned up": {kiongav1.ImageBuildStatus{Phase: "Succeeded", Image: "r/x@sha256:1", JobName: "again-1-image"}, "Succeeded"},
+		"cancelled":                 {kiongav1.ImageBuildStatus{Phase: "Cancelled"}, "Cancelled"},
 	}
 	for name, test := range cases {
 		build := inlineBuild("again-1", 0)
@@ -362,11 +370,75 @@ func TestImageBuildThatMayHaveRunIsNeverStartedAgain(t *testing.T) {
 		if got := storedBuild(t, c, "again-1").Status; got.Phase != test.phase || (test.phase == "Failed" && !strings.Contains(got.Message, "unknown")) {
 			t.Errorf("%s: %+v", name, got)
 		}
-		if test.job {
-			imageJob(t, c, "again-1")
-		} else {
-			absent(t, c, ImageBuildJobName("again-1"), &batchv1.Job{})
+		absent(t, c, ImageBuildJobName("again-1"), &batchv1.Job{})
+	}
+}
+
+func reconcileAgain(t *testing.T, reconciler *ImageBuildReconciler, name string) error {
+	t.Helper()
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: testNamespace}})
+	return err
+}
+
+// The Job exists, but the operator could not write that down, or never got the
+// answer. The Job then goes before anybody reads its result.
+func TestBuildWhoseStartWasNotConfirmedRunsOnce(t *testing.T) {
+	for _, lost := range []string{"status", "answer"} {
+		base := testClient(testScheme(t), inlineBuild("once-1", 0))
+		created, writes, now := 0, 0, imageBuildEpoch.Add(time.Hour)
+		c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+			Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
+				err := inner.Create(ctx, object, options...)
+				if _, job := object.(*batchv1.Job); job {
+					if created++; lost == "answer" {
+						return errors.New("connection reset")
+					}
+				}
+				return err
+			},
+			SubResourceUpdate: func(ctx context.Context, inner client.Client, sub string, object client.Object, options ...client.SubResourceUpdateOption) error {
+				if writes++; writes == 2 && lost == "status" {
+					return errors.New("API server went away")
+				}
+				return inner.SubResource(sub).Update(ctx, object, options...)
+			},
+		})
+		reconciler := imageReconciler(c, 1)
+		reconciler.Now = func() time.Time { return now }
+		if reconcileAgain(t, reconciler, "once-1") == nil {
+			t.Fatalf("%s: the failure must be returned", lost)
 		}
+		if err := base.Delete(context.Background(), imageJob(t, base, "once-1")); err != nil {
+			t.Fatal(err)
+		}
+		// It waits for a Job that may still appear, and then gives up.
+		if result := reconcileOnce(t, reconciler, "once-1"); result.RequeueAfter == 0 || storedBuild(t, base, "once-1").Status.Phase != kiongav1.ImageBuildPending {
+			t.Errorf("%s: gave up at once: %+v", lost, storedBuild(t, base, "once-1").Status)
+		}
+		now = now.Add(imageBuildClaim)
+		reconcileOnce(t, reconciler, "once-1")
+		if status := storedBuild(t, base, "once-1").Status; status.Phase != kiongav1.ImageBuildFailed || !strings.Contains(status.Message, "unknown") || created != 1 {
+			t.Errorf("%s: %d Jobs, %+v", lost, created, status)
+		}
+	}
+}
+
+// A cancel that comes while the Job may still appear stops that Job.
+func TestCancelWaitsForAJobThatMayStillAppear(t *testing.T) {
+	started := metav1.NewTime(imageBuildEpoch.Add(time.Hour - time.Second))
+	build := inlineBuild("late-1", 0)
+	build.Status = kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "late-1-image", StartedAt: &started}
+	c := testClient(testScheme(t), build)
+	reconciler, now := imageReconciler(c, 1), imageBuildEpoch.Add(time.Hour)
+	reconciler.Now = func() time.Time { return now }
+	cancelBuild(t, c, "late-1")
+	if result := reconcileOnce(t, reconciler, "late-1"); result.RequeueAfter == 0 || storedBuild(t, c, "late-1").Status.Phase != kiongav1.ImageBuildPending {
+		t.Fatalf("cancelled while its Job may appear: %+v", storedBuild(t, c, "late-1").Status)
+	}
+	now = now.Add(imageBuildClaim)
+	reconcileOnce(t, reconciler, "late-1")
+	if phase := storedBuild(t, c, "late-1").Status.Phase; phase != kiongav1.ImageBuildCancelled {
+		t.Fatalf("phase %s", phase)
 	}
 }
 
@@ -464,6 +536,55 @@ func TestCancelThatRacesCompletionLosesNoImage(t *testing.T) {
 	}
 }
 
+// The pod reports its image before the Job completes. Neither a cancel that
+// finds it so nor one that meets it on the way loses the image.
+func TestCancelKeepsAnImageThatOnlyThePodReports(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	pushed := terminated(corev1.ContainerStateTerminated{Message: digest})
+	for name, test := range map[string]struct {
+		before, during *corev1.PodStatus
+		phase          string
+	}{
+		"before the cancel":     {&pushed, nil, kiongav1.ImageBuildSucceeded},
+		"while the Job goes":    {nil, &pushed, kiongav1.ImageBuildSucceeded},
+		"the container failed":  {&corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: buildContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: digest}}}}}, nil, kiongav1.ImageBuildCancelled},
+		"the container runs on": {&corev1.PodStatus{Phase: corev1.PodRunning}, nil, kiongav1.ImageBuildCancelled},
+	} {
+		base := testClient(testScheme(t), inlineBuild("pod-1", 0))
+		reconcileOnce(t, imageReconciler(base, 1), "pod-1")
+		cancelBuild(t, base, "pod-1")
+		addPod := func(status *corev1.PodStatus) {
+			if status == nil {
+				return
+			}
+			job, controller := imageJob(t, base, "pod-1"), true
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-x", Namespace: testNamespace, Labels: map[string]string{"job-name": job.Name},
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: &controller}}}, Status: *status}
+			if err := base.Create(context.Background(), pod); err != nil {
+				t.Fatal(err)
+			}
+			pod.Status = *status
+			if err := base.Status().Update(context.Background(), pod); err != nil {
+				t.Fatal(err)
+			}
+		}
+		addPod(test.before)
+		c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.DeleteOption) error {
+			// Kubernetes may remove the pods of the Job at once.
+			if err := base.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(testNamespace)); err != nil {
+				return err
+			}
+			addPod(test.during)
+			return inner.Delete(ctx, object, options...)
+		}})
+		reconcileOnce(t, imageReconciler(c, 1), "pod-1")
+		status := storedBuild(t, base, "pod-1").Status
+		if status.Phase != test.phase || strings.HasSuffix(status.Image, "@"+digest) != (test.phase == kiongav1.ImageBuildSucceeded) {
+			t.Errorf("%s: %+v", name, status)
+		}
+	}
+}
+
 func TestImageBuildFailuresAreSaidInWords(t *testing.T) {
 	failed := func(reason string) []batchv1.JobCondition {
 		return []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: reason, Message: "Job has reached the specified backoff limit on 10.0.0.7"}}
@@ -510,10 +631,68 @@ func TestRefusedImageBuildJobWaitsAndHidesKubernetesText(t *testing.T) {
 	if status.Phase != kiongav1.ImageBuildPending || !strings.Contains(status.Message, "quota") || strings.Contains(status.Message, "internal-quota") || strings.Contains(status.Message, "10.0.0.7") {
 		t.Fatalf("status: %+v", status)
 	}
+	reconcileOnce(t, reconciler, "quota-1") // the same answer again
+	if again := storedBuild(t, c, "quota-1").Status; again.JobName != "" || again.StartedAt != nil {
+		t.Fatalf("a refused start is taken back every time: %+v", again)
+	}
 	refuse = false
 	reconcileOnce(t, reconciler, "quota-1")
-	if phase := storedBuild(t, c, "quota-1").Status.Phase; phase != kiongav1.ImageBuildRunning {
-		t.Fatalf("phase after the quota cleared: %s", phase)
+	if status := storedBuild(t, c, "quota-1").Status; status.Phase != kiongav1.ImageBuildRunning || condition(status.Conditions, conditionStartRefused).Status != "" {
+		t.Fatalf("after the quota cleared: %+v", status)
+	}
+}
+
+// Whatever is refused, a build does not wait for ever, and nobody waits for it.
+func TestRefusedImageBuildEndsAndBlocksNobody(t *testing.T) {
+	for _, refused := range []string{"Job", "ConfigMap"} {
+		base := testClient(testScheme(t), inlineBuild("first", 0), inlineBuild("second", 1))
+		c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
+			_, job := object.(*batchv1.Job)
+			if job == (refused == "Job") && strings.HasPrefix(object.GetName(), "first") {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "things"}, object.GetName(), errors.New("exceeded quota"))
+			}
+			return inner.Create(ctx, object, options...)
+		}})
+		reconciler, now := imageReconciler(c, 1), imageBuildEpoch.Add(time.Hour)
+		reconciler.Now = func() time.Time { return now }
+		reconcileOnce(t, reconciler, "first")
+		reconcileOnce(t, reconciler, "second")
+		if phase := storedBuild(t, c, "second").Status.Phase; phase != kiongav1.ImageBuildRunning {
+			t.Fatalf("%s: a refused build holds up the next one: %s", refused, phase)
+		}
+		completeImageJob(t, base, "second", "a")
+		reconcileOnce(t, reconciler, "second") // which frees its slot
+		now = now.Add(imageBuildStartLimit - time.Second)
+		reconcileOnce(t, reconciler, "first")
+		if status := storedBuild(t, c, "first").Status; status.Phase != kiongav1.ImageBuildPending {
+			t.Fatalf("%s: ended early: %+v", refused, status)
+		}
+		now = now.Add(time.Second)
+		reconcileOnce(t, reconciler, "first")
+		if status := storedBuild(t, c, "first").Status; status.Phase != kiongav1.ImageBuildFailed || !strings.Contains(status.Message, "for an hour") || strings.Contains(status.Message, "exceeded") {
+			t.Fatalf("%s: %+v", refused, status)
+		}
+	}
+}
+
+// An answer that is no refusal of this build takes the start back as well, and
+// is tried again without a word to the user.
+func TestBusyKubernetesStartsTheImageBuildLater(t *testing.T) {
+	base, busy := testClient(testScheme(t), inlineBuild("busy-1", 0)), true
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
+		if _, job := object.(*batchv1.Job); job && busy {
+			return apierrors.NewTooManyRequests("slow down", 1)
+		}
+		return inner.Create(ctx, object, options...)
+	}})
+	reconciler := imageReconciler(c, 1)
+	if reconcileAgain(t, reconciler, "busy-1") == nil {
+		t.Fatal("the error must be returned, to try again")
+	}
+	busy = false
+	reconcileOnce(t, reconciler, "busy-1")
+	if phase := storedBuild(t, base, "busy-1").Status.Phase; phase != kiongav1.ImageBuildRunning {
+		t.Fatalf("phase %s", phase)
 	}
 }
 

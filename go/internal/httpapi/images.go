@@ -25,6 +25,7 @@ import (
 	"github.com/kiongahq/platform/internal/redact"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
+	kiongav1 "github.com/kiongahq/platform/pkg/kube/v1alpha1"
 )
 
 // Images: container images built from a Git repository or a Dockerfile
@@ -468,6 +469,8 @@ func (s *Server) checkImageSecret(w http.ResponseWriter, r *http.Request, access
 		message = fmt.Sprintf("Secret %q has no value under the key token", name)
 	case strings.ContainsAny(string(secret.Data["token"]), " \t\r\n"):
 		message = fmt.Sprintf("the token in Secret %q contains a space or a line break; store it without one", name)
+	case len(secret.Data["token"]) < kiongav1.MinGitTokenLength:
+		message = fmt.Sprintf("the token in Secret %q is shorter than %d characters, so it could not be kept out of build logs", name, kiongav1.MinGitTokenLength)
 	default:
 		return true
 	}
@@ -719,11 +722,6 @@ func (s *Server) imageBuildLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		tail = value
 	}
-	secrets, err := imageBuildSecrets(r.Context(), access, build)
-	if err != nil {
-		writeImagesUnavailable(w, "Reading the log", err)
-		return
-	}
 	pods, err := access.core.CoreV1().Pods(access.namespace).List(r.Context(), metav1.ListOptions{LabelSelector: imageBuildLabel + "=" + build.ID})
 	if err != nil {
 		writeImagesUnavailable(w, "Reading the log", err)
@@ -736,6 +734,16 @@ func (s *Server) imageBuildLogs(w http.ResponseWriter, r *http.Request) {
 		if build.Finished() {
 			answer["message"] = "This build's log is gone: Kubernetes keeps it for a day after the build ends, and a cancelled build's log is removed at once."
 		}
+		writeJSON(w, http.StatusOK, answer)
+		return
+	}
+	secrets, known, err := imageBuildSecrets(r.Context(), access, build, &pods.Items[index])
+	if err != nil {
+		writeImagesUnavailable(w, "Reading the log", err)
+		return
+	}
+	if !known {
+		answer["message"] = "This log is withheld. The Secret with the Git credentials has changed or is gone since the build started, so its token cannot be found in the log and removed. Start a new build to see a log."
 		writeJSON(w, http.StatusOK, answer)
 		return
 	}
@@ -752,6 +760,10 @@ func (s *Server) imageBuildLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = stream.Close() }()
 	lines, problem := readLimited(stream, maxLogBytes)
+	if problem != "" {
+		// The last line may end inside a token, which would not be found.
+		lines = lines[:strings.LastIndexByte(strings.TrimSuffix(lines, "\n"), '\n')+1]
+	}
 	answer["lines"] = redact.With(redact.String(lines), secrets)
 	if problem != "" {
 		log.Printf("read log of build %q: %q", build.ID, problem)
@@ -762,18 +774,23 @@ func (s *Server) imageBuildLogs(w http.ResponseWriter, r *http.Request) {
 
 // imageBuildSecrets are the exact values to remove from a build's log. A
 // Dockerfile can print the token it was given, so a token that cannot be read
-// is an error, not an unredacted log; one that is gone cannot be matched.
-func imageBuildSecrets(ctx context.Context, access *kubeAccess, build api.ImageBuild) ([]string, error) {
+// is an error, not an unredacted log. The answer is false when the Secret is
+// not the one that the operator checked for this pod: nobody knows the token
+// that the build had then.
+func imageBuildSecrets(ctx context.Context, access *kubeAccess, build api.ImageBuild, pod *corev1.Pod) ([]string, bool, error) {
 	if build.GitSecretRef == "" {
-		return nil, nil
+		return nil, true, nil
 	}
 	secret, err := access.core.CoreV1().Secrets(access.namespace).Get(ctx, build.GitSecretRef, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	token := string(secret.Data["token"])
-	return []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token)), base64.StdEncoding.EncodeToString([]byte(token))}, nil
+	if len(token) < kiongav1.MinGitTokenLength || pod.Annotations[kiongav1.GitSecretVersionAnnotation] != kiongav1.GitSecretVersion(secret) {
+		return nil, false, nil
+	}
+	return []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token)), base64.StdEncoding.EncodeToString([]byte(token))}, true, nil
 }

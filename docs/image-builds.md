@@ -17,7 +17,8 @@ same steps. With the Helm chart, set `applications.registry.url` and
    - **Write a Dockerfile.** At most 64 KiB, with two examples to start from.
      There are no files to `COPY`; write short ones in the Dockerfile with a
      here-document, as the web service example does.
-   - **From a Git repository.** An `https://` address, and optionally a
+   - **From a Git repository.** An `https://` address without credentials or a
+     query (`?`), and optionally a
      branch, tag or commit, a context directory and the path of the Dockerfile.
 3. Choose **Build now**. The page shows the build's status, log and duration,
    and says in words why a build failed.
@@ -49,12 +50,15 @@ kubectl -n kionga-workloads create secret generic github-read --from-file=token=
 kubectl -n kionga-workloads label secret github-read kionga.dev/workload-secret=true
 ```
 
-The file must hold the token alone, without a line break at the end. Enter the
+The file must hold the token alone, at least 8 characters and without a line
+break at the end. Enter the
 Secret's **name** in the image form. BuildKit gets the token as a file, and
 offers it to the host of the repository only. For `github.com` that is every
 repository the token can read, so give it read access to as few as possible. The token
 is never part of a custom resource, a Job, a record or a message, and known
-forms of it are removed from build logs.
+forms of it are removed from build logs. Once the Secret changes or goes, its
+old token cannot be recognised any more, so the logs of builds that started
+before that are withheld.
 
 Anybody who may build images in a project can name any labelled workload
 Secret, and a Dockerfile can do as it likes with what it reads. Label only
@@ -89,7 +93,8 @@ valid answers `422` with the fields. An image's name and project never change.
 
 A build is `pending`, `running`, `succeeded`, `failed` or `cancelled`. The last
 three are final. A build that completes before a cancel reaches it keeps its
-image.
+image. When it pushes in the very moment that it is stopped, the image can be
+in the registry although the build says `cancelled`.
 
 `DELETE` answers `409 image_in_use` while an application, function, agent,
 model endpoint or pipeline definition runs the image, and names the ones you
@@ -115,8 +120,10 @@ builds applications and functions from source:
   once in the namespace, oldest first; the others wait and say so. Builds of
   applications and functions do not count and never wait for an image.
 - The start is recorded before the Job exists. A build whose Job disappears
-  before its result was read ends as failed with an unknown result. It is never
-  started a second time.
+  before its result was read, or never appears, ends as failed with an unknown
+  result. It is never started a second time.
+- When a quota or a policy refuses the Job, the build says so and tries again
+  for an hour. Meanwhile it takes no slot, so other builds go ahead.
 - A build has an hour. Kubernetes keeps its log for a day after it ends; a
   cancelled build's log goes at once.
 - The annotation `kionga.dev/cancel-requested: "true"` cancels a build.

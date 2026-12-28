@@ -224,7 +224,7 @@ func buildDigest(ctx context.Context, reader client.Reader, job *batchv1.Job) (s
 type buildRequest struct {
 	name, namespace string
 	// labels are added to the ones every build carries; the chart's network
-	// policy selects build pods by those.
+	// policy selects build pods by those. annotations go on the Job and its pod.
 	labels, annotations map[string]string
 	repository, tag     string
 	// inputs are the buildctl arguments that say what to build. They reach
@@ -293,7 +293,7 @@ func newBuildJob(workloads WorkloadConfig, request buildRequest) *batchv1.Job {
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &backoff, ActiveDeadlineSeconds: &deadline, TTLSecondsAfterFinished: &ttl,
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: request.annotations},
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
 					AutomountServiceAccountToken: &automount,

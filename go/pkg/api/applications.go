@@ -248,7 +248,7 @@ func NormalizeApplicationRequest(req *ApplicationRequest) error {
 			add("image", "must be an OCI image reference without whitespace")
 		}
 	default:
-		checkSource(req.Source, "must be a public https:// Git URL without credentials; builds carry no Git credentials", add)
+		checkSource(req.Source, "must be a public https:// Git URL without credentials or a query (?); builds carry no Git credentials", add)
 	}
 	if req.Port == 0 {
 		req.Port = 8080
@@ -341,7 +341,8 @@ func NormalizeApplicationRequest(req *ApplicationRequest) error {
 }
 
 // validGitURL accepts what the operator builds: a public https URL, no
-// credentials, no whitespace or fragment (^https://[^\s#@]+$).
+// credentials, no whitespace or fragment (^https://[^\s#@]+$). A query is
+// refused as well: it can carry an access token, and the URL is stored.
 func validGitURL(value string) bool {
 	if len(value) > 512 || !strings.HasPrefix(value, "https://") {
 		return false
@@ -349,7 +350,7 @@ func validGitURL(value string) bool {
 	rest := strings.TrimPrefix(value, "https://")
 	host, _, _ := strings.Cut(rest, "/")
 	return host != "" && strings.IndexFunc(rest, func(char rune) bool {
-		return unicode.IsSpace(char) || unicode.IsControl(char) || char == '#' || char == '@'
+		return unicode.IsSpace(char) || unicode.IsControl(char) || char == '#' || char == '@' || char == '?'
 	}) < 0
 }
 

@@ -41,10 +41,14 @@ const (
 	// imageBuildPoll is how often a waiting build looks for a free slot. A
 	// finished Job also wakes the build that owns it, not the ones waiting.
 	imageBuildPoll = 10 * time.Second
-	// imageBuildClaim is how long a recorded start may be repeated when its
-	// Job is not there. A finished Job stays for a day, so within this time a
-	// missing Job was never created; later it may have run and been removed.
-	imageBuildClaim = 12 * time.Hour
+	// imageBuildClaim is how long a recorded start waits for its Job, in case
+	// the answer to its creation was lost. After that the build may have run
+	// and nobody can tell, so it is never repeated.
+	imageBuildClaim = time.Minute
+	// imageBuildStartLimit is how long Kubernetes may refuse to start a build.
+	imageBuildStartLimit = time.Hour
+	// conditionStartRefused is set while Kubernetes refuses a build's Job.
+	conditionStartRefused = "StartRefused"
 
 	inlineDockerfileDir = "/run/kionga-dockerfile"
 	inlineContextDir    = "/run/kionga-context"
@@ -133,20 +137,24 @@ func (r *ImageBuildReconciler) reconcile(ctx context.Context, build *kiongav1.Ki
 		}
 		return r.follow(ctx, build, &job)
 	}
+	claimed, started := build.Status.JobName != "", build.Status.StartedAt
+	if claimed && build.Status.Phase != kiongav1.ImageBuildRunning && started != nil && r.now().Sub(started.Time) < imageBuildClaim {
+		// The Job may still appear, and a cancel has to stop it then.
+		return ctrl.Result{RequeueAfter: imageBuildPoll}, nil
+	}
 	if cancelRequested(build) {
 		r.finish(build, kiongav1.ImageBuildCancelled, "Cancelled", "the build was cancelled")
 		return ctrl.Result{}, nil
 	}
-	started := build.Status.StartedAt
-	if build.Status.Phase == kiongav1.ImageBuildRunning || (build.Status.JobName != "" && (started == nil || r.now().Sub(started.Time) > imageBuildClaim)) {
-		return ctrl.Result{}, invalid("JobMissing", "the build's Job was removed before its result was read, so the result is unknown; start a new build")
+	if claimed || build.Status.Phase == kiongav1.ImageBuildRunning {
+		return ctrl.Result{}, invalid("JobMissing", "the build's Job is gone and left no result, so the result is unknown; start a new build")
 	}
 	return r.start(ctx, build, name)
 }
 
 // start waits for a free slot and creates the Job. The Job's name is recorded
-// in the status first: from then on a missing Job is told apart from one that
-// was never created.
+// in the status first. Only a clear refusal takes that back: any other missing
+// Job may have run.
 func (r *ImageBuildReconciler) start(ctx context.Context, build *kiongav1.KiongaImageBuild, name string) (ctrl.Result, error) {
 	if r.Config.Build.Registry == "" {
 		return ctrl.Result{}, invalid("BuildNotConfigured", "image builds need a registry: KIONGA_BUILD_REGISTRY is not set on the operator")
@@ -154,52 +162,88 @@ func (r *ImageBuildReconciler) start(ctx context.Context, build *kiongav1.Kionga
 	if err := validateImageBuild(build); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.checkGitSecret(ctx, build); err != nil {
+	gitSecret, err := r.checkGitSecret(ctx, build)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if build.Status.JobName == "" {
-		ahead, err := r.ahead(ctx, build)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if limit := r.Config.Build.concurrency(); ahead >= limit {
-			r.report(build, kiongav1.ImageBuildPending, metav1.ConditionUnknown, "WaitingForSlot", fmt.Sprintf("waiting: this install runs %d image build(s) at a time", limit))
-			return ctrl.Result{RequeueAfter: imageBuildPoll}, nil
-		}
-		started := r.now()
-		build.Status.JobName, build.Status.StartedAt = name, &started
-		build.Status.ObservedGeneration = build.Generation
-		r.report(build, kiongav1.ImageBuildPending, metav1.ConditionUnknown, "Starting", "starting the build")
-		if err := r.Status().Update(ctx, build); err != nil {
-			return ctrl.Result{}, err
-		}
+	ahead, err := r.ahead(ctx, build)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	job := r.job(build, name)
+	if limit := r.Config.Build.concurrency(); ahead >= limit {
+		r.report(build, kiongav1.ImageBuildPending, metav1.ConditionUnknown, "WaitingForSlot", fmt.Sprintf("waiting: this install runs %d image build(s) at a time", limit))
+		return ctrl.Result{RequeueAfter: imageBuildPoll}, nil
+	}
+	job := r.job(build, name, gitSecret)
 	if err := controllerutil.SetControllerReference(build, job, r.Scheme()); err != nil {
 		return ctrl.Result{}, err
 	}
-	err := r.saveDockerfile(ctx, build, name)
-	if err == nil {
-		err = r.Create(ctx, job)
+	if err := r.saveDockerfile(ctx, build, name); err != nil {
+		return r.refused(ctx, build, err)
 	}
+	started := r.now()
+	build.Status.JobName, build.Status.StartedAt = name, &started
+	build.Status.ObservedGeneration = build.Generation
+	r.report(build, kiongav1.ImageBuildPending, metav1.ConditionUnknown, "Starting", "starting the build")
+	if err := r.Status().Update(ctx, build); err != nil {
+		return ctrl.Result{}, err
+	}
+	err = r.Create(ctx, job)
 	switch {
 	case apierrors.IsAlreadyExists(err):
 		// An earlier attempt created it. The next pass reads and follows it.
 		return ctrl.Result{RequeueAfter: time.Second}, nil
-	case apierrors.IsForbidden(err):
-		// A quota or an admission policy: it can clear, so keep trying. The
-		// API server's text names internal objects, so it stays in the log.
-		log.FromContext(ctx).Error(err, "the build Job was refused", "imageBuild", build.Name)
-		r.report(build, kiongav1.ImageBuildPending, metav1.ConditionUnknown, "StartRefused", "waiting: Kubernetes refuses to start the build, because of a quota or a policy in the workload namespace")
-		return ctrl.Result{RequeueAfter: 3 * imageBuildPoll}, nil
+	case apierrors.IsForbidden(err), apierrors.IsTooManyRequests(err):
+		// Kubernetes says that there is no Job, so the start is taken back. That
+		// is written here: the status may now equal the one of the last attempt.
+		build.Status.JobName, build.Status.StartedAt = "", nil
+		result, err := r.refused(ctx, build, err)
+		if bad := (errInvalid{}); errors.As(err, &bad) {
+			return result, err
+		}
+		if written := r.Status().Update(ctx, build); written != nil {
+			return ctrl.Result{}, written
+		}
+		return result, err
 	case apierrors.IsInvalid(err):
 		log.FromContext(ctx).Error(err, "the build Job is invalid", "imageBuild", build.Name)
 		return ctrl.Result{}, invalid("JobInvalid", "Kubernetes did not accept the build; the operator's log has the reason")
 	case err != nil:
 		return ctrl.Result{}, err
 	}
+	apimeta.RemoveStatusCondition(&build.Status.Conditions, conditionStartRefused)
 	r.report(build, kiongav1.ImageBuildRunning, metav1.ConditionUnknown, "Building", "building")
 	return ctrl.Result{}, nil
+}
+
+// refused reports a quota or an admission policy that stops a build before it
+// has a Job. It can clear, so the build tries again, for an hour. The API
+// server's text names internal objects, so it stays in the operator's log.
+func (r *ImageBuildReconciler) refused(ctx context.Context, build *kiongav1.KiongaImageBuild, err error) (ctrl.Result, error) {
+	if !apierrors.IsForbidden(err) {
+		return ctrl.Result{}, err
+	}
+	log.FromContext(ctx).Error(err, "the build was refused", "imageBuild", build.Name)
+	if first := apimeta.FindStatusCondition(build.Status.Conditions, conditionStartRefused); first != nil && r.now().Sub(first.LastTransitionTime.Time) >= imageBuildStartLimit {
+		return ctrl.Result{}, invalid(conditionStartRefused, "Kubernetes refused to start the build for an hour, because of a quota or a policy in the workload namespace; start a new build once that is solved")
+	}
+	apimeta.SetStatusCondition(&build.Status.Conditions, metav1.Condition{Type: conditionStartRefused, Status: metav1.ConditionTrue, Reason: "Refused", Message: "Kubernetes refuses to start the build", LastTransitionTime: r.now(), ObservedGeneration: build.Generation})
+	r.report(build, kiongav1.ImageBuildPending, metav1.ConditionUnknown, conditionStartRefused, "waiting: Kubernetes refuses to start the build, because of a quota or a policy in the workload namespace")
+	return ctrl.Result{RequeueAfter: 3 * imageBuildPoll}, nil
+}
+
+// succeeded finishes a build whose container ended well and named its image.
+func (r *ImageBuildReconciler) succeeded(ctx context.Context, build *kiongav1.KiongaImageBuild, job *batchv1.Job) (bool, error) {
+	digest, err := buildDigest(ctx, r.Live, job)
+	if err != nil || digest == "" {
+		return false, err
+	}
+	build.Status.Image = job.Annotations[imageRepositoryAnnotation] + "@" + digest
+	r.finish(build, kiongav1.ImageBuildSucceeded, "Built", "pushed "+digest)
+	if job.Status.CompletionTime != nil {
+		build.Status.CompletedAt = job.Status.CompletionTime
+	}
+	return true, nil
 }
 
 // follow turns the state of an existing Job into status.
@@ -211,23 +255,14 @@ func (r *ImageBuildReconciler) follow(ctx context.Context, build *kiongav1.Kiong
 	switch {
 	case jobFinished(job, batchv1.JobComplete):
 		// A finished build keeps its image even when a cancel arrived late.
-		digest, err := buildDigest(ctx, r.Live, job)
-		if err != nil {
+		if done, err := r.succeeded(ctx, build, job); done || err != nil {
 			return ctrl.Result{}, err
 		}
-		if digest == "" {
-			if job.Status.CompletionTime != nil && r.now().Sub(job.Status.CompletionTime.Time) < digestGrace {
-				r.report(build, kiongav1.ImageBuildRunning, metav1.ConditionUnknown, "Building", "build complete; reading the image digest")
-				return ctrl.Result{RequeueAfter: imageBuildPoll}, nil
-			}
-			return ctrl.Result{}, invalid("NoDigest", "the build finished without reporting an image digest; start a new build")
+		if job.Status.CompletionTime != nil && r.now().Sub(job.Status.CompletionTime.Time) < digestGrace {
+			r.report(build, kiongav1.ImageBuildRunning, metav1.ConditionUnknown, "Building", "build complete; reading the image digest")
+			return ctrl.Result{RequeueAfter: imageBuildPoll}, nil
 		}
-		build.Status.Image = job.Annotations[imageRepositoryAnnotation] + "@" + digest
-		r.finish(build, kiongav1.ImageBuildSucceeded, "Built", "pushed "+digest)
-		if job.Status.CompletionTime != nil {
-			build.Status.CompletedAt = job.Status.CompletionTime
-		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, invalid("NoDigest", "the build finished without reporting an image digest; start a new build")
 	case jobFinished(job, batchv1.JobFailed):
 		reason, message, err := r.failure(ctx, job)
 		if err != nil {
@@ -235,11 +270,18 @@ func (r *ImageBuildReconciler) follow(ctx context.Context, build *kiongav1.Kiong
 		}
 		return ctrl.Result{}, invalid(reason, "%s", message)
 	case cancelRequested(build):
-		// The precondition makes a Job that changed since it was read, such as
-		// one that just completed, a conflict instead of a lost image.
+		// The pod knows of its image before the Job does, so it is asked before
+		// the Job goes, and once more for what ended in between. The
+		// precondition makes a Job that changed since it was read a conflict.
+		if done, err := r.succeeded(ctx, build, job); done || err != nil {
+			return ctrl.Result{}, err
+		}
 		background := metav1.DeletePropagationBackground
 		err := r.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &job.UID, ResourceVersion: &job.ResourceVersion}})
 		if err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		if done, err := r.succeeded(ctx, build, job); done || err != nil {
 			return ctrl.Result{}, err
 		}
 		r.finish(build, kiongav1.ImageBuildCancelled, "Cancelled", "the build was cancelled")
@@ -254,8 +296,8 @@ func (r *ImageBuildReconciler) follow(ctx context.Context, build *kiongav1.Kiong
 }
 
 // ahead counts the image builds that hold or are owed a slot before this one:
-// every unfinished build Job, and every older build still waiting. Jobs are
-// read live and one worker reconciles, so two builds never take one slot.
+// every unfinished build Job, and every older build still waiting. A build that
+// Kubernetes refuses to start holds nobody up. Jobs are read live and one worker reconciles, so two builds never take one slot.
 func (r *ImageBuildReconciler) ahead(ctx context.Context, build *kiongav1.KiongaImageBuild) (int, error) {
 	var jobs batchv1.JobList
 	if err := r.Live.List(ctx, &jobs, client.InNamespace(build.Namespace), client.HasLabels{ImageBuildLabel}); err != nil {
@@ -274,6 +316,9 @@ func (r *ImageBuildReconciler) ahead(ctx context.Context, build *kiongav1.Kionga
 	for i := range builds.Items {
 		other := &builds.Items[i]
 		if other.Name == build.Name || imageBuildFinal(other.Status.Phase) || !other.DeletionTimestamp.IsZero() || cancelRequested(other) {
+			continue
+		}
+		if other.Status.JobName == "" && apimeta.IsStatusConditionTrue(other.Status.Conditions, conditionStartRefused) {
 			continue
 		}
 		if older := cmp.Or(other.CreationTimestamp.Compare(build.CreationTimestamp.Time), strings.Compare(other.Name, build.Name)); older < 0 || other.Status.JobName != "" {
@@ -313,31 +358,34 @@ func (r *ImageBuildReconciler) saveDockerfile(ctx context.Context, build *kionga
 }
 
 // checkGitSecret refuses a credentials Secret that is missing, not meant for
-// workloads or unusable, before a pod waits an hour for it. No message
-// repeats what the Secret holds.
-func (r *ImageBuildReconciler) checkGitSecret(ctx context.Context, build *kiongav1.KiongaImageBuild) error {
+// workloads or unusable, before a pod waits an hour for it. It returns which
+// version of the Secret it saw. No message repeats what the Secret holds.
+func (r *ImageBuildReconciler) checkGitSecret(ctx context.Context, build *kiongav1.KiongaImageBuild) (string, error) {
 	ref := build.Spec.GitSecretRef
 	if ref == nil {
-		return nil
+		return "", nil
 	}
 	var secret corev1.Secret
 	err := r.Live.Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: build.Namespace}, &secret)
 	if err != nil && !apierrors.IsNotFound(err) {
-		return err
+		return "", err
 	}
 	// Missing and unlabelled get one answer: the Secrets of the platform
 	// itself are not to be found by asking.
 	if err != nil || !labelledWorkloadSecret(&secret) {
-		return invalid("GitSecretUnavailable", "the Git credentials Secret %q does not exist or is not labelled %s=true", ref.Name, WorkloadSecretLabel)
+		return "", invalid("GitSecretUnavailable", "the Git credentials Secret %q does not exist or is not labelled %s=true", ref.Name, WorkloadSecretLabel)
 	}
 	token := string(secret.Data[kiongav1.GitTokenKey])
 	if token == "" {
-		return invalid("GitSecretInvalid", "the Git credentials Secret %q has no value under the key %q", ref.Name, kiongav1.GitTokenKey)
+		return "", invalid("GitSecretInvalid", "the Git credentials Secret %q has no value under the key %q", ref.Name, kiongav1.GitTokenKey)
 	}
 	if strings.ContainsAny(token, " \t\r\n") {
-		return invalid("GitSecretInvalid", "the token in the Git credentials Secret %q contains a space or a line break; store it without one", ref.Name)
+		return "", invalid("GitSecretInvalid", "the token in the Git credentials Secret %q contains a space or a line break; store it without one", ref.Name)
 	}
-	return nil
+	if len(token) < kiongav1.MinGitTokenLength {
+		return "", invalid("GitSecretInvalid", "the token in the Git credentials Secret %q is shorter than %d characters, so it could not be kept out of build logs", ref.Name, kiongav1.MinGitTokenLength)
+	}
+	return kiongav1.GitSecretVersion(&secret), nil
 }
 
 func validateImageBuild(build *kiongav1.KiongaImageBuild) error {
@@ -352,9 +400,9 @@ func validateImageBuild(build *kiongav1.KiongaImageBuild) error {
 		return invalid("InvalidSource", "set exactly one of source or inlineDockerfile")
 	}
 	if spec.Source != nil {
-		if validateGitURL(spec.Source.Git) != nil {
+		if validateGitURL(spec.Source.Git) != nil || strings.Contains(spec.Source.Git, "?") {
 			// Its own text repeats the URL, which may hold a credential.
-			return invalid("UnsupportedSource", "source.git must be an https:// URL without credentials; name a Secret in gitSecretRef to read a private repository")
+			return invalid("UnsupportedSource", "source.git must be an https:// URL without credentials or a query (?); name a Secret in gitSecretRef to read a private repository")
 		}
 		for _, value := range []string{spec.Source.Ref, spec.Source.ContextDir, spec.Source.Dockerfile} {
 			if !sourcePath.MatchString(value) {
@@ -395,13 +443,17 @@ func gitCredentialHost(git string) (string, error) {
 }
 
 // job describes the build to the code applications and functions use.
-func (r *ImageBuildReconciler) job(build *kiongav1.KiongaImageBuild, name string) *batchv1.Job {
+// gitSecret is the version of the credentials Secret that was checked.
+func (r *ImageBuildReconciler) job(build *kiongav1.KiongaImageBuild, name, gitSecret string) *batchv1.Job {
 	request := buildRequest{
 		name: name, namespace: build.Namespace,
 		labels:     map[string]string{ImageBuildLabel: build.Name},
 		repository: ImageBuildRepository(r.Config.Build.Registry, build.Namespace, build.Spec.Repository), tag: build.Name,
 	}
 	request.annotations = map[string]string{imageRepositoryAnnotation: request.repository}
+	if gitSecret != "" {
+		request.annotations[kiongav1.GitSecretVersionAnnotation] = gitSecret
+	}
 	if project := build.Labels["kionga.dev/project"]; project != "" {
 		request.labels["kionga.dev/project"] = project
 	}

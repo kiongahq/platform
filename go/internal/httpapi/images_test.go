@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/iotest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -18,11 +19,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
+	kiongav1 "github.com/kiongahq/platform/pkg/kube/v1alpha1"
 )
 
 const (
@@ -199,7 +202,7 @@ func TestImageIsCreatedBuiltAndReadBack(t *testing.T) {
 }
 
 func TestImageValidationNamesTheField(t *testing.T) {
-	h := newImageHarness(t, gitTokenSecret("platform-key", false, gitToken), gitTokenSecret("broken", true, "a b"), workloadSecret("empty", true))
+	h := newImageHarness(t, gitTokenSecret("platform-key", false, gitToken), gitTokenSecret("broken", true, "a token with spaces"), gitTokenSecret("short", true, "tok-abc"), workloadSecret("empty", true))
 	git := func(secret string) string {
 		return `{"project_id":"` + h.project + `","name":"private","source":{"git":"https://github.com/acme/x.git"},"git_secret_ref":"` + secret + `"}`
 	}
@@ -212,6 +215,7 @@ func TestImageValidationNamesTheField(t *testing.T) {
 		git("platform-key"): "git_secret_ref",
 		git("broken"):       "git_secret_ref",
 		git("empty"):        "git_secret_ref",
+		git("short"):        "git_secret_ref",
 	} {
 		recorder := h.do(t, http.MethodPost, "/api/v1/images", body)
 		if recorder.Code != http.StatusUnprocessableEntity || !strings.Contains(recorder.Body.String(), `"field":"`+field+`"`) || strings.Contains(recorder.Body.String(), gitToken) {
@@ -291,7 +295,12 @@ func TestPrivateRepositoryTokenStaysInItsSecret(t *testing.T) {
 	if spec["gitSecretRef"].(map[string]any)["name"] != "github-read" || spec["source"].(map[string]any)["ref"] != "main" || spec["inlineDockerfile"] != nil {
 		t.Fatalf("spec: %v", spec)
 	}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "build-pod", Namespace: testNamespace, Labels: map[string]string{imageBuildLabel: build}}}
+	checked, err := h.core.CoreV1().Secrets(testNamespace).Get(context.Background(), "github-read", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "build-pod", Namespace: testNamespace, Labels: map[string]string{imageBuildLabel: build},
+		Annotations: map[string]string{kiongav1.GitSecretVersionAnnotation: kiongav1.GitSecretVersion(checked)}}}
 	if _, err := h.core.CoreV1().Pods(testNamespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +326,88 @@ func TestPrivateRepositoryTokenStaysInItsSecret(t *testing.T) {
 	h.core.PrependReactor("get", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("timeout") })
 	if blind := h.do(t, http.MethodGet, path+"/builds/"+build+"/logs", ""); blind.Code != http.StatusBadGateway || strings.Contains(blind.Body.String(), "step 1") {
 		t.Fatalf("unredactable log: %d %s", blind.Code, blind.Body.String())
+	}
+}
+
+// A log is only cleared of the token that the Secret holds now. When the build
+// may have had another one, nobody sees the log.
+func TestBuildLogIsWithheldWhenItsTokenIsNotKnown(t *testing.T) {
+	version := func(uid, revision, token string) *corev1.Secret {
+		secret := gitTokenSecret("github-read", true, token)
+		secret.UID, secret.ResourceVersion = types.UID(uid), revision
+		return secret
+	}
+	checked := kiongav1.GitSecretVersion(version("one", "7", gitToken))
+	previous := openPodLog
+	t.Cleanup(func() { openPodLog = previous })
+	openPodLog = func(context.Context, *kubeAccess, string, *corev1.PodLogOptions) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("step 1\necho " + gitToken + "\n")), nil
+	}
+	for name, test := range map[string]struct {
+		now       *corev1.Secret
+		annotated string
+		shown     bool
+	}{
+		"unchanged":       {version("one", "7", gitToken), checked, true},
+		"rotated":         {version("one", "8", "tok-another-value"), checked, false},
+		"replaced":        {version("two", "7", "tok-another-value"), checked, false},
+		"gone":            {nil, checked, false},
+		"not checked":     {version("one", "7", gitToken), "", false},
+		"too short":       {version("one", "7", "tok-abc"), checked, false},
+		"no token at all": {version("one", "7", ""), checked, false},
+	} {
+		h := newImageHarness(t, gitTokenSecret("github-read", true, gitToken))
+		path := h.create(t, `{"project_id":"`+h.project+`","name":"private","source":{"git":"https://github.com/acme/x.git"},"git_secret_ref":"github-read"}`)
+		build := h.build(t, path)
+		secrets, pods := h.core.CoreV1().Secrets(testNamespace), h.core.CoreV1().Pods(testNamespace)
+		if err := secrets.Delete(context.Background(), "github-read", metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if test.now != nil {
+			if _, err := secrets.Create(context.Background(), test.now, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "build-pod", Namespace: testNamespace, Labels: map[string]string{imageBuildLabel: build}}}
+		if test.annotated != "" {
+			pod.Annotations = map[string]string{kiongav1.GitSecretVersionAnnotation: test.annotated}
+		}
+		if _, err := pods.Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		recorder := h.do(t, http.MethodGet, path+"/builds/"+build+"/logs", "")
+		expectStatus(t, recorder, http.StatusOK, name)
+		body := jsonBody(t, recorder)
+		message, _ := body["message"].(string)
+		if strings.Contains(recorder.Body.String(), gitToken) || strings.Contains(body["lines"].(string), "step 1") != test.shown || strings.Contains(message, "withheld") == test.shown {
+			t.Errorf("%s: %s", name, recorder.Body.String())
+		}
+	}
+}
+
+// Where a log is cut off, the start of a token could be all that is left of it.
+func TestLongBuildLogEndsWithAWholeLine(t *testing.T) {
+	h := newImageHarness(t)
+	path := h.create(t, inlineImageBody(h.project, "trainer"))
+	build := h.build(t, path)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "build-pod", Namespace: testNamespace, Labels: map[string]string{imageBuildLabel: build}}}
+	if _, err := h.core.CoreV1().Pods(testNamespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	previous := openPodLog
+	t.Cleanup(func() { openPodLog = previous })
+	whole := "step 1\n" + strings.Repeat("a", maxLogBytes-20) + "\n"
+	for name, log := range map[string]io.Reader{
+		"too long":      strings.NewReader(whole + "echo " + gitToken + "\nstep 2\n"),
+		"stopped early": io.MultiReader(strings.NewReader("step 1\nstep 2\necho tok-very"), iotest.ErrReader(errors.New("connection reset"))),
+	} {
+		openPodLog = func(context.Context, *kubeAccess, string, *corev1.PodLogOptions) (io.ReadCloser, error) {
+			return io.NopCloser(log), nil
+		}
+		body := jsonBody(t, h.do(t, http.MethodGet, path+"/builds/"+build+"/logs", ""))
+		if lines := body["lines"].(string); !strings.HasPrefix(lines, "step 1\n") || !strings.HasSuffix(lines, "\n") || strings.Contains(lines, "tok") || body["message"] == nil {
+			t.Errorf("%s: ends in %q, %v", name, lines[max(0, len(lines)-40):], body["message"])
+		}
 	}
 }
 

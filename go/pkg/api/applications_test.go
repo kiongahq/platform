@@ -60,6 +60,10 @@ func TestNormalizeApplicationRequestRejects(t *testing.T) {
 			r.Image = ""
 			r.Source = &ApplicationSource{Git: "https://github.com/acme/a.git#main"}
 		}},
+		{"git query", "source.git", func(r *ApplicationRequest) {
+			r.Image = ""
+			r.Source = &ApplicationSource{Git: "https://github.com/acme/a.git?access_token=x"}
+		}},
 		{"bad visibility", "visibility", func(r *ApplicationRequest) { r.Visibility = "private" }},
 		{"root user", "run_as_user", func(r *ApplicationRequest) { r.RunAsUser = userID(0) }},
 		{"negative user", "run_as_user", func(r *ApplicationRequest) { r.RunAsUser = userID(-1) }},

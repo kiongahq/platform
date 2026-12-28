@@ -65,6 +65,7 @@ func TestNormalizeImageRequestRefuses(t *testing.T) {
 		"ssh":                {gitImage("git@github.com:a/b.git"), "source.git"},
 		"http":               {gitImage("http://github.com/a/b.git"), "source.git"},
 		"credentials in URL": {gitImage("https://me:pw@github.com/a/b.git"), "source.git"},
+		"query":              {gitImage("https://github.com/a/b.git?access_token=x"), "source.git"},
 		"fragment":           {gitImage("https://github.com/a/b.git#main"), "source.git"},
 		"parent directory":   {with(gitImage("https://github.com/a/b.git"), func(r *ImageRequest) { r.Source.ContextDir = "../x" }), "source.context_dir"},
 		"ref with a space":   {with(gitImage("https://github.com/a/b.git"), func(r *ImageRequest) { r.Source.Ref = "main --x" }), "source.ref"},

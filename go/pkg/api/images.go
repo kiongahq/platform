@@ -165,7 +165,7 @@ func NormalizeImageRequest(req *ImageRequest) error {
 		}
 	default:
 		req.InlineDockerfile = ""
-		checkSource(req.Source, "must be an https:// Git URL without credentials; name a Secret to read a private repository", add)
+		checkSource(req.Source, "must be an https:// Git URL without credentials or a query (?); name a Secret to read a private repository", add)
 		if req.GitSecretRef != "" && !secretName.MatchString(req.GitSecretRef) {
 			add("git_secret_ref", "is not a valid Secret name")
 		}

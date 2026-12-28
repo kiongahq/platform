@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -24,7 +25,20 @@ const (
 
 	// GitTokenKey is the key of a Git credentials Secret.
 	GitTokenKey = "token"
+	// MinGitTokenLength is the shortest token that is accepted: build logs
+	// cannot be cleared of a shorter one.
+	MinGitTokenLength = 8
+
+	// GitSecretVersionAnnotation on the pod of a build says which version of
+	// the Git credentials Secret the operator checked for it.
+	GitSecretVersionAnnotation = "kionga.dev/git-secret-version"
 )
+
+// GitSecretVersion changes whenever the Secret does, and with a Secret that
+// replaces it under the same name. It says nothing about the token.
+func GitSecretVersion(secret *corev1.Secret) string {
+	return string(secret.UID) + "/" + secret.ResourceVersion
+}
 
 // BuildArg is one ARG value of a Dockerfile. Build arguments are stored in
 // plain text here and in the image history; they are not for secrets.
