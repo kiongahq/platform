@@ -197,7 +197,10 @@ const optional = (value: unknown, type: string) =>
   none(value) || (typeof value === type && (type !== "number" || Number.isFinite(value)));
 /** The server reads these as whole numbers and refuses any other. */
 const whole = (value: unknown) => none(value) || Number.isSafeInteger(value);
-const limits = ["max_steps", "timeout_seconds", "max_tokens"];
+const limitNames: Record<string, string> = {
+  max_steps: "maximum execution steps", timeout_seconds: "timeout", max_tokens: "maximum tokens",
+};
+const limits = Object.keys(limitNames);
 
 /** An empty rule asks for nothing, as on the server. */
 const emptyRule = (output: Entity) => !output.format && !output.required_keys?.length;
@@ -236,8 +239,10 @@ function importIssue(graph: unknown) {
   if (!optional(graph.name, "string") || !optional(graph.description, "string"))
     return "its name or description is not text";
   if (!whole(graph.schema_version)) return "its schema version is not a whole number";
+  const part = plain(graph.settings) && limits.find((limit) => !whole(graph.settings[limit]));
+  if (part) return `its ${limitNames[part]} is not a whole number`;
   if (
-    (graph.settings && (!plain(graph.settings) || limits.some((limit) => !whole(graph.settings[limit])))) ||
+    (graph.settings && !plain(graph.settings)) ||
     (graph.output && (!plain(graph.output) || (graph.output.format !== "json" && !emptyRule(graph.output)) ||
       !(none(graph.output.required_keys) || (Array.isArray(graph.output.required_keys) && graph.output.required_keys.every(filled)))))
   )
@@ -253,11 +258,13 @@ const only = (value: Entity, fields: string[]) =>
 export const mostFileBytes = 2097152;
 
 /** The text of a graph file that importGraph opens again, with line breaks when
- * there is room for them. */
+ * there is room for them. A design whose file it would refuse is not written. */
 export function exportGraph(draft: GraphDraft) {
   const { name, description, settings, output, schema_version } = draft;
   const { nodes, edges } = graphPayload(draft);
   const graph = { schema_version: schema_version || 2, name, description, nodes, edges, settings, output };
+  const issue = importIssue(JSON.parse(JSON.stringify(graph)));
+  if (issue) throw new Error(`This design cannot be exported: ${issue}. Change that, then export it.`);
   for (const space of [2, 0]) {
     const text = JSON.stringify(graph, null, space);
     if (new TextEncoder().encode(text).length <= mostFileBytes) return text;

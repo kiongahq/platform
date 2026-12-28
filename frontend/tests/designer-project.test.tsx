@@ -183,7 +183,8 @@ test("an import that takes long asks before it replaces what was done meanwhile"
   fireEvent.change(project(), { target: { value: "p1" } });
   await finish();
   assert.equal(questions, 2);
-  assert.equal(view.container.querySelectorAll(".design-node").length, 2);
+  // The canvas draws its nodes in a later render.
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 2));
   assert.equal(project().value, "p1", "the import went to the project chosen before");
   // A file that is read after the person left changes no address.
   finish = choose();
@@ -233,8 +234,9 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
     [{ nodes, edges, description: {} }, "its name or description is not text"],
     [{ nodes, edges, schema_version: [[1]] }, "its schema version is not a whole number"],
     [{ nodes, edges, schema_version: 1.5 }, "its schema version is not a whole number"],
-    [{ nodes, edges, settings: { max_steps: "many" } }, "its settings or reply format cannot be read"],
-    [{ nodes, edges, settings: { max_steps: 1.5 } }, "its settings or reply format cannot be read"],
+    [{ nodes, edges, settings: { max_steps: "many" } }, "its maximum execution steps is not a whole number"],
+    [{ nodes, edges, settings: { max_steps: 1.5 } }, "its maximum execution steps is not a whole number"],
+    [{ nodes, edges, settings: "fast" }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: { format: "json", required_keys: false } }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: { format: "json", required_keys: ["\u0085"] } }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: { required_keys: ["a"] } }, "its settings or reply format cannot be read"],
@@ -336,6 +338,27 @@ test("an exported file is never too large to import", () => {
   assert.equal(Buffer.byteLength(full), mostFileBytes);
   assert.equal(importGraph(full, "p1").nodes.length, 2);
   assert.throws(() => exportGraph(sized(mostFileBytes + 1)), /larger than 2 MiB/);
+});
+
+test("a design that an import would refuse is not exported, and the message says why", async () => {
+  const draft = blankGraph("p1");
+  for (const [settings, part] of [[{ max_steps: 1.5 }, "maximum execution steps"], [{ timeout_seconds: 0.5 }, "timeout"], [{ max_tokens: 1e20 }, "maximum tokens"]] as const)
+    assert.throws(() => exportGraph({ ...draft, settings }), new RegExp(`cannot be exported: its ${part} is not a whole number\\.`));
+  assert.equal(importGraph(exportGraph({ ...draft, settings: { max_steps: 2 } }), "p1").settings!.max_steps, 2);
+  const { view, starter } = await designer(["p1"]);
+  await starter();
+  fireEvent.click(view.getByRole("tab", { name: "Settings" }));
+  fireEvent.change(view.getByLabelText(/^Maximum execution steps/), { target: { value: "1.5" } });
+  const { createObjectURL } = URL;
+  let written = 0;
+  URL.createObjectURL = () => { written++; return "blob:x"; };
+  try {
+    fireEvent.click(view.getByRole("button", { name: "Export graph" }));
+    await view.findByText(/This design cannot be exported: its maximum execution steps is not a whole number\./);
+  } finally {
+    URL.createObjectURL = createObjectURL;
+  }
+  assert.equal(written, 0);
 });
 
 test("an exported design comes back with its name and description", async () => {
