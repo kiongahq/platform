@@ -467,24 +467,27 @@ export function Pipelines({
                           Cancel run
                         </button>
                       )}
-                      <button
-                        disabled={action.busy}
-                        onClick={() =>
-                          void action
-                            .run(
-                              () =>
-                                request(
-                                  `/api/v1/pipelines/runs/${encode(resource)}/retry`,
-                                  { method: "POST", body: {} },
-                                ),
-                              "Retry submitted.",
-                              "run",
-                            )
-                            .catch(() => {})
-                        }
-                      >
-                        Retry whole run
-                      </button>
+                      {/* Another try next to a run that still waits or works would do the work twice. */}
+                      {!["queued", "running"].includes(run.data.status) && (
+                        <button
+                          disabled={action.busy}
+                          onClick={() =>
+                            void action
+                              .run(
+                                () =>
+                                  request(
+                                    `/api/v1/pipelines/runs/${encode(resource)}/retry`,
+                                    { method: "POST", body: {} },
+                                  ),
+                                "Retry submitted.",
+                                "run",
+                              )
+                              .catch(() => {})
+                          }
+                        >
+                          Retry whole run
+                        </button>
+                      )}
                       {["failed", "cancelled"].includes(run.data.status) &&
                         run.data.definition_id && (
                           <button
