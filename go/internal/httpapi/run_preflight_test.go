@@ -269,3 +269,71 @@ func TestPreflightSaysWhetherARunnerIsConnected(t *testing.T) {
 		t.Fatalf("a refused person made the gateway ask %v: %s", asked, answered.Body.String())
 	}
 }
+
+func TestPreflightRefusesWhatSubmissionRefuses(t *testing.T) {
+	f := newIAMFixture(t)
+	f.provision(f.userName, "user", []string{f.p1}, "pipelines")
+	asked := 0
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		_, _ = w.Write([]byte(`{"id":"d","status":"READY"}`))
+	}))
+	defer engine.Close()
+	t.Setenv("PREFECT_API_URL", engine.URL+"/api")
+	saved := `{"project_id":"` + f.p1 + `","definition_id":"` + f.def1 + `"`
+	parameters := saved + `,"overrides":{"parameters":{"epochs":2}}}`
+	saved += "}"
+	built := `{"project_id":"` + f.p1 + `","name":"training"}`
+	check := func(body string) (PreflightResult, string) {
+		t.Helper()
+		answer := f.user("POST", "/api/v1/pipelines/preflight", body)
+		expectStatus(t, answer, 200, "check run")
+		text := answer.Body.String()
+		return decodeBody[PreflightResult](t, answer), text
+	}
+	for _, body := range []string{saved, built, parameters} {
+		asked = 0
+		if _, text := check(body); asked != 1 || strings.Contains(text, "pipeline access") {
+			t.Fatalf("without a denial the engine is asked once, not %d times: %s", asked, text)
+		}
+	}
+	for project, want := range map[string]string{"": "Choose a project.", "prj-gone": "This project does not exist."} {
+		body := `{"project_id":"` + project + `","name":"training"}`
+		for path, status := range map[string]int{"preflight": 200, "submit": 422} {
+			asked = 0
+			answer := f.admin("POST", "/api/v1/pipelines/"+path, body)
+			expectStatus(t, answer, status, path+" for project "+project)
+			if text := answer.Body.String(); !strings.Contains(text, want) || strings.Contains(text, "You can open") || strings.Contains(text, `"allowed":true`) || asked != 0 {
+				t.Fatalf("%s for project %q asked %d times: %s", path, project, asked, text)
+			}
+		}
+	}
+	asked = 0
+	if result, text := check(`{"project_id":"` + f.p1 + `","definition_id":"gone"}`); result.Allowed || asked != 0 || !strings.Contains(text, `"name":"project access","status":"pass"`) {
+		t.Fatalf("for a flow that is not there the engine is asked %d times: %s", asked, text)
+	}
+	deny := func(name, action, pipeline string) {
+		t.Helper()
+		createPolicy(t, f, `{"name":"`+name+`","statements":[{"effect":"deny","actions":["`+action+`"],"resources":["kionga:project/`+f.p1+`/pipeline/`+pipeline+`"]}]}`)
+		expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", `{"policy_id":"`+strings.ToLower(name)+`","principal_type":"user","principal_id":"user-1"}`), 201, "attach")
+	}
+	refused := func(body string) {
+		t.Helper()
+		asked = 0
+		result, text := check(body)
+		if result.Allowed || !strings.Contains(text, "pipeline access") || strings.Contains(text, "runner is connected") || asked != 0 {
+			t.Fatalf("asked %d times: %s", asked, text)
+		}
+		expectStatus(t, f.user("POST", "/api/v1/pipelines/submit", body), 403, "submission")
+	}
+	deny("overrides", "pipeline:OverrideParameters", "*")
+	refused(parameters)
+	if _, text := check(saved); strings.Contains(text, "pipeline access") {
+		t.Fatalf("a run without overrides is still allowed: %s", text)
+	}
+	deny("training", "pipeline:Run", "training")
+	refused(built)
+	deny("saved", "pipeline:Run", f.def1)
+	refused(saved)
+	refused(strings.Replace(saved, "{", `{"name":"another",`, 1)) // the flow counts, not the name of the run
+}

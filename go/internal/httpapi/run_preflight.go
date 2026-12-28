@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/integrations"
 	"github.com/kiongahq/platform/internal/pipelinespec"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -88,11 +90,23 @@ func csvEnv(name string) []string {
 // fields, image rules, quotas and graph semantics. It never mutates state.
 func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineRequest) PreflightResult {
 	result := PreflightResult{Allowed: true, Parameters: map[string]any{}, PolicyDecision: "role-baseline:" + strings.Join(principal.Roles, ",")}
+	if req.ProjectID == "" {
+		result.add("project", "fail", "Choose a project.")
+		return result
+	}
 	if !projectAllowed(s.store, principal, req.ProjectID) {
 		result.add("project access", "fail", "This project is not assigned to you.")
 		return result
 	}
-	result.add("project access", "pass", "You can run pipelines in this project.")
+	// Administrators may open every project, also one that is not there.
+	if _, err := s.store.Project(req.ProjectID); errors.Is(err, store.ErrNotFound) {
+		result.add("project", "fail", "This project does not exist.")
+		return result
+	} else if err != nil {
+		result.add("project", "fail", "The project could not be read. Try again.")
+		return result
+	}
+	result.add("project access", "pass", "You can open this project.")
 	if err := s.enforceRunQuota(principal); err != nil {
 		result.add("concurrent runs", "fail", err.Error())
 	} else {
@@ -370,12 +384,31 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := s.preflight(principal(r), req)
-	if deny := s.authorizerFor(r).deniedFunction(req.ProjectID, result.Nodes); deny != nil {
+	a := s.authorizerFor(r)
+	if deny := a.deniedFunction(req.ProjectID, result.Nodes); deny != nil {
 		result.add("function access", "fail", deny.Reason)
 	}
-	s.checkRunner(r.Context(), req, &result)
+	if result.Checks[0].Status == "fail" {
+		// Without the project there is nothing to decide about.
+	} else if deny := a.deniedRun(req); deny != nil {
+		result.add("pipeline access", "fail", deny.Reason)
+	} else {
+		s.checkRunner(r.Context(), req, &result)
+	}
 	result.Definition = nil
 	writeJSON(w, http.StatusOK, result)
+}
+
+// deniedRun is the first decision that keeps a person from submitting req.
+// Submission makes the same checks.
+func (a *authorizer) deniedRun(req api.SubmitPipelineRequest) *policy.Decision {
+	resource := policy.PipelineResource(req.ProjectID, cmp.Or(req.DefinitionID, req.Name))
+	for _, action := range append([]string{policy.PipelineRun}, overrideActions(req.Overrides)...) {
+		if decision := a.check(action, resource); !decision.Allowed {
+			return &decision
+		}
+	}
+	return nil
 }
 
 // runnerCheckTimeout bounds the question to the engine, so a summary never hangs on it.

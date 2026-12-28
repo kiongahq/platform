@@ -139,7 +139,9 @@ Kubernetes executor, appear in the run as a generic message; the engine's
 own error stays in the gateway log.
 "Check run" also asks Prefect whether a pipeline runner is polling for work. It
 warns when none is, because the run would only wait. The warning never blocks a
-run, and it cannot tell whether the runner can start containers.
+run, and it cannot tell whether the runner can start containers. Nobody whom a
+policy keeps from this run learns about the runner: "Check run" then shows the
+refusal that submission would give.
 On Compose, ownership is checked immediately before each OpenFaaS call, not
 held during it. A function deleted and redeployed by another project in that
 instant would receive the call; Kubernetes also checks the workload's
