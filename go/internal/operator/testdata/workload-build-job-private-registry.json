@@ -1,0 +1,127 @@
+{
+  "metadata": {
+    "name": "billing-build-abc",
+    "namespace": "team-a",
+    "creationTimestamp": null,
+    "labels": {
+      "app.kubernetes.io/component": "build",
+      "app.kubernetes.io/managed-by": "kionga-operator",
+      "kionga.dev/source-hash": "abc",
+      "kionga.dev/workload": "billing"
+    }
+  },
+  "spec": {
+    "activeDeadlineSeconds": 3600,
+    "backoffLimit": 0,
+    "template": {
+      "metadata": {
+        "creationTimestamp": null,
+        "labels": {
+          "app.kubernetes.io/component": "build",
+          "app.kubernetes.io/managed-by": "kionga-operator",
+          "kionga.dev/source-hash": "abc",
+          "kionga.dev/workload": "billing"
+        }
+      },
+      "spec": {
+        "volumes": [
+          {
+            "name": "buildkitd",
+            "emptyDir": {}
+          },
+          {
+            "name": "metadata",
+            "emptyDir": {}
+          },
+          {
+            "name": "push",
+            "secret": {
+              "secretName": "registry-push",
+              "items": [
+                {
+                  "key": ".dockerconfigjson",
+                  "path": "config.json"
+                }
+              ]
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "buildkit",
+            "image": "buildkit@sha256:1",
+            "command": [
+              "sh",
+              "-c",
+              "set -eu\nbuildctl-daemonless.sh build \"$@\" --metadata-file /tmp/kionga-build/metadata.json\ndigest=$(tr -d ' \\n\\t' \u003c /tmp/kionga-build/metadata.json | sed -n 's/.*\"containerimage.digest\":\"\\(sha256:[0-9a-f]\\{64\\}\\)\".*/\\1/p')\ntest -n \"$digest\"\nprintf '%s' \"$digest\" \u003e /dev/termination-log\n",
+              "kionga-build",
+              "--frontend",
+              "dockerfile.v0",
+              "--opt",
+              "context=https://github.com/acme/billing.git#v1.4:services/api",
+              "--opt",
+              "filename=Dockerfile.prod",
+              "--output",
+              "type=image,name=registry.example.net/kionga/team-a-billing:abc,push=true"
+            ],
+            "env": [
+              {
+                "name": "BUILDKITD_FLAGS",
+                "value": "--oci-worker-no-process-sandbox"
+              },
+              {
+                "name": "DOCKER_CONFIG",
+                "value": "/home/user/.docker"
+              }
+            ],
+            "resources": {
+              "limits": {
+                "cpu": "2",
+                "memory": "4Gi"
+              },
+              "requests": {
+                "cpu": "500m",
+                "memory": "1Gi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "buildkitd",
+                "mountPath": "/home/user/.local/share/buildkit"
+              },
+              {
+                "name": "metadata",
+                "mountPath": "/tmp/kionga-build"
+              },
+              {
+                "name": "push",
+                "readOnly": true,
+                "mountPath": "/home/user/.docker"
+              }
+            ],
+            "terminationMessagePolicy": "File",
+            "securityContext": {
+              "runAsUser": 1000,
+              "runAsGroup": 1000,
+              "seccompProfile": {
+                "type": "Unconfined"
+              },
+              "appArmorProfile": {
+                "type": "Unconfined"
+              }
+            }
+          }
+        ],
+        "restartPolicy": "Never",
+        "automountServiceAccountToken": false,
+        "imagePullSecrets": [
+          {
+            "name": "pull"
+          }
+        ]
+      }
+    },
+    "ttlSecondsAfterFinished": 86400
+  },
+  "status": {}
+}
