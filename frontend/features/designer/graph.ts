@@ -123,6 +123,17 @@ export function connectionIssue(
     return "That connection would create a cycle.";
   return "";
 }
+/** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that two nodes share. */
+export function nodeLabels(nodes: GraphNode[]) {
+  const names = new Map(nodes.map((node) => [node.id, trimmed(node.name || "")]));
+  const uses = new Map<string, number>();
+  for (const name of names.values()) uses.set(name, (uses.get(name) || 0) + 1);
+  return (id: string) => {
+    const name = names.get(id);
+    return !name ? id : uses.get(name)! > 1 ? `${name} (${id})` : name;
+  };
+}
+
 export function graphIssues(draft: GraphDraft) {
   return [
     !draft.project_id ? "Choose a project." : "",

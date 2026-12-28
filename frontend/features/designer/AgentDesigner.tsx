@@ -20,6 +20,7 @@ import {
   fromGraph,
   importGraph,
   graphIssues,
+  nodeLabels,
   graphPayload,
   exportGraph,
   mostFileBytes,
@@ -308,7 +309,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     return () => abort.abort();
   }, [identity.subject]);
   const chosenEdges = draft.edges.filter((edge, index) => selectedEdges.includes(edgeID(edge, index)));
-  const nodeName = (id: string) => draft.nodes.find((node) => node.id === id)?.name || id;
+  const nodeName = nodeLabels(draft.nodes);
   function disconnect(removed: GraphEdge[]) {
     update({ ...draft, edges: draft.edges.filter((edge) => !removed.includes(edge)) });
     setSelectedEdges([]);
@@ -677,6 +678,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                 setError(errorMessage(e));
                 return;
               }
+              setError("");
               const blob = new Blob([text], { type: "application/json" });
               const url = URL.createObjectURL(blob),
                 link = document.createElement("a");
@@ -1089,7 +1091,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           <button
                             className="graph-input nodrag"
                             data-design-in={node.id}
-                            aria-label={`Connect to ${node.name}`}
+                            aria-label={`Connect to ${nodeName(node.id)}`}
                             disabled={!writable || !connecting}
                             onClick={() => connect(node.id)}
                           >
@@ -1123,7 +1125,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                               key={port}
                               data-design-out={node.id}
                               data-design-port={port}
-                              aria-label={`Connect ${node.name} ${port}`}
+                              aria-label={`Connect ${nodeName(node.id)} ${port}`}
                               aria-pressed={
                                 connecting?.id === node.id &&
                                 connecting.port === port

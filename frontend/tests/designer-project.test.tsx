@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
-import { blankGraph, exportGraph, graphIssues, graphPayload, importGraph, mostFileBytes } from "../features/designer/graph";
+import { blankGraph, exportGraph, graphIssues, graphPayload, importGraph, mostFileBytes, nodeLabels } from "../features/designer/graph";
 
 const originalFetch = globalThis.fetch, originalConfirm = window.confirm;
 afterEach(() => {
@@ -281,7 +281,7 @@ test("the graph that was checked is the one that opens, and an empty reply rule 
   for (const [index, extra] of [{ graph: { nodes: 1 } }, { graph: { edges: {} } }, { output: {} }, { output: null }, { output: { format: "", required_keys: [] } }].entries()) {
     fireEvent.change(input, { target: { files: [file({ graph: { name: `File ${index}`, nodes, edges, ...extra } })] } });
     await waitFor(() => assert.equal(view.container.querySelector<HTMLInputElement>("#design-name")!.value, `File ${index}`));
-    assert.equal(view.container.querySelectorAll(".design-node").length, 2);
+    await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 2)); // the canvas draws after the name
   }
   await save();
   assert.equal(saved.at(-1)!.output ?? null, null);
@@ -358,16 +358,23 @@ test("a design that an import would refuse is not exported, and the message says
   await starter();
   fireEvent.click(view.getByRole("tab", { name: "Settings" }));
   fireEvent.change(view.getByLabelText(/^Maximum execution steps/), { target: { value: "1.5" } });
-  const { createObjectURL } = URL;
+  const { createObjectURL, revokeObjectURL } = URL, anchor = Object.getPrototypeOf(document.createElement("a")), click = anchor.click;
   let written = 0;
   URL.createObjectURL = () => { written++; return "blob:x"; };
+  URL.revokeObjectURL = () => {};
+  anchor.click = () => {};
   try {
     fireEvent.click(view.getByRole("button", { name: "Export graph" }));
     await view.findByText(/This design cannot be exported: its maximum execution steps is not a whole number\./);
+    assert.equal(written, 0);
+    fireEvent.change(view.getByLabelText(/^Maximum execution steps/), { target: { value: "2" } });
+    fireEvent.click(view.getByRole("button", { name: "Export graph" }));
+    assert.equal(written, 1);
+    assert.equal(view.queryByText(/cannot be exported/), null, "the message is about the export before");
   } finally {
-    URL.createObjectURL = createObjectURL;
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    anchor.click = click;
   }
-  assert.equal(written, 0);
 });
 
 test("an exported design comes back with its name and description", async () => {
@@ -413,6 +420,25 @@ test("node settings name what is connected and say when this Kionga lacks the co
   await waitFor(() => assert.match(settings(), /This Kionga has no component crystal_ball\. Remove the node, or the design cannot run\./));
   fireEvent.click(view.getByRole("button", { name: "Remove connection Oracle to Reply" }));
   await waitFor(() => assert.doesNotMatch(settings(), /Oracle → Reply/));
+});
+
+test("two nodes with one name are told apart where one of them is meant", async () => {
+  const { view } = await designer(["p1"]);
+  const search = ["s1", "s2"].map((id) => ({ id, kind: "condition", name: id === "s1" ? "Search" : " Search" }));
+  const joined = [{ from: "input", to: "s1" }, { from: "input", to: "s2" }, { from: "s1", to: "output" }];
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file({ nodes: [nodes[0], ...search, nodes[1]], edges: joined })] } });
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 4));
+  fireEvent.click([...view.container.querySelectorAll(".design-node")].find((node) => node.textContent!.includes("Question"))!);
+  const rows = () => [...view.container.querySelectorAll(".connection-row > span")].map((row) => row.textContent);
+  await waitFor(() => assert.deepEqual(rows(), ["Question → Search (s1)", "Question → Search (s2)"]));
+  for (const id of ["s1", "s2"]) {
+    assert.equal(view.container.querySelector(`[data-design-in="${id}"]`)!.getAttribute("aria-label"), `Connect to Search (${id})`);
+    assert.ok(view.container.querySelector(`[data-design-out="${id}"]`)!.getAttribute("aria-label")!.startsWith(`Connect Search (${id}) `));
+  }
+  fireEvent.click(view.getByRole("button", { name: "Remove connection Question to Search (s2)" }));
+  await waitFor(() => assert.deepEqual(rows(), ["Question → Search (s1)"]));
+  const label = nodeLabels([{ id: "a", name: "" }, { id: "b", name: "\u0085" }, { id: "c" }, { id: "d", name: "One" }] as any);
+  assert.deepEqual(["a", "b", "c", "d", "gone"].map(label), ["a", "b", "c", "One", "gone"]);
 });
 
 test("a node name counts as empty exactly where the gateway says so", () => {
