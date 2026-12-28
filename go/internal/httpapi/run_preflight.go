@@ -283,20 +283,25 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		case previous.Status != "failed" && previous.Status != "cancelled":
 			result.add("rerun from failure", "fail", "Only failed or cancelled runs can be resumed.")
 		default:
-			finished, lost, err := s.finishedSteps(previous, effective)
-			if err != nil {
-				result.unread("rerun from failure", "The platform could not read what the previous run left.", err)
+			finished, changed, err := s.finishedSteps(previous, effective, result.Parameters)
+			var refusal rerunRefusal
+			if errors.As(err, &refusal) {
+				result.add("rerun from failure", "fail", refusal.Error())
 				break
 			}
-			if len(lost) > 0 {
-				result.add("rerun from failure", "fail", lostOutputs(lost).Error())
+			if err != nil {
+				result.unread("rerun from failure", "The platform could not read what the previous run left.", err)
 				break
 			}
 			for name := range finished {
 				result.ReusedNodes = append(result.ReusedNodes, name)
 			}
 			sort.Strings(result.ReusedNodes)
-			result.add("rerun from failure", "pass", fmt.Sprintf("%d succeeded node(s) are reused from %s; the rest run again.", len(result.ReusedNodes), previous.ID))
+			message := fmt.Sprintf("%d succeeded node(s) are reused from %s; the rest run again.", len(result.ReusedNodes), previous.ID)
+			if len(changed) > 0 {
+				message += " Changed since that run, themselves or a step before them: " + strings.Join(changed, ", ") + "."
+			}
+			result.add("rerun from failure", "pass", message)
 		}
 	}
 

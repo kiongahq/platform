@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -456,8 +457,106 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 
 	// Where no step needs it, the missing output is no reason to refuse.
 	flow.Jobs[1].DependsOn = nil
-	if out, missing, err := server.finishedSteps(previous, flow.Jobs); err != nil || len(missing) != 0 || len(out) != 1 {
-		t.Errorf("%v %v %v", out, missing, err)
+	if out, changed, err := server.finishedSteps(previous, flow.Jobs, nil); err != nil || len(changed) != 0 || len(out) != 1 {
+		t.Errorf("%v %v %v", out, changed, err)
+	}
+}
+
+// A result may stand in for a step only when the step would do the same work again.
+func TestRerunReusesOnlyWorkThatIsStillTheSame(t *testing.T) {
+	f := newLostRecords(t)
+	jobs := func(change func([]api.PipelineJob) []api.PipelineJob) []api.PipelineJob {
+		return change([]api.PipelineJob{ // c stands before the step that it needs
+			{Name: "c", Kind: "container", Image: "busybox", DependsOn: []string{"b"}}, {Name: "a", Kind: "container", Image: "busybox"},
+			{Name: "b", Kind: "container", Image: "busybox", DependsOn: []string{"a"}}, {Name: "x", Kind: "container", Image: "busybox"}, {Name: "last", Kind: "container", Image: "busybox", DependsOn: []string{"c", "x"}},
+		})
+	}
+	same := func(jobs []api.PipelineJob) []api.PipelineJob { return jobs }
+	server := &Server{store: f.repo}
+	for name, test := range map[string]struct {
+		change     func([]api.PipelineJob) []api.PipelineJob
+		parameters map[string]any
+		overrides  api.RunOverrides
+		damage     bool
+		reused     []string
+		says       string
+	}{
+		"nothing":              {change: same, reused: []string{"a", "b", "c", "x"}, says: "4 succeeded node(s)"},
+		"the step that failed": {change: func(jobs []api.PipelineJob) []api.PipelineJob { jobs[4].Image = "other"; return jobs }, reused: []string{"a", "b", "c", "x"}, says: "4 succeeded node(s)"},
+		"what a step may use": {change: func(jobs []api.PipelineJob) []api.PipelineJob {
+			jobs[1].Resources.CPU, jobs[1].Retries, jobs[1].TimeoutSeconds, jobs[1].RetryBackoffSeconds, jobs[1].Description = "2", 3, 60, 5, "Extract"
+			return jobs
+		}, reused: []string{"a", "b", "c", "x"}, says: "4 succeeded node(s)"},
+		"the first step": {change: func(jobs []api.PipelineJob) []api.PipelineJob { jobs[1].Command = []string{"new"}; return jobs }, reused: []string{"x"}, says: "Changed since that run, themselves or a step before them: a, b, c."},
+		"an environment": {change: func(jobs []api.PipelineJob) []api.PipelineJob {
+			jobs[2].Environment = map[string]string{"A": "1"}
+			return jobs
+		}, reused: []string{"a", "x"}, says: "before them: b, c."},
+		"a step that is gone": {change: func(jobs []api.PipelineJob) []api.PipelineJob {
+			jobs[4].DependsOn = []string{"c"}
+			return append(jobs[:3], jobs[4])
+		}, reused: []string{"a", "b", "c"}, says: "3 succeeded node(s)"},
+		"an image for this run": {change: same, overrides: api.RunOverrides{Nodes: map[string]api.NodeOverride{"b": {Image: "busybox@sha256:" + strings.Repeat("a", 64)}}}, reused: []string{"a", "x"}, says: "before them: b, c."},
+		"a parameter":           {change: same, parameters: map[string]any{"day": "tuesday"}, says: "The previous run used other parameters. Use the same ones, or run the whole flow instead."},
+		"the same parameter":    {change: same, parameters: map[string]any{"day": "monday"}, reused: []string{"a", "b", "c", "x"}, says: "4 succeeded node(s)"},
+		"no record":             {change: func(jobs []api.PipelineJob) []api.PipelineJob { jobs[4].Image = "other"; return jobs }, damage: true, says: "Nobody recorded the flow as the previous run used it. Run the whole flow instead."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := api.UpsertPipelineDefinitionRequest{ProjectID: f.p1, Name: "flow-" + strings.ReplaceAll(name, " ", "-"), Version: "1", Jobs: jobs(same), Parameters: map[string]any{"day": "monday", "size": 7},
+				Overridable: &api.Overridable{Nodes: true, Image: true, Parameters: []string{"day"}}}
+			flow, err := f.repo.UpsertPipelineDefinition("", request, "eve")
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID}, "eve")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []string{"a", "b", "c", "x", "last"} {
+				status := "succeeded"
+				if step == "last" {
+					status = "failed"
+				}
+				if previous, err = f.repo.UpdateRunStep(previous.ID, api.UpdateRunStepRequest{Step: step, Status: status, Message: "{}"}, "system"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request.Jobs = jobs(test.change)
+			if flow, err = f.repo.UpsertPipelineDefinition(flow.ID, request, "eve"); err != nil {
+				t.Fatal(err)
+			}
+			if test.damage {
+				if err = f.repo.DeleteDocument(store.PipelineRevisionKind, flow.ID+"@1", "", "system"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			overrides := test.overrides
+			overrides.RerunFromRunID = previous.ID
+			submit := api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID, Parameters: test.parameters, Overrides: &overrides}
+			result := server.preflight(f.person, submit)
+			checks, _ := json.Marshal(result.Checks)
+			if result.Allowed != (test.reused != nil) || !slices.Equal(result.ReusedNodes, test.reused) || !strings.Contains(string(checks), test.says) {
+				t.Errorf("Check run: %v %s", result.ReusedNodes, checks)
+			}
+			// The flow can change once more before the run starts, so the start decides again.
+			run, err := f.repo.SubmitPipeline(submit, "eve")
+			if err != nil {
+				t.Fatal(err)
+			}
+			definition, err := server.executionDefinition(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			outputs, err := server.priorOutputs(run, definition.Jobs)
+			if names := slices.Sorted(maps.Keys(outputs)); (err == nil) != (test.reused != nil) || !slices.Equal(names, test.reused) {
+				t.Errorf("the start: %v %v", names, err)
+			}
+			if err != nil {
+				if text, _ := json.Marshal(server.failWithoutPrevious(run, err)); !strings.Contains(string(text), test.says) {
+					t.Errorf("the run says %s", text)
+				}
+			}
+		})
 	}
 }
 

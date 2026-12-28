@@ -3,6 +3,7 @@ package k8sexec
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	kubetesting "k8s.io/client-go/testing"
 
@@ -214,7 +216,7 @@ func TestAnUnansweredRequestStartsNoSecondJob(t *testing.T) {
 		"a Job that is gone":    {"get", missing, always, false, "failed", "no longer exists", 1, 1},
 		"creation, for a while": {"create", noAnswer, first(2), false, "succeeded", "completed", 3, 1},
 		"creation, only lost":   {"create", noAnswer, first(1), true, "succeeded", "completed", 2, 1},
-		"creation, for good":    {"create", noAnswer, always, true, "failed", "did not answer, so the Job did not start", 5, 0},
+		"creation, for good":    {"create", noAnswer, always, true, "failed", "did not answer about Job kionga-prj-1/kn-run-1-charge-", 5, 0},
 		"creation, forbidden":   {"create", forbidden, always, false, "failed", "refused the Job (Forbidden). Check the gateway log.", 1, 0},
 		"creation, no quota":    {"create", quota, always, false, "failed", "the quota of its namespace is used up", 1, 0},
 	} {
@@ -252,6 +254,10 @@ func TestAnUnansweredRequestStartsNoSecondJob(t *testing.T) {
 			if asked != test.asked || len(left.Items) != test.left {
 				t.Errorf("%d requests for a Job, %d Jobs left; want %d and %d", asked, len(left.Items), test.asked, test.left)
 			}
+			// The Job may have done its work before it was removed.
+			if test.asked == createTries && !strings.Contains(last.Message, "nobody can tell whether it finished. Check what it did before you run this step again") {
+				t.Errorf("the step says %q", last.Message)
+			}
 			for _, step := range rec.steps {
 				if strings.Contains(step.Message, "10.0.0.7") || strings.Contains(step.Message, "secret-name") {
 					t.Errorf("the step says %q", step.Message)
@@ -261,6 +267,82 @@ func TestAnUnansweredRequestStartsNoSecondJob(t *testing.T) {
 				t.Errorf("steps: %+v", rec.steps)
 			}
 		})
+	}
+}
+
+// Two long names that begin alike are two Jobs, and a Job of somebody else is
+// neither adopted nor removed.
+func TestEveryAttemptHasItsOwnJob(t *testing.T) {
+	long := strings.Repeat("prepare-the-features-", 4)
+	names := map[string]bool{}
+	for _, attempt := range []struct {
+		run, node string
+		number    int
+	}{{"run-1", long + "a", 1}, {"run-1", long + "b", 1}, {"run-1", long + "a", 2}, {"run-1", "Load_x", 1}, {"run-1", "load-x", 1}, {"tenant-one-run-12345678901234567890", "a", 1}, {"tenant-two-run-12345678901234567890", "a", 1}} {
+		name := JobName(attempt.run, attempt.node, attempt.number)
+		if names[name] || len(name) > 63 {
+			t.Errorf("%+v is %s", attempt, name)
+		}
+		names[name] = true
+	}
+	c := newCluster(func(string, string) (bool, int32, string) { return true, 0, "Completed" })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go c.finish(ctx)
+	run := api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}
+	both := []api.PipelineJob{{Name: long + "a", Kind: "container", Image: "img"}, {Name: long + "b", Kind: "container", Image: "img"}}
+	if failures := executorFor(c).Run(ctx, run, both, nil, &recorder{}, 2); len(failures) != 0 {
+		t.Fatal(failures)
+	}
+	left, _ := c.client.BatchV1().Jobs("").List(ctx, metav1.ListOptions{})
+	if len(left.Items) != 2 {
+		t.Errorf("%d Jobs for two nodes", len(left.Items))
+	}
+	other := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: JobName("run-1", "charge", 1), Namespace: "kionga-prj-1", Labels: map[string]string{"kionga.dev/run": "run-0"}}}
+	if _, err := c.client.BatchV1().Jobs(other.Namespace).Create(ctx, other, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	failures := executorFor(c).Run(ctx, run, []api.PipelineJob{{Name: "charge", Kind: "container", Image: "img"}}, nil, &recorder{}, 1)
+	if err := failures["charge"]; err == nil || !strings.Contains(err.Error(), "already has another Job named kionga-prj-1/"+other.Name) {
+		t.Errorf("a Job of somebody else: %v", err)
+	}
+	if _, err := c.client.BatchV1().Jobs(other.Namespace).Get(ctx, other.Name, metav1.GetOptions{}); err != nil {
+		t.Errorf("the Job of somebody else: %v", err)
+	}
+}
+
+// What Kubernetes says about a Job can name its accounts and admission rules.
+func TestJobEventsKeepTheirDetailsInTheLog(t *testing.T) {
+	c := newCluster(func(string, string) (bool, int32, string) { return true, 0, "Completed" })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c.client.PrependReactor("list", "events", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		of := action.(kubetesting.ListAction).GetListRestrictions().Fields.String()
+		kind := "Job"
+		if strings.HasSuffix(of, "-pod") {
+			kind = "Pod"
+		}
+		event := func(uid, level, reason, message string) corev1.Event {
+			return corev1.Event{ObjectMeta: metav1.ObjectMeta{UID: types.UID(kind + uid)}, InvolvedObject: corev1.ObjectReference{Kind: kind}, Type: level, Reason: reason, Message: message}
+		}
+		return true, &corev1.EventList{Items: []corev1.Event{
+			event("1", corev1.EventTypeWarning, "FailedCreate", "serviceaccount secret-name not found"),
+			event("2", corev1.EventTypeWarning, "FailedCreate", "exceeded quota: secret-name"),
+			event("3", corev1.EventTypeNormal, "Suspended", "secret-name"),
+		}}, nil
+	})
+	go c.finish(ctx)
+	rec := &recorder{}
+	executorFor(c).Run(ctx, api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}, []api.PipelineJob{{Name: "charge", Kind: "container", Image: "img"}}, nil, rec, 1)
+	said := map[string][]string{}
+	for _, event := range rec.events {
+		said[event.WorkloadKind] = append(said[event.WorkloadKind], event.Message)
+	}
+	if want := []string{"FailedCreate. Check the gateway log.", "FailedCreate: the quota of the namespace is used up.", "Suspended"}; !slices.Equal(said["k8s-job"], want) {
+		t.Errorf("the Job: %q", said["k8s-job"])
+	}
+	if len(said["k8s-pod"]) != 3 || said["k8s-pod"][0] != "FailedCreate: serviceaccount secret-name not found" {
+		t.Errorf("the pod: %q", said["k8s-pod"])
 	}
 }
 

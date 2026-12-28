@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -342,29 +343,42 @@ func (s *Server) priorOutputs(run api.PipelineRun, jobs []api.PipelineJob) (map[
 	if err != nil {
 		return nil, err
 	}
-	out, lost, err := s.finishedSteps(previous, jobs)
-	if err == nil && len(lost) > 0 {
-		err = lostOutputs(lost)
-	}
+	out, _, err := s.finishedSteps(previous, jobs, run.Parameters)
 	return out, err
 }
 
-// finishedSteps returns the outputs of the steps that succeeded in previous, and
-// the steps whose output one of the jobs still needs although nobody kept it.
+// finishedSteps returns the outputs of the steps that succeeded in previous and
+// would do the same work again, and the names of those that would not: the step,
+// or one before it, has changed since. A rerunRefusal says why the rest cannot run.
 // A container step has the JSON it printed last (or its text) in its message. A
 // function step has only a note there, and its output in functionOutputs.
-func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob) (map[string]any, []string, error) {
+func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob, parameters map[string]any) (map[string]any, []string, error) {
+	flow, err := s.executionDefinition(previous)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, nil, err
+	}
+	if err != nil || previous.Provenance == nil || previous.Provenance.DefinitionRevision != flow.Revision {
+		return nil, nil, rerunRefusal("Nobody recorded the flow as the previous run used it. Run the whole flow instead.")
+	}
+	if !sameJSON(parameters, previous.Parameters) && len(parameters)+len(previous.Parameters) > 0 {
+		return nil, nil, rerunRefusal("The previous run used other parameters. Use the same ones, or run the whole flow instead.")
+	}
+	changed := changedSteps(flow.Jobs, jobs)
 	var kept functionOutputs
 	functions := previous.ExecutionMode == "functions"
 	if functions {
-		var err error
 		if kept, err = store.GetDoc[functionOutputs](s.store, functionOutputsKind, previous.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, nil, err
 		}
 	}
-	out, unkept := map[string]any{}, map[string]bool{}
+	out, unkept, again := map[string]any{}, map[string]bool{}, map[string]bool{}
 	for _, step := range previous.Steps {
-		if step.Status != "succeeded" {
+		redo, exists := changed[step.Name]
+		if step.Status != "succeeded" || !exists {
+			continue
+		}
+		if redo {
+			again[step.Name] = true
 			continue
 		}
 		if functions {
@@ -392,7 +406,45 @@ func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob)
 			}
 		}
 	}
-	return out, sortedNames(lost), nil
+	if len(lost) > 0 {
+		return nil, nil, rerunRefusal("The output of " + strings.Join(sortedNames(lost), ", ") + " was not kept, and a later step needs it. Run the whole flow instead.")
+	}
+	return out, sortedNames(again), nil
+}
+
+// changedSteps tells for each of jobs whether it, or a step before it, does other
+// work than the step of that name in before.
+func changedSteps(before, jobs []api.PipelineJob) map[string]bool {
+	old := map[string]api.PipelineJob{}
+	for _, job := range before {
+		old[job.Name] = work(job)
+	}
+	changed := map[string]bool{}
+	for _, job := range jobs {
+		changed[job.Name] = !sameJSON(old[job.Name], work(job))
+	}
+	for range jobs { // the list need not be in the order of the work
+		for _, job := range jobs {
+			for _, name := range job.DependsOn {
+				changed[job.Name] = changed[job.Name] || changed[name]
+			}
+		}
+	}
+	return changed
+}
+
+// work is job without what only says how much it may use, how often it is tried
+// and what people read about it.
+func work(job api.PipelineJob) api.PipelineJob {
+	job.Resources, job.ResourceProfile, job.Description = api.JobResources{}, "", ""
+	job.Retries, job.TimeoutSeconds, job.RetryBackoffSeconds = 0, 0, 0
+	return job
+}
+
+func sameJSON(a, b any) bool {
+	left, leftErr := json.Marshal(a)
+	right, rightErr := json.Marshal(b)
+	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
 }
 
 // functionOutputs are what the functions of an unfinished run returned, so that a
@@ -426,12 +478,10 @@ func (s *Server) keepOutput(run api.PipelineRun, step string, output any) {
 	}
 }
 
-// lostOutputs names steps that succeeded, but whose output nobody has.
-type lostOutputs []string
+// rerunRefusal says why a rerun cannot continue the run it names.
+type rerunRefusal string
 
-func (l lostOutputs) Error() string {
-	return "The output of " + strings.Join(l, ", ") + " was not kept, and a later step needs it. Run the whole flow instead."
-}
+func (r rerunRefusal) Error() string { return string(r) }
 
 func reusedFrom(run api.PipelineRun) string {
 	return "Reused the output of run " + run.Provenance.Overrides.RerunFromRunID
@@ -444,9 +494,9 @@ func (s *Server) failWithoutPrevious(run api.PipelineRun, err error) api.Pipelin
 	if errors.Is(err, store.ErrNotFound) {
 		message = "The run that this one continues no longer exists, so nothing started. Run the whole flow instead."
 	}
-	var lost lostOutputs
-	if errors.As(err, &lost) {
-		message = lost.Error()
+	var refusal rerunRefusal
+	if errors.As(err, &refusal) {
+		message = refusal.Error()
 	}
 	failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: message}, "system")
 	return failed
