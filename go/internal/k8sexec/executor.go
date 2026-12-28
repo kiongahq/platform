@@ -177,9 +177,15 @@ func sortedKeys(values map[string]string) []string {
 	return keys
 }
 
-// Run executes a run's container nodes with ready-set scheduling.
-func (e *Executor) Run(ctx context.Context, run api.PipelineRun, jobs []api.PipelineJob, reporter Reporter, maxParallel int) map[string]error {
+// Run executes a run's container nodes with ready-set scheduling. A node in
+// reused succeeded in the run that this one continues: it creates no Job, and
+// its step says what reused has for it.
+func (e *Executor) Run(ctx context.Context, run api.PipelineRun, jobs []api.PipelineJob, reused map[string]string, reporter Reporter, maxParallel int) map[string]error {
 	start := func(ctx context.Context, job api.PipelineJob, dependencies map[string]any) (any, error) {
+		if message, ok := reused[job.Name]; ok {
+			reporter.Step(api.UpdateRunStepRequest{Step: job.Name, Status: "skipped", Message: message})
+			return nil, nil
+		}
 		return e.runNode(ctx, run, job, dependencies, reporter)
 	}
 	_, failures := execution.Run(ctx, jobs, run.Parameters, start, func(step, status, message string) {

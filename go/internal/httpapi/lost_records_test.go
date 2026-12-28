@@ -5,11 +5,20 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	kubetesting "k8s.io/client-go/testing"
+
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/k8sexec"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -119,7 +128,7 @@ func TestSubmissionAsksToTryAgainForEveryLostRecord(t *testing.T) {
 							if response.Code != http.StatusAccepted {
 								t.Errorf("%s %s, read %d of %s failed after the start: %d %s", name, person.Credential, nth, lost, response.Code, text)
 							}
-							if (lost == "connections" || lost == "definition") && !strings.Contains(text, "Retry the run.") {
+							if slices.Contains([]string{"connections", "definition", "run"}, lost) && !strings.Contains(text, "Retry the run.") {
 								t.Errorf("%s: the run does not say why nothing started without %s: %s", name, lost, text)
 							}
 						case response.Code != http.StatusServiceUnavailable || !strings.Contains(text, "Try again"):
@@ -203,6 +212,112 @@ func TestFunctionEngineThatCannotBeReadIsNotAMissingOne(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Errorf("%d calls went to the address in the environment", calls)
+	}
+}
+
+// A rerun leaves out what succeeded before. When nobody can tell what that was,
+// doing it again could repeat its effects, so no engine gets any work.
+func TestRerunStartsNothingWithoutThePreviousRun(t *testing.T) {
+	f := newLostRecords(t)
+	var asked atomic.Int64
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		http.Error(w, "no", http.StatusNotFound)
+	}))
+	defer engine.Close()
+	t.Setenv("PREFECT_API_URL", engine.URL)
+	t.Setenv("OPENFAAS_URL", engine.URL)
+	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: f.p1, Name: "not-deployed", Image: "registry.example/score:1"}, "eve", "eve"); err != nil {
+		t.Fatal(err)
+	}
+	cluster := kubefake.NewSimpleClientset()
+	cluster.PrependReactor("create", "jobs", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		asked.Add(1)
+		return true, &batchv1.Job{}, errors.New("no")
+	})
+	k8sOnce = sync.Once{}
+	k8sOnce.Do(func() {
+		k8sExecutor, k8sErr = &k8sexec.Executor{Client: cluster, Tenant: "default", Namespace: func(string) string { return "runs" }}, nil
+	})
+	t.Cleanup(func() { k8sOnce, k8sExecutor, k8sErr = sync.Once{}, nil, nil })
+
+	for name, test := range map[string]struct {
+		flow     api.PipelineDefinition
+		executor string
+	}{"prefect": {f.flow, "prefect"}, "kubernetes": {f.flow, "kubernetes"}, "functions": {f.functions, "prefect"}} {
+		t.Setenv("KIONGA_EXECUTOR", test.executor)
+		previous, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: test.flow.ID}, "eve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for step, status := range map[string]string{"a": "succeeded", "load-definition": "failed"} {
+			if _, err = f.repo.UpdateRunStep(previous.ID, api.UpdateRunStepRequest{Step: step, Status: status}, "system"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// rerun returns the run as it ends, and how often its engine was asked for work.
+		rerun := func(repo store.Repository, from string) (api.PipelineRun, int64) {
+			run, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: test.flow.ID, Overrides: &api.RunOverrides{RerunFromRunID: previous.ID}}, "eve")
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.Provenance.Overrides.RerunFromRunID = from
+			asked.Store(0)
+			(&Server{store: repo}).dispatchPipeline(t.Context(), run)
+			for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+				if run, err = f.repo.Run(run.ID); err != nil || run.Status == "failed" || run.Status == "succeeded" {
+					break
+				}
+			}
+			return run, asked.Load()
+		}
+		traced := &tracedStore{Store: f.repo}
+		traced.fail(0, "run")
+		for from, want := range map[string]string{previous.ID: "Retry the run.", "run-gone": "no longer exists"} {
+			repo := store.Repository(f.repo)
+			if from == previous.ID {
+				repo = traced
+			}
+			run, calls := rerun(repo, from)
+			text, _ := json.Marshal(run)
+			if run.Status != "failed" || calls != 0 || !strings.Contains(string(text), want) || strings.Contains(string(text), "db-7") {
+				t.Errorf("%s from %s: %d calls, %s", name, from, calls, text)
+			}
+		}
+		run, calls := rerun(f.repo, previous.ID)
+		if name == "prefect" {
+			if calls == 0 {
+				t.Error("prefect: a rerun was not submitted")
+			}
+		} else if calls != 0 || run.Steps[0].Status != "skipped" || run.Steps[0].Message != "Reused the output of run "+previous.ID {
+			t.Errorf("%s: a step that succeeded: %d calls, %+v", name, calls, run.Steps)
+		}
+	}
+}
+
+// What a damaged record says about itself is for the log, like a lost one.
+func TestDamagedRevisionStaysOutOfTheRun(t *testing.T) {
+	f := newLostRecords(t)
+	run, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: f.flow.ID}, "eve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.repo.UpsertPipelineDefinition(f.flow.ID, api.UpsertPipelineDefinitionRequest{ProjectID: f.p1, Name: "nightly", Version: "2", Jobs: []api.PipelineJob{{Name: "b", Kind: "container", Image: "busybox"}}}, "eve"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.repo.UpdateDocument(store.PipelineRevisionKind, f.flow.ID+"@1", func(current json.RawMessage) (any, error) {
+		if current == nil {
+			t.Fatal("there is no first revision")
+		}
+		return map[string]any{"revision": "one"}, nil
+	}, "", "system"); err != nil {
+		t.Fatal(err)
+	}
+	(&Server{store: f.repo}).dispatchPipeline(t.Context(), run)
+	run, err = f.repo.Run(run.ID)
+	text, _ := json.Marshal(run)
+	if err != nil || run.Status != "failed" || !strings.Contains(string(text), "Retry the run.") || strings.Contains(string(text), "json:") {
+		t.Errorf("%v: %s", err, text)
 	}
 }
 

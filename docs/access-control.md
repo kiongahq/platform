@@ -178,7 +178,9 @@ projects, grant, runs or agents cannot be read, the gateway answers 503 and star
 nothing. "Check run" then says which check to try again.
 
 The same holds for the flow, the previous run of a rerun, the owner of each function
-and the connection that says which engine runs it. A schedule whose owner's access
+and the connection that says which engine runs it. If the previous run can no longer
+be read once the rerun is recorded, the rerun ends as failed: without it nobody can
+tell which steps succeeded, and they would run again. A schedule whose owner's access
 cannot be read starts nothing for that time. It never runs with the roles of the local
 administrator instead.
 

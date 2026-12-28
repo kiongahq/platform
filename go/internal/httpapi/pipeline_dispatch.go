@@ -172,7 +172,11 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 			return failed
 		}
 		payload := map[string]any{"id": definition.ID, "revision": definition.Revision, "sha256": definition.SHA256, "jobs": definition.Jobs}
-		if reuse := s.priorOutputs(run); len(reuse) > 0 {
+		reuse, err := s.priorOutputs(run)
+		if err != nil {
+			return s.failWithoutPrevious(run, err)
+		}
+		if len(reuse) > 0 {
 			payload["reuse"] = reuse
 		}
 		if run.Provenance != nil && run.Provenance.Overrides != nil && run.Provenance.Overrides.MaxParallelism > 0 {
@@ -226,10 +230,14 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 	if run.Provenance != nil && run.Provenance.Overrides != nil {
 		maxParallel = run.Provenance.Overrides.MaxParallelism
 	}
-	reuse := s.priorOutputs(run)
+	reuse, err := s.priorOutputs(run)
+	if err != nil {
+		s.failWithoutPrevious(run, err)
+		return
+	}
 	start := func(ctx context.Context, job api.PipelineJob, dependencies map[string]any) (any, error) {
 		if output, ok := reuse[job.Name]; ok {
-			report(api.UpdateRunStepRequest{Step: job.Name, Status: "skipped", Message: "Reused the output of run " + run.Provenance.Overrides.RerunFromRunID})
+			report(api.UpdateRunStepRequest{Step: job.Name, Status: "skipped", Message: reusedFrom(run)})
 			return output, nil
 		}
 		payload, _ := json.Marshal(map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "step": job.Name, "parameters": run.Parameters, "dependencies": dependencies})
@@ -319,14 +327,16 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 
 // priorOutputs returns, for a rerun-from-failure, the recorded output of
 // every node that succeeded in the previous run. Outputs are the JSON a node
-// printed last (or its text), as recorded in the step message.
-func (s *Server) priorOutputs(run api.PipelineRun) map[string]any {
+// printed last (or its text), as recorded in the step message. With an error
+// nobody knows what succeeded, and the run must not start: it would do finished
+// work again.
+func (s *Server) priorOutputs(run api.PipelineRun) (map[string]any, error) {
 	if run.Provenance == nil || run.Provenance.Overrides == nil || run.Provenance.Overrides.RerunFromRunID == "" {
-		return nil
+		return nil, nil
 	}
 	previous, err := s.store.Run(run.Provenance.Overrides.RerunFromRunID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := map[string]any{}
 	for _, step := range previous.Steps {
@@ -342,5 +352,20 @@ func (s *Server) priorOutputs(run api.PipelineRun) map[string]any {
 		}
 		out[step.Name] = value
 	}
-	return out
+	return out, nil
+}
+
+func reusedFrom(run api.PipelineRun) string {
+	return "Reused the output of run " + run.Provenance.Overrides.RerunFromRunID
+}
+
+// failWithoutPrevious ends a rerun that cannot tell which steps have succeeded.
+func (s *Server) failWithoutPrevious(run api.PipelineRun, err error) api.PipelineRun {
+	log.Printf("pipelines: run %s: reading the run that it continues failed: %v", run.ID, err)
+	message := "The platform could not read the run that this one continues, so nothing started. Retry the run."
+	if errors.Is(err, store.ErrNotFound) {
+		message = "The run that this one continues no longer exists, so nothing started. Run the whole flow instead."
+	}
+	failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: message}, "system")
+	return failed
 }

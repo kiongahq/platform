@@ -136,7 +136,7 @@ func TestRunsDAGWithRetriesAndReportsKubernetesFacts(t *testing.T) {
 		{Name: "oom", Kind: "container", Image: "img", DependsOn: []string{"extract"}},
 		{Name: "after-oom", Kind: "container", Image: "img", DependsOn: []string{"oom"}},
 	}
-	failures := executorFor(c).Run(ctx, api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}, jobs, rec, 8)
+	failures := executorFor(c).Run(ctx, api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}, jobs, nil, rec, 8)
 	if len(failures) != 1 || failures["oom"] == nil || !strings.Contains(failures["oom"].Error(), "OOMKilled") {
 		t.Fatalf("failures: %v", failures)
 	}
@@ -168,9 +168,27 @@ func TestRunsDAGWithRetriesAndReportsKubernetesFacts(t *testing.T) {
 	}
 }
 
+// What succeeded before does not run again, and what depends on it does run.
+func TestReusedNodesCreateNoJob(t *testing.T) {
+	c := newCluster(func(string, string) (bool, int32, string) { return true, 0, "Completed" })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go c.finish(ctx)
+	rec := &recorder{}
+	jobs := []api.PipelineJob{{Name: "extract", Kind: "container", Image: "img"}, {Name: "train", Kind: "container", Image: "img", DependsOn: []string{"extract"}}}
+	failures := executorFor(c).Run(ctx, api.PipelineRun{ID: "run-2", ProjectID: "prj-1"}, jobs, map[string]string{"extract": "Reused."}, rec, 1)
+	if len(failures) != 0 || rec.steps[0].Step != "extract" || rec.steps[0].Status != "skipped" || rec.steps[0].Message != "Reused." {
+		t.Fatalf("%v %+v", failures, rec.steps)
+	}
+	created, err := c.client.BatchV1().Jobs("").List(ctx, metav1.ListOptions{})
+	if err != nil || len(created.Items) != 1 || created.Items[0].Labels["kionga.dev/node"] != "train" {
+		t.Fatalf("jobs: %+v %v", created.Items, err)
+	}
+}
+
 func TestFunctionNodesAreRejected(t *testing.T) {
 	rec := &recorder{}
-	failures := executorFor(newCluster(nil)).Run(context.Background(), api.PipelineRun{ID: "r", ProjectID: "p"}, []api.PipelineJob{{Name: "f", Kind: "function", Function: "x"}}, rec, 1)
+	failures := executorFor(newCluster(nil)).Run(context.Background(), api.PipelineRun{ID: "r", ProjectID: "p"}, []api.PipelineJob{{Name: "f", Kind: "function", Function: "x"}}, nil, rec, 1)
 	if failures["f"] == nil || !strings.Contains(failures["f"].Error(), "container nodes only") {
 		t.Fatalf("failures: %v", failures)
 	}
@@ -195,7 +213,7 @@ func TestCancelDeletesActiveJobAndStartsNoFurtherNode(t *testing.T) {
 		{Name: "evaluate", Kind: "container", Image: "img", DependsOn: []string{"train"}},
 	}
 	done := make(chan map[string]error)
-	go func() { done <- e.Run(ctx, api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}, jobs, rec, 8) }()
+	go func() { done <- e.Run(ctx, api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}, jobs, nil, rec, 8) }()
 	first := JobName("run-1", "train", 1)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
