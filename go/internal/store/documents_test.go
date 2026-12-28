@@ -44,6 +44,7 @@ func TestStoreConcurrentStepReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.ConcurrentStepReports(t, repo, project.ID)
+	storetest.RunsByID(t, repo, project.ID)
 }
 
 func TestStoreLogs(t *testing.T) {

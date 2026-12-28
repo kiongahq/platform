@@ -76,25 +76,38 @@ export function useResource<T = any>(path: string | null) {
   const [state, setState] = useState<{
     data?: T;
     error: string;
+    /** HTTP status of a failed request; undefined when no answer came. */
+    status?: number;
     loading: boolean;
     notConfigured?: NotConfigured;
-  }>({ error: "", loading: !!path });
+    /** Completed requests. Changes even when the same answer comes twice. */
+    answers: number;
+  }>({ error: "", loading: !!path, answers: 0 });
   useEffect(() => {
     if (!path) {
-      setState({ error: "", loading: false });
+      setState({ error: "", loading: false, answers: 0 });
       return;
     }
     const controller = new AbortController();
-    setState((old) => ({ ...old, error: "", loading: true }));
+    setState((old) => ({ ...old, error: "", status: undefined, loading: true }));
     request<T>(path, { signal: controller.signal })
-      .then((data) => setState({ data, error: "", loading: false }))
+      .then((data) =>
+        setState((old) => ({
+          data,
+          error: "",
+          loading: false,
+          answers: old.answers + 1,
+        })),
+      )
       .catch((error) => {
         if (!controller.signal.aborted)
           setState((old) => ({
             ...old,
             error: error.message,
+            status: error instanceof APIError ? error.status : undefined,
             loading: false,
             notConfigured: notConfigured(error),
+            answers: old.answers + 1,
           }));
       });
     return () => controller.abort();

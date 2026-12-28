@@ -135,3 +135,40 @@ func TestLogStreamDeliversAndResumes(t *testing.T) {
 		t.Fatalf("resume did not continue after the cursor: %q", data2)
 	}
 }
+
+// Reporters resend. A repeated or older report is accepted, so that the
+// reporter stops, but it changes and logs nothing.
+func TestStaleStepReportIsAcceptedAndDropped(t *testing.T) {
+	handler, data, run, _ := logFixture(t)
+	post := func(body string) api.PipelineRun {
+		t.Helper()
+		response := as(engine, "POST", "/api/v1/pipelines/runs/"+run.ID+"/steps", body, handler)
+		expectStatus(t, response, http.StatusOK, body)
+		return decodeBody[api.PipelineRun](t, response)
+	}
+	start := `{"step":"validate-data","status":"running","attempt":1,"at":"2026-01-01T10:00:00Z","message":"starting"}`
+	end := `{"step":"validate-data","status":"succeeded","attempt":1,"at":"2026-01-01T10:05:00Z","message":"checked"}`
+	post(start)
+	post(end)
+	count := func() (int, time.Time) {
+		t.Helper()
+		entries, err := data.QueryLogs(api.LogFilter{RunID: run.ID, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := data.Run(run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries) + len(stored.Logs), stored.UpdatedAt
+	}
+	lines, updated := count()
+	for _, stale := range []string{start, end} {
+		if got := post(stale); got.Steps[0].Status != "succeeded" || got.Steps[0].Message != "checked" {
+			t.Fatalf("a resent report changed the step: %+v", got.Steps[0])
+		}
+	}
+	if after, at := count(); after != lines || !at.Equal(updated) {
+		t.Fatalf("resent reports were logged: %d lines, then %d", lines, after)
+	}
+}

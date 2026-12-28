@@ -2,11 +2,11 @@ import { dom } from "./setup-dom";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
-import { render, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
+import { act, render, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
 import { applicationFormValues, applicationRequest } from "../features/operations/Applications";
 import { functionTriggerOptions } from "../features/operations/Resources";
-import { ownerLabel } from "../features/operations/Pipelines";
+import { ownerLabel, slowStart } from "../features/operations/Pipelines";
 import { SetupGuide } from "../features/operations/Platform";
 import { addressHelp, InfrastructureConnectionDialog } from "../features/operations/InfrastructureConnectionDialog";
 import type { Identity } from "../lib/types";
@@ -1069,6 +1069,178 @@ test("a rerun from failure keeps its flow", async () => {
   const sent = calls.find((call) => call.path === "/api/v1/pipelines/preflight")!.body;
   assert.equal(sent.definition_id, "f1");
   assert.equal(sent.overrides.rerun_from_run_id, "run-1");
+});
+
+const engineRun = {
+  ...baseRun,
+  status: "queued",
+  progress: 0,
+  engine_run_id: "flow-1",
+  execution_mode: "prefect",
+  steps: [{ name: "validate-data", status: "pending" }],
+};
+const settle = (ms: number) => act(() => new Promise<void>((done) => setTimeout(done, ms)));
+/** A busy machine may take long; a passing test does not wait for this. */
+const patient = { timeout: 15000 };
+/** Opens run-1 with answers that change per request, and a fast clock for the
+ * page's own timers. */
+function openChangingRun(answers: any[], logs: any[] = []) {
+  let asked = 0;
+  const next = () => {
+    const answer = answers[Math.min(asked++, answers.length - 1)];
+    return typeof answer === "function" ? answer() : answer;
+  };
+  setup(
+    {
+      "/api/v1/pipelines/runs": () => [engineRun],
+      "/api/v1/pipelines/runs/run-1": next,
+      "/api/v1/pipelines/definitions": { items: [] },
+      "/api/v1/project-options": { items: [] },
+    },
+    "http://localhost/console/pipelines",
+  );
+  const fixtures = globalThis.fetch;
+  globalThis.fetch = async (input, options) =>
+    String(input).startsWith("/api/v1/logs?")
+      ? new Response(JSON.stringify({ items: [...logs].reverse() }), { status: 200 })
+      : fixtures(input, options);
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = ((run: () => void, ms = 0, ...rest: unknown[]) =>
+    real(run, [2000, 5000, 10000].includes(ms) ? ms / 100 : ms, ...rest)) as typeof setTimeout;
+  return {
+    view: app("pipelines", { resource: "run-1" }),
+    asked: () => asked,
+    restore: () => {
+      cleanup();
+      globalThis.setTimeout = real;
+    },
+  };
+}
+
+test("an open run keeps refreshing after a failed refresh and shows why it ended", async () => {
+  const reason = "The pipeline engine reported that this run failed. <b>boom</b>";
+  const logs: any[] = [{ sequence: 1, message: "accepted", ts: "2026-12-01T00:00:00Z" }];
+  const page = openChangingRun(
+    [
+      engineRun,
+      { __status: 502, body: { message: "Bad gateway" } },
+      () => {
+        throw new Error("offline");
+      },
+      engineRun,
+      {
+        ...engineRun,
+        status: "failed",
+        ended_at: "2026-12-01T00:01:00Z",
+        end_reason: reason,
+        steps: [{ name: "validate-data", status: "skipped" }],
+        logs: [
+          { step: "", level: "info", message: "Run accepted by control plane" },
+          { step: "", level: "error", message: "some other line" },
+        ],
+      },
+    ],
+    logs,
+  );
+  try {
+    const dialog = await page.view.findByRole("dialog", { name: "Nightly" }, patient);
+    await within(dialog).findByText("accepted", {}, patient);
+    logs.push({ sequence: 2, message: "engine line", ts: "2026-12-01T00:00:01Z" });
+    await within(dialog).findByText(reason, {}, patient);
+    // The log inside the page follows along without being asked.
+    await within(dialog).findByText("engine line", {}, patient);
+    assert.equal(dialog.querySelector("b"), null);
+    assert.notEqual(fact(dialog, "ended"), "Not recorded");
+    // A finished run is not asked about again.
+    const asked = page.asked();
+    await settle(150);
+    assert.equal(page.asked(), asked);
+  } finally {
+    page.restore();
+  }
+});
+
+test("a run says when it ended, or that it has not", async () => {
+  for (const [run, shown] of [
+    [{ status: "queued" }, /^Not ended yet$/],
+    [{ status: "running" }, /^Not ended yet$/],
+    [{ status: "succeeded", ended_at: "2026-12-01T00:01:00Z" }, /2026/],
+    // Runs from before the end was stored.
+    [{ status: "failed" }, /^Not recorded$/],
+  ] as const) {
+    const page = openChangingRun([{ ...engineRun, ...run }]);
+    try {
+      const dialog = await page.view.findByRole("dialog", { name: "Nightly" }, patient);
+      await waitFor(() => assert.match(fact(dialog, "ended") ?? "", shown, run.status), patient);
+    } finally {
+      page.restore();
+    }
+  }
+});
+
+test("the reason a run ended does not depend on its log lines", async () => {
+  const ended = { ...engineRun, status: "cancelled", end_reason: "The run was cancelled in Kionga." };
+  for (const logs of [undefined, [], [{ step: "", level: "warning", message: "a later warning" }]]) {
+    const page = openChangingRun([{ ...ended, logs }]);
+    try {
+      const dialog = await page.view.findByRole("dialog", { name: "Nightly" }, patient);
+      await within(dialog).findByText("The run was cancelled in Kionga.", {}, patient);
+      assert.equal(within(dialog).queryByText("a later warning"), null);
+    } finally {
+      page.restore();
+    }
+  }
+});
+
+test("refreshing an open run keeps the page and the reader's log filter in place", async () => {
+  const page = openChangingRun([engineRun]);
+  try {
+    const dialog = await page.view.findByRole("dialog", { name: "Nightly" }, patient);
+    const search = (await within(dialog).findByLabelText("Search", {}, patient)) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "epoch" } });
+    const seen = page.asked();
+    // The message is given because building one from the source takes seconds.
+    await waitFor(() => assert.ok(page.asked() > seen + 2, "still waiting"), patient);
+    assert.ok(search.isConnected);
+    assert.equal(search.value, "epoch");
+  } finally {
+    page.restore();
+  }
+});
+
+test("an open run disappears once access to it is refused", async () => {
+  const page = openChangingRun([engineRun, { __status: 404, body: { message: "run not found" } }]);
+  try {
+    await page.view.findByText("run not found", {}, patient);
+    assert.equal(page.view.queryByRole("button", { name: "Cancel run" }), null);
+    const asked = page.asked();
+    await settle(150);
+    assert.equal(page.asked(), asked);
+  } finally {
+    page.restore();
+  }
+});
+
+test("a run that has not started for a while says what to check", async () => {
+  const at = Date.parse("2026-12-01T00:10:00Z");
+  const waiting = { ...engineRun, created_at: "2026-12-01T00:05:00Z" };
+  assert.match(slowStart(waiting, at), /5 minutes.*KIONGA_TOKEN/);
+  assert.doesNotMatch(slowStart({ ...waiting, engine_run_id: "" }, at), /KIONGA_TOKEN/);
+  assert.match(slowStart({ ...waiting, engine_run_id: "" }, at), /capacity/);
+  assert.equal(slowStart({ ...waiting, created_at: "2026-12-01T00:09:30Z" }, at), "");
+  // Minutes up to two hours, then whole hours.
+  for (const [minutes, time] of [[1, "1 minute"], [119, "119 minutes"], [120, "2 hours"], [179, "2 hours"], [600, "10 hours"]] as const) {
+    const created_at = new Date(at - minutes * 60_000).toISOString();
+    assert.ok(slowStart({ ...waiting, created_at }, at).startsWith(`No step has started in ${time}. `), `${minutes} minutes`);
+  }
+  assert.equal(slowStart({ ...waiting, status: "running" }, at), "");
+  assert.equal(slowStart({ ...waiting, created_at: undefined }, at), "");
+  const page = openChangingRun([waiting]);
+  try {
+    await page.view.findByText(/No step has started in/, {}, patient);
+  } finally {
+    page.restore();
+  }
 });
 
 test("run history labels the trigger and shows Unknown for old runs", async () => {

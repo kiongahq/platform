@@ -97,6 +97,21 @@ func (p *Postgres) Migrate(ctx context.Context) error {
 }
 
 func (p *Postgres) Projects() []api.Project { return list[api.Project](p, "project") }
+func (p *Postgres) ProjectOwners(ctx context.Context) (map[string]string, error) {
+	rows, err := readJSON(ctx, p.pool, `SELECT jsonb_build_object('id', id, 'owner', COALESCE(payload->>'owner_subject', '')) FROM platform_resources WHERE tenant_id=$1 AND kind='project'`, p.tenant)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[string]string, len(rows))
+	for _, row := range rows {
+		var project struct{ ID, Owner string }
+		if err := json.Unmarshal(row, &project); err != nil {
+			return nil, unavailable(err)
+		}
+		owners[project.ID] = project.Owner
+	}
+	return owners, nil
+}
 func (p *Postgres) Runs() []api.PipelineRun { return list[api.PipelineRun](p, "pipeline_run") }
 func (p *Postgres) PipelineDefinitions() []api.PipelineDefinition {
 	return list[api.PipelineDefinition](p, "pipeline_definition")
@@ -106,6 +121,9 @@ func (p *Postgres) Models() []api.Model           { return list[api.Model](p, "m
 func (p *Postgres) Agents() []api.Agent           { return list[api.Agent](p, "agent") }
 func (p *Postgres) Tools() []api.Tool             { return list[api.Tool](p, "tool") }
 func (p *Postgres) Connections() []api.Connection { return list[api.Connection](p, "connection") }
+func (p *Postgres) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
+	return listContext[api.Connection](ctx, p, "connection")
+}
 func (p *Postgres) UserAccess() ([]api.UserAccess, error) {
 	return readList[api.UserAccess](p, "user_access")
 }
@@ -606,14 +624,31 @@ func (p *Postgres) SubmitPipeline(req api.SubmitPipelineRequest, actors ...strin
 func (p *Postgres) Run(runID string) (api.PipelineRun, error) {
 	return get[api.PipelineRun](p, "pipeline_run", runID)
 }
+
+func (p *Postgres) RunsByID(ctx context.Context, ids []string) ([]api.PipelineRun, error) {
+	rows, err := p.pool.Query(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind='pipeline_run' AND id = ANY($2)`, p.tenant, ids)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	defer rows.Close()
+	var runs []api.PipelineRun
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, unavailable(err)
+		}
+		run, err := decodeStoredValue[api.PipelineRun](raw)
+		if err != nil {
+			return nil, unavailable(err)
+		}
+		runs = append(runs, run)
+	}
+	return runs, unavailable(rows.Err())
+}
+
 func (p *Postgres) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 	return mutate(p, "pipeline_run", runID, func(run *api.PipelineRun) error {
-		if run.Status == "succeeded" || run.Status == "failed" || run.Status == "cancelled" {
-			return errors.New("completed runs cannot be cancelled")
-		}
-		run.Status, run.UpdatedAt = "cancelled", time.Now().UTC()
-		run.Logs = append(run.Logs, api.RunLog{Timestamp: run.UpdatedAt, Level: "warning", Message: "Run cancelled by " + by})
-		return nil
+		return cancelRun(run, by, time.Now().UTC())
 	}, "pipeline.cancelled", actor, nil)
 }
 func (p *Postgres) RetryRun(runID, owner, actor string) (api.PipelineRun, error) {
@@ -623,7 +658,7 @@ func (p *Postgres) RetryRun(runID, owner, actor string) (api.PipelineRun, error)
 	}
 	now := time.Now().UTC()
 	run := api.PipelineRun{ID: id("run"), ProjectID: previous.ProjectID, Name: previous.Name, ParentRunID: previous.ID, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: previous.DefinitionID, ExecutionMode: previous.ExecutionMode, Parameters: previous.Parameters, Steps: resetSteps(previous.Steps), Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Retry created from " + previous.ID}}}
-	run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, owner
+	run.Trigger, run.Provenance, run.OwnerSubject = "retry", cloneProvenance(previous.Provenance), owner
 	return run, p.insertRun(run, "pipeline.retried", actor, map[string]any{"parent_run_id": previous.ID})
 }
 
@@ -645,7 +680,9 @@ func (p *Postgres) UpdateRunStep(runID string, req api.UpdateRunStepRequest, act
 		return api.PipelineRun{}, fmt.Errorf("invalid step status %q", req.Status)
 	}
 	return mutate(p, "pipeline_run", runID, func(run *api.PipelineRun) error {
-		recordStepReport(run, req, time.Now().UTC())
+		if !recordStepReport(run, req, time.Now().UTC()) {
+			return ErrStaleReport
+		}
 		return nil
 	}, "pipeline.step_reported", actor, map[string]any{"step": req.Step, "status": req.Status})
 }
@@ -889,13 +926,16 @@ func rollback(ctx context.Context, tx interface{ Rollback(context.Context) error
 // the next one, so concurrent reporters (parallel pipeline nodes) cannot
 // overwrite each other's changes.
 func mutate[T any](p *Postgres, kind, resourceID string, fn func(*T) error, action, actor string, metadata map[string]any) (T, error) {
+	return mutateContext(context.Background(), p, kind, resourceID, fn, action, actor, metadata)
+}
+
+func mutateContext[T any](ctx context.Context, p *Postgres, kind, resourceID string, fn func(*T) error, action, actor string, metadata map[string]any) (T, error) {
 	var value T
-	ctx := context.Background()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return value, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer rollback(ctx, tx)
 	var raw []byte
 	err = tx.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3 FOR UPDATE`, p.tenant, kind, resourceID).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1012,7 +1052,12 @@ func list[T any](p *Postgres, kind string) []T {
 // readList returns the records of a kind, or ErrUnavailable when they could not
 // all be read. A record that does not decode is left out.
 func readList[T any](p *Postgres, kind string) ([]T, error) {
-	raws, err := p.ReadDocuments(kind)
+	return listContext[T](context.Background(), p, kind)
+}
+
+// listContext is readList bounded by ctx.
+func listContext[T any](ctx context.Context, p *Postgres, kind string) ([]T, error) {
+	raws, err := readJSON(ctx, p.pool, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
 	if err != nil {
 		return nil, err
 	}

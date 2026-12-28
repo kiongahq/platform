@@ -14,11 +14,13 @@ function LogLines({
   live,
   revision,
   retry,
+  refresh,
 }: {
   filters: Record<string, string>;
   live: boolean;
   revision: number;
   retry: () => void;
+  refresh?: unknown;
 }) {
   const [lines, setLines] = useState<RecordData[]>([]),
     [before, setBefore] = useState(0),
@@ -31,6 +33,8 @@ function LogLines({
   const newest = useRef(0);
   const stopTail = useRef(() => {});
   const reading = useRef<AbortSignal>(undefined);
+  // An answer from before a later read is out of date.
+  const reads = useRef(0);
   function params(extra: RecordData = {}) {
     const { window: time, ...values } = filters;
     const query = new URLSearchParams(
@@ -54,6 +58,7 @@ function LogLines({
     // Lines still on their way were allowed before this read, and perhaps not
     // after it. The tail starts again behind what is read, so none is lost.
     stopTail.current();
+    reads.current++;
     try {
       // One request reads every line that is shown, also to add earlier ones.
       // Access or the time window may have changed, and one reply is checked
@@ -106,6 +111,32 @@ function LogLines({
     void load({ end: 0, limit: pageLines }, controller.signal);
     return () => controller.abort();
   }, [revision]);
+  // Adds the lines that arrived since. The place in the list, the filters and the
+  // earlier lines stay. The next refresh makes up for one that fails.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!opened.current || live || !atEnd || loading) {
+      opened.current = true;
+      return;
+    }
+    const signal = reading.current,
+      turn = reads.current;
+    const outdated = () => signal?.aborted || turn !== reads.current;
+    // One request reads the shown lines again too, because access may have changed.
+    const limit = Math.min(mostLines, lines.length + pageLines);
+    request<RecordData>(`/api/v1/logs?${params({ order: "desc", limit })}`, { signal })
+      .then((page) => {
+        if (outdated()) return;
+        const found: RecordData[] = [...(page.items || [])].reverse(),
+          top = lines[0]?.sequence || 0,
+          kept = found.filter((line) => line.sequence >= top);
+        // With more new lines than one reply holds, the list starts at its first line.
+        setBefore(top && kept.length < found.length ? before : page.next_before || 0);
+        setLines(kept);
+        newest.current = found.at(-1)?.sequence || Math.max(newest.current, (page.next_before || 1) - 1);
+      })
+      .catch(() => {});
+  }, [refresh]);
   // The first page sets the cursor, so the tail opens after it.
   useEffect(() => {
     if (!live || !loaded || !atEnd) return;
@@ -186,10 +217,13 @@ export function Logs({
   project = "",
   run = "",
   node = "",
+  refresh,
 }: {
   project?: string;
   run?: string;
   node?: string;
+  /** Changes whenever the caller read its run again. Newer lines are then added. */
+  refresh?: unknown;
 }) {
   const [choices, setFilters] = useState({
       run_id: run,
@@ -313,6 +347,7 @@ export function Logs({
         filters={filters}
         live={live}
         revision={revision}
+        refresh={refresh}
         retry={() => setRevision((value) => value + 1)}
       />
     </section>

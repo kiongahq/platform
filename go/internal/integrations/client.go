@@ -73,6 +73,16 @@ func (c *Client) jsonWithMediaType(ctx context.Context, method, path string, inp
 	return json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(output)
 }
 
+// HTTPStatus returns the status an integration answered with, or 0 when err is
+// not an HTTP answer (the service was unreachable, or its reply unreadable).
+func HTTPStatus(err error) int {
+	var failure integrationHTTPError
+	if errors.As(err, &failure) {
+		return failure.status
+	}
+	return 0
+}
+
 type MLflow struct{ client *Client }
 
 func NewMLflow(baseURL, token string) MLflow { return MLflow{client: New(baseURL, token)} }
@@ -250,6 +260,38 @@ func (p Prefect) CreateFlowRun(ctx context.Context, flowName, deploymentName, ru
 func (p Prefect) CancelFlowRun(ctx context.Context, flowRunID string) error {
 	payload := map[string]any{"state": map[string]any{"type": "CANCELLING", "name": "Cancelling"}}
 	return p.client.JSON(ctx, http.MethodPost, "/api/flow_runs/"+url.PathEscape(flowRunID)+"/set_state", payload, &map[string]any{})
+}
+
+// FlowRunState is what Prefect reports about a flow run. Type is one of
+// SCHEDULED, PENDING, RUNNING, PAUSED, CANCELLING, COMPLETED, FAILED, CRASHED or
+// CANCELLED. ID and Timestamp tell one failure from the next one of the same
+// type. Prefect's message is left out on purpose: it comes from the flow's own
+// code and can hold anything, secrets included.
+type FlowRunState struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Timestamp string `json:"timestamp"`
+}
+
+// ErrOtherFlowRun means the answer was about a flow run nobody asked for.
+var ErrOtherFlowRun = errors.New("prefect answered for another flow run")
+
+// FlowRunState reads the current state of a flow run.
+func (p Prefect) FlowRunState(ctx context.Context, flowRunID string) (FlowRunState, error) {
+	var flowRun struct {
+		ID    string        `json:"id"`
+		State *FlowRunState `json:"state"`
+	}
+	if err := p.client.JSON(ctx, http.MethodGet, "/api/flow_runs/"+url.PathEscape(flowRunID), nil, &flowRun); err != nil {
+		return FlowRunState{}, err
+	}
+	if !strings.EqualFold(flowRun.ID, flowRunID) {
+		return FlowRunState{}, ErrOtherFlowRun
+	}
+	if flowRun.State == nil || flowRun.State.Type == "" {
+		return FlowRunState{}, errors.New("prefect did not return a flow run state")
+	}
+	return *flowRun.State, nil
 }
 
 // OpenFaaS is the platform's serverless AI deployment integration, chosen to

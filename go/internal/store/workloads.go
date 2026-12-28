@@ -506,11 +506,20 @@ func stepsFromDefinition(definition api.PipelineDefinition) []api.PipelineStep {
 	return steps
 }
 
+// dispatchSteps are steps the gateway adds to a run that could not be handed to
+// its engine. No engine ever reports them.
+var dispatchSteps = map[string]bool{"submit-to-engine": true, "load-definition": true, "orchestrator": true}
+
+// resetSteps keeps what a step is and drops how it went, so a retry does not
+// show the previous run's messages and times. Dispatch steps are left out: a
+// retry holding one could never finish.
 func resetSteps(previous []api.PipelineStep) []api.PipelineStep {
-	steps := make([]api.PipelineStep, len(previous))
-	copy(steps, previous)
-	for i := range steps {
-		steps[i].Status, steps[i].Progress = "pending", 0
+	steps := make([]api.PipelineStep, 0, len(previous))
+	for _, step := range previous {
+		if dispatchSteps[step.Name] && step.Image == "" {
+			continue
+		}
+		steps = append(steps, api.PipelineStep{Name: step.Name, Status: "pending", Image: step.Image, DependsOn: append([]string(nil), step.DependsOn...), Kind: step.Kind, Attempts: step.Attempts})
 	}
 	return steps
 }

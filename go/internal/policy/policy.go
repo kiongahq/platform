@@ -792,6 +792,15 @@ func cleanList(values []string) []string {
 	return out
 }
 
+// NormalizeStored is Normalize for a stored policy. It returns only the problems
+// with what the policy decides: a statement that was lost or cannot match may
+// have been a denial. A missing name or sid changes no decision.
+func NormalizeStored(p *Policy) Issues {
+	return slices.DeleteFunc(Normalize(p, nil), func(issue Issue) bool {
+		return !strings.HasPrefix(issue.Field, "statements") || strings.HasSuffix(issue.Field, ".sid")
+	})
+}
+
 // Grants lists the (action, resource) pairs a policy's allow statements
 // grant, with wildcard actions expanded through the catalog. Conditions are
 // ignored, which makes anti-escalation checks conservative.

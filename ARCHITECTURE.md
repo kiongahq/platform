@@ -155,12 +155,19 @@ a separate Node.js server.
   defaults are 1,000,000 per worker and 5,000,000 per team.
 - **One schedule slot fires once.** The scheduler holds a lease and claims each
   slot before submitting.
+- **Only step reports make a run succeed.** The engine's own state can end a run as
+  failed or cancelled, never as succeeded. The store checks again under the run's
+  lock that it is unfinished and unchanged, so one replica closes it, once, and a
+  finished run is never overwritten.
 
 ## How it connects to other components
 
 - **sdk-python**, the CLI and the console call the REST API.
 - **pipeline-runner** executes Prefect runs the gateway submits and reports steps
-  and logs back. The Go `execution` package shares its scheduling rules.
+  and logs back, signed in with `KIONGA_TOKEN`. The gateway also asks Prefect about
+  unfinished runs and closes those the engine ended (`httpapi/engine_runs.go`). See
+  [docs/pipeline-runs.md](docs/pipeline-runs.md). The Go `execution` package shares
+  its scheduling rules.
 - **serving** starts model servers for the gateway (`SERVING_MANAGER_URL`). The
   gateway waits `KIONGA_SERVING_REQUEST_TIMEOUT_SECONDS` (default 90) for the
   manager's answer; keep it above the manager's `SERVE_READY_TIMEOUT_SECONDS`

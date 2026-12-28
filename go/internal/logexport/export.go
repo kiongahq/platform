@@ -405,7 +405,7 @@ func (e *Exporter) ExportOnce(ctx context.Context) (int, error) {
 		e.status.State = "configured"
 	}
 	e.mu.Unlock()
-	entries, err := e.Logs.QueryLogs(api.LogFilter{After: cursor.Sequence, Limit: batch})
+	entries, err := e.Logs.QueryLogsContext(ctx, api.LogFilter{After: cursor.Sequence, Limit: batch})
 	if err != nil || len(entries) == 0 {
 		return 0, err
 	}

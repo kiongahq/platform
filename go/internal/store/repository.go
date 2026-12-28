@@ -44,6 +44,9 @@ type Repository interface {
 	UpsertBlogPost(string, api.UpsertBlogPostRequest, string) (api.BlogPost, error)
 	DeleteBlogPost(string, string) error
 	Projects() []api.Project
+	// ProjectOwners returns the owner of every project by project id, "" for
+	// none, or ErrUnavailable. Unlike Projects it is never only a part of them.
+	ProjectOwners(context.Context) (map[string]string, error)
 	Project(string) (api.Project, error)
 	SetProjectRepository(string, api.SetProjectRepositoryRequest, string) (api.Project, error)
 	Runs() []api.PipelineRun
@@ -62,8 +65,14 @@ type Repository interface {
 	Tools() []api.Tool
 	ServiceHealth(context.Context, bool) ([]ServiceHealth, error)
 	Connections() []api.Connection
+	// ConnectionsContext is Connections with the read error. It fails once ctx
+	// has ended; the file store can still wait for its lock longer than that.
+	ConnectionsContext(context.Context) ([]api.Connection, error)
 	Audit() []api.AuditEvent
 	Run(string) (api.PipelineRun, error)
+	// RunsByID returns the runs with these ids that exist, in no fixed order. A
+	// run that could not be read is an error, never a missing run.
+	RunsByID(context.Context, []string) ([]api.PipelineRun, error)
 	// CancelRun(runID, by, actor): by names the canceller in the run's log
 	// (a subject, never an email); actor is the audit actor.
 	CancelRun(string, string, string) (api.PipelineRun, error)
@@ -71,7 +80,16 @@ type Repository interface {
 	// actor is the audit actor.
 	RetryRun(string, string, string) (api.PipelineRun, error)
 	SetRunEngine(string, string) (api.PipelineRun, error)
+	// UpdateRunStep returns ErrStaleReport with the unchanged run for a report
+	// older than what the run records.
 	UpdateRunStep(string, api.UpdateRunStepRequest, string) (api.PipelineRun, error)
+	// UnfinishedEngineRuns returns the queued and running runs submitted to
+	// the pipeline engine, ordered by id.
+	UnfinishedEngineRuns(context.Context) ([]api.PipelineRun, error)
+	// CloseEngineRun(ctx, runID, end, actor) ends a run its engine finished. The
+	// bool is false when the run finished or changed since the caller read it;
+	// nothing is written then, so of several replicas exactly one closes it.
+	CloseEngineRun(context.Context, string, EngineClose, string) (api.PipelineRun, bool, error)
 	CreateProject(api.CreateProjectRequest, ...string) (api.Project, error)
 	SubmitPipeline(api.SubmitPipelineRequest, ...string) (api.PipelineRun, error)
 	RegisterModel(api.RegisterModelRequest, string) (api.Model, error)

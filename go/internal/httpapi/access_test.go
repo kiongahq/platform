@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -277,6 +278,68 @@ func TestAgentCapacityAggregatesExistingOwnedAgents(t *testing.T) {
 	}
 	if err := enforceAgentResources(repository, value, request); err == nil || !strings.Contains(err.Error(), "reserves 2 maximum replicas") {
 		t.Fatalf("existing owned agent capacity must be included, got %v", err)
+	}
+}
+
+// What somebody already uses in a project they own must not be forgotten when
+// the owners cannot be read after the request was allowed.
+func TestGrantIsNotCountedWithoutOwners(t *testing.T) {
+	f := newIAMFixture(t)
+	owned, err := f.repo.CreateProject(api.CreateProjectRequest{Name: "Owned", OwnerSubject: "eve"}, "eve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.UpsertUserAccess("eve", api.UpsertUserAccessRequest{
+		Email: "eve@example.com", Role: "user", Services: []string{"projects", "pipelines", "agents"}, ProjectIDs: []string{f.p1},
+		Compute: api.ComputeGrant{VCPUs: 1, MemoryGB: 1, MaxVMs: 1, MaxRuns: 1},
+	}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: owned.ID, Name: "running"}, "eve"); err != nil {
+		t.Fatal(err)
+	}
+	deploy := func(project, name string) api.DeployAgentRequest {
+		request := api.DeployAgentRequest{
+			ProjectID: project, Name: name, Version: "1", Image: "agent:1", GraphModule: "agent:graph",
+			Autoscaling: api.AgentAutoscaling{MinReplicas: 1, MaxReplicas: 1}, Resources: api.AgentResources{CPU: "500m", Memory: "512Mi"},
+		}
+		if err := store.NormalizeAgentRequest(&request); err != nil {
+			t.Fatal(err)
+		}
+		return request
+	}
+	// An agent of an earlier release has no owner.
+	if _, err := f.repo.DeployAgent(deploy(owned.ID, "legacy"), "eve"); err != nil {
+		t.Fatal(err)
+	}
+	eve := auth.Principal{Subject: "eve", Roles: []string{auth.RoleUser}, Services: []string{"projects", "pipelines", "agents"}, ProjectIDs: []string{f.p1}, Provisioned: true}
+	traced := &tracedStore{Store: f.repo}
+	server := &Server{store: traced}
+	checks := map[string]func() error{
+		"runs":   func() error { return server.enforceRunQuota(eve) },
+		"agents": func() error { return enforceAgentResources(traced, eve, deploy(f.p1, "second")) },
+	}
+	for name, check := range checks {
+		if err := check(); err == nil || errors.Is(err, store.ErrUnavailable) {
+			t.Errorf("%s: %v; want a full grant", name, err)
+		}
+	}
+	traced.fail(0, "owners")
+	for name, check := range checks {
+		err := check()
+		if !errors.Is(err, store.ErrUnavailable) {
+			t.Errorf("%s: %v; want ErrUnavailable", name, err)
+			continue
+		}
+		response := httptest.NewRecorder()
+		if writeOverGrant(response, "quota_exceeded", err); response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "db-7") {
+			t.Errorf("%s: %d %s", name, response.Code, response.Body)
+		}
+	}
+	for _, check := range server.preflight(eve, api.SubmitPipelineRequest{ProjectID: f.p1, Name: "next"}).Checks {
+		if check.Name == "concurrent runs" && (check.Status != "fail" || strings.Contains(check.Message, "db-7") || !strings.Contains(check.Message, "Try again")) {
+			t.Errorf("the check before a run says %+v", check)
+		}
 	}
 }
 

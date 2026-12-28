@@ -35,6 +35,10 @@ func (s *Server) activeConnection(kind string) *api.Connection {
 	return store.ActiveRuntime(s.store.Connections(), kind)
 }
 
+func newestActive(connections []api.Connection, kind string) *api.Connection {
+	return store.ActiveRuntime(connections, kind)
+}
+
 func connectionToken(c api.Connection) (string, error) {
 	if c.SecretRef == "none" {
 		return "", nil
@@ -55,8 +59,14 @@ func connectionToken(c api.Connection) (string, error) {
 var connectionHTTPClient = &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (s *Server) prefectClient() integrations.Prefect {
+	return prefectFor(s.activeConnection("prefect"))
+}
+
+// prefectFor returns the client for the active connection, or for
+// PREFECT_API_URL when there is none.
+func prefectFor(c *api.Connection) integrations.Prefect {
 	base, token := os.Getenv("PREFECT_API_URL"), ""
-	if c := s.activeConnection("prefect"); c != nil {
+	if c != nil {
 		base = c.Endpoint
 		var err error
 		token, err = connectionToken(*c)
