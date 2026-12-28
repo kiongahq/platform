@@ -585,6 +585,7 @@ export function ResourceTable({
   actions,
   details,
   note,
+  rowKey,
   empty = "No items to show.",
 }: {
   rows: Entity[];
@@ -600,6 +601,8 @@ export function ResourceTable({
   details?: (row: Entity) => ReactNode;
   /** Shown under a row, for what one of its actions reported. */
   note?: (row: Entity) => ReactNode;
+  /** What tells a row without an id apart. Its place is no name: a new row on top takes it. */
+  rowKey?: (row: Entity, index: number) => string;
 }) {
   const more = useRowDetails();
   const last = actions || details,
@@ -608,7 +611,7 @@ export function ResourceTable({
   // open in a row with that row when another one goes.
   const seen = new Map<string, number>();
   const keys = rows.map((row, index) => {
-    const name = row.id ? String(row.id) : JSON.stringify([row.name || index, row.version, row.created_at]),
+    const name = rowKey ? rowKey(row, index) : row.id ? String(row.id) : JSON.stringify([row.name || index, row.version, row.created_at]),
       earlier = seen.get(name) || 0;
     seen.set(name, earlier + 1);
     return `${name}:${earlier}`;

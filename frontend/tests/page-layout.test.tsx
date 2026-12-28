@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import React from "react";
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
 import { GitHubConnection } from "../components/console/GitHubConnection";
-import { AgentsView } from "../features/agents/AgentsView";
+import { AgentOperations, AgentsView } from "../features/agents/AgentsView";
+import { DesignStudio } from "../features/designer/DesignStudio";
 import { LangflowView } from "../features/langflow/LangflowView";
 import { Facts, Table } from "../features/operations/shared";
 import { ResourceTable } from "../features/shared/View";
@@ -151,7 +152,7 @@ const agents = (session: object) => {
     "GET /api/v1/agents": { items: [{ id: "a1", name: "Support", version: "1", project_id: "p1", status: "ready" }] },
     "GET /api/v1/agents/a1/sessions": { items: [{ id: "s1", agent_id: "a1", status: "succeeded", ...session }] },
     "GET /api/v1/agents/a1/traces": { items: [{ id: "t1", agent_id: "a1", status: "succeeded", created_at: "2026-12-01T00:00:00Z", duration_ms: 25998,
-      metadata: { lfx_timing: { component_timings: [{ component: "Prompt", duration: 0.0123 }, { component: "Model", duration: 2.5 }] } } }] },
+      metadata: { lfx_timing: { component_timings: [{ component: "Prompt", duration: 0.0123 }, { component: "Model", duration: 2.5 }, { component: "Tool" }] } } }] },
   });
   return render(<AgentsView view="agents" identity={admin} project="" resource="" onNavigate={() => {}} />);
 };
@@ -161,9 +162,9 @@ test("agents show a cost only when one was measured, and durations with their un
   await free.findByText("26 s");
   assert.equal(total(free), "Not measured");
   assert.ok(!free.container.textContent!.includes("$0.0000"));
-  const row = free.getByText("2 components").closest("tr")!;
+  const row = free.getByText("3 components").closest("tr")!;
   fireEvent.click(button(within(row), "Details"));
-  assert.deepEqual(texts(row.nextElementSibling!, "ul:not(.fact-values) > li"), ["Prompt: 12 ms", "Model: 2.5 s"]);
+  assert.deepEqual(texts(row.nextElementSibling!, "ul:not(.fact-values) > li"), ["Prompt: 12 ms", "Model: 2.5 s", "Tool: Not measured"]);
   free.unmount();
   const paid = agents({ cost_usd: 0.0123 });
   await waitFor(() => assert.equal(total(paid), "$0.0123"));
@@ -243,4 +244,71 @@ test("the line under a row goes on below its actions, and stops where a note or 
   fireEvent.click(button(view, "Details", 0));
   const lineless = [...view.container.querySelectorAll("tbody > tr")].filter((row) => [...row.children].every((cell) => cell.matches(without)));
   assert.deepEqual(lineless.map((row) => row.firstElementChild!.textContent), ["First", "Second"]);
+});
+
+test("a value that is gone after a reload closes its details, and does not break the page", () => {
+  const columns = [{ key: "name", label: "Name" }, { key: "configuration", label: "Configuration" }];
+  const table = (configuration: unknown) => <Table rows={[{ id: "a", name: "Store", configuration }]} columns={columns} />;
+  const view = render(table({ bucket: "models" }));
+  fireEvent.click(button(view, "View details"));
+  assert.equal(texts(view.container, ".row-details").length, 1);
+  for (const [value, cell] of [[null, "—"], [undefined, "—"], ["none", "none"], [["a", "b"], "a, b"]] as const) {
+    view.rerender(table(value));
+    assert.equal(view.container.querySelector("tbody td:nth-child(2)")!.textContent, cell);
+    assert.equal(texts(view.container, ".row-details").length, 0);
+  }
+});
+
+const event = (at: string, action: string, details: unknown) => ({ at, action, actor: "ada", agent_id: "a1", version: "1", resource: "agent", details });
+const operations = (timeline: unknown[], series: unknown[] = []) => ({
+  "GET /api/v1/agents/a1/operations?hours=24": { totals: { requests: 1, errors: 0 }, success_rate: 1, series, siblings: [], recent_traces: [], timeline },
+});
+test("the details of a rollout event stay with it when a newer one comes on top", async () => {
+  const first = event("2026-01-01T00:00:00Z", "agent.deployed", { image: "agent:1" });
+  gateway(operations([first]));
+  const view = render(<AgentOperations agent={{ id: "a1", name: "Support" }} />);
+  fireEvent.click(await view.findByRole("button", { name: "Details" }));
+  assert.deepEqual(factsIn(view.container.querySelector(".row-details")!), { Image: "agent:1" });
+  gateway(operations([event("2026-01-02T00:00:00Z", "agent.traffic_changed", { canary_weight: 20 }), first]));
+  fireEvent.click(button(view, "Refresh operations"));
+  await view.findByText("agent.traffic_changed");
+  assert.equal(view.container.querySelectorAll(".row-details").length, 1);
+  assert.deepEqual(factsIn(view.container.querySelector(".row-details")!), { Image: "agent:1" });
+  assert.deepEqual(view.getAllByRole("button", { name: "Details" }).map((item) => item.getAttribute("aria-expanded")), ["false", "true"]);
+});
+
+test("the cost chart draws no point where nothing was priced", async () => {
+  const bucket = (start: string, cost_usd: number) => ({ start, requests: 1, errors: 0, p50_ms: 1, p95_ms: 1, p99_ms: 1, input_tokens: 1, output_tokens: 1, cost_usd });
+  const costs = async (values: number[]) => {
+    gateway(operations([], values.map((value, index) => bucket(`2026-01-01T0${index}:00:00Z`, value))));
+    const view = render(<AgentOperations agent={{ id: "a1", name: "Support" }} />);
+    const title = await view.findByText("Cost (USD)");
+    const chart = title.closest("figure")!, found = [chart.querySelectorAll("circle").length, chart.querySelector(".empty-state")?.textContent];
+    view.unmount();
+    return found;
+  };
+  assert.deepEqual(await costs([0, 0.02]), [1, undefined]);
+  assert.deepEqual(await costs([0, 0]), [0, "Not measured in this window."]);
+});
+
+test("the details of a run's event close when the next run starts", async () => {
+  let runs = 0;
+  const events = (name: string) => ({ events: [{ seq: 1, type: "node.started", node_id: name }, { seq: 2, type: "run.completed", output: name }], done: true });
+  gateway({
+    "POST /api/v1/agent-designs/d1/runs": () => ({ id: `run-${++runs}` }),
+    "GET /api/v1/agent-designs/d1/runs/run-1/events?after=-1": events("first"), "GET /api/v1/agent-designs/d1/runs/run-2/events?after=-1": events("second"),
+  });
+  const design: any = { id: "d1", project_id: "p1", name: "Support", description: "", revision: 1, nodes: [], edges: [] };
+  const view = render(<DesignStudio draft={design} dirty={false} writable onValidate={async () => {}} onIssueNode={() => {}}
+    onSettingsChange={() => {}} onNodeStatus={() => {}} validation={null} />);
+  const ask = async (node: string) => {
+    fireEvent.change(view.container.querySelector("textarea[name=input], input[name=input]")!, { target: { value: "Hello" } });
+    fireEvent.submit(view.container.querySelector("[name=input]")!.closest("form")!);
+    await waitFor(() => assert.ok(texts(view.container, "td").includes(node)));
+  };
+  await ask("first");
+  fireEvent.click(button(view, "Details", 0));
+  assert.equal(view.container.querySelectorAll(".row-details").length, 1);
+  await ask("second");
+  assert.equal(view.container.querySelectorAll(".row-details").length, 0);
 });

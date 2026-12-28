@@ -538,6 +538,9 @@ export function Table({
     return `${identity}:${occurrence}`;
   });
   const span = columns.length + (actions ? 1 : 0);
+  // Such a value has a button in its cell, which opens it below the row.
+  const opens = (row: RecordData, column: (typeof columns)[number]) =>
+    !column.render && !!row[column.key] && typeof row[column.key] === "object" && !Array.isArray(row[column.key]);
   return (
     <div
       className="table-wrap"
@@ -568,7 +571,7 @@ export function Table({
                     <StoragePath value={row[column.key]} />
                   ) : Array.isArray(row[column.key]) ? (
                     row[column.key].join(", ")
-                  ) : row[column.key] && typeof row[column.key] === "object" ? (
+                  ) : opens(row, column) ? (
                     more.button(`${column.key} ${keys[index]}`, "View details")
                   ) : (
                     String(row[column.key] ?? "—")
@@ -588,7 +591,7 @@ export function Table({
             )}
             {columns.map((column) => (
               <Fragment key={column.key}>
-                {more.row(`${column.key} ${keys[index]}`, span, () => (
+                {opens(row, column) && more.row(`${column.key} ${keys[index]}`, span, () => (
                   <>
                     <h3>{column.label}</h3>
                     <RecordDetails value={row[column.key]} />

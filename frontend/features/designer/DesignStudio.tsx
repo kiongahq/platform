@@ -99,6 +99,8 @@ function Studio({
   const [error, setError] = useState(""),
     [message, setMessage] = useState(""),
     [run, setRun] = useState<Entity | null>(null),
+    // Counts the runs. The run itself goes when it ends, and its events stay.
+    [started, setStarted] = useState(0),
     [events, setEvents] = useState<Entity[]>([]),
     [turns, setTurns] = useState<Array<{ role: string; text: string }>>([]),
     [delta, setDelta] = useState(""),
@@ -331,6 +333,7 @@ function Studio({
     setSession(sessionID);
     lastInput.current = values.input;
     setEvents([]);
+    setStarted((old) => old + 1);
     onNodeStatus("", "");
     setDelta("");
     const { version_id, ...body } = values;
@@ -587,6 +590,7 @@ function Studio({
             })}
             <h3>Run trace</h3>
             <ResourceTable
+              key={started}
               rows={events}
               columns={[
                 { key: "seq", label: "Sequence" },
