@@ -46,6 +46,7 @@ const groups = [
       ["pipelines", "Pipelines"],
       ["functions", "Functions"],
       ["applications", "Applications"],
+      ["images", "Images"],
     ],
   },
   {
@@ -523,6 +524,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                   "pipelines",
                   "functions",
                   "applications",
+                  "images",
                   "models",
                   "agents",
                   "agent-designer",

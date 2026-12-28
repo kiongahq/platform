@@ -2,10 +2,12 @@ import type { SVGProps } from "react";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import SaveAsIcon from "@mui/icons-material/SaveAs";
 import RocketLaunchOutlinedIcon from "@mui/icons-material/RocketLaunchOutlined";
+import Inventory2OutlinedIcon from "@mui/icons-material/Inventory2Outlined";
 import LanguageOutlinedIcon from "@mui/icons-material/LanguageOutlined";
 const materialIcons = {
   langflow: HubOutlinedIcon,
   applications: RocketLaunchOutlinedIcon,
+  images: Inventory2OutlinedIcon,
   website: LanguageOutlinedIcon,
   storage: SaveAsIcon,
   bucket: SaveAsIcon,

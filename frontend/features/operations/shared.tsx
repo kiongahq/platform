@@ -1,10 +1,12 @@
 "use client";
+import { BuiltImageList, type BuiltImage } from "./built-images";
 import { StoragePath } from "@/components/ui/StoragePath";
 import { Select } from "@/components/ui/Select";
 import { Icon } from "@/components/ui/Icon";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import {
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -12,7 +14,7 @@ import {
   type ReactNode,
   type FormEvent,
 } from "react";
-import { request } from "@/lib/api";
+import { APIError, request } from "@/lib/api";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
 export type OperationsProps = {
@@ -30,6 +32,7 @@ export const services = [
   "pipelines",
   "functions",
   "applications",
+  "images",
   "models",
   "agents",
   "langflow",
@@ -93,6 +96,83 @@ export function useResource<T = any>(path: string | null) {
     return () => window.removeEventListener("kionga:refresh", update);
   }, []);
   return { ...state, reload: () => refresh((value) => value + 1) };
+}
+export type NotConfigured = { message: string; steps: string[] };
+/** A list that some installs do not have: the list, or the 409 not_configured answer. */
+export function useConfigured(path: string) {
+  const [revision, setRevision] = useState(0);
+  const [state, setState] = useState<{
+    loading: boolean;
+    error: string;
+    data?: RecordData;
+    notConfigured?: NotConfigured;
+  }>({ loading: true, error: "" });
+  const reload = useCallback(() => setRevision((value) => value + 1), []);
+  useEffect(() => {
+    window.addEventListener("kionga:refresh", reload);
+    return () => window.removeEventListener("kionga:refresh", reload);
+  }, [reload]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setState((old) => ({ ...old, loading: true, error: "" }));
+    request<RecordData>(path, { signal: controller.signal })
+      .then((data) => setState({ loading: false, error: "", data }))
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof APIError && error.status === 409 && error.code === "not_configured")
+          setState({ loading: false, error: "", notConfigured: { message: error.message, steps: error.body.steps || [] } });
+        else setState({ loading: false, error: (error as Error).message });
+      });
+    return () => controller.abort();
+  }, [path, revision]);
+  return { ...state, reload };
+}
+export function NotConfiguredPanel({ value, title }: { value: NotConfigured; title: string }) {
+  const id = useId();
+  return (
+    <section className="panel" aria-labelledby={id}>
+      <h2 id={id}>{title}</h2>
+      <p>{value.message}</p>
+      {value.steps.length > 0 && (
+        <>
+          <p>To enable them, an administrator:</p>
+          <ol>
+            {value.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+        </>
+      )}
+    </section>
+  );
+}
+/** Copies a value the page shows shortened. */
+export function CopyButton({ value, label }: { value: string; label: string }) {
+  const [state, setState] = useState<"" | "copied" | "failed">("");
+  useEffect(() => setState(""), [value]);
+  return (
+    <>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label={label}
+        title={label}
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            setState("copied");
+          } catch {
+            setState("failed");
+          }
+        }}
+      >
+        <Icon name={state === "copied" ? "check" : "copy"} />
+      </button>
+      <span role="status" className={state === "failed" ? undefined : "sr-only"}>
+        {state === "copied" ? "Copied." : state === "failed" ? "Copying is not available here." : ""}
+      </span>
+    </>
+  );
 }
 export function State({
   loading,
@@ -239,6 +319,7 @@ export type Field = {
     | "select"
     | "checkbox"
     | "json"
+    | "code"
     | "multiselect";
   required?: boolean;
   options?: { value: string; label: string; disabled?: boolean }[];
@@ -248,6 +329,11 @@ export type Field = {
   readOnly?: boolean;
   placeholder?: string;
   rows?: number;
+  /** For "code": the language, and texts the field can start from. */
+  language?: string;
+  starters?: { label: string; value: string }[];
+  /** Addresses offered next to a free-text image field. */
+  images?: BuiltImage[];
 };
 export function Form({
   fields,
@@ -315,14 +401,14 @@ export function Form({
     <form onSubmit={save} className="stack">
       <div className="form-grid">
         {fields.map((field) =>
-          field.type === "json" ? (
+          field.type === "json" || field.type === "code" ? (
             <div className="field full" key={field.name}>
               <label htmlFor={`${formId}-${field.name}`}>{field.label}</label>
               <CodeEditor
                 id={`${formId}-${field.name}`}
                 label={field.label}
                 name={field.name}
-                language="json"
+                language={field.type === "json" ? "json" : field.language || "text"}
                 rows={field.rows || 8}
                 value={values[field.name] ?? ""}
                 required={field.required}
@@ -330,6 +416,25 @@ export function Form({
                 placeholder={field.placeholder}
                 onChange={(event) => update(field.name, event.target.value)}
               />
+              {field.starters && !field.readOnly && (
+                <div className="button-row" role="group" aria-label={`Start the ${field.label} from an example`}>
+                  <span>Start from</span>
+                  {field.starters.map((starter) => (
+                    <button
+                      type="button"
+                      key={starter.label}
+                      onClick={() => {
+                        const current = String(values[field.name] ?? "").trim();
+                        const own = current && !field.starters?.some((item) => item.value.trim() === current);
+                        if (own && !window.confirm(`Replace the ${field.label} you wrote with this example?`)) return;
+                        update(field.name, starter.value);
+                      }}
+                    >
+                      {starter.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               {field.help && <small>{field.help}</small>}
             </div>
           ) : field.type === "multiselect" ? (
@@ -415,12 +520,14 @@ export function Form({
                   min={field.min}
                   max={field.max}
                   placeholder={field.placeholder}
+                  list={field.images?.length ? `${formId}-${field.name}-images` : undefined}
                   autoComplete={
                     field.type === "password" ? "new-password" : undefined
                   }
                   onChange={(event) => update(field.name, event.target.value)}
                 />
               )}{" "}
+              {field.images?.length ? <BuiltImageList id={`${formId}-${field.name}-images`} images={field.images} /> : null}
               {field.help && <small>{field.help}</small>}
             </label>
           ),

@@ -8,6 +8,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { request, errorMessage, APIError } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
+import { BuiltImageList, builtImagesHelp, useBuiltImages } from "@/features/operations/built-images";
 import { items, hasService, type Entity } from "@/lib/types";
 import {
   Feedback,
@@ -213,6 +214,7 @@ export function PipelineEditor({
   const yamlRef = useRef<HTMLTextAreaElement>(null),
     sequence = useRef(0),
     loaded = useRef("");
+  const images = useBuiltImages(identity, definition.project_id);
   const writable = identity.permissions.pipelines_write === true;
   const adopt = useCallback((value: Definition) => {
     setDefinition({
@@ -551,6 +553,7 @@ export function PipelineEditor({
                   Add node
                 </button>
               </header>
+              <BuiltImageList id="pipeline-built-images" images={images} />
               <div id="definition-nodes">
                 {definition.jobs.map((job, index) => (
                   <fieldset
@@ -675,10 +678,14 @@ export function PipelineEditor({
                             <input
                               data-field="image"
                               value={job.image || ""}
+                              list={images.length ? "pipeline-built-images" : undefined}
                               onChange={(e) =>
                                 patchJob(index, { image: e.target.value })
                               }
                             />
+                            {images.length > 0 && (
+                              <small>{builtImagesHelp(images)}</small>
+                            )}
                           </label>
                           <label>
                             Command

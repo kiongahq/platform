@@ -5,6 +5,7 @@ import type { List, TeamRun } from "@/features/teams/types";
 import {CodeBlock} from "@/components/ui/CodeBlock";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api";
+import { builtImagesHelp, useBuiltImages } from "./built-images";
 import {
   can,
   date,
@@ -148,8 +149,10 @@ export function Functions({ identity, project }: OperationsProps) {
   const query = useResource("/api/v1/functions"),
     projects = useResource("/api/v1/project-options");
   const [deploy, setDeploy] = useState(false),
+    [formProject, setFormProject] = useState(project),
     [invoke, setInvoke] = useState<RecordData | null>(null),
     [output, setOutput] = useState<unknown>();
+  const images = useBuiltImages(identity, deploy ? formProject : "");
   const action = useAction(query.reload);
   const rows = scoped(items(query.data), project);
   return (
@@ -261,7 +264,7 @@ export function Functions({ identity, project }: OperationsProps) {
             fields={[
               projectField(items(projects.data)),
               { name: "name", label: "Name", required: true },
-              { name: "image", label: "OCI image", required: true },
+              { name: "image", label: "OCI image", required: true, images, help: builtImagesHelp(images) },
               { name: "cpu", label: "CPU" },
               { name: "memory", label: "Memory" },
               {
@@ -282,6 +285,7 @@ export function Functions({ identity, project }: OperationsProps) {
                 help: "Required for scheduled and Kafka triggers. Cron expressions have five fields and run in UTC.",
               },
             ]}
+            onChange={(value) => setFormProject(value.project_id || "")}
             submit="Deploy function"
             onSubmit={async (value) => {
               const annotations: RecordData = {
