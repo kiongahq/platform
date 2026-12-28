@@ -477,8 +477,8 @@ var (
 	// wordStops matches what ends a word behind its closing quote.
 	wordStops = regexp.MustCompile(`^(?:[;&|<>)\s]|$)`)
 	// joined matches what starts like a redirection and is a part of the word:
-	// "a"<(true)b, and "a"<1-9>b in zsh.
-	joined = regexp.MustCompile(`^(?:[<>]\(|<[0-9]*-[0-9]*>)`)
+	// "a"<(true)b, and "a"<1-9>b in zsh. A line can be continued in it.
+	joined = regexp.MustCompile(`^(?:[<>](?:\\\r?\n)*\(|<(?:[0-9]|\\\r?\n)*-(?:[0-9]|\\\r?\n)*>)`)
 	// partStops matches what can also end it in a list: ["TOKEN=a", "deploy"].
 	partStops = regexp.MustCompile(`^[,}\]]+(?:$|\s)`)
 	// partStarts matches the text in front of a part of a list.
@@ -548,9 +548,13 @@ func nextWord(text string, list bool) (word string, length int) {
 				return out.String(), close + 1
 			}
 			at = close
-		case ')':
+		case ';', '&', '|', '<', '>', ')':
+			// As word does: what operators at the end of a word follow is the word.
+			if behind := strings.TrimLeft(text[at:], ",;&|<>)}]"); behind == "" || strings.IndexByte(" \t\r\n", behind[0]) >= 0 {
+				return out.String(), at
+			}
 			// The bracket of (x --api-key --region) belongs to the subshell.
-			if behind := strings.TrimLeft(text[at:], ")"); behind == "" || strings.IndexByte(" \t\n;&|<>", behind[0]) >= 0 {
+			if behind := strings.TrimLeft(text[at:], ")"); c == ')' && (behind == "" || strings.IndexByte(" \t\n;&|<>", behind[0]) >= 0) {
 				return out.String(), at
 			}
 			out.WriteByte(c)

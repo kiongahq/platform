@@ -210,21 +210,34 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`bash -c "TOKEN=[REDACTED]private deploy" next`: `bash -c "TOKEN=[REDACTED] deploy" next`,
 		`x "TOKEN=[REDACTED];private" deploy`:           `x "TOKEN=` + more + `" deploy`,
 		// What looks like a redirection can be a part of the word.
-		`set -- --api-key [REDACTED]<(true)private deploy`:    `set -- --api-key ` + more,
-		`set -- --api-key "abc"<(true)private deploy`:         `set -- --api-key ` + more,
-		`set -- --api-key "abc">(true)private deploy`:         `set -- --api-key ` + more,
-		`set -- --api-key abc<(true)private deploy`:           `set -- --api-key ` + more,
-		`set -- --api-key "abc"<1-9>private deploy`:           `set -- --api-key ` + more,
-		`set -- --api-key "--region"<(true)private deploy`:    `set -- --api-key ` + more,
-		`set -- --api-key --region<(true)private deploy`:      `set -- --api-key ` + more,
-		`bash -c 'set -- --api-key "abc"<(true)private' next`: `bash -c 'set -- --api-key ` + more,
-		`set -- "TOKEN=abc"<(true)private deploy`:             `set -- "TOKEN=` + more,
-		`TOKEN="abc"<(true)private deploy`:                    `TOKEN=` + more,
-		`set -- --api-key "abc" <(true) deploy`:               `set -- --api-key [REDACTED] <(true) deploy`,
-		`set -- --api-key "abc"<in deploy`:                    `set -- --api-key [REDACTED]<in deploy`,
-		`password: [REDACTED] private`:                        `password: ` + more,
-		`TOKEN=[REDACTED] [more is hidden here]private next`:  `TOKEN=` + more + ` next`,
-		"TOKEN=\x01private next \x03":                         "TOKEN=[REDACTED] next \u2403",
+		`set -- --api-key [REDACTED]<(true)private deploy`:     `set -- --api-key ` + more,
+		`set -- --api-key "abc"<(true)private deploy`:          `set -- --api-key ` + more,
+		`set -- --api-key "abc">(true)private deploy`:          `set -- --api-key ` + more,
+		`set -- --api-key abc<(true)private deploy`:            `set -- --api-key ` + more,
+		`set -- --api-key "abc"<1-9>private deploy`:            `set -- --api-key ` + more,
+		`set -- --api-key "--region"<(true)private deploy`:     `set -- --api-key ` + more,
+		`set -- --api-key --region<(true)private deploy`:       `set -- --api-key ` + more,
+		`bash -c 'set -- --api-key "abc"<(true)private' next`:  `bash -c 'set -- --api-key ` + more,
+		`set -- "TOKEN=abc"<(true)private deploy`:              `set -- "TOKEN=` + more,
+		`TOKEN="abc"<(true)private deploy`:                     `TOKEN=` + more,
+		`set -- --api-key "abc" <(true) deploy`:                `set -- --api-key [REDACTED] <(true) deploy`,
+		"set -- --api-key \"abc\"<\\\n(true)private deploy":    "set -- --api-key " + more,
+		"set -- --api-key \"abc\"<\\\r\n(true)private deploy":  "set -- --api-key " + more,
+		"set -- --api-key \"abc\"<1\\\n-9>private deploy":      "set -- --api-key " + more,
+		"bash -c \"x --api-key 'abc'<\\\n(true)private\" next": "bash -c \"x --api-key " + more,
+		// An option that ends with its command is an option.
+		`x --api-key --region; deploy`:                       `x --api-key --region; deploy`,
+		`x --api-key --region;`:                              `x --api-key --region;`,
+		`x --api-key --region& deploy`:                       `x --api-key --region& deploy`,
+		`x --api-key --region| deploy`:                       `x --api-key --region| deploy`,
+		`x --api-key --region> out`:                          `x --api-key --region> out`,
+		`(x --api-key --region); deploy`:                     `(x --api-key --region); deploy`,
+		`(x --api-key --region)&&deploy`:                     `(x --api-key --region)&&deploy`,
+		`bash -c 'x --api-key --region; deploy' next`:        `bash -c 'x --api-key --region; deploy' next`,
+		`set -- --api-key "abc"<in deploy`:                   `set -- --api-key [REDACTED]<in deploy`,
+		`password: [REDACTED] private`:                       `password: ` + more,
+		`TOKEN=[REDACTED] [more is hidden here]private next`: `TOKEN=` + more + ` next`,
+		"TOKEN=\x01private next \x03":                        "TOKEN=[REDACTED] next \u2403",
 
 		`TOKEN=[REDACTED];deploy`: `TOKEN=[REDACTED];deploy`,
 		// These can be no word at all, and then the next one is the value.
@@ -329,7 +342,7 @@ func (c commands) line(depth int) string {
 		case n < 5:
 			text.WriteString(c.secret(hard...))
 		case n < 9 || depth == 0:
-			text.WriteString(c.pick("Deploy", "Deploy x", `echo "it'D"`, `echo 'D "x'`, `echo \"D`, `echo \"; D; echo \"`, `echo "D \" x"`, `echo '{"D":1}'`, "echo D # it'D", `D=\'`, "D $X ${Y}", "echo $(D)", "echo 'D\\'"))
+			text.WriteString(c.pick("Deploy", "Deploy x", "Deploy --api-key --x", `echo "it'D"`, `echo 'D "x'`, `echo \"D`, `echo \"; D; echo \"`, `echo "D \" x"`, `echo '{"D":1}'`, "echo D # it'D", `D=\'`, "D $X ${Y}", "echo $(D)", "echo 'D\\'"))
 		case n == 9:
 			line := c.line(depth - 1)
 			text.WriteString("bash -c '" + strings.ReplaceAll(line, "'", `'\''`) + "'" + c.behind(line))
