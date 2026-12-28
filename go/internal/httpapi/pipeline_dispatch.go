@@ -168,8 +168,9 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 	}
 	engineID, err := s.prefectClient().CreateFlowRun(ctx, flowName, "kionga", run.Name, parameters)
 	if err != nil {
-		// The engine's error can carry its internal URL; keep it in the log.
-		log.Printf("pipelines: run %s: submitting to the engine failed: %v", run.ID, err)
+		// The engine's address stays in the log, its answer goes nowhere: a
+		// failure page can hold anything, secrets included.
+		log.Printf("pipelines: run %s: submitting %s to the engine failed: %s", run.ID, flowName, engineProblem(err))
 		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "submit-to-engine", Status: "failed", Message: "Could not submit the run to the pipeline engine. Check the gateway log."}, "system")
 		return failed
 	}

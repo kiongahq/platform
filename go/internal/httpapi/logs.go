@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -41,6 +42,10 @@ func (s *Server) logStore() store.LogStore {
 // appendLogs redacts and stores entries; failures are logged, never fatal,
 // because logging must not break execution.
 func (s *Server) appendLogs(entries []api.LogEntry) {
+	s.appendLogsContext(context.Background(), entries)
+}
+
+func (s *Server) appendLogsContext(ctx context.Context, entries []api.LogEntry) {
 	logs := s.logStore()
 	if logs == nil || len(entries) == 0 {
 		return
@@ -51,7 +56,7 @@ func (s *Server) appendLogs(entries []api.LogEntry) {
 			entries[i].Timestamp = time.Now().UTC()
 		}
 	}
-	if err := logs.AppendLogs(entries); err != nil {
+	if err := logs.AppendLogsContext(ctx, entries); err != nil {
 		log.Printf("append %d log entries: %v", len(entries), err)
 	}
 }
@@ -64,9 +69,13 @@ func truncateMessage(message string) string {
 }
 
 // reportStep applies a step transition and records it as a platform event,
-// so node history and node output share one timeline.
+// so node history and node output share one timeline. A stale report is accepted
+// and dropped: reporters resend, and must not see an error for it.
 func (s *Server) reportStep(runID string, req api.UpdateRunStepRequest, actor string) (api.PipelineRun, error) {
 	run, err := s.store.UpdateRunStep(runID, req, actor)
+	if errors.Is(err, store.ErrStaleReport) {
+		return run, nil
+	}
 	if err != nil {
 		return run, err
 	}
@@ -147,8 +156,9 @@ func (s *Server) ingestRunLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 // logFilterFor builds a filter from the query string and restricts it to the
-// caller's readable projects. It returns ok=false when the caller asked for a
-// run or project they cannot read.
+// caller's readable projects. It returns a status and message when the caller
+// asked for a run or project they cannot read, by the same rule as the run page,
+// or when that could not be checked. refuseLogs answers with them.
 func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	q := r.URL.Query()
 	filter := api.LogFilter{RunID: q.Get("run_id"), Node: q.Get("node"), PipelineID: q.Get("pipeline_id"), Query: strings.TrimSpace(q.Get("q"))}
@@ -177,15 +187,30 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	filter.Descending = q.Get("order") == "desc"
 
 	caller := principal(r)
-	allowed := allowedProjectIDs(s.store, caller)
+	// Without all projects a page would look complete, and a stream would move on
+	// past the lines of a missing one for good.
+	allowed, err := reachableProjects(r.Context(), s.store, caller)
+	if err != nil {
+		log.Printf("logs: reading the caller's projects failed: %q", err.Error())
+		return filter, http.StatusServiceUnavailable, logsUnavailable
+	}
 	if filter.RunID != "" {
-		run, err := s.store.Run(filter.RunID)
-		if err != nil || !projectAllowed(s.store, caller, run.ProjectID) {
+		runs, err := s.store.RunsByID(r.Context(), []string{filter.RunID})
+		if err != nil {
+			log.Printf("logs: reading a run failed: %q", err.Error())
+			return filter, http.StatusServiceUnavailable, logsUnavailable
+		}
+		a := s.authorizerFor(r)
+		readable := len(runs) == 1 && (allowed == nil || allowed[runs[0].ProjectID]) && a.allowed(policy.PipelineRead, runResource(runs[0]))
+		if a.unavailable {
+			return filter, http.StatusServiceUnavailable, logsUnavailable
+		}
+		if !readable {
 			return filter, http.StatusNotFound, "run not found"
 		}
 	}
 	if project := q.Get("project_id"); project != "" {
-		if !projectAllowed(s.store, caller, project) {
+		if allowed != nil && !allowed[project] {
 			return filter, http.StatusNotFound, "project not found"
 		}
 		filter.ProjectIDs = []string{project}
@@ -201,22 +226,15 @@ func (s *Server) logFilterFor(r *http.Request) (api.LogFilter, int, string) {
 	return filter, 0, ""
 }
 
-// visibleLogs keeps entries the caller may read under policy (logs:Read on
-// the entry's pipeline). Assignment-based project scoping already narrowed
-// the query; this applies attached policies, including explicit denies.
-func (s *Server) visibleLogs(r *http.Request, entries []api.LogEntry) []api.LogEntry {
-	a := s.authorizerFor(r)
-	out := entries[:0]
-	for _, entry := range entries {
-		pipelineID := entry.PipelineID
-		if pipelineID == "" {
-			pipelineID = "training-pipeline"
-		}
-		if a.allowed(policy.LogsRead, policy.PipelineResource(entry.ProjectID, pipelineID)) {
-			out = append(out, entry)
-		}
+const logsUnavailable = "Your access could not be checked. Try again."
+
+func refuseLogs(w http.ResponseWriter, status int, message string) {
+	code := "invalid_request"
+	if status == http.StatusServiceUnavailable {
+		code = "unavailable"
+		w.Header().Set("Cache-Control", "no-store")
 	}
-	return out
+	writeError(w, status, code, message)
 }
 
 func splitList(value string) []string {
@@ -237,22 +255,20 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, status, message := s.logFilterFor(r)
 	if status != 0 {
-		writeError(w, status, "invalid_request", message)
+		refuseLogs(w, status, message)
 		return
 	}
-	entries, err := logs.QueryLogs(filter)
+	if filter.Limit <= 0 || filter.Limit > store.MaxLogQuery {
+		filter.Limit = store.DefaultLogQuery
+	}
+	entries, _, err := s.logPage(r, logs, filter)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		writeUnavailable(w, "reading a log page", err)
 		return
 	}
-	full := len(entries) == filter.Limit || (filter.Limit == 0 && len(entries) == 200)
-	var last int64
-	if len(entries) > 0 {
-		last = entries[len(entries)-1].Sequence
-	}
-	entries = s.visibleLogs(r, entries)
 	response := map[string]any{"items": entries}
-	if full {
+	if len(entries) == filter.Limit {
+		last := entries[len(entries)-1].Sequence
 		if filter.Descending {
 			response["next_before"] = last
 		} else {
@@ -262,10 +278,12 @@ func (s *Server) queryLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-// streamLogs tails matching entries over SSE. The cursor is the last
-// sequence sent, so a slow client never loses entries: each tick sends at
-// most one bounded page and resumes from where it stopped (backpressure by
-// pull). Clients reconnect with Last-Event-ID.
+// streamLogs tails matching entries over SSE. Each tick sends at most one
+// bounded page and resumes from where it stopped, so a slow client never loses
+// entries (backpressure by pull). The event id is the last sequence sent, and
+// clients reconnect with it as Last-Event-ID. The position kept here can be
+// further along, past entries that were searched and not sent. It never leaves
+// this process, because it would tell the client that such entries exist.
 func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	logs := s.logStore()
 	flusher, ok := w.(http.Flusher)
@@ -275,13 +293,13 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, status, message := s.logFilterFor(r)
 	if status != 0 {
-		writeError(w, status, "invalid_request", message)
+		refuseLogs(w, status, message)
 		return
 	}
 	if last, err := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64); err == nil && last > filter.After {
 		filter.After = last
 	}
-	filter.Limit, filter.Descending = 200, false
+	filter.Limit, filter.Descending = store.DefaultLogQuery, false
 	if controller := http.NewResponseController(w); controller != nil {
 		_ = controller.SetWriteDeadline(time.Time{})
 	}
@@ -292,27 +310,19 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	heartbeat := time.Now()
 	for {
-		entries, err := logs.QueryLogs(filter)
+		entries, next, err := s.logPage(r, logs, filter)
 		if err != nil {
 			fmt.Fprintf(w, "event: error\ndata: %q\n\n", "log query failed")
 			flusher.Flush()
 			return
 		}
+		filter.After = next
 		if len(entries) > 0 {
-			filter.After = entries[len(entries)-1].Sequence
-			page := len(entries)
-			entries = s.visibleLogs(r, entries)
-			if len(entries) == 0 {
-				if page == filter.Limit {
-					continue
-				}
-				goto wait
-			}
 			payload, _ := json.Marshal(entries)
-			fmt.Fprintf(w, "id: %d\nevent: logs\ndata: %s\n\n", filter.After, payload) // #nosec G705 -- JSON-encoded server-sent event
+			fmt.Fprintf(w, "id: %d\nevent: logs\ndata: %s\n\n", entries[len(entries)-1].Sequence, payload) // #nosec G705 -- JSON-encoded server-sent event
 			flusher.Flush()
 			heartbeat = time.Now()
-			if page == filter.Limit {
+			if len(entries) == filter.Limit {
 				continue // more are waiting; send the next page immediately
 			}
 		} else if time.Since(heartbeat) > 15*time.Second {
@@ -320,7 +330,6 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 			heartbeat = time.Now()
 		}
-	wait:
 		select {
 		case <-r.Context().Done():
 			return

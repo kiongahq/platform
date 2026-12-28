@@ -157,6 +157,9 @@ studio screen has a page route. Retired `.html` page URLs are unavailable.
 Kubernetes workloads (applications, functions, model deployments) are described
 in [docs/kubernetes-workloads.md](docs/kubernetes-workloads.md).
 
+Connecting Prefect, the credential the pipeline runner needs and how a run ends are
+described in [docs/pipeline-runs.md](docs/pipeline-runs.md).
+
 ## License
 
 [MIT](LICENCE) © Kionga contributors

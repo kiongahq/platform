@@ -10,10 +10,13 @@ export function Logs({
   project = "",
   run = "",
   node = "",
+  refresh,
 }: {
   project?: string;
   run?: string;
   node?: string;
+  /** Changes whenever the caller refreshed; newer lines are then added. */
+  refresh?: unknown;
 }) {
   const [filters, setFilters] = useState({
       project_id: project,
@@ -91,6 +94,38 @@ export function Logs({
     void load(false, controller.signal);
     return () => controller.abort();
   }, [key, revision]);
+  // Adds lines that arrived since, keeping the reader's place, filters and
+  // earlier pages. The next refresh makes up for one that fails.
+  const first = useRef(true),
+    current = useRef(key);
+  current.current = key;
+  useEffect(() => {
+    if (first.current || live) {
+      first.current = false;
+      return;
+    }
+    const controller = new AbortController();
+    request<RecordData>(`/api/v1/logs?${params({ order: "desc", limit: 200 })}`, {
+      signal: controller.signal,
+    })
+      .then((page) => {
+        if (controller.signal.aborted || current.current !== key) return;
+        const next: RecordData[] = [...(page.items || [])].reverse();
+        // More lines arrived than one page holds: start over from this page
+        // rather than hide a gap.
+        const gap = page.next_before > newest.current;
+        if (gap) setBefore(page.next_before);
+        setLines((old) => {
+          if (gap) return next;
+          const seen = new Set(old.map((item) => item.sequence));
+          const added = next.filter((item) => !seen.has(item.sequence));
+          return added.length ? [...old, ...added] : old;
+        });
+        newest.current = Math.max(newest.current, next.at(-1)?.sequence || 0);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [refresh]);
   useEffect(() => {
     if (!live) return;
     const stream = new EventSource(

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net"
@@ -36,6 +37,7 @@ type authorizer struct {
 	store     store.Repository
 	principal auth.Principal
 	groups    []string
+	scope     []string // the projects the principal is limited to, nil for none
 	bindings  []policy.Binding
 	base      policy.Context
 	tags      map[string]map[string]string
@@ -46,7 +48,7 @@ type authorizer struct {
 	viewer      *authorizer
 	tagsLeftOut bool
 	// unavailable is set when something a decision depends on could not be
-	// read: the caller's profile, groups, attached policies or a resource's
+	// read: the caller's projects, profile, groups, attached policies or a resource's
 	// tags. A deny may be among them, so nothing is allowed.
 	unavailable bool
 }
@@ -67,7 +69,9 @@ func (s *Server) authorizerFor(r *http.Request) *authorizer {
 
 func newAuthorizer(repository store.Repository, value auth.Principal, base policy.Context) *authorizer {
 	a := &authorizer{store: repository, principal: value, base: base, groups: []string{}, tags: map[string]map[string]string{}}
-	a.bindings = baselineBindings(repository, value)
+	scope, err := projectScope(repository, value)
+	a.scope, a.bindings = scope, baselineBindings(value, scope)
+	a.markUnavailable("the caller's projects", err)
 	if value.Subject != "" && !slices.Contains(value.Roles, auth.RoleService) {
 		groups, attached, err := store.AttachedBindings(repository, value.Subject)
 		a.groups, a.bindings = groups, append(a.bindings, attached...)
@@ -92,11 +96,11 @@ func (a *authorizer) markUnavailable(what string, err error) {
 }
 
 // projectScope returns the projects a principal is limited to, or nil when
-// it may see every project.
-func projectScope(repository store.Repository, value auth.Principal) []string {
-	allowed := allowedProjectIDs(repository, value)
+// it may see every project. With an error, projects can be missing.
+func projectScope(repository store.Repository, value auth.Principal) ([]string, error) {
+	allowed, err := reachableProjects(context.Background(), repository, value)
 	if allowed == nil {
-		return nil
+		return nil, err
 	}
 	scope := make([]string, 0, len(allowed))
 	for id, ok := range allowed {
@@ -105,11 +109,11 @@ func projectScope(repository store.Repository, value auth.Principal) []string {
 		}
 	}
 	sort.Strings(scope)
-	return scope
+	return scope, err
 }
 
-func baselineBindings(repository store.Repository, value auth.Principal) []policy.Binding {
-	subject := policy.BaselineSubject{Services: value.Services, ProjectScope: projectScope(repository, value)}
+func baselineBindings(value auth.Principal, scope []string) []policy.Binding {
+	subject := policy.BaselineSubject{Services: value.Services, ProjectScope: scope}
 	out := []policy.Binding{}
 	for _, role := range value.Roles {
 		if p, ok := policy.Baseline(role, subject); ok {

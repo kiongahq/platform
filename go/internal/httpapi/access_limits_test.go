@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -991,6 +993,22 @@ func (s *readsStore) Functions() []api.Function { s.read("functions"); return s.
 func (s *readsStore) Models() []api.Model       { s.read("models"); return s.Store.Models() }
 func (s *readsStore) Agents() []api.Agent       { s.read("agents"); return s.Store.Agents() }
 func (s *readsStore) Runs() []api.PipelineRun   { s.read("runs"); return s.Store.Runs() }
+func (s *readsStore) ProjectOwners(ctx context.Context) (map[string]string, error) {
+	s.read("project owners")
+	return s.Store.ProjectOwners(ctx)
+}
+func (s *readsStore) FunctionsContext(ctx context.Context) ([]api.Function, error) {
+	s.read("functions")
+	return s.Store.FunctionsContext(ctx)
+}
+func (s *readsStore) AgentsContext(ctx context.Context) ([]api.Agent, error) {
+	s.read("agents")
+	return s.Store.AgentsContext(ctx)
+}
+func (s *readsStore) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
+	s.read("runs")
+	return s.Store.RunsContext(ctx)
+}
 func (s *readsStore) AccessFor(subject string) (api.UserAccess, error) {
 	s.read("access")
 	return s.Store.AccessFor(subject)
@@ -1268,10 +1286,78 @@ func TestQuotasCountUnreadableProjectsOrSaySo(t *testing.T) {
 	}
 }
 
+// A count that could not be made is neither within the quota nor over it: the
+// simulator and the routes say so instead of counting fewer.
+func TestQuotaIsNotWithinReachWhenItsRecordsCannotBeRead(t *testing.T) {
+	f := newLimitsFixture(t)
+	if _, err := f.repo.UpsertUserAccess(limitsPerson, api.UpsertUserAccessRequest{Role: auth.RoleUser, Services: limitsServices, ProjectIDs: []string{"prj-demo"},
+		Compute: api.ComputeGrant{Profile: "custom", VCPUs: 1, MemoryGB: 1, MaxVMs: 1, MaxRuns: 1, MaxProjects: 1, MaxFunctions: 1}}, "root"); err != nil {
+		t.Fatal(err)
+	}
+	f.taggedProject(limitsPerson, "forecast", "planner") // the one project of the quota
+	traced := &tracedStore{Store: f.repo}
+	server := &Server{store: traced}
+	person := auth.Principal{Subject: limitsPerson, Roles: []string{auth.RoleUser}, Services: limitsServices, ProjectIDs: []string{"prj-demo"}, Provisioned: true}
+	callers := map[string]auth.Principal{"an administrator": {Subject: "root", Roles: []string{auth.RoleAdmin}}, "the person": person}
+	// Everybody's access is read first, so that only the count can fail.
+	quota := func(caller auth.Principal, action, resource, name string, lost ...string) accessLimit {
+		t.Helper()
+		traced.fail(0)
+		by, asked := newAuthorizer(traced, caller, policy.Context{}), newAuthorizer(traced, person, policy.Context{})
+		decision := asked.check(action, resource)
+		traced.fail(0, lost...)
+		answer := server.answerAccess(by, asked, action, resource, decision)
+		for _, route := range answer.Routes {
+			for _, limit := range route.Limits {
+				if limit.Name == name {
+					return limit
+				}
+			}
+		}
+		t.Fatalf("no limit %q in %s", name, mustJSON(t, answer))
+		return accessLimit{}
+	}
+	for _, test := range []struct {
+		name, action, resource, lost string
+		free                         bool
+		refused                      func() error
+	}{
+		{"Project quota", policy.ProjectCreate, policy.ProjectResource("*"), "owners", false, func() error { return enforceProjectQuota(traced, person) }},
+		{"Concurrent runs", policy.PipelineRun, policy.PipelineResource("prj-demo", "fresh"), "runs", false, func() error { return server.enforceRunQuota(person) }},
+		{"Function quota", policy.FunctionDeploy, policy.FunctionResource("prj-demo", "fresh"), "functions", true, func() error { return enforceFunctionQuota(traced, person) }},
+		{"Agent capacity", policy.AgentDeploy, policy.AgentResource("prj-demo", "fresh"), "agents", true, func() error {
+			return enforceAgentResources(traced, person, api.DeployAgentRequest{ProjectID: "prj-demo", Replicas: 1, Resources: api.AgentResources{CPU: "1m", Memory: "1Mi"}})
+		}},
+	} {
+		for who, caller := range callers {
+			if limit := quota(caller, test.action, test.resource, test.name); limit.Passed != test.free || strings.Contains(limit.Reason, "Try again") {
+				t.Errorf("%s for %s with every record: %+v", test.name, who, limit)
+			}
+			limit := quota(caller, test.action, test.resource, test.name, test.lost)
+			if limit.Passed || !strings.Contains(limit.Reason, "was not checked. Try again.") || strings.Contains(limit.Reason, "db-7") {
+				t.Errorf("%s for %s without %s: %+v", test.name, who, test.lost, limit)
+			}
+		}
+		traced.fail(0, test.lost)
+		if err := test.refused(); !errors.Is(err, store.ErrUnavailable) {
+			t.Errorf("the route counts without %s: %v", test.lost, err)
+		}
+	}
+	traced.fail(0, "owners")
+	body := strings.NewReader(`{"name":"Second"}`)
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/projects", body)
+	r.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.createProject(response, r.WithContext(auth.WithPrincipal(r.Context(), person)))
+	if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "db-7") {
+		t.Errorf("creating a project: %d %s", response.Code, response.Body)
+	}
+}
+
 type brokenAgentStore struct{ *store.Store }
 
-func (s brokenAgentStore) Agents() []api.Agent {
-	return []api.Agent{{ID: "agt-hidden", ProjectID: "prj-demo", OwnerSubject: limitsPerson, Replicas: 1, Resources: api.AgentResources{CPU: "many"}}}
+func (s brokenAgentStore) AgentsContext(context.Context) ([]api.Agent, error) {
+	return []api.Agent{{ID: "agt-hidden", ProjectID: "prj-demo", OwnerSubject: limitsPerson, Replicas: 1, Resources: api.AgentResources{CPU: "many"}}}, nil
 }
 
 // The route names a stored agent that it cannot count. The simulator does not:

@@ -243,18 +243,19 @@ func TestOwnerRoleLimitKeepsBaselineOfWritingRoles(t *testing.T) {
 	repository := store.New()
 	services := append([]string{"agents", "functions", "langflow", "storage", "overview"}, tokenServices...)
 	token := auth.Principal{Subject: "owner", Roles: []string{auth.RoleUser}, Services: services, ProjectIDs: []string{"prj-demo"}, Provisioned: true, Credential: "api_token"}
-	unlimited := baselineBindings(repository, token)
+	scope := token.ProjectIDs
+	unlimited := baselineBindings(token, scope)
 	for _, role := range []string{auth.RoleUser, auth.RoleEngineer, auth.RoleOperator, auth.RoleAdmin} {
 		if _, err := repository.UpsertUserAccess("owner", api.UpsertUserAccessRequest{Email: "owner@example.com", Role: role, Services: services, ProjectIDs: token.ProjectIDs}, "admin"); err != nil {
 			t.Fatal(err)
 		}
 		token.OwnerRoles = []string{role}
-		if limited := baselineBindings(repository, token); !reflect.DeepEqual(limited, unlimited) {
+		if limited := baselineBindings(token, scope); !reflect.DeepEqual(limited, unlimited) {
 			t.Errorf("%s: baseline changed\n got %+v\nwant %+v", role, limited, unlimited)
 		}
 	}
 	token.OwnerRoles = []string{}
-	if bindings := baselineBindings(repository, token); len(bindings) != 1 || len(bindings[0].Policy.Statements) != 0 {
+	if bindings := baselineBindings(token, scope); len(bindings) != 1 || len(bindings[0].Policy.Statements) != 0 {
 		t.Errorf("an owner without any role must leave no allowed action: %+v", bindings)
 	}
 }

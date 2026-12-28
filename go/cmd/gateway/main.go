@@ -157,6 +157,7 @@ func serveGatewayProcess(assets fs.FS, serve func(*http.Server) error) {
 		defer workspaceServer.Close()
 	}
 	httpapi.StartScheduler(ctx, repository)
+	httpapi.StartEngineWatch(ctx, repository)
 	httpapi.StartLogRetention(ctx, repository)
 	httpapi.StartEditorialPublisher(ctx, repository)
 	teamsDone := httpapi.StartTeamRuns(ctx, repository)

@@ -1,12 +1,15 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,6 +203,15 @@ func (s *Store) Projects() []api.Project {
 	defer s.mu.RUnlock()
 	return clone(s.data.Projects)
 }
+func (s *Store) ProjectOwners(context.Context) (map[string]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	owners := make(map[string]string, len(s.data.Projects))
+	for _, project := range s.data.Projects {
+		owners[project.ID] = project.OwnerSubject
+	}
+	return owners, nil
+}
 func (s *Store) PipelineDefinitions() []api.PipelineDefinition {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -240,6 +252,22 @@ func (s *Store) Connections() []api.Connection {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return clone(s.data.Connections)
+}
+
+func (s *Store) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
+	return s.Runs(), unavailable(ctx.Err())
+}
+
+func (s *Store) FunctionsContext(ctx context.Context) ([]api.Function, error) {
+	return s.Functions(), unavailable(ctx.Err())
+}
+
+func (s *Store) AgentsContext(ctx context.Context) ([]api.Agent, error) {
+	return s.Agents(), unavailable(ctx.Err())
+}
+
+func (s *Store) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
+	return s.Connections(), ctx.Err()
 }
 func (s *Store) Audit() []api.AuditEvent {
 	s.mu.RLock()
@@ -336,16 +364,46 @@ func (s *Store) Run(runID string) (api.PipelineRun, error) {
 	return api.PipelineRun{}, ErrNotFound
 }
 
+func (s *Store) RunsByID(ctx context.Context, ids []string) ([]api.PipelineRun, error) {
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, unavailable(err)
+	}
+	var runs []api.PipelineRun
+	for _, run := range s.data.Runs {
+		if wanted[run.ID] {
+			runs = append(runs, clonePipelineRun(run))
+		}
+	}
+	return runs, nil
+}
+
+// cancelRun ends a run on a person's request. A run that already ended, also
+// when its engine cancelled it, keeps its outcome and reason.
+func cancelRun(run *api.PipelineRun, by string, now time.Time) error {
+	switch run.Status {
+	case "succeeded", "failed", "cancelled":
+		return errors.New("completed runs cannot be cancelled")
+	}
+	run.Status, run.UpdatedAt, run.EndReason = "cancelled", now, "The run was cancelled in Kionga."
+	markEnded(run, now)
+	run.Logs = appendBoundedLog(run.Logs, api.RunLog{Timestamp: now, Level: "warning", Message: "Run cancelled by " + by})
+	return nil
+}
+
 func (s *Store) CancelRun(runID, by, actor string) (api.PipelineRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.Runs {
 		if s.data.Runs[i].ID == runID {
-			if s.data.Runs[i].Status == "succeeded" || s.data.Runs[i].Status == "failed" {
-				return api.PipelineRun{}, errors.New("completed runs cannot be cancelled")
+			if err := cancelRun(&s.data.Runs[i], by, time.Now().UTC()); err != nil {
+				return api.PipelineRun{}, err
 			}
-			s.data.Runs[i].Status, s.data.Runs[i].UpdatedAt = "cancelled", time.Now().UTC()
-			s.data.Runs[i].Logs = append(s.data.Runs[i].Logs, api.RunLog{Timestamp: time.Now().UTC(), Level: "warning", Message: "Run cancelled by " + by})
 			s.record("pipeline.cancelled", "pipeline_run", runID, actor, nil)
 			err := s.persist()
 			return clonePipelineRun(s.data.Runs[i]), err
@@ -361,8 +419,8 @@ func (s *Store) RetryRun(runID, owner, actor string) (api.PipelineRun, error) {
 		if previous.ID == runID {
 			now := time.Now().UTC()
 			steps := resetSteps(previous.Steps)
-			run := api.PipelineRun{ID: id("run"), ProjectID: previous.ProjectID, Name: previous.Name, ParentRunID: previous.ID, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: previous.DefinitionID, ExecutionMode: previous.ExecutionMode, Parameters: previous.Parameters, Steps: steps, Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Retry created from " + previous.ID}}}
-			run.Trigger, run.Provenance, run.OwnerSubject = "retry", previous.Provenance, owner
+			run := api.PipelineRun{ID: id("run"), ProjectID: previous.ProjectID, Name: previous.Name, ParentRunID: previous.ID, Status: "queued", CreatedAt: now, UpdatedAt: now, DefinitionID: previous.DefinitionID, ExecutionMode: previous.ExecutionMode, Parameters: cloneJSONMap(previous.Parameters), Steps: steps, Logs: []api.RunLog{{Timestamp: now, Level: "info", Message: "Retry created from " + previous.ID}}}
+			run.Trigger, run.Provenance, run.OwnerSubject = "retry", cloneProvenance(previous.Provenance), owner
 			s.data.Runs = append([]api.PipelineRun{run}, s.data.Runs...)
 			s.record("pipeline.retried", "pipeline_run", run.ID, actor, map[string]any{"parent_run_id": previous.ID})
 			err := s.persist()
@@ -388,7 +446,8 @@ func (s *Store) SetRunEngine(runID, engineRunID string) (api.PipelineRun, error)
 }
 
 // UpdateRunStep applies a step transition reported by the executing pipeline
-// and recomputes run status and progress deterministically.
+// and recomputes run status and progress deterministically. A report older than
+// what the run records changes nothing and returns ErrStaleReport.
 func (s *Store) UpdateRunStep(runID string, req api.UpdateRunStepRequest, actor string) (api.PipelineRun, error) {
 	if req.Step == "" || req.Status == "" {
 		return api.PipelineRun{}, errors.New("step and status are required")
@@ -403,7 +462,10 @@ func (s *Store) UpdateRunStep(runID string, req api.UpdateRunStepRequest, actor 
 			continue
 		}
 		run := &s.data.Runs[i]
-		recordStepReport(run, req, time.Now().UTC())
+		if !recordStepReport(run, req, time.Now().UTC()) {
+			return clonePipelineRun(*run), ErrStaleReport
+		}
+		s.record("pipeline.step_reported", "pipeline_run", runID, actor, map[string]any{"step": req.Step, "status": req.Status})
 		err := s.persist()
 		return clonePipelineRun(*run), err
 	}
@@ -413,8 +475,14 @@ func (s *Store) UpdateRunStep(runID string, req api.UpdateRunStepRequest, actor 
 // recordStepReport logs a step report and applies it. Step-level facts are
 // always recorded, even after the run turned terminal, so siblings of a
 // failed node still show how they ended; the run's own status is sticky once
-// cancelled, failed or succeeded.
-func recordStepReport(run *api.PipelineRun, req api.UpdateRunStepRequest, now time.Time) {
+// cancelled, failed or succeeded. It returns false, and changes nothing, when
+// the report is stale.
+func recordStepReport(run *api.PipelineRun, req api.UpdateRunStepRequest, now time.Time) bool {
+	for _, step := range run.Steps {
+		if step.Name == req.Step && staleReport(step, req) {
+			return false
+		}
+	}
 	level := "info"
 	if req.Status == "failed" {
 		level = "error"
@@ -428,7 +496,11 @@ func recordStepReport(run *api.PipelineRun, req api.UpdateRunStepRequest, now ti
 	run.Logs = appendBoundedLog(run.Logs, api.RunLog{Timestamp: now, Step: req.Step, Level: level, Message: message})
 	applyStepTransition(run, req, now)
 	run.UpdatedAt = now
+	return true
 }
+
+// maxStepMessage bounds the message kept on a step.
+const maxStepMessage = 2000
 
 // maxRunLogs bounds the inline run log; full node logs live in the log store.
 const maxRunLogs = 500
@@ -477,9 +549,14 @@ func applyStepTransition(run *api.PipelineRun, req api.UpdateRunStepRequest, now
 		index = len(run.Steps) - 1
 	}
 	step := &run.Steps[index]
+	if step.Unreported {
+		// The first real report replaces the end the gateway made up.
+		step.Unreported, step.Message, step.EndedAt = false, "", nil
+	}
+	markReported(step, req)
 	step.Status = req.Status
 	if req.Message != "" {
-		step.Message = truncate(req.Message, 2000)
+		step.Message = truncate(req.Message, maxStepMessage)
 	}
 	if req.Attempt > 0 {
 		step.Attempt = req.Attempt
@@ -519,8 +596,14 @@ func applyStepTransition(run *api.PipelineRun, req api.UpdateRunStepRequest, now
 	completed, failed, running := 0, 0, 0
 	for _, step := range run.Steps {
 		switch step.Status {
-		case "succeeded", "skipped":
+		case "succeeded":
 			completed++
+		case "skipped":
+			// A step closed without a result (CloseEngineRun) must not count
+			// as done when a late report recomputes the run's progress.
+			if !step.Unreported {
+				completed++
+			}
 		case "failed":
 			failed++
 		case "running":
@@ -536,8 +619,10 @@ func applyStepTransition(run *api.PipelineRun, req api.UpdateRunStepRequest, now
 	switch {
 	case failed > 0:
 		run.Status = "failed"
+		markEnded(run, now)
 	case completed == len(run.Steps):
 		run.Status, run.Progress = "succeeded", 100
+		markEnded(run, now)
 	case running > 0 || completed > 0:
 		run.Status = "running"
 	}
@@ -1020,7 +1105,38 @@ func clonePipelineRun(value api.PipelineRun) api.PipelineRun {
 		value.Steps[i].DependsOn = append([]string{}, value.Steps[i].DependsOn...)
 	}
 	value.Logs = append([]api.RunLog{}, value.Logs...)
+	value.Provenance = cloneProvenance(value.Provenance)
 	return value
+}
+
+// cloneProvenance detaches every field: step reports write image digests into a
+// run's provenance, and one run's record must never change with another's.
+func cloneProvenance(value *api.RunProvenance) *api.RunProvenance {
+	if value == nil {
+		return nil
+	}
+	out := *value
+	out.ImageDigests = maps.Clone(value.ImageDigests)
+	if value.Overrides != nil {
+		overrides := *value.Overrides
+		overrides.Parameters = cloneJSONMap(overrides.Parameters)
+		overrides.SelectedNodes = slices.Clone(overrides.SelectedNodes)
+		overrides.Nodes = maps.Clone(overrides.Nodes)
+		for name, node := range overrides.Nodes {
+			if node.Resources != nil {
+				resources := *node.Resources
+				node.Resources = &resources
+			}
+			if node.Retries != nil {
+				retries := *node.Retries
+				node.Retries = &retries
+			}
+			node.Environment = maps.Clone(node.Environment)
+			overrides.Nodes[name] = node
+		}
+		out.Overrides = &overrides
+	}
+	return &out
 }
 
 func clonePipelineRuns(values []api.PipelineRun) []api.PipelineRun {

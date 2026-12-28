@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -125,6 +126,13 @@ func (s *lookupStore) ReadDocuments(kind string) ([]json.RawMessage, error) {
 		return nil, s.documentsErr
 	}
 	return s.Repository.ReadDocuments(kind)
+}
+
+func (s *lookupStore) ReadDocumentsTogether(kinds ...string) ([]store.Document, error) {
+	if err := cmp.Or(s.listErr, s.documentsErr); err != nil {
+		return nil, err
+	}
+	return s.Repository.ReadDocumentsTogether(kinds...)
 }
 
 var errLookup = errors.New("connection refused")

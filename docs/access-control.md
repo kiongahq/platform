@@ -112,6 +112,10 @@ exists. An administrator or operator without attached policies gets the full
 count without that note, and so does the person when they really ask for
 capacity: the routes always count everything.
 
+When the records that a quota counts cannot be read, the limit is not passed and
+its reason asks to try again. The route answers `503 unavailable` then, not
+`403 quota_exceeded`, and creates nothing.
+
 A resource is read as the routes read it. `kionga:user/%20ada%20` and
 `kionga:user/%61da` are both `kionga:user/ada`, and `decision` names that one.
 
@@ -307,11 +311,66 @@ the OpenFaaS gateway's or the KEDA interceptor's, can still end a long
 step first. A timeout is reported only when the
 step's own deadline passes. Engine submission failures, from Prefect or the
 Kubernetes executor, appear in the run as a generic message; the engine's
-own error stays in the gateway log.
+own error stays in the gateway log. When Prefect ends a run after accepting
+it, the run says so in the gateway's own words, which anyone who may read the
+run can read. Prefect's message is neither stored nor logged. See
+[Pipeline runs](pipeline-runs.md).
 On Compose, ownership is checked immediately before each OpenFaaS call, not
 held during it. A function deleted and redeployed by another project in that
 instant would receive the call; Kubernetes also checks the workload's
 project label at invoke time and refuses it.
+
+Logs follow the run page. A log query and the live log stream return a run's
+entries only to someone who has both `pipeline:Read` and `logs:Read` on its
+pipeline. Hidden entries are left out before a page is cut, so its size and
+cursor do not tell whether a search matched one, and neither does the number of
+queries behind it. PostgreSQL compares what a search looks for only with entries
+that the policies allow. An entry that names neither a pipeline nor a run that still
+exists is shown to people whose access comes from their role alone, within their
+projects.
+Anyone with a policy attached, directly or through a group, does not see it,
+because the gateway cannot tell which pipeline the policy should be checked
+against.
+
+Every page of logs, and every page of an open log stream, applies the policies of
+its moment. It holds only lines that were written before the policies were read,
+so a line written after a denial was attached is not sent, not even once. After a
+denial is removed, a stream sends the lines written from then on. Lines written
+while the denial applied appear when the page is loaded again.
+
+Groups, attachments and policies are read together, as they were at one moment. A
+denial that moves from a person to a group while a page is made is always found.
+If a stored group or attachment is damaged so that it does not say whom it is
+about, it may deny something to anyone. Everybody's access is refused with 503
+until it is repaired, and the gateway log names the record. A group without a
+list of members is damaged; an empty list is not. A damaged policy refuses only
+the people it is attached to. A policy is damaged when it has no statements, or
+when a statement could not be saved today because of its effect, actions,
+resources or conditions.
+
+A run or an agent is checked against what its owner already uses. If the owner's
+projects, grant, runs or agents cannot be read, the gateway answers 503 and starts
+nothing. "Check run" then says which check to try again.
+
+If the policies, groups, access profile, projects, runs or entries that decide a
+page cannot be read, a log query answers 503 and an open stream ends with an `error`
+event. Neither moves the reader's position, so asking again, or connecting again
+with the last event id, continues where it stopped.
+
+For someone with a policy attached, each page first looks up which pipelines and
+runs have entries between the reader's position and the newest line. The gateway
+cannot stop earlier: a page shorter than its limit means that no more entries
+follow, so a short page would have to be explained, and that would tell that
+hidden entries exist. Paging through a long history therefore reads the rest of
+it again for every page. Choosing a run or a pipeline makes that part smaller. A
+time range or a search does not. An open stream is not affected once it has caught
+up, because each page starts after the last line it looked at. People whose access
+comes from their role alone skip this step.
+
+The answer to a step report, cancel, retry or submission leaves out the run's
+logs without `logs:Read`, and everything but the run's identity and status
+without `pipeline:Read`.
+
 Bucket names apply across connections and must be plain S3 bucket names.
 A value with a slash, uppercase letters or `..` is rejected before any
 policy check, so it cannot address another bucket. List and content access

@@ -104,6 +104,15 @@ func ResourceProfiles() []api.ResourceProfile {
 	}
 }
 
+// ResourceProfileNames lists the profiles that a policy condition can name.
+func ResourceProfileNames() []string {
+	out := []string{}
+	for _, profile := range ResourceProfiles() {
+		out = append(out, profile.Name)
+	}
+	return out
+}
+
 func applyResourceProfile(req *api.UpsertUserAccessRequest) error {
 	profile := strings.TrimSpace(req.Compute.Profile)
 	if profile == "" {

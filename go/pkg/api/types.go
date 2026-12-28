@@ -196,14 +196,20 @@ type SetProjectRepositoryRequest struct {
 }
 
 type PipelineRun struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"project_id"`
-	Name        string    `json:"name"`
-	Status      string    `json:"status"`
-	Progress    int       `json:"progress"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	ParentRunID string    `json:"parent_run_id,omitempty"`
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"`
+	Progress  int       `json:"progress"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// EndedAt is when the run succeeded, failed or was cancelled. Runs that
+	// ended before the gateway recorded it have none.
+	EndedAt *time.Time `json:"ended_at,omitempty"`
+	// EndReason says, in the gateway's own words, why a run ended when no step
+	// report ended it: a person cancelled it or the engine finished it.
+	EndReason   string `json:"end_reason,omitempty"`
+	ParentRunID string `json:"parent_run_id,omitempty"`
 	// EngineRunID links the control-plane run to the execution engine's run
 	// (the Prefect flow run id on Compose; empty when the gateway runs nodes
 	// as Kubernetes Jobs itself).
@@ -286,6 +292,12 @@ type PipelineStep struct {
 	WorkloadKind string `json:"workload_kind,omitempty"`
 	WorkloadID   string `json:"workload_id,omitempty"`
 	ImageDigest  string `json:"image_digest,omitempty"`
+	// ReportedAt is when the latest accepted report happened, by the
+	// reporter's clock. Older reports are refused.
+	ReportedAt *time.Time `json:"reported_at,omitempty"`
+	// Unreported marks an end the gateway wrote because the run ended without
+	// a result for this step. A real report replaces it.
+	Unreported bool `json:"unreported,omitempty"`
 }
 
 type RunLog struct {

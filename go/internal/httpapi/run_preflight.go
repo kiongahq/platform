@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,15 @@ type PreflightResult struct {
 	ReusedNodes    []string                `json:"reused_nodes,omitempty"`
 	PolicyDecision string                  `json:"policy_decision"`
 	Definition     *api.PipelineDefinition `json:"definition,omitempty"`
+	// unavailable is why a check failed that depends on records which could not
+	// be read. The run may well be allowed, so a submission answers 503.
+	unavailable error
+}
+
+// unread adds a failed check for records that could not be read.
+func (r *PreflightResult) unread(name, message string, err error) {
+	r.unavailable = err
+	r.add(name, "fail", message+" Try again.")
 }
 
 func (r *PreflightResult) add(name, status, message string) {
@@ -84,12 +94,18 @@ func csvEnv(name string) []string {
 // fields, image rules, quotas and graph semantics. It never mutates state.
 func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineRequest) PreflightResult {
 	result := PreflightResult{Allowed: true, Parameters: map[string]any{}, PolicyDecision: "role-baseline:" + strings.Join(principal.Roles, ",")}
-	if !projectAllowed(s.store, principal, req.ProjectID) {
+	allowed, err := reachableProjects(context.Background(), s.store, principal)
+	if err != nil && !allowed[req.ProjectID] {
+		result.unread("project access", "The platform could not read your projects.", err)
+		return result
+	} else if allowed != nil && !allowed[req.ProjectID] {
 		result.add("project access", "fail", "This project is not assigned to you.")
 		return result
 	}
 	result.add("project access", "pass", "You can run pipelines in this project.")
-	if err := s.enforceRunQuota(principal); err != nil {
+	if err := s.enforceRunQuota(principal); errors.Is(err, store.ErrUnavailable) {
+		result.unread("concurrent runs", "The platform could not count your active runs.", err)
+	} else if err != nil {
 		result.add("concurrent runs", "fail", err.Error())
 	} else {
 		result.add("concurrent runs", "pass", "Within your concurrent run quota.")
@@ -110,7 +126,10 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		return result
 	}
 	definition, err := s.store.PipelineDefinition(req.DefinitionID)
-	if err != nil || definition.ProjectID != req.ProjectID {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		result.unread("definition", "The platform could not read the flow.", err)
+		return result
+	} else if err != nil || definition.ProjectID != req.ProjectID {
 		result.add("definition", "fail", "The flow does not exist in this project.")
 		return result
 	}
@@ -275,7 +294,9 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 			}
 		}
 	}
-	if err := enforcePipelineResources(s.store, principal, effective); err != nil {
+	if err := enforcePipelineResources(s.store, principal, effective); errors.Is(err, store.ErrUnavailable) {
+		result.unread("capacity", "The platform could not read your grant.", err)
+	} else if err != nil {
 		result.add("capacity", "fail", err.Error())
 	} else {
 		result.add("capacity", "pass", "The widest parallel stage fits your CPU, memory and GPU grant.")
@@ -368,6 +389,9 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 	result := s.preflight(principal(r), req)
 	if deny := s.authorizerFor(r).deniedFunction(req.ProjectID, result.Nodes); deny != nil {
 		result.add("function access", "fail", deny.Reason)
+	}
+	if result.unavailable != nil {
+		log.Printf("preflight failed: %q", result.unavailable.Error())
 	}
 	result.Definition = nil
 	writeJSON(w, http.StatusOK, result)

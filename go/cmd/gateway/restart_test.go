@@ -24,6 +24,7 @@ import (
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/httpapi"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 func TestGatewayRestartChild(t *testing.T) {
@@ -83,13 +84,14 @@ func restartWait(t *testing.T, limit time.Duration, what string, ok func() bool)
 	}
 }
 
-func startRestartGateway(t *testing.T, path, url string) func(syscall.Signal) {
+func startRestartGateway(t *testing.T, path, url string, env ...string) func(syscall.Signal) {
 	t.Helper()
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGatewayRestartChild$")
 	cmd.Dir = dir
 	cmd.Env = []string{"KIONGA_RESTART_CHILD=1", "HOME=" + dir, "KIONGA_DATA_PATH=" + path, "KIONGA_AGENT_DESIGNER_RUNNER_URL=" + url, "KIONGA_TEAM_AUDIT_RELAY=kafka", "KAFKA_REST_URL=" + url, "KIONGA_SANDBOX_URL=" + url, "KIONGA_SANDBOX_TOKEN=fixture"}
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -224,6 +226,45 @@ func TestGatewayRestart(t *testing.T) {
 	if turns.Load() != 2 {
 		t.Fatal("settled run replayed")
 	}
+}
+
+// The gateway process itself asks the engine about a run left unfinished by an
+// earlier process, and still stops cleanly while the engine does not answer.
+func TestGatewayAsksTheEngineAboutUnfinishedRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := db.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: "prj-demo"}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetRunEngine(run.ID, "flow-1"); err != nil {
+		t.Fatal(err)
+	}
+	asked := make(chan string, 8)
+	engine := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case asked <- r.Method + " " + r.URL.Path:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(15 * time.Second):
+		}
+	}))
+	t.Cleanup(engine.Close)
+	stop := startRestartGateway(t, path, "http://127.0.0.1:1", "PREFECT_API_URL="+engine.URL+"/api")
+	select {
+	case got := <-asked:
+		if got != "GET /api/flow_runs/flow-1" {
+			t.Fatal("unexpected question", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the gateway never asked the engine about the run")
+	}
+	stop(syscall.SIGTERM)
 }
 
 // The sandbox manager is a loopback fixture. Nothing executes on the host.
