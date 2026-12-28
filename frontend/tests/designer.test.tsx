@@ -93,7 +93,9 @@ test("a new studio action clears the error of the last one, on every tab that sa
     onValidate={async()=>{}} onIssueNode={()=>{}} onSettingsChange={()=>{}} onNodeStatus={()=>{}}/>);
   const fail = async () => {
     fireEvent.click(view.getByRole("tab",{name:"Tests"}));
-    fireEvent.click(await view.findByRole("button",{name:"Save test cases"}));
+    const save = await view.findByRole("button",{name:"Save test cases"}) as HTMLButtonElement;
+    await waitFor(()=>assert.equal(save.disabled,false,"the saved cases have loaded"));
+    fireEvent.click(save);
     await view.findByText("Test cases refused.");
   };
   for (const [tab, button] of [["Evaluations","Run evaluation"],["Versions","Publish version"]]) {

@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -29,22 +31,26 @@ func TestRedactsCredentialShapes(t *testing.T) {
 		`cut off: "password": "two sensitive-suffix`:                   "sensitive-suffix",
 		`login --password sensitive-suffix --verbose`:                  "sensitive-suffix",
 		`login --password -sensitive-suffix --verbose`:                 "sensitive-suffix",
-		`password=false`:                    "false",
-		`export DB_PASSWORD=null`:           "null",
-		`api_key=true`:                      "true",
-		"use_token=true]":                   "true",
-		"recovery_tokens=123456":            "123456",
-		"new_tokens=123456":                 "123456",
-		`{"backup_tokens": 123456}`:         "123456",
-		"password=first,private,more next":  "private",
-		"password=,private":                 "private",
-		`x "--api-key" private-1 deploy`:    "private-1",
-		`x '--password' 'private 1' deploy`: "private 1",
-		`x \"--api-key\" \"private-1\"`:     "private-1",
-		"max_tokens=123)":                   "123",
-		"max_tokens=123}]":                  "123",
-		`{"password":null}`:                 "null",
-		`Authorization: Basic dXNlcjpwYXNz`: "dXNlcjpwYXNz",
+		`password=false`:                                                         "false",
+		`export DB_PASSWORD=null`:                                                "null",
+		`api_key=true`:                                                           "true",
+		"use_token=true]":                                                        "true",
+		"recovery_tokens=123456":                                                 "123456",
+		"new_tokens=123456":                                                      "123456",
+		`{"backup_tokens": 123456}`:                                              "123456",
+		"password=first,private,more next":                                       "private",
+		"password=,private":                                                      "private",
+		`x "--api-key" private-1 deploy`:                                         "private-1",
+		`x '--password' 'private 1' deploy`:                                      "private 1",
+		`x \"--api-key\" \"private-1\"`:                                          "private-1",
+		`x $'--api-key' private-1 deploy`:                                        "private-1",
+		`x --api-key "--region private-1"`:                                       "private-1",
+		`x --api-key --region" private-1"`:                                       "private-1",
+		`x "--api-key" ,private-1`:                                               "private-1",
+		"max_tokens=123)":                                                        "123",
+		"max_tokens=123}]":                                                       "123",
+		`{"password":null}`:                                                      "null",
+		`Authorization: Basic dXNlcjpwYXNz`:                                      "dXNlcjpwYXNz",
 		`curl -H 'authorization: Basic ` + `dXNlcjpwYXNz' https://x`:             "dXNlcjpwYXNz",
 		`{"Proxy-Authorization": "ApiKey sensitive-suffix"}`:                     "sensitive-suffix",
 		`Authorization: Digest username="u", response="sensitive-suffix"`:        "sensitive-suffix",
@@ -107,6 +113,11 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 		`--password 'a b' --amount 500`:                        `--password [REDACTED] --amount 500`,
 		`x "--api-key" private-1 deploy`:                       `x "--api-key" [REDACTED] deploy`,
 		`x "--password" --region eu`:                           `x "--password" --region eu`,
+		`x "--password" "--region" eu`:                         `x "--password" "--region" eu`,
+		`x --password =a deploy`:                               `x --password [REDACTED] deploy`,
+		`password =a deploy`:                                   `password =[REDACTED] deploy`,
+		`x --password :a deploy`:                               `x --password [REDACTED] deploy`,
+		`x "--password" ,a deploy`:                             `x "--password" [REDACTED] deploy`,
 		"Authorization: Basic dXNlcjpwYXNz\nHost: example.com": "Authorization: [REDACTED]\nHost: example.com",
 		`password="a\"b" amount=500`:                           `password=[REDACTED] amount=500`,
 		`{\"password\":\"x y\",\"amount\":500}`:                `{\"password\":[REDACTED],\"amount\":500}`,
@@ -251,8 +262,9 @@ func TestArgumentsAreFast(t *testing.T) {
 	for _, part := range []string{"a=", "a:", "--a=", "--header=", "-H", "token:", "password", "x"} {
 		began := time.Now()
 		arguments("curl", strings.Repeat(part, 1_000_000/len(part))+"x")
-		if spent := time.Since(began); spent > 5*time.Second {
-			t.Errorf("%q: %v", part, spent)
+		spent := time.Since(began)
+		if t.Logf("%q: %v", part, spent); spent > 5*time.Second {
+			t.Errorf("%q took too long", part)
 		}
 	}
 }
@@ -274,5 +286,75 @@ func TestEnvironmentSecretsAreLearned(t *testing.T) {
 	knownValue = nil
 	if out := String("value envsecretvalue42 printed"); strings.Contains(out, "envsecretvalue42") {
 		t.Fatalf("environment secret leaked: %s", out)
+	}
+}
+
+// The shortcuts skip a pattern only where it cannot match.
+func TestShortcutsMissNoSecret(t *testing.T) {
+	long := strings.Repeat("aB3", 12)
+	for _, text := range []string{
+		"-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----", "AKIA" + strings.Repeat("Z", 16), "ASIA" + strings.Repeat("Z", 16),
+		"hf_" + long, "sk-" + long, "sk-ant-" + long, "ghp_" + long, "gho_" + long, "ghu_" + long, "ghs_" + long, "ghr_" + long,
+		"xoxa-" + long, "xoxb-" + long, "xoxp-" + long, "xoxr-" + long, "xoxs-" + long,
+		"Bearer " + long, "bearer\t" + long, "TOKEN\n" + long, "token\f" + long, "token\r" + long, "to\u212aen " + long,
+		"eyJ" + long + "." + long + "." + long, "https://user:" + long + "@example.com", "FTP://user:" + long + "@example.com",
+	} {
+		matches, skipped := 0, 0
+		for _, pattern := range patterns {
+			if pattern.MatchString(text) {
+				matches++
+				if !pattern.possible(text) {
+					skipped++
+				}
+			}
+		}
+		if matches == 0 || skipped > 0 {
+			t.Errorf("%q: %d patterns match, %d of them are skipped", text, matches, skipped)
+		}
+	}
+	for _, name := range []string{"password", "PASSWD", "Passphrase", "client_secret", "token", "apikey", "API_KEY", "api-key", "accesskey", "ACCESS_KEY", "access-key",
+		"privatekey", "PRIVATE_KEY", "private-key", "credentials", "Authorization", "cookie", "Cookies", "pa\u017f\u017fword", "to\u212aen", "my_\u017fecret"} {
+		for _, separator := range []string{"=", ":", " ", "\t", "\n", "\f", "\r", `"=`, `\" : `} {
+			if text := name + separator + "x"; !assignment.MatchString(text) || !mayName(text) {
+				t.Errorf("%q: the pattern matches: %v, the shortcut lets it: %v", text, assignment.MatchString(text), mayName(text))
+			}
+		}
+	}
+}
+
+// Names found one by one are the ones that a search of the whole text finds.
+func TestNextNameMissesNoName(t *testing.T) {
+	parts := []string{"token", "--api-key", "x_password", "cookie", "authorization", "=", ": ", " ", "\n", `"`, `\"`, "'", "-", "a", ",", "_", "é", "\u017f", "."}
+	random := rand.New(rand.NewPCG(1, 2))
+	for range 20_000 {
+		var text strings.Builder
+		for range 12 {
+			text.WriteString(parts[random.IntN(len(parts))])
+		}
+		all := assignment.FindAllStringSubmatchIndex(text.String(), -1)
+		var found [][]int
+		for at := nextName(text.String(), 0); at != nil; at = nextName(text.String(), at[1]) {
+			found = append(found, at)
+		}
+		if !slices.EqualFunc(all, found, slices.Equal) {
+			t.Fatalf("%q: %v, one by one %v", text.String(), all, found)
+		}
+	}
+}
+
+// The scan for a name at the start of an argument agrees with the pattern that says what it is.
+func TestInlineNameIsThePattern(t *testing.T) {
+	pattern := regexp.MustCompile(`^(-{0,2}[A-Za-z0-9_.-]+)(=|:\s*)`)
+	parts := []string{"a", "Z", "7", "_", ".", "-", "--", "=", ":", " ", "\t", "\n", "\f", "\r", "\v", "\u00a0", "é", `"`}
+	random := rand.New(rand.NewPCG(3, 4))
+	for range 20_000 {
+		var text strings.Builder
+		for range random.IntN(7) {
+			text.WriteString(parts[random.IntN(len(parts))])
+		}
+		want := append(pattern.FindStringSubmatch(text.String()), "", "", "")[1:3]
+		if name, separator := inlineName(text.String()); name != want[0] || separator != want[1] {
+			t.Fatalf("%q: %q %q, the pattern has %q", text.String(), name, separator, want)
+		}
 	}
 }

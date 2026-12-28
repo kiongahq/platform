@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,16 +22,48 @@ import (
 
 const Mask = "[REDACTED]"
 
-var patterns = []*regexp.Regexp{
-	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`),
-	regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`\bhf_[A-Za-z0-9]{20,}\b`),
-	regexp.MustCompile(`\bsk-(ant-)?[A-Za-z0-9_-]{20,}\b`),
-	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}\b`),
-	regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}\b`),
-	regexp.MustCompile(`(?i)\b(bearer|token)\s+[A-Za-z0-9._~+/=-]{16,}`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`),
-	regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@/]+@`),
+// pattern is what a credential looks like, with the texts of which one is in
+// every match. Looking for those first is many times faster than the pattern.
+type pattern struct {
+	*regexp.Regexp
+	texts []string
+}
+
+// spaces are the characters that \s stands for in a pattern.
+const spaces = " \t\n\f\r"
+
+var patterns = []pattern{
+	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`), []string{"PRIVATE KEY-----"}},
+	{regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`), []string{"AKIA", "ASIA"}},
+	{regexp.MustCompile(`\bhf_[A-Za-z0-9]{20,}\b`), []string{"hf_"}},
+	{regexp.MustCompile(`\bsk-(ant-)?[A-Za-z0-9_-]{20,}\b`), []string{"sk-"}},
+	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}\b`), []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}},
+	{regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}\b`), []string{"xox"}},
+	{regexp.MustCompile(`(?i)\b(bearer|token)\s+[A-Za-z0-9._~+/=-]{16,}`), strings.Split(spaces, "")},
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), []string{"eyJ"}},
+	{regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@/]+@`), []string{"://"}},
+}
+
+// possible reports whether text may have a match.
+func (p pattern) possible(text string) bool {
+	return slices.ContainsFunc(p.texts, func(part string) bool { return strings.Contains(text, part) })
+}
+
+// nameParts has a part of every name that marks a secret, in small letters.
+var nameParts = []string{"passw", "passphrase", "secret", "token", "api", "access", "private", "credential", "authorization", "cookie"}
+
+// mayName reports whether text may have the name of a secret in it, and behind
+// it what separates a name from a value. A pattern that ignores case also takes \u017f for s,
+// which has no other small letter; it is rare enough to read the text in full.
+func mayName(text string) bool {
+	if !strings.ContainsAny(text, "=:"+spaces) {
+		return false
+	}
+	if strings.Contains(text, "\u017f") {
+		return true
+	}
+	small := strings.ToLower(text)
+	return slices.ContainsFunc(nameParts, func(part string) bool { return strings.Contains(small, part) })
 }
 
 const secretNames = `password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential`
@@ -110,23 +143,42 @@ func hide(value string) string {
 // --header=X-Api-Key: a or --env=TOKEN=a.
 func argument(text string, isHeader bool) string {
 	for at := 0; ; {
-		if option := attachedHeader.FindString(text[at:]); option != "" && !isHeader {
-			at, isHeader = at+len(option), true
+		if !isHeader && strings.HasPrefix(text[at:], "-") {
+			if option := attachedHeader.FindString(text[at:]); option != "" {
+				at, isHeader = at+len(option), true
+			}
 		}
-		found := inline.FindStringSubmatchIndex(text[at:])
-		if found == nil {
+		name, separator := inlineName(text[at:])
+		if name == "" {
 			return text
 		}
-		name, assigned := text[at+found[2]:at+found[3]], text[at+found[4]] == '='
-		at += found[1]
+		key, assigned := Key(name), separator == "="
+		at += len(name) + len(separator)
 		switch {
-		case !Key(name) && assigned:
-		case Key(name) && (isHeader || assigned) && text[at:] != "" && !Plain(name, text[at:]):
+		case !key && assigned:
+		case key && (isHeader || assigned) && text[at:] != "" && !Plain(name, text[at:]):
 			return text[:at] + hide(text[at:])
 		default:
 			return text
 		}
 	}
+}
+
+// inlineName returns the name that text starts with, when = or a colon with any
+// space follows it, and what follows. An argument can have very many names, so
+// this is no pattern.
+func inlineName(text string) (name, separator string) {
+	rest := strings.TrimLeft(text, letters+"_.-")
+	name = text[:len(text)-len(rest)]
+	switch {
+	case name == "" || rest == "":
+		return "", ""
+	case rest[0] == '=':
+		return name, "="
+	case rest[0] == ':':
+		return name, rest[:len(rest)-len(strings.TrimLeft(rest[1:], spaces))]
+	}
+	return "", ""
 }
 
 // optionValue reports whether next, the argument after a command-line option,
@@ -143,7 +195,6 @@ var (
 	header         = regexp.MustCompile(`^(?:-H|--(?:[a-z]+-)*header)$`)
 	attachedHeader = regexp.MustCompile(`^(?:-H=?|--(?:[a-z]+-)*header=) *`)
 	countName      = regexp.MustCompile(`(?i)^-*(?:(?:llm|model|usage|limits|config|params)[_.])*(?:(?:max[_-]?new|max|min|total|input|output|prompt|completion|context|reasoning|thinking|cached?|used|num|chunk|budget)[_-]?)+tokens$`)
-	inline         = regexp.MustCompile(`^(-{0,2}[A-Za-z0-9_.-]+)(=|:\s*)`)
 	count          = regexp.MustCompile(`^[0-9]+$`)
 	switchName     = regexp.MustCompile(`(?i)^-*(?:use|no|has|is|with|without|enable|disable|allow|require|show|hide|print|skip)[_-]`)
 	shell          = regexp.MustCompile(`^(?:/[A-Za-z0-9._/-]*/)?(?:sh|bash|dash|zsh|ksh|ash|fish)$`)
@@ -168,6 +219,9 @@ var (
 // in a shell and continues it in JSON or Python. The longer reading is masked,
 // and names inside it are followed too, so neither reading shows a secret.
 func maskAssignments(text string) string {
+	if !mayName(text) {
+		return text
+	}
 	var out strings.Builder
 	from, to := 0, 0 // the masked part that is not written yet
 	fresh := border{at: 1}
@@ -180,7 +234,7 @@ func maskAssignments(text string) string {
 	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
 		flag := strings.Trim(separator, " \t\r\n\f\v\\\"'") == "" // also "--key" value
-		if flag && (at[2] < 0 || !optionValue(name, text[start:ends.word.next(text, start, wordEnd)])) {
+		if flag && (at[2] < 0 || !optionValue(name, nextWord(text[start:]))) {
 			continue // ordinary words, or an option without a value
 		}
 		assigned := strings.TrimSpace(separator) == "="
@@ -189,6 +243,7 @@ func maskAssignments(text string) string {
 		if end <= to || end == start {
 			continue
 		}
+		start -= ownSign(at[2] >= 0, separator)
 		if start > to {
 			flush()
 			out.WriteString(text[to:start])
@@ -576,6 +631,9 @@ func With(text string, secrets []string) string {
 
 func maskPatterns(text string) string {
 	for _, pattern := range patterns {
+		if !pattern.possible(text) {
+			continue
+		}
 		text = pattern.ReplaceAllStringFunc(text, func(match string) string {
 			if strings.Contains(match, "://") {
 				scheme, _, _ := strings.Cut(match, "://")

@@ -3,6 +3,7 @@ package redact
 import (
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,26 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`run(["x", "--api-key", "private"])`:      `run(["x", "--api-key", ` + more,
 		`x --region "--api-key" private`:          `x --region "--api-key" ` + more,
 		`TOKEN='first'} deploy`:                   "TOKEN=" + more + " deploy",
+		`set -- $'--api-key' private`:             `set -- $'--api-key' ` + more,
+		`set -- $"--api-key" private`:             `set -- $"--api-key" ` + more,
+		`set -- --$'api-key' private`:             `set -- --$'api-key' ` + more,
+		`set -- "--api-key" "--region private"`:   `set -- "--api-key" ` + more,
+		`set -- "--api-key" ,private`:             `set -- "--api-key" ` + more,
+		`set -- "--api-key" --region" private"`:   `set -- "--api-key" ` + more,
+		`run(["x", "--api-key" , "private"])`:     `run(["x", "--api-key" ` + more,
+
+		// The value looks like another option, or starts with a sign.
+		`set -- --api-key "--region private" deploy`:   `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key '--region private' deploy`:   `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key "--region"" private" deploy`: `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key --region" private" deploy`:   `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key $'--region private' deploy`:  `set -- --api-key ` + more,
+		`set -- --api-key \"--region private\" deploy`: `set -- --api-key ` + more,
+		`set -- --api-key "--region" eu`:               `set -- --api-key "--region" eu`,
+		`set -- --api-key =private deploy`:             `set -- --api-key ` + more,
+		`set -- --api-key :private`:                    `set -- --api-key [REDACTED]`,
+		`set -- --api-key = private`:                   `set -- --api-key = [REDACTED]`,
+		`set -- --max-tokens =77 deploy`:               `set -- --max-tokens =77 deploy`,
 
 		// There is more than one way to read these, or a command in the value.
 		"COOKIE=$(printf first\n)private deploy":         "COOKIE=" + more,
@@ -133,8 +154,12 @@ func (c commands) pick(from ...string) string { return from[c.IntN(len(from))] }
 
 func (c commands) secret(parts ...string) string {
 	text := c.pick("TOKEN=", "DB_PWDX_TOKEN=", "COOKIE=", "--api-key ", "--api-key=", "X=1 TOKEN=")
+	parts = slices.Clone(parts)
+	if strings.HasSuffix(text, " ") { // these can only be a value there
+		parts = append(parts, `=ss`, `:s`, `"--ss s"`, `'--ss s'`, `--ss" s"`, `"--ss"' s'`)
+	}
 	if c.IntN(5) == 0 { // everything behind most of these is hidden
-		text = c.pick(`"--api-key" `, `'--api-key' `, `--api-"key" `, `"--api-key"=`, "--api-key 2>D ", "--api-key 2> D ", "--api-key >D ", "--api-key&>D ", "--api-key <D 2>&1 ")
+		text = c.pick(`"--api-key" `, `'--api-key' `, `--api-"key" `, `"--api-key"=`, `$'--api-key' `, `"--api-key" ,`, `"--api-key" =`, "--api-key 2>D ", "--api-key 2> D ", "--api-key >D ", "--api-key&>D ", "--api-key <D 2>&1 ")
 	}
 	for range 1 + c.IntN(4) {
 		text += c.pick(parts...)

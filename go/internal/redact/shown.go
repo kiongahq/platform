@@ -37,7 +37,12 @@ func Shown(text string) string {
 			out.WriteString(strings.TrimPrefix(hiddenMore, Mask))
 		}
 	}
-	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
+	var at []int
+	if mayName(text) {
+		at = nextName(text, 0)
+	}
+	// Behind a value that hides the whole rest no name counts any more.
+	for ; at != nil && !(line && to == len(text)); at = nextName(text, at[1]) {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
 		rest := text[start:]
 		word := rest[:len(rest)-len(strings.TrimLeft(rest, letters))]
@@ -49,10 +54,11 @@ func Shown(text string) string {
 			if kind != "" {
 				continue // cutPatterns has seen --api-key" already: the quote closes a longer text
 			}
-			if at[2] < 0 || !optionValue(name, rest[:nextStop(rest)]) {
+			if at[2] < 0 || !optionValue(name, nextWord(rest)) {
 				continue // ordinary words, or an option without a value
 			}
 		}
+		start -= ownSign(at[2] >= 0, separator)
 		v := value{
 			name: at[0], start: start,
 			cookie: at[6] >= 0 && cookieName.MatchString(name),
@@ -97,6 +103,19 @@ func Shown(text string) string {
 	return shown
 }
 
+// nextName finds the next secret name from a position on: 0 or the end of the
+// one before. That ends with a space, = or :, so a word can start there. In a
+// long text it is cheaper to stop early than to find all names first.
+func nextName(text string, from int) []int {
+	at := assignment.FindStringSubmatchIndex(text[from:])
+	for i := range at {
+		if at[i] >= 0 {
+			at[i] += from
+		}
+	}
+	return at
+}
+
 const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 var (
@@ -118,26 +137,38 @@ var brokenName = regexp.MustCompile(`(?i)(?:` + secretNames + `|authorization|co
 // in it that a shell would act on, and behind a name that is broken in two.
 func cutPatterns(text string) (string, bool) {
 	from := len(text)
-	for _, at := range withLogin.FindAllStringIndex(text, -1) {
+	var logins, keys [][]int
+	if strings.Contains(text, "://") {
+		logins = withLogin.FindAllStringIndex(text, -1)
+	}
+	if strings.Contains(text, "PRIVATE KEY-----") {
+		keys = keyBlock.FindAllStringIndex(text, -1)
+	}
+	for _, at := range logins {
 		if strings.ContainsAny(text[at[0]:at[1]], "'\"\\`$;|&<>(){}") {
 			from = min(from, at[0]+len("://"))
 			break
 		}
 	}
-	for _, at := range keyBlock.FindAllStringIndex(text, -1) {
+	for _, at := range keys {
 		if strings.ContainsAny(text[at[0]:at[1]], "'\"`$;|&<>(){}") {
 			from = min(from, at[0])
 			break
 		}
 	}
-	if at := brokenName.FindStringIndex(text); at != nil {
-		from = min(from, at[1])
+	if strings.Contains(text, "\\\n") || strings.Contains(text, "\\\r\n") {
+		if at := brokenName.FindStringIndex(text); at != nil {
+			from = min(from, at[1])
+		}
 	}
-	return text[:min(from, hiddenOption(text))], min(from, hiddenOption(text)) < len(text)
+	from = min(from, hiddenOption(text))
+	return text[:from], from < len(text)
 }
 
-// optionWord is a word that can be the name of an option, and what follows it.
-var optionWord = regexp.MustCompile("(?i)(?:^|[\\s;&|()<>,=\\[{`])([\"'\\\\a-z0-9_.-]*-[\"'\\\\a-z0-9_.-]*)(\\s*,\\s*|\\s+|&?[<>])")
+// optionWord is a word that can be the name of an option, and what follows it. A
+// comma belongs to the name only without a space: in "--api-key" ,a it is a part
+// of the value.
+var optionWord = regexp.MustCompile("(?i)(?:^|[\\s;&|()<>,=\\[{`])([\"'\\\\$a-z0-9_.-]*-[\"'\\\\$a-z0-9_.-]*)(,\\s*|\\s+|&?[<>])")
 
 // redirection is what a shell takes out of a command, with the word behind it.
 var redirection = regexp.MustCompile(`^(?:[0-9]*[<>]|&>|\{[A-Za-z_][A-Za-z0-9_]*\}[<>])`)
@@ -146,6 +177,9 @@ var redirection = regexp.MustCompile(`^(?:[0-9]*[<>]|&>|\{[A-Za-z_][A-Za-z0-9_]*
 // value is not simply the next word: its name has quotes, as in "--api-key" x, or
 // a redirection stands between them, as in --api-key 2> /dev/null x.
 func hiddenOption(text string) int {
+	if !strings.ContainsAny(text, `"'\<>`) { // neither a quote nor a redirection
+		return len(text)
+	}
 	for from := 0; ; {
 		at := optionWord.FindStringSubmatchIndex(text[from:])
 		if at == nil {
@@ -153,14 +187,14 @@ func hiddenOption(text string) int {
 		}
 		word, between := text[from+at[2]:from+at[3]], text[from+at[4]:from+at[5]]
 		start := from + at[1]
-		name := strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(word)
+		name := strings.NewReplacer(`"`, "", "'", "", `\`, "", "$", "").Replace(word)
 		rest := text[start:]
 		redirected := strings.ContainsAny(between, "<>") || redirection.MatchString(rest)
 		// A quote only in front opens a longer text, and one only behind closes it.
-		front, back := strings.TrimLeft(word, `\"'`), strings.TrimRight(word, `\"'`)
+		front, back := strings.TrimLeft(word, `$\"'`), strings.TrimRight(word, `\"'`)
 		quoted := strings.ContainsAny(strings.TrimRight(front, `\"'`), `\"'`) ||
 			strings.ContainsAny(word[len(back):], `"'`) && (front != word || len(word)-len(back) > 1)
-		next := strings.Trim(rest[:nextStop(rest)], `\"',])}`)
+		next := strings.TrimRight(nextWord(rest), ",])}")
 		if strings.HasPrefix(name, "-") && Key(name) && !switchName.MatchString(name) && rest != "" && !masks.MatchString(rest) &&
 			(redirected || quoted && optionValue(name, next)) {
 			return start
@@ -331,6 +365,33 @@ func nextStop(text string) int {
 		return i
 	}
 	return len(text)
+}
+
+// nextWord returns the word that an option is followed by, without the quotes
+// around it. "--region a" is one word with a space, and --region" a" is made of
+// two parts: both keep what shows that they are no option of their own.
+func nextWord(text string) string {
+	open := opening.FindString(text)
+	if open == "" {
+		return text[:nextStop(text)]
+	}
+	word, behind, closed := strings.Cut(text[len(open):], open)
+	if !closed || !stops.MatchString(behind) {
+		return open
+	}
+	return word
+}
+
+// spacedSign is a separator with a space before the sign, as in --api-key =a.
+var spacedSign = regexp.MustCompile(`\s[=:]$`)
+
+// ownSign returns how much of the separator behind a name can belong to the
+// value. A shell gives --api-key =a the value "=a".
+func ownSign(option bool, separator string) int {
+	if option && spacedSign.MatchString(separator) {
+		return 1
+	}
+	return 0
 }
 
 // word returns the end of a word that has parts with and without quotes. An
