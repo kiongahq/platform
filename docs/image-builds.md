@@ -106,6 +106,10 @@ Kubernetes does not answer halfway, the image stays with `deleting` set. Delete 
 again to finish. An image that somebody creates under the same name meanwhile is
 another image: the older delete leaves it and its builds alone.
 
+The gateway's records decide which builds may exist. Each time it lists the images
+or starts a build, it removes `KiongaImageBuild` resources whose build is in no
+record, for instance because Kubernetes did not answer when the image was deleted.
+
 Reading needs the `images` service and access to the project. Creating,
 building, cancelling and deleting also need the `images_write` permission, held
 by the same roles as `applications_write`. A build may use 2 CPUs and 4 GiB of

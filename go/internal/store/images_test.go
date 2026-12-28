@@ -47,11 +47,11 @@ func TestImageRecordKeepsItsIdentityAndHistory(t *testing.T) {
 func TestImageBeingDeletedTakesNoBuild(t *testing.T) {
 	repo := New()
 	image := savedImage(t, repo)
-	if _, err := BeginImageDelete(repo, "absent", "bob"); !errors.Is(err, ErrNotFound) {
+	if _, err := BeginImageDelete(repo, api.Image{ID: "absent"}, "bob"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete of nothing: %v", err)
 	}
 	for range 2 { // a second attempt goes on
-		if _, err := BeginImageDelete(repo, image.ID, "bob"); err != nil {
+		if _, err := BeginImageDelete(repo, image, "bob"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -76,7 +76,10 @@ func TestDeleteImageLeavesANewOneOfThatNameAlone(t *testing.T) {
 	if err := DeleteImage(repo, old, "bob"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete of the old one: %v", err)
 	}
-	if current, err := GetImage(repo, old.ID); err != nil || !SameImage(current, fresh) {
+	if _, err := BeginImageDelete(repo, old, "bob"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mark of the old one: %v", err)
+	}
+	if current, err := GetImage(repo, old.ID); err != nil || !SameImage(current, fresh) || current.Deleting {
 		t.Fatalf("the new one: %+v %v", current, err)
 	}
 }

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -34,9 +35,31 @@ const (
 	imageDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
+// imageRepo lets a test act in the middle of a request, or lose the store.
+type imageRepo struct {
+	*store.Store
+	onModels func()
+	broken   bool
+}
+
+func (r *imageRepo) Models() []api.Model {
+	if act := r.onModels; act != nil {
+		r.onModels = nil
+		act()
+	}
+	return r.Store.Models()
+}
+
+func (r *imageRepo) GetDocument(kind, id string) (json.RawMessage, error) {
+	if r.broken && kind == store.ImageKind {
+		return nil, errors.New("connection lost")
+	}
+	return r.Store.GetDocument(kind, id)
+}
+
 type imageHarness struct {
 	*kubeHarness
-	repo    *store.Store
+	repo    *imageRepo
 	project string
 }
 
@@ -50,7 +73,7 @@ func newImageHarness(t *testing.T, objects ...runtime.Object) *imageHarness {
 	t.Helper()
 	t.Setenv("KIONGA_BUILD_REGISTRY", "registry.example.com/kionga/")
 	harness := newKubeHarness(t, objects...)
-	repo := store.New()
+	repo := &imageRepo{Store: store.New()}
 	static, _ := fs.Sub(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}}, ".")
 	harness.server = New(repo, static)
 	return &imageHarness{kubeHarness: harness, repo: repo, project: createTestProject(t, harness.server)}
@@ -565,18 +588,28 @@ func TestDeletingAnImageStopsItsBuildAndIsAudited(t *testing.T) {
 	}
 }
 
-// recreate finishes the delete of the harness's image and creates it again, as
-// other people can do at any moment. It returns the new image with a build.
-func (h *imageHarness) recreate(t *testing.T, id string) api.Image {
+// remove deletes the harness's image as another person does.
+func (h *imageHarness) remove(t *testing.T, id string) api.Image {
 	t.Helper()
-	old, err := store.BeginImageDelete(h.repo, id, "bob")
+	old, err := store.GetImage(h.repo, id)
+	if err == nil {
+		old, err = store.BeginImageDelete(h.repo, old, "bob")
+	}
 	if err == nil {
 		err = store.DeleteImage(h.repo, old, "bob")
 	}
 	if err != nil {
 		t.Error(err)
 	}
-	if _, err = store.SaveImage(h.repo, api.ImageRequest{ProjectID: old.ProjectID, Name: old.Name, InlineDockerfile: old.InlineDockerfile}, true, "carol"); err != nil {
+	return old
+}
+
+// recreate finishes the delete of the harness's image and creates it again, as
+// other people can do at any moment. It returns the new image with a build.
+func (h *imageHarness) recreate(t *testing.T, id string) api.Image {
+	t.Helper()
+	old := h.remove(t, id)
+	if _, err := store.SaveImage(h.repo, api.ImageRequest{ProjectID: old.ProjectID, Name: old.Name, InlineDockerfile: old.InlineDockerfile}, true, "carol"); err != nil {
 		t.Error(err)
 	}
 	fresh, err := store.StartImageBuild(h.repo, id, old.Name+"-fresh", "carol")
@@ -589,8 +622,8 @@ func (h *imageHarness) recreate(t *testing.T, id string) api.Image {
 	return fresh
 }
 
-// expectOnly fails unless exactly these builds are in the cluster.
-func (h *imageHarness) expectOnly(t *testing.T, name string, builds ...string) {
+// names lists the builds in the cluster.
+func (h *imageHarness) names(t *testing.T) []string {
 	t.Helper()
 	list, err := h.dynamic.Resource(imageBuildsGVR).Namespace(testNamespace).List(context.Background(), metav1.ListOptions{})
 	if err != nil {
@@ -600,7 +633,15 @@ func (h *imageHarness) expectOnly(t *testing.T, name string, builds ...string) {
 	for _, item := range list.Items {
 		found = append(found, item.GetName())
 	}
-	if !slices.Equal(found, append([]string{}, builds...)) {
+	slices.Sort(found)
+	return found
+}
+
+// expectOnly fails unless exactly these builds are in the cluster.
+func (h *imageHarness) expectOnly(t *testing.T, name string, builds ...string) {
+	t.Helper()
+	slices.Sort(builds)
+	if found := h.names(t); !slices.Equal(found, append([]string{}, builds...)) {
 		t.Errorf("%s: %v is in the cluster, want %v", name, found, builds)
 	}
 }
@@ -617,8 +658,8 @@ func TestStartRacingADeleteLeavesNoBuild(t *testing.T) {
 			h.dynamic.PrependReactor("create", "kiongaimagebuilds", func(action clienttesting.Action) (bool, runtime.Object, error) {
 				if again {
 					left = []string{h.recreate(t, id).Builds[0].ID}
-				} else if old, err := store.BeginImageDelete(h.repo, id, "bob"); err != nil || store.DeleteImage(h.repo, old, "bob") != nil {
-					t.Error(err)
+				} else {
+					h.remove(t, id)
 				}
 				if answer == nil {
 					return false, nil, nil
@@ -634,14 +675,123 @@ func TestStartRacingADeleteLeavesNoBuild(t *testing.T) {
 	}
 }
 
+// giveUp records what a reader finds when a build is missing for too long.
+func (h *imageHarness) giveUp(t *testing.T, id string) {
+	t.Helper()
+	image, err := store.GetImage(h.repo, id)
+	if err == nil {
+		_, err = store.RecordImageBuilds(h.repo, id, []api.ImageBuild{observeBuild(image.Builds[0], nil, time.Now().Add(2*imageBuildGrace))})
+	}
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+// A build that reaches the cluster after it was given up is taken back, since
+// the image may have another one by then.
+func TestBuildThatArrivesTooLateIsTakenBack(t *testing.T) {
+	for name, answer := range map[string]error{"created": nil, "answer lost": errors.New("timeout")} {
+		h := newImageHarness(t)
+		path := h.create(t, inlineImageBody(h.project, "trainer"))
+		late := true
+		h.dynamic.PrependReactor("create", "kiongaimagebuilds", func(action clienttesting.Action) (bool, runtime.Object, error) {
+			if !late {
+				return false, nil, nil
+			}
+			late = false
+			h.giveUp(t, strings.TrimPrefix(path, "/api/v1/images/"))
+			if answer == nil {
+				return false, nil, nil
+			}
+			if err := h.dynamic.Tracker().Create(imageBuildsGVR, action.(clienttesting.CreateAction).GetObject(), testNamespace); err != nil {
+				t.Error(err)
+			}
+			return true, nil, answer
+		})
+		expectStatus(t, h.do(t, http.MethodPost, path+"/builds", ""), http.StatusBadGateway, name)
+		h.expectOnly(t, name)
+		h.expectOnly(t, name+", next", h.build(t, path))
+	}
+}
+
+// A start that cannot read its record does not say that all is well. What it
+// leaves behind goes with the next look at the images.
+func TestStartWithoutItsRecordIsCleanedUpLater(t *testing.T) {
+	h := newImageHarness(t)
+	path := h.create(t, inlineImageBody(h.project, "trainer"))
+	h.dynamic.PrependReactor("create", "kiongaimagebuilds", func(clienttesting.Action) (bool, runtime.Object, error) {
+		h.remove(t, strings.TrimPrefix(path, "/api/v1/images/"))
+		h.repo.broken = true
+		return false, nil, nil
+	})
+	expectStatus(t, h.do(t, http.MethodPost, path+"/builds", ""), http.StatusServiceUnavailable, "start")
+	left := h.names(t)
+	if len(left) != 1 {
+		t.Fatalf("in the cluster: %v", left)
+	}
+	expectStatus(t, h.do(t, http.MethodGet, "/api/v1/images", ""), http.StatusOK, "list without the store")
+	h.expectOnly(t, "nobody knows whether it has a record", left...)
+	h.repo.broken = false
+	expectStatus(t, h.do(t, http.MethodGet, "/api/v1/images", ""), http.StatusOK, "list")
+	h.expectOnly(t, "without a record")
+}
+
+// Looking at the images, and starting a build, remove the builds that no
+// record accounts for, and no others.
+func TestStrayBuildsAreRemoved(t *testing.T) {
+	for _, by := range []string{"list", "list of another project", "start"} {
+		h := newImageHarness(t)
+		path := h.create(t, inlineImageBody(h.project, "trainer"))
+		id := strings.TrimPrefix(path, "/api/v1/images/")
+		h.build(t, path)
+		h.giveUp(t, id)
+		image, err := store.GetImage(h.repo, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.dynamic.Tracker().Create(imageBuildsGVR, imageBuildObject(image, api.ImageBuild{ID: "trainer-forgotten"}, testNamespace), testNamespace); err != nil {
+			t.Fatal(err)
+		}
+		other := h.build(t, h.create(t, inlineImageBody(h.project, "other")))
+		switch by {
+		case "list":
+			expectStatus(t, h.do(t, http.MethodGet, "/api/v1/images", ""), http.StatusOK, by)
+			h.expectOnly(t, by, other)
+		case "list of another project":
+			expectStatus(t, h.as(t, h.member(t, "eve", "prj-other", api.ComputeGrant{}), http.MethodGet, "/api/v1/images", ""), http.StatusOK, by)
+			h.expectOnly(t, by, other)
+		case "start":
+			h.expectOnly(t, by, other, h.build(t, path))
+		}
+	}
+}
+
+// A build that started after the records were read is not a stray one.
+func TestBuildThatIsNewerThanTheRecordsStays(t *testing.T) {
+	h := newImageHarness(t)
+	path := h.create(t, inlineImageBody(h.project, "trainer"))
+	var fresh string
+	h.dynamic.PrependReactor("list", "kiongaimagebuilds", func(clienttesting.Action) (bool, runtime.Object, error) {
+		if fresh == "" {
+			fresh = h.recreate(t, strings.TrimPrefix(path, "/api/v1/images/")).Builds[0].ID
+		}
+		return false, nil, nil
+	})
+	expectStatus(t, h.do(t, http.MethodGet, "/api/v1/images", ""), http.StatusOK, "list")
+	h.expectOnly(t, "newer", fresh)
+}
+
 // Two people delete an image, and it is created again before the slower one is
 // done. That delete leaves the new image and its build alone.
 func TestSlowDeleteLeavesANewImageOfThatNameAlone(t *testing.T) {
-	for _, moment := range []string{"list", "delete"} { // of the builds, by the slower delete
+	for _, moment := range []string{"check", "list", "delete"} { // what the slower delete is about to do
 		h := newImageHarness(t)
 		path := h.create(t, inlineImageBody(h.project, "trainer"))
 		h.build(t, path)
 		var fresh api.Image
+		if moment == "check" {
+			h.repo.onModels = func() { fresh = h.recreate(t, strings.TrimPrefix(path, "/api/v1/images/")) }
+		}
 		h.dynamic.PrependReactor(moment, "kiongaimagebuilds", func(action clienttesting.Action) (bool, runtime.Object, error) {
 			if fresh.ID == "" {
 				fresh = h.recreate(t, strings.TrimPrefix(path, "/api/v1/images/"))
@@ -683,7 +833,11 @@ func TestStartDuringADeleteLeavesNoBuild(t *testing.T) {
 		h := newImageHarness(t)
 		path := h.create(t, inlineImageBody(h.project, "trainer"))
 		h.dynamic.PrependReactor("create", "kiongaimagebuilds", func(action clienttesting.Action) (bool, runtime.Object, error) {
-			if _, err := store.BeginImageDelete(h.repo, strings.TrimPrefix(path, "/api/v1/images/"), "bob"); err != nil {
+			image, err := store.GetImage(h.repo, strings.TrimPrefix(path, "/api/v1/images/"))
+			if err == nil {
+				_, err = store.BeginImageDelete(h.repo, image, "bob")
+			}
+			if err != nil {
 				t.Error(err)
 			}
 			if answer == nil {

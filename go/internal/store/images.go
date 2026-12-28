@@ -144,10 +144,11 @@ func RecordImageBuilds(docs Documents, id string, observed []api.ImageBuild) (ap
 
 // BeginImageDelete marks an image so that it takes no new build. The mark and
 // a start are decided under one lock: a build is either recorded before the
-// mark, or refused. DeleteImage takes the image that this returns.
-func BeginImageDelete(docs Documents, id, actor string) (api.Image, error) {
-	return UpdateDoc(docs, ImageKind, id, func(current api.Image, exists bool) (api.Image, error) {
-		if !exists {
+// mark, or refused. It is ErrNotFound when somebody else deleted image since,
+// also when one of that name was created again.
+func BeginImageDelete(docs Documents, image api.Image, actor string) (api.Image, error) {
+	return UpdateDoc(docs, ImageKind, image.ID, func(current api.Image, exists bool) (api.Image, error) {
+		if !exists || !SameImage(current, image) {
 			return current, ErrNotFound
 		}
 		if current.Deleting {

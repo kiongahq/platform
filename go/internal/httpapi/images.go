@@ -42,6 +42,8 @@ const (
 	// imageBuildGrace is how long a recorded build may be without its custom
 	// resource: the record is written first.
 	imageBuildGrace = 2 * time.Minute
+	// imageBuildLost is the message of a build that ended for that reason.
+	imageBuildLost = "the build is no longer in Kubernetes, so its result is unknown; start a new build"
 	// maxImageRequest leaves room for a 64 KiB Dockerfile with every
 	// character escaped in JSON.
 	maxImageRequest = 1 << 20
@@ -203,7 +205,7 @@ func observeBuild(build api.ImageBuild, object *unstructured.Unstructured, now t
 	if object == nil {
 		if now.Sub(build.CreatedAt) > imageBuildGrace {
 			build.Status, build.CompletedAt = api.ImageBuildFailed, &now
-			build.Message = "the build is no longer in Kubernetes, so its result is unknown; start a new build"
+			build.Message = imageBuildLost
 		}
 		return build
 	}
@@ -308,7 +310,8 @@ func (s *Server) images(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed := allowedProjectIDs(s.store, principal(r))
 	project := r.URL.Query().Get("project_id")
-	records := slices.DeleteFunc(store.Images(s.store), func(image api.Image) bool {
+	all := store.Images(s.store)
+	records := slices.DeleteFunc(slices.Clone(all), func(image api.Image) bool {
 		return (allowed != nil && !allowed[image.ProjectID]) || (project != "" && image.ProjectID != project)
 	})
 	live, err := liveImageBuilds(r.Context(), access, "")
@@ -322,6 +325,7 @@ func (s *Server) images(w http.ResponseWriter, r *http.Request) {
 		view.Builds, view.InlineDockerfile = nil, ""
 		items = append(items, view)
 	}
+	s.removeStrayBuilds(r.Context(), access, live, all)
 	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "items": items, "total": len(items)})
 }
 
@@ -541,6 +545,11 @@ func (s *Server) startImageBuild(w http.ResponseWriter, r *http.Request) {
 	build := started.Builds[0]
 	// From here on the caller going away must not leave half a build.
 	ctx := context.WithoutCancel(r.Context())
+	if live, err := liveImageBuilds(ctx, access, image.ID); err != nil {
+		log.Printf("list old builds of image %q: %v", image.ID, err)
+	} else {
+		s.removeStrayBuilds(ctx, access, live, nil)
+	}
 	builds := access.dynamic.Resource(imageBuildsGVR).Namespace(access.namespace)
 	_, createErr := builds.Create(ctx, imageBuildObject(started, build, access.namespace), metav1.CreateOptions{})
 	if apierrors.IsInvalid(createErr) || apierrors.IsForbidden(createErr) || apierrors.IsNotFound(createErr) || apierrors.IsBadRequest(createErr) {
@@ -556,12 +565,17 @@ func (s *Server) startImageBuild(w http.ResponseWriter, r *http.Request) {
 	// A delete marks the image, then lists its builds. When it listed them
 	// before this one existed, the mark or the missing record shows here, also
 	// when the answer to the creation was lost. An image that was created again
-	// under this name has no record of this build.
+	// under this name has no record of this build. A build that took so long to
+	// arrive that a reader gave it up can have a successor already.
 	current, err := store.GetImage(s.store, image.ID)
-	recorded := slices.ContainsFunc(current.Builds, func(item api.ImageBuild) bool { return item.ID == build.ID })
-	if errors.Is(err, store.ErrNotFound) || err == nil && (current.Deleting || !recorded) {
+	late := slices.ContainsFunc(current.Builds, func(item api.ImageBuild) bool { return item.ID == build.ID && lostBuild(item) })
+	if errors.Is(err, store.ErrNotFound) || err == nil && (current.Deleting || !holdsBuild(current, build.ID)) {
 		if cleanupErr := deleteWorkload(ctx, access.dynamic, imageBuildsGVR, access.namespace, build.ID); cleanupErr != nil {
-			log.Printf("remove KiongaImageBuild %q of a deleted image: %v", build.ID, cleanupErr)
+			log.Printf("remove KiongaImageBuild %q, which nobody waits for: %v", build.ID, cleanupErr)
+		}
+		if late {
+			writeImagesUnavailable(w, "Starting the build", errors.New("the build arrived after it was given up"))
+			return
 		}
 		writeError(w, http.StatusNotFound, "not_found", "image not found")
 		return
@@ -570,24 +584,46 @@ func (s *Server) startImageBuild(w http.ResponseWriter, r *http.Request) {
 		writeImagesUnavailable(w, "Starting the build", createErr)
 		return
 	}
-	s.pruneImageBuilds(ctx, access, started)
+	if err != nil {
+		log.Printf("read image %q after its build started: %v", image.ID, err)
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "the build was sent to Kubernetes, but its record could not be read; look at the image's builds before you start another")
+		return
+	}
 	writeJSON(w, http.StatusAccepted, build)
 }
 
-// pruneImageBuilds removes the custom resources of builds the history no
-// longer holds.
-func (s *Server) pruneImageBuilds(ctx context.Context, access *kubeAccess, image api.Image) {
-	live, err := liveImageBuilds(ctx, access, image.ID)
-	if err != nil {
-		log.Printf("list old builds of image %q: %v", image.ID, err)
-		return
-	}
+// lostBuild tells whether a build ended because its resource was missing.
+func lostBuild(build api.ImageBuild) bool {
+	return build.Status == api.ImageBuildFailed && build.Message == imageBuildLost
+}
+
+// holdsBuild tells whether the image's record accounts for a resource of that
+// name. It does not for a build that was given up.
+func holdsBuild(image api.Image, name string) bool {
+	return slices.ContainsFunc(image.Builds, func(build api.ImageBuild) bool { return build.ID == name && !lostBuild(build) })
+}
+
+// removeStrayBuilds removes the resources in live that no record accounts for:
+// the build is older than the history, its image was deleted, or it was given
+// up. It also finishes what a start or a delete could not. known saves reads
+// and may be older than live. Only a record that was read after live decides,
+// because a build is recorded before its resource exists.
+func (s *Server) removeStrayBuilds(ctx context.Context, access *kubeAccess, live map[string]*unstructured.Unstructured, known []api.Image) {
 	for name, object := range live {
-		if slices.ContainsFunc(image.Builds, func(build api.ImageBuild) bool { return build.ID == name }) || time.Since(object.GetCreationTimestamp().Time) < imageBuildGrace {
+		id := object.GetLabels()[imageLabel]
+		if slices.ContainsFunc(known, func(image api.Image) bool { return image.ID == id && holdsBuild(image, name) }) {
+			continue
+		}
+		image, err := store.GetImage(s.store, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			log.Printf("read image %q of KiongaImageBuild %q: %v", id, name, err)
+			continue
+		}
+		if err == nil && holdsBuild(image, name) {
 			continue
 		}
 		if err := deleteWorkload(ctx, access.dynamic, imageBuildsGVR, access.namespace, name); err != nil {
-			log.Printf("remove old KiongaImageBuild %q: %v", name, err)
+			log.Printf("remove KiongaImageBuild %q without a record: %v", name, err)
 		}
 	}
 }
@@ -703,7 +739,7 @@ func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request) {
 	}
 	// From here on the image takes no new build. When a later step fails, the
 	// record stays, and deleting it again goes on.
-	image, err := store.BeginImageDelete(s.store, image.ID, actor(r))
+	image, err := store.BeginImageDelete(s.store, image, actor(r))
 	if errors.Is(err, store.ErrNotFound) {
 		w.WriteHeader(http.StatusNoContent) // somebody else just deleted it
 		return
