@@ -18,7 +18,7 @@ import {
 import { request } from "@/lib/api";
 import { isRefusal } from "@/lib/refusal";
 import { fieldLabel, isStateField, statusText } from "@/lib/labels";
-import { FormLock, useHeldFocus, detailKeys, usePlacedFeedback, useRowDetails } from "@/features/shared/View";
+import { FormLock, createdAs, useHeldFocus, detailKeys, usePlacedFeedback, useRowDetails } from "@/features/shared/View";
 import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
@@ -523,11 +523,10 @@ export function Table({
 }) {
   const more = useRowDetails();
   const occurrences = new Map<string, number>();
-  const names = rows.map((row) => {
-    const name = row.id ?? row.name ?? row.key ?? row.subject;
-    return rowKey?.(row) ?? (name == null ? null : JSON.stringify([name, row.kind, row.version, row.project_id, row.namespace]));
-  });
-  const opened = detailKeys(rows, names);
+  const named = (row: RecordData, name: unknown) =>
+    rowKey?.(row) ?? (name == null ? null : JSON.stringify([name, row.kind, row.version, row.project_id, row.namespace]));
+  const names = rows.map((row) => named(row, row.id ?? row.name ?? row.key ?? row.subject));
+  const opened = detailKeys(rows, rows.map((row) => named(row, row.id ?? createdAs(row) ?? row.key ?? row.subject)));
   const keys = rows.map((_row, index) => {
     const identity = names[index] ?? String(index);
     const occurrence = occurrences.get(identity) || 0;

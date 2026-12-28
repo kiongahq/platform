@@ -8,7 +8,7 @@ import { GitHubConnection } from "../components/console/GitHubConnection";
 import { AgentOperations, AgentsView } from "../features/agents/AgentsView";
 import { DesignStudio } from "../features/designer/DesignStudio";
 import { LangflowView } from "../features/langflow/LangflowView";
-import { Facts, Table } from "../features/operations/shared";
+import { Facts, RecordDetails, Table } from "../features/operations/shared";
 import { ResourceTable } from "../features/shared/View";
 import { admin, button, editor, freshPage, gateway, page, refused, type View } from "./console.gateway";
 
@@ -326,7 +326,7 @@ test("open details close, and never move to another record without a name of its
     (rows: any[]) => <ResourceTable rows={rows} columns={columns.slice(0, 1)} details={(row) => <Facts value={row.payload} />} />,
     (rows: any[]) => <Table rows={rows} columns={columns} />,
   ];
-  for (const table of tables) for (const [one, two] of [[a, b], [same(a), same(b)]]) {
+  for (const table of tables) for (const [one, two] of [[a, b], [same(a), same(b)], [{ ...a, id: "x" }, { ...b, id: "x" }]]) {
     const view = render(table([one, two]));
     const open = () => [...view.container.querySelectorAll(".row-details")].map((row) => factsIn(row).Of);
     fireEvent.click(view.container.querySelector(".details-toggle")!);
@@ -335,6 +335,40 @@ test("open details close, and never move to another record without a name of its
     assert.deepEqual(open(), ["a"], "the details follow their record");
     view.rerender(table([two]));
     assert.deepEqual(open(), [], "the details of a record that is gone show another");
+    view.unmount();
+  }
+  // One name at a time says as little: another record can have it after a reload.
+  for (const table of tables) {
+    const view = render(table([same(a)]));
+    const open = () => view.container.querySelectorAll(".row-details").length;
+    fireEvent.click(view.container.querySelector(".details-toggle")!);
+    view.rerender(table([same(b)]));
+    assert.equal(open(), 0, "the details moved to another record with the name");
+    for (const known of [{ id: "r1" }, { name: "Shared", created_at: "2026-01-01T00:00:00Z" }]) {
+      view.rerender(table([{ ...a, ...known }]));
+      fireEvent.click(view.container.querySelector(".details-toggle")!);
+      view.rerender(table([{ ...b, ...known }]));
+      assert.equal(open(), 1, "the details close when their own record changes");
+    }
+    view.unmount();
+  }
+});
+
+test("what is open inside the details stays with its record", () => {
+  const columns = [{ key: "payload", label: "Payload" }];
+  const rows = ["a", "b"].map((of) => ({ name: "Shared", payload: { of } }));
+  for (const table of [
+    (rows: any[]) => <ResourceTable rows={rows} columns={[]} details={(row) => <RecordDetails value={row.payload} />} />,
+    (rows: any[]) => <Table rows={rows} columns={columns} />,
+  ]) {
+    const view = render(table(rows));
+    for (const toggle of [...view.container.querySelectorAll(".details-toggle")]) fireEvent.click(toggle);
+    const json = () => [...view.container.querySelectorAll<HTMLDetailsElement>(".row-details details")];
+    assert.equal(json().length, 2);
+    json()[0].open = true;
+    view.rerender(table([...rows].reverse()));
+    assert.equal(json().length, 2);
+    for (const part of json()) if (part.open) assert.match(part.textContent!, /"a"/, "the JSON of the other record is open");
     view.unmount();
   }
 });

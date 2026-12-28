@@ -543,16 +543,18 @@ export function Modal({
     </dialog>
   );
 }
+/** A name with the time of creation is one record. The name alone can belong to another one after a reload. */
+export const createdAs = (row: Entity) => (row.name && row.created_at ? JSON.stringify([row.name, row.version, row.created_at]) : null);
 /**
- * What open details go by. A name that several rows share, or none, does not tell which
- * row was opened, so the content decides. Details then close when a row changes, and
- * never move to another record.
+ * What open details go by: the id of a row, or null where it has none. Without an id that
+ * is its own nothing tells which record was opened, so the content decides. Details then
+ * close when a row changes, and never move to another record.
  */
-export function detailKeys(rows: Entity[], names: (string | null)[]) {
-  const unique = (name: string | null) => name !== null && names.indexOf(name) === names.lastIndexOf(name);
+export function detailKeys(rows: Entity[], ids: (string | null)[]) {
+  const unique = (id: string | null) => id !== null && ids.indexOf(id) === ids.lastIndexOf(id);
   const seen = new Map<string, number>();
   return rows.map((row, index) => {
-    const key = unique(names[index]) ? names[index]! : JSON.stringify([names[index], row]),
+    const key = unique(ids[index]) ? ids[index]! : JSON.stringify([ids[index], row]),
       earlier = seen.get(key) || 0;
     seen.set(key, earlier + 1);
     return `${key}:${earlier}`;
@@ -586,7 +588,8 @@ export function useRowDetails() {
     ),
     row: (key: string, columns: number, content: () => ReactNode) =>
       open.has(key) && (
-        <tr>
+        // What is open inside belongs to this record too, so another one starts anew.
+        <tr key={key}>
           <td id={domId(key)} className="row-details" colSpan={columns}>
             <div>{content()}</div>
           </td>
@@ -627,7 +630,7 @@ export function ResourceTable({
   const seen = new Map<string, number>();
   const names = rows.map((row) =>
     rowKey ? rowKey(row) : row.id ? String(row.id) : row.name ? JSON.stringify([row.name, row.version, row.created_at]) : null);
-  const opened = detailKeys(rows, names);
+  const opened = detailKeys(rows, rows.map((row) => (rowKey ? rowKey(row) : row.id ? String(row.id) : createdAs(row))));
   const keys = rows.map((_row, index) => {
     const name = names[index] ?? String(index),
       earlier = seen.get(name) || 0;
