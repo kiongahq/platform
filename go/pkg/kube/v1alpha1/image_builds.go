@@ -29,15 +29,16 @@ const (
 	// cannot be cleared of a shorter one.
 	MinGitTokenLength = 8
 
-	// GitSecretVersionAnnotation on the pod of a build says which version of
-	// the Git credentials Secret the operator checked for it.
-	GitSecretVersionAnnotation = "kionga.dev/git-secret-version"
+	// GitTokenCopyAnnotation on the pod of a build names the copy of the Git
+	// credentials that the operator made for it (GitTokenCopy).
+	GitTokenCopyAnnotation = "kionga.dev/git-token-copy"
 )
 
-// GitSecretVersion changes whenever the Secret does, and with a Secret that
-// replaces it under the same name. It says nothing about the token.
-func GitSecretVersion(secret *corev1.Secret) string {
-	return string(secret.UID) + "/" + secret.ResourceVersion
+// GitTokenCopy names the immutable Secret with the token of one build. With the
+// UID it can only be this one, whose token never was another. It says nothing
+// about the token.
+func GitTokenCopy(secret *corev1.Secret) string {
+	return secret.Name + "/" + string(secret.UID)
 }
 
 // BuildArg is one ARG value of a Dockerfile. Build arguments are stored in

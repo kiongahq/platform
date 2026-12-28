@@ -21,7 +21,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/kiongahq/platform/internal/auth"
@@ -326,12 +325,16 @@ func TestPrivateRepositoryTokenStaysInItsSecret(t *testing.T) {
 	if spec["gitSecretRef"].(map[string]any)["name"] != "github-read" || spec["source"].(map[string]any)["ref"] != "main" || spec["inlineDockerfile"] != nil {
 		t.Fatalf("spec: %v", spec)
 	}
-	checked, err := h.core.CoreV1().Secrets(testNamespace).Get(context.Background(), "github-read", metav1.GetOptions{})
-	if err != nil {
+	copied := tokenCopy(build, gitToken)
+	if _, err := h.core.CoreV1().Secrets(testNamespace).Create(context.Background(), copied, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Since then somebody replaced the token. The build still has the old one.
+	if _, err := h.core.CoreV1().Secrets(testNamespace).Update(context.Background(), gitTokenSecret("github-read", true, "tok-another-value"), metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "build-pod", Namespace: testNamespace, Labels: map[string]string{imageBuildLabel: build},
-		Annotations: map[string]string{kiongav1.GitSecretVersionAnnotation: kiongav1.GitSecretVersion(checked)}}}
+		Annotations: map[string]string{kiongav1.GitTokenCopyAnnotation: kiongav1.GitTokenCopy(copied)}}}
 	if _, err := h.core.CoreV1().Pods(testNamespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -360,50 +363,54 @@ func TestPrivateRepositoryTokenStaysInItsSecret(t *testing.T) {
 	}
 }
 
-// A log is only cleared of the token that the Secret holds now. When the build
-// may have had another one, nobody sees the log.
-func TestBuildLogIsWithheldWhenItsTokenIsNotKnown(t *testing.T) {
-	version := func(uid, revision, token string) *corev1.Secret {
-		secret := gitTokenSecret("github-read", true, token)
-		secret.UID, secret.ResourceVersion = types.UID(uid), revision
-		return secret
+// tokenCopy is the Secret that the operator makes for one build.
+func tokenCopy(build, token string) *corev1.Secret {
+	immutable := true
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: build + "-image", Namespace: testNamespace, UID: "one", Labels: map[string]string{imageBuildLabel: build}},
+		Immutable:  &immutable, Data: map[string][]byte{"token": []byte(token)},
 	}
-	checked := kiongav1.GitSecretVersion(version("one", "7", gitToken))
+}
+
+// A log is cleared of the token in the copy that the build was given. Without
+// that very copy nobody knows the token, and nobody sees the log.
+func TestBuildLogIsWithheldWhenItsTokenIsNotKnown(t *testing.T) {
 	previous := openPodLog
 	t.Cleanup(func() { openPodLog = previous })
 	openPodLog = func(context.Context, *kubeAccess, string, *corev1.PodLogOptions) (io.ReadCloser, error) {
 		return io.NopCloser(strings.NewReader("step 1\necho " + gitToken + "\n")), nil
 	}
+	changeable := false
 	for name, test := range map[string]struct {
-		now       *corev1.Secret
-		annotated string
-		shown     bool
+		change func(*corev1.Secret)
+		named  string
+		shown  bool
 	}{
-		"unchanged":       {version("one", "7", gitToken), checked, true},
-		"rotated":         {version("one", "8", "tok-another-value"), checked, false},
-		"replaced":        {version("two", "7", "tok-another-value"), checked, false},
-		"gone":            {nil, checked, false},
-		"not checked":     {version("one", "7", gitToken), "", false},
-		"too short":       {version("one", "7", "tok-abc"), checked, false},
-		"no token at all": {version("one", "7", ""), checked, false},
+		"its own copy":     {func(*corev1.Secret) {}, "/one", true},
+		"another copy":     {func(secret *corev1.Secret) { secret.UID, secret.Data["token"] = "two", []byte("tok-another-value") }, "/one", false},
+		"gone":             {nil, "/one", false},
+		"not named":        {func(*corev1.Secret) {}, "", false},
+		"too short":        {func(secret *corev1.Secret) { secret.Data["token"] = []byte("tok-abc") }, "/one", false},
+		"no token":         {func(secret *corev1.Secret) { secret.Data = nil }, "/one", false},
+		"of another build": {func(secret *corev1.Secret) { secret.Labels[imageBuildLabel] = "other" }, "/one", false},
+		"changeable":       {func(secret *corev1.Secret) { secret.Immutable = nil }, "/one", false},
+		"changeable, said": {func(secret *corev1.Secret) { secret.Immutable = &changeable }, "/one", false},
 	} {
 		h := newImageHarness(t, gitTokenSecret("github-read", true, gitToken))
 		path := h.create(t, `{"project_id":"`+h.project+`","name":"private","source":{"git":"https://github.com/acme/x.git"},"git_secret_ref":"github-read"}`)
 		build := h.build(t, path)
-		secrets, pods := h.core.CoreV1().Secrets(testNamespace), h.core.CoreV1().Pods(testNamespace)
-		if err := secrets.Delete(context.Background(), "github-read", metav1.DeleteOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		if test.now != nil {
-			if _, err := secrets.Create(context.Background(), test.now, metav1.CreateOptions{}); err != nil {
+		copied := tokenCopy(build, gitToken)
+		if test.change != nil {
+			test.change(copied)
+			if _, err := h.core.CoreV1().Secrets(testNamespace).Create(context.Background(), copied, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "build-pod", Namespace: testNamespace, Labels: map[string]string{imageBuildLabel: build}}}
-		if test.annotated != "" {
-			pod.Annotations = map[string]string{kiongav1.GitSecretVersionAnnotation: test.annotated}
+		if test.named != "" {
+			pod.Annotations = map[string]string{kiongav1.GitTokenCopyAnnotation: copied.Name + test.named}
 		}
-		if _, err := pods.Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
+		if _, err := h.core.CoreV1().Pods(testNamespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		recorder := h.do(t, http.MethodGet, path+"/builds/"+build+"/logs", "")
@@ -413,50 +420,6 @@ func TestBuildLogIsWithheldWhenItsTokenIsNotKnown(t *testing.T) {
 		if strings.Contains(recorder.Body.String(), gitToken) || strings.Contains(body["lines"].(string), "step 1") != test.shown || strings.Contains(message, "withheld") == test.shown {
 			t.Errorf("%s: %s", name, recorder.Body.String())
 		}
-	}
-}
-
-// readFunc is a reader that does something else as well.
-type readFunc func([]byte) (int, error)
-
-func (f readFunc) Read(p []byte) (int, error) { return f(p) }
-
-// The build sees a new token as soon as the Secret has it, also while its log
-// is being read.
-func TestBuildLogIsWithheldWhenItsTokenChangesDuringTheRead(t *testing.T) {
-	const replacement = "tok-the-replacement-value"
-	secret := gitTokenSecret("github-read", true, gitToken)
-	secret.UID, secret.ResourceVersion = "one", "7"
-	h := newImageHarness(t, secret)
-	path := h.create(t, `{"project_id":"`+h.project+`","name":"private","source":{"git":"https://github.com/acme/x.git"},"git_secret_ref":"github-read"}`)
-	build := h.build(t, path)
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "build-pod", Namespace: testNamespace, Labels: map[string]string{imageBuildLabel: build},
-		Annotations: map[string]string{kiongav1.GitSecretVersionAnnotation: kiongav1.GitSecretVersion(secret)}}}
-	if _, err := h.core.CoreV1().Pods(testNamespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	previous := openPodLog
-	t.Cleanup(func() { openPodLog = previous })
-	rotated := false
-	openPodLog = func(context.Context, *kubeAccess, string, *corev1.PodLogOptions) (io.ReadCloser, error) {
-		log := strings.NewReader("step 1\necho " + replacement + "\n")
-		return io.NopCloser(readFunc(func(p []byte) (int, error) {
-			if !rotated {
-				rotated = true
-				next := secret.DeepCopy()
-				next.ResourceVersion, next.Data["token"] = "8", []byte(replacement)
-				if _, err := h.core.CoreV1().Secrets(testNamespace).Update(context.Background(), next, metav1.UpdateOptions{}); err != nil {
-					t.Error(err)
-				}
-			}
-			return log.Read(p)
-		})), nil
-	}
-	recorder := h.do(t, http.MethodGet, path+"/builds/"+build+"/logs", "")
-	expectStatus(t, recorder, http.StatusOK, "log")
-	body := jsonBody(t, recorder)
-	if message, _ := body["message"].(string); !rotated || body["lines"] != "" || !strings.Contains(message, "withheld") || strings.Contains(recorder.Body.String(), replacement) {
-		t.Fatalf("rotated %v: %s", rotated, recorder.Body.String())
 	}
 }
 

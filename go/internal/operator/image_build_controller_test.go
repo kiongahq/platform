@@ -18,6 +18,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	kiongav1 "github.com/kiongahq/platform/pkg/kube/v1alpha1"
 )
@@ -159,6 +160,126 @@ func gitSecret(labelled bool, token string) *corev1.Secret {
 	return secret
 }
 
+// tokenCopy is the Secret that the operator made for one build. It can never
+// change, holds the token alone and cannot be named in a request.
+func tokenCopy(t *testing.T, c client.Client, build string) *corev1.Secret {
+	t.Helper()
+	var secret corev1.Secret
+	get(t, c, ImageBuildJobName(build), &secret)
+	if secret.Immutable == nil || !*secret.Immutable || len(secret.Data) != 1 || secret.Labels[WorkloadSecretLabel] != "" || secret.Labels[ImageBuildLabel] != build {
+		t.Fatalf("copy of the token: %+v", secret.ObjectMeta)
+	}
+	return &secret
+}
+
+func privateBuild(name string) *kiongav1.KiongaImageBuild {
+	build := gitBuild(name, "https://github.com/acme/train.git")
+	build.Spec.GitSecretRef = &kiongav1.SecretReference{Name: "github-read"}
+	return build
+}
+
+func replaceGitToken(t *testing.T, c client.Client, token string) {
+	t.Helper()
+	var secret corev1.Secret
+	get(t, c, "github-read", &secret)
+	secret.Data["token"] = []byte(token)
+	if err := c.Update(context.Background(), &secret); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A kubelet can mount an older state of a Secret that people change. The build
+// gets a Secret that never had another token.
+func TestImageBuildKeepsTheTokenItStartedWith(t *testing.T) {
+	base, refuse := testClient(testScheme(t), privateBuild("private-1"), privateBuild("private-2"), gitSecret(true, "tok-the-first")), true
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
+		if _, job := object.(*batchv1.Job); job && refuse {
+			return apierrors.NewTooManyRequests("later", 1)
+		}
+		// The API server gives every object its own UID.
+		object.SetUID(types.UID(object.GetName() + "-" + time.Now().Format(time.RFC3339Nano)))
+		return inner.Create(ctx, object, options...)
+	}})
+	reconciler := imageReconciler(c, 2)
+	reconcileOnce(t, reconciler, "private-1")
+	first := tokenCopy(t, c, "private-1")
+	ownedBy(t, first, "private-1") // there is no Job yet
+	reconcileOnce(t, reconciler, "private-1")
+	if again := tokenCopy(t, c, "private-1"); again.UID != first.UID || string(again.Data["token"]) != "tok-the-first" {
+		t.Fatalf("the same token needs no new copy: %s, then %s", first.UID, again.UID)
+	}
+	reconcileOnce(t, reconciler, "private-2")
+	refuse = false
+	reconcileOnce(t, reconciler, "private-2")
+	if named := imageJob(t, c, "private-2").Spec.Template.Annotations[kiongav1.GitTokenCopyAnnotation]; named != kiongav1.GitTokenCopy(tokenCopy(t, c, "private-2")) {
+		t.Fatalf("a build that starts after a refusal names %q", named)
+	}
+	replaceGitToken(t, c, "tok-the-second")
+	reconcileOnce(t, reconciler, "private-1")
+	second := tokenCopy(t, c, "private-1")
+	if second.UID == first.UID || string(second.Data["token"]) != "tok-the-second" {
+		t.Fatalf("a build that has not started takes the new token, in a new Secret: %s, then %s", first.UID, second.UID)
+	}
+	if named := imageJob(t, c, "private-1").Spec.Template.Annotations[kiongav1.GitTokenCopyAnnotation]; named != kiongav1.GitTokenCopy(second) {
+		t.Fatalf("the pod names %q", named)
+	}
+	replaceGitToken(t, c, "tok-the-third")
+	reconcileOnce(t, reconciler, "private-1")
+	if last := tokenCopy(t, c, "private-1"); last.UID != second.UID || string(last.Data["token"]) != "tok-the-second" {
+		t.Fatalf("a running build keeps its token: %+v", last.ObjectMeta)
+	}
+}
+
+// The token of a build stays exactly as long as its log.
+func TestImageBuildLeavesNoTokenBehind(t *testing.T) {
+	base, refuse := testClient(testScheme(t), privateBuild("never-ran"), gitSecret(true, "tok-very-secret")), true
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
+		if _, job := object.(*batchv1.Job); job && refuse {
+			return apierrors.NewTooManyRequests("later", 1)
+		}
+		return inner.Create(ctx, object, options...)
+	}})
+	reconciler := imageReconciler(c, 5)
+	reconcileOnce(t, reconciler, "never-ran")
+	tokenCopy(t, c, "never-ran")
+	cancelBuild(t, c, "never-ran")
+	reconcileOnce(t, reconciler, "never-ran")
+	absent(t, c, ImageBuildJobName("never-ran"), &corev1.Secret{})
+
+	// The operator stopped before the Job became the owner.
+	refuse = false
+	if err := c.Create(context.Background(), privateBuild("ran")); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, reconciler, "ran")
+	secret := tokenCopy(t, c, "ran")
+	secret.OwnerReferences = nil
+	if err := controllerutil.SetControllerReference(storedBuild(t, c, "ran"), secret, c.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(context.Background(), secret); err != nil {
+		t.Fatal(err)
+	}
+	completeImageJob(t, c, "ran", "a")
+	reconcileOnce(t, reconciler, "ran")
+	if phase := storedBuild(t, c, "ran").Status.Phase; phase != kiongav1.ImageBuildSucceeded || !metav1.IsControlledBy(tokenCopy(t, c, "ran"), imageJob(t, c, "ran")) {
+		t.Fatalf("the log of a finished build needs its token: %s", phase)
+	}
+}
+
+func TestImageBuildTakesNoTokenFromAForeignSecret(t *testing.T) {
+	foreign := gitSecret(true, "tok-very-secret")
+	foreign.Name = ImageBuildJobName("private-1")
+	c := testClient(testScheme(t), privateBuild("private-1"), gitSecret(true, "tok-very-secret"), foreign)
+	reconcileOnce(t, imageReconciler(c, 1), "private-1")
+	absent(t, c, ImageBuildJobName("private-1"), &batchv1.Job{})
+	if status := storedBuild(t, c, "private-1").Status; status.Phase != kiongav1.ImageBuildFailed || condition(status.Conditions, ConditionBuild).Reason != "NameTaken" {
+		t.Fatalf("status: %+v", status)
+	}
+	var kept corev1.Secret
+	get(t, c, foreign.Name, &kept)
+}
+
 func TestPrivateGitImageBuildHandsTheTokenOverAsAFile(t *testing.T) {
 	build := gitBuild("private-1", "https://git.example.com:8443/acme/train.git")
 	build.Spec.GitSecretRef = &kiongav1.SecretReference{Name: "github-read"}
@@ -180,16 +301,21 @@ func TestPrivateGitImageBuildHandsTheTokenOverAsAFile(t *testing.T) {
 			t.Fatalf("the token must stay in its Secret: %v %s", err, raw)
 		}
 	}
-	// The gateway shows the log only while this Secret is as it was checked.
-	var secret corev1.Secret
-	get(t, c, "github-read", &secret)
-	if version := job.Spec.Template.Annotations[kiongav1.GitSecretVersionAnnotation]; secret.ResourceVersion == "" || version != kiongav1.GitSecretVersion(&secret) {
-		t.Fatalf("the pod names the Secret's version: %q", version)
+	copied := tokenCopy(t, c, "private-1")
+	if version := job.Spec.Template.Annotations[kiongav1.GitTokenCopyAnnotation]; version == "" || version != kiongav1.GitTokenCopy(copied) {
+		t.Fatalf("the pod names its copy of the token: %q", version)
 	}
+	if !metav1.IsControlledBy(copied, job) || len(copied.OwnerReferences) != 1 {
+		t.Fatalf("the copy goes with the Job, whose log it unlocks: %+v", copied.OwnerReferences)
+	}
+	mounted := false
 	for _, volume := range job.Spec.Template.Spec.Volumes {
-		if volume.Name == "git-token" && (volume.Secret == nil || len(volume.Secret.Items) != 1 || volume.Secret.Items[0].Key != "token") {
-			t.Fatalf("only the token key is mounted: %+v", volume)
+		if volume.Name == "git-token" {
+			mounted = volume.Secret != nil && volume.Secret.SecretName == copied.Name && len(volume.Secret.Items) == 1 && volume.Secret.Items[0].Key == "token"
 		}
+	}
+	if !mounted {
+		t.Fatalf("only the build's own copy is mounted: %+v", job.Spec.Template.Spec.Volumes)
 	}
 	for _, env := range job.Spec.Template.Spec.Containers[0].Env {
 		if env.ValueFrom != nil {
@@ -754,8 +880,12 @@ func TestRefusedImageBuildJobWaitsAndHidesKubernetesText(t *testing.T) {
 func TestRefusedImageBuildEndsAndBlocksNobody(t *testing.T) {
 	quota := apierrors.NewForbidden(schema.GroupResource{Resource: "things"}, "first", errors.New("exceeded quota"))
 	busy := apierrors.NewTooManyRequests("exceeded rate", 1)
-	for refused, answer := range map[string]error{"Job": quota, "ConfigMap": quota, "Job, busy": busy, "ConfigMap, busy": busy} {
-		base := testClient(testScheme(t), inlineBuild("first", 0), inlineBuild("second", 1))
+	for refused, answer := range map[string]error{"Job": quota, "ConfigMap": quota, "Secret": quota, "Job, busy": busy, "ConfigMap, busy": busy, "Secret, busy": busy} {
+		first := inlineBuild("first", 0)
+		if strings.HasPrefix(refused, "Secret") {
+			first = privateBuild("first")
+		}
+		base := testClient(testScheme(t), first, inlineBuild("second", 1), gitSecret(true, "tok-very-secret"))
 		c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
 			_, job := object.(*batchv1.Job)
 			if job == strings.HasPrefix(refused, "Job") && strings.HasPrefix(object.GetName(), "first") {

@@ -57,9 +57,14 @@ Secret's **name** in the image form. BuildKit gets the token as a file, and
 offers it to the host of the repository only. For `github.com` that is every
 repository the token can read, so give it read access to as few as possible. The token
 is never part of a custom resource, a Job, a record or a message, and known
-forms of it are removed from build logs. Once the Secret changes or goes, its
-old token cannot be recognised any more, so the logs of builds that started
-before that are withheld.
+forms of it are removed from build logs.
+
+Each build gets its own copy of the token, in an immutable Secret with the name
+of its Job. A token that you replace is used by the next build; one that runs
+keeps the token it started with. The copy is needed to find the token in the
+log, so it stays for as long as the log does: until a day after the build ends,
+or until it is cancelled. Without its copy a log is withheld. When a token has
+leaked, revoke it at the Git host: replacing the Secret does not remove copies.
 
 Anybody who may build images in a project can name any labelled workload
 Secret, and a Dockerfile can do as it likes with what it reads. Label only

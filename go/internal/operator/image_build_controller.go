@@ -94,8 +94,8 @@ func (r *ImageBuildReconciler) now() metav1.Time {
 	return metav1.Now()
 }
 
-// ImageBuildJobName is the Job, and the ConfigMap with an inline Dockerfile,
-// of one image build. Build Jobs of workloads end in ten hexadecimal digits,
+// ImageBuildJobName is the Job, the ConfigMap with an inline Dockerfile and the
+// Secret with the Git token of one image build. Build Jobs of workloads end in ten hexadecimal digits,
 // so the two never share a name.
 func ImageBuildJobName(build string) string { return build + imageBuildSuffix }
 
@@ -122,7 +122,7 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, request ctrl.Reque
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !build.DeletionTimestamp.IsZero() || imageBuildFinal(build.Status.Phase) {
-		// Owner references remove the Job and the ConfigMap with the build. A
+		// Owner references remove the Job, the ConfigMap and the token with the build. A
 		// final phase never changes: the Job may be long gone.
 		delete(r.stopped, request.NamespacedName)
 		return ctrl.Result{}, nil
@@ -133,6 +133,9 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, request ctrl.Reque
 	if errors.As(err, &bad) {
 		r.finish(&build, kiongav1.ImageBuildFailed, bad.reason, bad.Error())
 		result, err = ctrl.Result{}, nil
+	}
+	if err == nil && imageBuildFinal(build.Status.Phase) {
+		err = r.dropToken(ctx, &build)
 	}
 	if err != nil {
 		return ctrl.Result{}, err
@@ -186,7 +189,7 @@ func (r *ImageBuildReconciler) start(ctx context.Context, build *kiongav1.Kionga
 	if first := apimeta.FindStatusCondition(build.Status.Conditions, conditionStartRefused); first != nil && r.now().Sub(first.LastTransitionTime.Time) >= imageBuildStartLimit {
 		return ctrl.Result{}, invalid(conditionStartRefused, "the build could not start in the hour after Kubernetes first refused it, because of a quota or a policy in the workload namespace, or too many requests; start a new build once that is solved")
 	}
-	gitSecret, err := r.checkGitSecret(ctx, build)
+	token, err := r.checkGitSecret(ctx, build)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -198,13 +201,19 @@ func (r *ImageBuildReconciler) start(ctx context.Context, build *kiongav1.Kionga
 		r.report(build, kiongav1.ImageBuildPending, metav1.ConditionUnknown, "WaitingForSlot", fmt.Sprintf("waiting: this install runs %d image build(s) at a time", limit))
 		return ctrl.Result{RequeueAfter: imageBuildPoll}, nil
 	}
-	job := r.job(build, name, gitSecret)
-	if err := controllerutil.SetControllerReference(build, job, r.Scheme()); err != nil {
-		return ctrl.Result{}, err
-	}
 	if err := r.saveDockerfile(ctx, build, name); startRefused(err) {
 		return r.refused(ctx, build, err), nil
 	} else if err != nil {
+		return ctrl.Result{}, err
+	}
+	tokenCopy, err := r.saveToken(ctx, build, name, token)
+	if startRefused(err) {
+		return r.refused(ctx, build, err), nil
+	} else if err != nil {
+		return ctrl.Result{}, err
+	}
+	job := r.job(build, name, tokenCopy)
+	if err := controllerutil.SetControllerReference(build, job, r.Scheme()); err != nil {
 		return ctrl.Result{}, err
 	}
 	started := r.now()
@@ -234,6 +243,7 @@ func (r *ImageBuildReconciler) start(ctx context.Context, build *kiongav1.Kionga
 	case err != nil:
 		return ctrl.Result{}, err
 	}
+	r.handOverToken(ctx, build, job)
 	apimeta.RemoveStatusCondition(&build.Status.Conditions, conditionStartRefused)
 	r.report(build, kiongav1.ImageBuildRunning, metav1.ConditionUnknown, "Building", "building")
 	return ctrl.Result{}, nil
@@ -297,6 +307,7 @@ func (r *ImageBuildReconciler) settleStopped(ctx context.Context, build *kiongav
 
 // follow turns the state of an existing Job into status.
 func (r *ImageBuildReconciler) follow(ctx context.Context, build *kiongav1.KiongaImageBuild, job *batchv1.Job) (ctrl.Result, error) {
+	r.handOverToken(ctx, build, job)
 	build.Status.JobName = job.Name
 	if job.Status.StartTime != nil {
 		build.Status.StartedAt = job.Status.StartTime
@@ -409,8 +420,8 @@ func (r *ImageBuildReconciler) saveDockerfile(ctx context.Context, build *kionga
 }
 
 // checkGitSecret refuses a credentials Secret that is missing, not meant for
-// workloads or unusable, before a pod waits an hour for it. It returns which
-// version of the Secret it saw. No message repeats what the Secret holds.
+// workloads or unusable, before a pod waits an hour for it. It returns the
+// token. No message repeats what the Secret holds.
 func (r *ImageBuildReconciler) checkGitSecret(ctx context.Context, build *kiongav1.KiongaImageBuild) (string, error) {
 	ref := build.Spec.GitSecretRef
 	if ref == nil {
@@ -436,7 +447,82 @@ func (r *ImageBuildReconciler) checkGitSecret(ctx context.Context, build *kionga
 	if len(token) < kiongav1.MinGitTokenLength {
 		return "", invalid("GitSecretInvalid", "the token in the Git credentials Secret %q is shorter than %d characters, so it could not be kept out of build logs", ref.Name, kiongav1.MinGitTokenLength)
 	}
-	return kiongav1.GitSecretVersion(&secret), nil
+	return token, nil
+}
+
+// saveToken gives the build its own copy of the token and returns what names
+// it. A kubelet may mount an older state of a Secret that other pods of the node
+// use, so nobody could tell which token the build had, and the gateway has to
+// find that one in the log. This copy never changes and no other pod has it.
+// Without the workload label nobody can name it in a request.
+func (r *ImageBuildReconciler) saveToken(ctx context.Context, build *kiongav1.KiongaImageBuild, name, token string) (string, error) {
+	if token == "" {
+		return "", nil
+	}
+	immutable := true
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: build.Namespace, Labels: map[string]string{"app.kubernetes.io/managed-by": "kionga-operator", ImageBuildLabel: build.Name}},
+		Immutable:  &immutable, Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{kiongav1.GitTokenKey: []byte(token)},
+	}
+	if err := controllerutil.SetControllerReference(build, secret, r.Scheme()); err != nil {
+		return "", err
+	}
+	err := r.Create(ctx, secret)
+	if !apierrors.IsAlreadyExists(err) {
+		return kiongav1.GitTokenCopy(secret), err
+	}
+	var existing corev1.Secret
+	if err := r.Live.Get(ctx, client.ObjectKeyFromObject(secret), &existing); err != nil {
+		return "", err
+	}
+	if !metav1.IsControlledBy(&existing, build) {
+		return "", invalid("NameTaken", "another Secret in the namespace already has this build's name; start a new build")
+	}
+	if existing.Immutable != nil && *existing.Immutable && string(existing.Data[kiongav1.GitTokenKey]) == token {
+		return kiongav1.GitTokenCopy(&existing), nil
+	}
+	// An earlier attempt left it, and the token was replaced since. No pod has
+	// mounted it: the build has no Job yet.
+	if err := r.Delete(ctx, &existing, client.Preconditions{UID: &existing.UID}); client.IgnoreNotFound(err) != nil {
+		return "", err
+	}
+	// The UID is there once the Secret is.
+	err = r.Create(ctx, secret)
+	return kiongav1.GitTokenCopy(secret), err
+}
+
+// handOverToken makes the Job the owner of the build's token, so the token goes
+// when the log does: a day after the end, or with a cancel. A failure must not
+// hold up the build; the next pass tries again.
+func (r *ImageBuildReconciler) handOverToken(ctx context.Context, build *kiongav1.KiongaImageBuild, job *batchv1.Job) {
+	if build.Spec.GitSecretRef == nil {
+		return
+	}
+	var secret corev1.Secret
+	err := r.Live.Get(ctx, client.ObjectKeyFromObject(job), &secret)
+	if err == nil && metav1.IsControlledBy(&secret, build) {
+		secret.OwnerReferences = nil
+		if err = controllerutil.SetControllerReference(job, &secret, r.Scheme(), controllerutil.WithBlockOwnerDeletion(false)); err == nil {
+			err = r.Update(ctx, &secret)
+		}
+	}
+	if client.IgnoreNotFound(err) != nil {
+		log.FromContext(ctx).Error(err, "the build's token was not handed over to its Job", "imageBuild", build.Name)
+	}
+}
+
+// dropToken removes the token of a finished build that no Job owns.
+func (r *ImageBuildReconciler) dropToken(ctx context.Context, build *kiongav1.KiongaImageBuild) error {
+	if build.Spec.GitSecretRef == nil {
+		return nil
+	}
+	var secret corev1.Secret
+	err := r.Live.Get(ctx, client.ObjectKey{Name: ImageBuildJobName(build.Name), Namespace: build.Namespace}, &secret)
+	if err != nil || !metav1.IsControlledBy(&secret, build) {
+		return client.IgnoreNotFound(err)
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, &secret, client.Preconditions{UID: &secret.UID}))
 }
 
 func validateImageBuild(build *kiongav1.KiongaImageBuild) error {
@@ -500,16 +586,16 @@ func gitCredentialHost(git string) (string, error) {
 }
 
 // job describes the build to the code applications and functions use.
-// gitSecret is the version of the credentials Secret that was checked.
-func (r *ImageBuildReconciler) job(build *kiongav1.KiongaImageBuild, name, gitSecret string) *batchv1.Job {
+// tokenCopy names the build's own Secret with the Git token, if it has one.
+func (r *ImageBuildReconciler) job(build *kiongav1.KiongaImageBuild, name, tokenCopy string) *batchv1.Job {
 	request := buildRequest{
 		name: name, namespace: build.Namespace,
 		labels:     map[string]string{ImageBuildLabel: build.Name},
 		repository: ImageBuildRepository(r.Config.Build.Registry, build.Namespace, build.Spec.Repository), tag: build.Name,
 	}
 	request.annotations = map[string]string{imageRepositoryAnnotation: request.repository}
-	if gitSecret != "" {
-		request.annotations[kiongav1.GitSecretVersionAnnotation] = gitSecret
+	if tokenCopy != "" {
+		request.annotations[kiongav1.GitTokenCopyAnnotation] = tokenCopy
 	}
 	if project := build.Labels["kionga.dev/project"]; project != "" {
 		request.labels["kionga.dev/project"] = project
@@ -534,13 +620,13 @@ func (r *ImageBuildReconciler) job(build *kiongav1.KiongaImageBuild, name, gitSe
 		// its own environment.
 		request.inputs = append(request.inputs, "--opt", "build-arg:"+arg.Name+"="+arg.Value)
 	}
-	if ref := build.Spec.GitSecretRef; ref != nil && build.Spec.Source != nil {
+	if build.Spec.GitSecretRef != nil && build.Spec.Source != nil {
 		// validateImageBuild has checked the host. The command names a file;
 		// the token itself is only in the mounted Secret.
 		host, _ := gitCredentialHost(build.Spec.Source.Git)
 		request.inputs = append(request.inputs, "--secret", "id=GIT_AUTH_TOKEN."+host+",src="+gitTokenDir+"/"+kiongav1.GitTokenKey)
 		request.volumes = append(request.volumes, corev1.Volume{Name: "git-token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: ref.Name, Items: []corev1.KeyToPath{{Key: kiongav1.GitTokenKey, Path: kiongav1.GitTokenKey}},
+			SecretName: name, Items: []corev1.KeyToPath{{Key: kiongav1.GitTokenKey, Path: kiongav1.GitTokenKey}},
 		}}})
 		request.mounts = append(request.mounts, corev1.VolumeMount{Name: "git-token", MountPath: gitTokenDir, ReadOnly: true})
 	}

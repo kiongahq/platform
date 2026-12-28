@@ -814,15 +814,13 @@ func (s *Server) imageBuildLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = stream.Close() }()
 	lines, problem := readLimited(stream, maxLogBytes)
-	// Only now: a Secret that still is the one checked for this pod was so for as
-	// long as the build could write what has been read.
 	secrets, known, err := imageBuildSecrets(r.Context(), access, build, &pods.Items[index])
 	if err != nil {
 		writeImagesUnavailable(w, "Reading the log", err)
 		return
 	}
 	if !known {
-		answer["message"] = "This log is withheld. The Secret with the Git credentials has changed or is gone since the build started, so its token cannot be found in the log and removed. Start a new build to see a log."
+		answer["message"] = "This log is withheld. Kionga's copy of the Git token that this build used is gone, so the token cannot be found in the log and removed. Start a new build to see a log."
 		writeJSON(w, http.StatusOK, answer)
 		return
 	}
@@ -840,22 +838,28 @@ func (s *Server) imageBuildLogs(w http.ResponseWriter, r *http.Request) {
 
 // imageBuildSecrets are the exact values to remove from a build's log. A
 // Dockerfile can print the token it was given, so a token that cannot be read
-// is an error, not an unredacted log. The answer is false when the Secret is
-// not the one that the operator checked for this pod: nobody knows the token
-// that the build had then.
+// is an error, not an unredacted log. The token is in the copy that the operator
+// made for this one pod. The answer is false when that copy is gone or another
+// one: nobody knows the token that the build had then.
 func imageBuildSecrets(ctx context.Context, access *kubeAccess, build api.ImageBuild, pod *corev1.Pod) ([]string, bool, error) {
 	if build.GitSecretRef == "" {
 		return nil, true, nil
 	}
-	secret, err := access.core.CoreV1().Secrets(access.namespace).Get(ctx, build.GitSecretRef, metav1.GetOptions{})
+	named := pod.Annotations[kiongav1.GitTokenCopyAnnotation]
+	name, _, _ := strings.Cut(named, "/")
+	if name == "" {
+		return nil, false, nil
+	}
+	secret, err := access.core.CoreV1().Secrets(access.namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	token := string(secret.Data["token"])
-	if len(token) < kiongav1.MinGitTokenLength || pod.Annotations[kiongav1.GitSecretVersionAnnotation] != kiongav1.GitSecretVersion(secret) {
+	token := string(secret.Data[kiongav1.GitTokenKey])
+	if len(token) < kiongav1.MinGitTokenLength || kiongav1.GitTokenCopy(secret) != named ||
+		secret.Labels[imageBuildLabel] != build.ID || secret.Immutable == nil || !*secret.Immutable {
 		return nil, false, nil
 	}
 	return []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token)), base64.StdEncoding.EncodeToString([]byte(token))}, true, nil
