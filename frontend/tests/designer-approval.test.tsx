@@ -91,6 +91,8 @@ test("the talk, the request and the buttons of a run keep one distance", async (
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
   assert.match(css, /\.playground-chat \{ display: grid; gap: var\(--space-4\)/);
   assert.match(css, /\.playground-chat > \* \{ margin-block: 0; \}/);
+  // The form has a gap of its own, so its row of buttons adds none.
+  assert.match(css, /\.action-form > \.button-row \{ margin-top: 0; \}/);
   assert.match(css, /\.approval-request fieldset > label \{ margin: 0; \}/, "Approve and Reject are on different lines");
 });
 

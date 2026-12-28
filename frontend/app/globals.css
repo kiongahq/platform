@@ -142,7 +142,7 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
 /* Application composition helpers. */
 .nav-group { display: grid; gap: var(--space-1); } .sidebar-nav { display: grid; gap: var(--space-4); } .project-filter { width: min(300px,100%); }
-.action-form { display: grid; gap: var(--space-4); } .field-wide { grid-column: 1 / -1; } .loading-state { color: var(--color-muted); padding: var(--space-5); } .resource-detail { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--space-5); }
+.action-form { display: grid; gap: var(--space-4); } .action-form > .button-row { margin-top: 0; } .field-wide { grid-column: 1 / -1; } .loading-state { color: var(--color-muted); padding: var(--space-5); } .resource-detail { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--space-5); }
 .studio-editor-grid { display: grid; grid-template-columns: minmax(0,1fr) 320px; gap: var(--space-6); align-items: start; } .studio-canvas { min-width: 0; } .studio-details { display: grid; gap: var(--space-4); } .studio-main { min-width: 0; }
 @media (max-width: 960px) { .studio-editor-grid { grid-template-columns: minmax(0,1fr); } }
 /* Navigation and editing workbenches. */
