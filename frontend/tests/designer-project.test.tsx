@@ -495,6 +495,8 @@ test("no two connections get the same label", async () => {
     [{}, [["a", "b", "", "x"], ["a", "b", "", "x\u00ad"], ["a", "b", "", "\u200b"], ["a", "b"]],
       ["a to b (a out b x)", "a to b (a out b x\u00ad, connection 2)", "a to b (a out b \u200b)", "a to b (a out b, connection 4)"]],
     [{ a: "R", b: "S", c: "R", d: "S (a out b)" }, [["a", "b"], ["a", "b", "", "z"], ["c", "d"], ["c", "d", "", "z"], ["a", "b", "", ") (c out d"]], null],
+    [{}, [["a", "b", "", "x"], ["a", "b", "", "x"], ["a", "b", "", "x, connection 2"]],
+      ["a to b (a out b x)", "a to b (a out b x, connection 2) (2)", "a to b (a out b x, connection 2) (3)"]],
     [{ b: "B (a out b x)" }, [["a", "b", "", "y"], ["a", "b"]], null],
     [{ a: "A", b: "B", c: "A", d: "B (a out b x)" }, [["a", "b", "", "x) (c out d"], ["a", "b", "", "q"], ["c", "d"], ["c", "d", "", "r"]],
       ["A to B (a out b x) (c out d) (1)", "A to B (a out b q)", "A to B (a out b x) (c out d) (3)", "A to B (a out b x) (c out d r)"]],
@@ -503,6 +505,19 @@ test("no two connections get the same label", async () => {
     if (want) assert.deepEqual(got, want);
     const seen = got.map((label) => label.normalize("NFC").replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ").trim());
     assert.equal(new Set(seen).size, seen.length, JSON.stringify(got));
+  }
+});
+
+test("whatever names and ports a file has, every connection gets a label of its own", () => {
+  let seed = 7;
+  const next = (below: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % below;
+  const parts = ["", "x", "y", ") (", ", connection 2", " (2)", "\u200b", " ", "a out b", "a", "b", " to "];
+  const text = () => Array.from({ length: next(4) }, () => parts[next(parts.length)]).join("");
+  for (let round = 0; round < 3000; round++) {
+    const names: Record<string, string> = { a: text() || "a", b: text() || "b", c: text() || "c" };
+    const edges = Array.from({ length: 2 + next(6) }, () => ({ from: "abc"[next(3)], to: "abc"[next(3)], from_port: text(), to_port: text() }));
+    const seen = edges.map(connectionLabels(edges, (id) => names[id], "to")).map((label) => label.replace(/\u200b/g, "").replace(/\s+/g, " ").trim());
+    assert.equal(new Set(seen).size, seen.length, JSON.stringify([names, edges, seen]));
   }
 });
 

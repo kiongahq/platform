@@ -125,40 +125,43 @@ export function connectionIssue(
     return "That connection would create a cycle.";
   return "";
 }
-/** Makes every label the only one of its kind, as somebody sees them: the key follows a label that something else has as well, until none is left. A key from a file can be written like the end of another label; what still looks alike then gets its number, and no two have one number. */
-function distinct(labels: Map<string, string>) {
-  const named = new Set<string>(), numbered = new Set<string>(), ids = [...labels.keys()];
+/** Makes every label of a list the only one of its kind, as somebody sees them: a key follows a label that something else has as well, until none is left. A key from a file can be written like the end of another label; what still looks alike then gets its place in the list, and no two have one place. */
+function distinct(items: { label: string; key: string }[]) {
+  const labels = items.map(({ label }) => label);
+  const named = new Set<number>(), numbered = new Set<number>();
   for (;;) {
-    const uses = new Map<string, number>();
-    for (const label of labels.values()) uses.set(visible(label), (uses.get(visible(label)) || 0) + 1);
-    const alike = ids.filter((id) => uses.get(visible(labels.get(id)!))! > 1);
-    const done = alike.some((id) => !named.has(id)) ? named : numbered, open = alike.filter((id) => !done.has(id));
+    const seen = labels.map(visible), uses = new Map<string, number>();
+    for (const label of seen) uses.set(label, (uses.get(label) || 0) + 1);
+    const alike = [...labels.keys()].filter((at) => uses.get(seen[at])! > 1);
+    const done = alike.some((at) => !named.has(at)) ? named : numbered, open = alike.filter((at) => !done.has(at));
     if (!open.length) return labels;
-    for (const id of open) {
-      labels.set(id, `${labels.get(id)} (${done === named ? id : ids.indexOf(id) + 1})`);
-      done.add(id);
+    for (const at of open) {
+      labels[at] += ` (${done === named ? items[at].key : at + 1})`;
+      done.add(at);
     }
   }
 }
 /** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that also names another node. */
 export function nodeLabels(nodes: GraphNode[]) {
-  const labels = distinct(new Map(nodes.map((node) => [node.id, visible(node.name || "") ? trimmed(node.name!) : node.id])));
-  return (id: string) => labels.get(id) || id;
+  const labels = distinct(nodes.map(({ id, name }) => ({ label: visible(name || "") ? trimmed(name!) : id, key: id })));
+  const byId = new Map(nodes.map(({ id }, at) => [id, labels[at]]));
+  return (id: string) => byId.get(id) || id;
 }
 /** How a connection is named. Names can hold a port or the word between two of them, so whole labels are compared. A connection from a file can leave out its ports: portOf names the output it uses, and every component's input is "in". */
 export function connectionLabels(edges: GraphEdge[], nodeName: (id: string) => string, between: string, portOf = (edge: GraphEdge) => edge.from_port || "out") {
   // A graph from a file can hold one connection twice, so a later one gets its place in the list.
-  const keys = new Map<GraphEdge, string>(), used = new Set<string>();
-  for (const [index, edge] of edges.entries()) {
-    const key = [edge.from, portOf(edge), edge.to, ...(edge.to_port && edge.to_port !== "in" ? [edge.to_port] : [])].join(" ");
-    keys.set(edge, used.has(visible(key)) ? `${key}, connection ${index + 1}` : key);
+  const used = new Set<string>();
+  const labels = distinct(edges.map((edge, at) => {
+    const from = portOf(edge), key = [edge.from, from, edge.to, ...(edge.to_port && edge.to_port !== "in" ? [edge.to_port] : [])].join(" ");
+    const again = used.has(visible(key));
     used.add(visible(key));
-  }
-  const labels = distinct(new Map(edges.map((edge) => {
-    const port = portOf(edge) !== "out" ? ` (${portOf(edge)})` : "";
-    return [keys.get(edge)!, `${nodeName(edge.from)}${port} ${between} ${nodeName(edge.to)}`];
-  })));
-  return (edge: GraphEdge) => labels.get(keys.get(edge)!)!;
+    return {
+      label: `${nodeName(edge.from)}${from !== "out" ? ` (${from})` : ""} ${between} ${nodeName(edge.to)}`,
+      key: again ? `${key}, connection ${at + 1}` : key,
+    };
+  }));
+  const byEdge = new Map(edges.map((edge, at) => [edge, labels[at]]));
+  return (edge: GraphEdge) => byEdge.get(edge)!;
 }
 
 export function graphIssues(draft: GraphDraft) {
