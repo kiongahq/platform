@@ -376,15 +376,8 @@ func nextStop(text string) int {
 // stays in it. In a list such as ["--api-key", "a"] a word ends at its quote.
 // What cannot be read comes back as a quote, which is no option.
 func nextWord(text string, list bool) string {
-	if open := opening.FindString(text); len(open) > 1 { // \"a b\"
-		word, behind, closed := strings.Cut(text[len(open):], open)
-		if !closed || !stops.MatchString(behind) {
-			return open
-		}
-		if !list {
-			word += behind[:len(behind)-len(strings.TrimLeft(behind, ",:}]"))]
-		}
-		return word
+	if open := opening.FindString(text); len(open) > 1 { // \"a\" has its quotes in it
+		return open
 	}
 	var word strings.Builder
 	for at := 0; at < len(text); at++ {
@@ -404,6 +397,12 @@ func nextWord(text string, list bool) string {
 				return word.String()
 			}
 			at = close
+		case ')':
+			// The bracket of (x --api-key --region) belongs to the subshell.
+			if behind := strings.TrimLeft(text[at:], ")"); behind == "" || strings.IndexByte(" \t\r\n;&|<>", behind[0]) >= 0 {
+				return word.String()
+			}
+			word.WriteByte(c)
 		default:
 			word.WriteByte(c)
 		}
