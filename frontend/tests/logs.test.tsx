@@ -74,13 +74,21 @@ test("designer activity lists runs and judge scores of the selected project with
     ...noLogs,
     "/api/v1/agent-designs": { items: [{ id: "d-other", name: "Elsewhere", project_id: "p2" }, { id: "d1", name: "Helper", project_id: "p1", graph: "PRIVATE PROMPT" }] },
     "/api/v1/agent-designs/d1/runs": { items: [{ id: "agr-1", status: "succeeded", revision: 3, created_at: "2026-01-01T00:00:00Z", duration_ms: 1500,
-      usage: { input_tokens: 12, output_tokens: 34, cost_usd: 0.002 }, input: "PRIVATE PROMPT", output: "PRIVATE REPLY", error: "PRIVATE ERROR" }] },
+      usage: { input_tokens: 12, output_tokens: 34, cost_usd: 0.002 }, input: "PRIVATE PROMPT", output: "PRIVATE REPLY", error: "PRIVATE ERROR" },
+      { id: "agr-2", status: "succeeded", revision: 3, version_id: "agv-2", usage: { input_tokens: 0, output_tokens: 0, cost_usd: 0 } }, { id: "agr-3", status: "failed", revision: 1, version_id: "agv-gone" }] },
+    "/api/v1/agent-designs/d1/versions": { items: [{ id: "agv-2", version: 2, notes: "PRIVATE NOTES" }] },
     "/api/v1/agent-designs/d1/evaluations": { items: [{ id: "age-1", status: "completed", revision: 3, case_count: 2, completed: 2, pass_rate: 0.5,
       judge: { model: "judge-model" }, judge_scores: { task_completion: 0.82 }, created_at: "2026-01-01T00:00:00Z", failure_reasons: { "PRIVATE REASON": 1 } }] },
   });
   tab("Designer activity");
   await view.findByText("agr-1");
   await view.findByText("task completion 82%");
+  await view.findByText("Published version 2");
+  const ran = (id: string) => view.getByText(id).closest("tr")!.textContent;
+  assert.match(ran("agr-1")!, /Revision 3/);
+  assert.match(ran("agr-3")!, /Published version(?! \d)/);
+  assert.match(ran("agr-2")!, /Not measuredNot measured$/);
+  assert.doesNotMatch(ran("agr-2")!, /\$0/);
   for (const text of ["12 / 34", "1.5 s", "$0.0020", "judge-model", "50%", "2 of 2"]) view.getByText(text);
   assert.doesNotMatch(document.body.textContent || "", /PRIVATE|Elsewhere/);
   assert.equal(calls.some(path => path.includes("d-other")), false);

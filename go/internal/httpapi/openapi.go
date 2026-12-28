@@ -116,7 +116,7 @@ func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/agent-designs/overview":                        map[string]any{"get": map[string]any{"summary": "Native agent metrics for the last 24 hours"}},
 			"/api/v1/agent-designs/validate":                        map[string]any{"post": map[string]any{"summary": "Validate an unsaved agent graph"}},
 			"/api/v1/agent-designs/{id}/validate":                   map[string]any{"post": map[string]any{"summary": "Validate a design's saved revision or a submitted canvas"}},
-			"/api/v1/agent-designs/{id}/runs":                       map[string]any{"get": map[string]any{"summary": "List playground runs"}, "post": map[string]any{"summary": "Run a saved revision in the isolated runner (Idempotency-Key supported)"}},
+			"/api/v1/agent-designs/{id}/runs":                       map[string]any{"get": map[string]any{"summary": "List the latest playground runs, of saved revisions and published versions"}, "post": map[string]any{"summary": "Run a saved revision in the isolated runner (Idempotency-Key supported)"}},
 			"/api/v1/agent-designs/{id}/runs/{run_id}":              map[string]any{"get": map[string]any{"summary": "Read a run with its events"}},
 			"/api/v1/agent-designs/{id}/runs/{run_id}/events":       map[string]any{"get": map[string]any{"summary": "Run events: Server-Sent Events (Last-Event-ID) or a JSON page (?after=)"}},
 			"/api/v1/agent-designs/{id}/runs/{run_id}/cancel":       map[string]any{"post": map[string]any{"summary": "Cancel a run"}},

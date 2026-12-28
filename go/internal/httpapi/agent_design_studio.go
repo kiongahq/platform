@@ -610,7 +610,7 @@ func (s *Server) designerOverview(w http.ResponseWriter, r *http.Request) {
 			deployments++
 		}
 	}
-	runs, succeeded := 0, 0
+	runs, ended, succeeded := 0, 0, 0
 	cost := 0.0
 	durations := []int64{}
 	for _, run := range store.ListDocs[designRun](s.store, designRunKind) {
@@ -622,15 +622,20 @@ func (s *Server) designerOverview(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		runs++
+		cost += run.Usage.CostUSD
+		// A person stopped this run, so it says nothing about the agent.
+		if run.Status == "cancelled" {
+			continue
+		}
+		ended++
 		if run.Status == "succeeded" {
 			succeeded++
 		}
-		cost += run.Usage.CostUSD
 		durations = append(durations, run.DurationMS)
 	}
 	var successRate, p95 any
-	if runs > 0 {
-		successRate = float64(succeeded) / float64(runs)
+	if ended > 0 {
+		successRate = float64(succeeded) / float64(ended)
 		p95 = percentile(durations, 0.95)
 	}
 	writeJSON(w, 200, map[string]any{"window_hours": hours, "designs": designs, "versions": versions, "deployments": deployments,

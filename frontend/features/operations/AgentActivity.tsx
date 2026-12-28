@@ -82,24 +82,31 @@ export function TeamActivity({ project, onNavigate }: Props) {
 
 const seconds = (value: unknown) => typeof value === "number" ? (value / 1000).toFixed(1) + " s" : "—";
 const percent = (value: unknown) => typeof value === "number" ? Math.round(value * 100) + "%" : "—";
-const cost = (value: unknown) => typeof value === "number" ? "$" + value.toFixed(4) : "—";
+// A model that reports no usage sends zeros. That is not a free run.
+const cost = (value: unknown) => typeof value === "number" && value > 0 ? "$" + value.toFixed(4) : "Not measured";
+const tokens = (input = 0, output = 0) => input + output > 0 ? `${input} / ${output}` : "Not measured";
 
 // Keyed by design, so results of one design never show under another.
 function DesignResults({ id }: { id: string }) {
   const path = "/api/v1/agent-designs/" + encode(id);
   const runs = useQuery<List<RecordData>>(path + "/runs");
   const evaluations = useQuery<List<RecordData>>(path + "/evaluations");
+  // Only for the numbers: without them a run still says that it used a version.
+  const versions = useQuery<List<RecordData>>(path + "/versions");
+  const ran = (run: RecordData) => run.version_id
+    ? `Published version ${versions.data?.items?.find(version => version.id === run.version_id)?.version ?? ""}`.trim()
+    : `Revision ${run.revision ?? "—"}`;
   return <>
     <h3>Playground runs</h3>
-    <p>The gateway keeps the latest runs of each design. Older runs are removed.</p>
+    <p>Runs of saved revisions and of published versions. The gateway keeps the latest runs of each design. Older runs are removed.</p>
     <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.data?.items?.length} retry={runs.reload}>
       <Table rows={runs.data?.items || []} columns={[
         { key: "created_at", label: "Started", render: row => date(row.created_at) },
         { key: "id", label: "Run" },
         { key: "status", label: "Status" },
-        { key: "revision", label: "Revision" },
+        { key: "revision", label: "Ran", render: ran },
         { key: "duration_ms", label: "Duration", render: row => seconds(row.duration_ms) },
-        { key: "tokens", label: "Tokens in / out", render: row => `${row.usage?.input_tokens ?? 0} / ${row.usage?.output_tokens ?? 0}` },
+        { key: "tokens", label: "Tokens in / out", render: row => tokens(row.usage?.input_tokens, row.usage?.output_tokens) },
         { key: "cost", label: "Cost", render: row => cost(row.usage?.cost_usd) },
       ]}/>
     </State>
