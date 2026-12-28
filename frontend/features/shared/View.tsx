@@ -546,12 +546,12 @@ export function Modal({
 /** A name with the time of creation is one record. The name alone can belong to another one after a reload. */
 export const createdAs = (row: Entity) => (row.name && row.created_at ? JSON.stringify([row.name, row.version, row.created_at]) : null);
 /**
- * What open details go by: the id of a row, or null where it has none. Without an id that
+ * What open details go by: the id of a row, or null where it has none. An empty one names nothing. Without an id that
  * is its own nothing tells which record was opened, so the content decides. Details then
  * close when a row changes, and never move to another record.
  */
 export function detailKeys(rows: Entity[], ids: (string | null)[]) {
-  const unique = (id: string | null) => id !== null && ids.indexOf(id) === ids.lastIndexOf(id);
+  const unique = (id: string | null) => !!id && ids.indexOf(id) === ids.lastIndexOf(id);
   const seen = new Map<string, number>();
   return rows.map((row, index) => {
     const key = unique(ids[index]) ? ids[index]! : JSON.stringify([ids[index], row]),

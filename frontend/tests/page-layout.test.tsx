@@ -341,19 +341,31 @@ test("open details close, and never move to another record without a name of its
   for (const table of tables) {
     const view = render(table([]));
     const open = () => view.container.querySelectorAll(".row-details").length;
-    for (const shared of [{ name: "Shared" }, { key: "shared" }, { subject: "shared" }]) {
+    for (const shared of [{ name: "Shared" }, { key: "shared" }, { subject: "shared" }, { id: "" }]) {
       view.rerender(table([{ ...a, ...shared }]));
       fireEvent.click(view.container.querySelector(".details-toggle")!);
       assert.equal(open(), 1);
       view.rerender(table([{ ...b, ...shared }]));
       assert.equal(open(), 0, `the details moved to another record with the ${Object.keys(shared)[0]}`);
     }
-    for (const known of [{ id: "r1" }, { name: "Shared", created_at: "2026-01-01T00:00:00Z" }]) {
+    for (const known of [{ id: "r1" }, { name: "Shared", created_at: "2026-01-01T00:00:00Z" }, { id: "", name: "Other", created_at: "2026-01-01T00:00:00Z" }]) {
       view.rerender(table([{ ...a, ...known }]));
       fireEvent.click(view.container.querySelector(".details-toggle")!);
       view.rerender(table([{ ...b, ...known }]));
       assert.equal(open(), 1, "the details close when their own record changes");
     }
+    view.unmount();
+  }
+  // An empty key from the page is no name either.
+  for (const table of [
+    (row: any) => <ResourceTable rows={[row]} columns={[]} rowKey={() => ""} details={(item) => <Facts value={item.payload} />} />,
+    (row: any) => <Table rows={[row]} columns={columns} rowKey={() => ""} />,
+  ]) {
+    const view = render(table(a));
+    fireEvent.click(view.container.querySelector(".details-toggle")!);
+    assert.equal(view.container.querySelectorAll(".row-details").length, 1);
+    view.rerender(table(b));
+    assert.equal(view.container.querySelectorAll(".row-details").length, 0, "the details moved to another record with an empty key");
     view.unmount();
   }
 });
