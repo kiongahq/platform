@@ -151,15 +151,22 @@ var (
 // line break is in, or that is in quotes with one. It looks at the text as a
 // shell puts it together.
 func brokenOption(text string) int {
-	breaks := lineBreak.FindAllStringIndex(text, -1)
+	breaks := lineBreaks(text)
 	if breaks == nil {
 		return len(text)
 	}
 	from := len(text)
 	for _, at := range brokenName.FindAllStringIndex(text, -1) {
+		if _, found := slices.BinarySearchFunc(breaks, at[1], func(b []int, end int) int { return b[1] - end }); !found {
+			continue
+		}
 		name := text[at[0] : strings.IndexByte(text[at[0]:], '\\')+at[0]]
+		behind := text[at[1]:]
+		if at[0] > 0 && text[at[0]-1] == '"' {
+			behind = strings.TrimPrefix(behind, `"`) // the quote that opens in front of the name
+		}
 		// A switch takes no value, but --use-token\ and then =a is an assignment.
-		if !strings.HasPrefix(name, "-") || !switchName.MatchString(name) || at[1] < len(text) && strings.IndexByte(" \t\n", text[at[1]]) < 0 {
+		if !strings.HasPrefix(name, "-") || !switchName.MatchString(name) || behind != "" && strings.IndexByte(" \t\n", behind[0]) < 0 {
 			from = at[1]
 			break
 		}
@@ -195,6 +202,38 @@ func brokenOption(text string) int {
 		}
 	}
 	return from
+}
+
+// lineBreaks returns the line breaks that can put two lines together. Behind an
+// even number of backslashes a line ends, unless something takes a part of them
+// out first, as double quotes and backticks do.
+func lineBreaks(text string) (breaks [][]int) {
+	whole, ticks := &reading{text: text}, strings.Contains(text, "`")
+	for _, at := range lineBreak.FindAllStringIndex(text, -1) {
+		slashes := strings.Count(text[at[0]:at[1]], `\`)
+		if nested := whole.nested(at[0], at[1]); nested || ticks || slashes%2 == 1 {
+			breaks = append(breaks, at)
+		}
+	}
+	return breaks
+}
+
+// nested reports whether a line break can be in a text that loses backslashes
+// before a shell reads it. A break that is in none is read, and is clear.
+func (r *reading) nested(at, end int) bool {
+	if !r.read(at) {
+		return true
+	}
+	if r.inside == nil {
+		r.next = end
+		return false
+	}
+	if r.text[r.open] == '"' || r.open > 0 && r.text[r.open-1] == '$' {
+		return true
+	}
+	at, _ = slices.BinarySearch(r.inside.from, at)
+	end, _ = slices.BinarySearch(r.inside.from, end)
+	return r.inside.nested(at, end)
 }
 
 // cutPatterns ends the text before a login or a private key that has something
@@ -319,7 +358,7 @@ func (r *reading) end(v value) (end int, more, ok bool) {
 // outside returns where a word that ends in the open quote ends in the text
 // around it. It is not ok when the word goes on behind the quote: "TOKEN=a"b.
 func (r *reading) outside(end int) (int, bool) {
-	if !strings.ContainsAny(r.inside.text[end:], " \t\n;&|<>()") && !stops.MatchString(r.text[r.close+1:]) {
+	if !strings.ContainsAny(r.inside.text[end:], " \t\n;&|<>()") && !r.stops() {
 		return 0, false
 	}
 	if end == len(r.inside.text) {
@@ -421,10 +460,23 @@ func quotedPart(text string, open int) (close int, runs, ok bool) {
 	return 0, false, false
 }
 
-// stops matches what can follow a value in quotes. Commas and brackets belong to
-// the word in a shell, so nothing may come after them. They stay readable, because
-// they end the parts of a list: ["TOKEN=a", "deploy"]. A colon does not.
-var stops = regexp.MustCompile(`^(?:[;&|<>)]|[,}\]]*(?:$|\s))`)
+var (
+	// wordStops matches what ends a word behind its closing quote.
+	wordStops = regexp.MustCompile(`^(?:[;&|<>)\s]|$)`)
+	// partStops matches what can also end it in a list: ["TOKEN=a", "deploy"].
+	partStops = regexp.MustCompile(`^[,}\]]+(?:$|\s)`)
+	// partStarts matches the text in front of a part of a list.
+	partStarts = regexp.MustCompile(`[\[({,:]\s*$`)
+)
+
+// stops reports whether the word ends with the open quote. Commas and brackets
+// behind it belong to the word in a shell: bash -c 'x --api-key a', gives the
+// option a comma. They stay readable only in what looks like a list.
+func (r *reading) stops() bool {
+	behind := r.text[r.close+1:]
+	return wordStops.MatchString(behind) || partStops.MatchString(behind) &&
+		partStarts.MatchString(r.text[max(0, r.open-20):r.open]) && strings.ContainsAny(r.text[:r.open], "[{(")
+}
 
 // valueEnd returns the end of a value outside quotes.
 func (r *reading) valueEnd(v value) (end int, more, ok bool) {

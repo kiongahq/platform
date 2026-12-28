@@ -162,10 +162,24 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		"x --use-token\\\n\\=private next":           "x --use-token\\\n" + more,
 		"x --use-token\\\n-id private next":          "x --use-token\\\n" + more,
 		"x --use-token\\\n\\\n=private next":         "x --use-token\\\n" + more,
-		"x --use\\\n-token deploy next":              "x --use\\\n-token " + more,
-		"x \\\n--token private next":                 "x \\\n--token " + more,
-		"x --reg\\\nion eu --api-key private next":   "x --reg\\\nion eu --api-key " + more,
-		"x --api\\\n-key":                            "x --api\\\n-key",
+		"x \"--use-token\\\n\" --region eu":          "x \"--use-token\\\n\" --region eu",
+		"x \"--use-token\\\n\"":                      "x \"--use-token\\\n\"",
+		"x \"--use-token\\\n\"=private next":         "x \"--use-token\\\n" + more,
+		"x \"--api-key\\\n\" private next":           "x \"--api-key\\\n" + more,
+
+		// Behind two backslashes a line ends, but quotes and backticks can take one out.
+		"echo token\\\\\necho public":                     "echo token\\\\\necho public",
+		"echo token\\\\\necho token\\\\\necho public":     "echo token\\\\\necho token\\\\\necho public",
+		"x \\\n  --a; echo token\\\\\necho public":        "x \\\n  --a; echo token\\\\\necho public",
+		"bash -c 'echo token\\\\\necho public'":           "bash -c 'echo token\\\\\necho public'",
+		"echo token\\\\\\\nprivate next":                  "echo token\\\\\\\n" + more,
+		"bash -c 'bash -c \"x --api\\\\\n-key private\"'": "bash -c 'bash -c \"x --api\\\\\n-key " + more,
+		"bash -c $'x --api\\\\\n-key private'":            "bash -c $'x --api\\\\\n-key " + more,
+		"echo `x --api\\\\\n-key private`":                "echo `x --api\\\\\n-key " + more,
+		"x --use\\\n-token deploy next":                   "x --use\\\n-token " + more,
+		"x \\\n--token private next":                      "x \\\n--token " + more,
+		"x --reg\\\nion eu --api-key private next":        "x --reg\\\nion eu --api-key " + more,
+		"x --api\\\n-key":                                 "x --api\\\n-key",
 
 		// The quotes in the text of a command are its syntax, and a word can go on behind it.
 		`bash -c "set -- --api-key \"--region\" deploy"`:         `bash -c "set -- --api-key \"--region\" deploy"`,
@@ -180,6 +194,13 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`bash -c "set -- --api-key --region" next`:               `bash -c "set -- --api-key --region" next`,
 		`bash -c "bash -c 'set -- --api-key --region'"\ private`: `bash -c "bash -c 'set -- --api-key ` + more,
 		`bash -xc 'set -- --api-key private':`:                   `bash -xc 'set -- --api-key ` + more,
+		`bash -xc 'set -- --api-key private',`:                   `bash -xc 'set -- --api-key ` + more,
+		`bash -xc 'set -- --api-key private'] next`:              `bash -xc 'set -- --api-key ` + more,
+		`bash -xc 'set -- --api-key private'}`:                   `bash -xc 'set -- --api-key ` + more,
+		`x a, "TOKEN=private", next`:                             `x a, "TOKEN=` + more,
+		`x [a] "TOKEN=private", next`:                            `x [a] "TOKEN=` + more,
+		`{"run": "TOKEN=a", "next": ["TOKEN=b"]}`:                `{"run": "TOKEN=[REDACTED]", "next": ["TOKEN=[REDACTED]"]}`,
+		`run("TOKEN=a", next)`:                                   `run("TOKEN=[REDACTED]", next)`,
 		`bash -c "bash -c 'TOKEN=a':"`:                           `bash -c "bash -c 'TOKEN=` + more,
 		`bash -c "bash -c 'TOKEN=a'"private`:                     `bash -c "bash -c 'TOKEN=` + more,
 		`bash -c "bash -c 'TOKEN=a deploy'"next`:                 `bash -c "bash -c 'TOKEN=[REDACTED] deploy'"next`,
@@ -369,7 +390,7 @@ func TestABackslashIsAPartOfTheValueBehindAnOption(t *testing.T) {
 }
 
 func TestShownIsFast(t *testing.T) {
-	for _, part := range []string{"TOKEN=a ", "TOKEN='a' ", `TOKEN="a";`, "TOKEN=a,", "password: a\n", "cookie=a;", `"token":"x",`, "max_tokens=1 ", "# x\n", "#", "# TOKEN=a ", "$X TOKEN=a\n", `'TOKEN=a' `, `"X=1 TOKEN=a" `, "https://a:b@c ", "--token a ", "x token ", "TOKEN=a\n "} {
+	for _, part := range []string{"TOKEN=a ", "TOKEN='a' ", `TOKEN="a";`, "TOKEN=a,", "password: a\n", "cookie=a;", `"token":"x",`, "max_tokens=1 ", "# x\n", "#", "# TOKEN=a ", "$X TOKEN=a\n", `'TOKEN=a' `, `"X=1 TOKEN=a" `, "https://a:b@c ", "--token a ", "x token ", "TOKEN=a\n ", "token\\\\\n", "'x\\\\\n' ", "['TOKEN=a', ", "'TOKEN=a', "} {
 		for _, around := range []string{"%", `"X %"`, `'X "Y %"'`} {
 			text := strings.Replace(around, "%", strings.Repeat(part, 100_000/len(part)), 1)
 			began := time.Now()
