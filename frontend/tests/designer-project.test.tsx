@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
-import { blankGraph, exportGraph, graphIssues, importGraph, mostFileBytes } from "../features/designer/graph";
+import { blankGraph, exportGraph, graphIssues, graphPayload, importGraph, mostFileBytes } from "../features/designer/graph";
 
 const originalFetch = globalThis.fetch, originalConfirm = window.confirm;
 afterEach(() => {
@@ -234,6 +234,8 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
     [{ nodes, edges, description: {} }, "its name or description is not text"],
     [{ nodes, edges, schema_version: [[1]] }, "its schema version is not a whole number"],
     [{ nodes, edges, schema_version: 1.5 }, "its schema version is not a whole number"],
+    [{ nodes, edges, schema_version: 1e20 }, "its schema version is out of range"],
+    [{ nodes, edges, settings: { max_tokens: 1e20 } }, "its maximum tokens is out of range"],
     [{ nodes, edges, settings: { max_steps: "many" } }, "its maximum execution steps is not a whole number"],
     [{ nodes, edges, settings: { max_steps: 1.5 } }, "its maximum execution steps is not a whole number"],
     [{ nodes, edges, settings: "fast" }, "its settings or reply format cannot be read"],
@@ -342,8 +344,8 @@ test("an exported file is never too large to import", () => {
 
 test("a design that an import would refuse is not exported, and the message says why", async () => {
   const draft = blankGraph("p1");
-  for (const [settings, part] of [[{ max_steps: 1.5 }, "maximum execution steps"], [{ timeout_seconds: 0.5 }, "timeout"], [{ max_tokens: 1e20 }, "maximum tokens"]] as const)
-    assert.throws(() => exportGraph({ ...draft, settings }), new RegExp(`cannot be exported: its ${part} is not a whole number\\.`));
+  for (const [settings, part] of [[{ max_steps: 1.5 }, "maximum execution steps is not a whole number"], [{ timeout_seconds: 0.5 }, "timeout is not a whole number"], [{ max_tokens: 1e20 }, "maximum tokens is out of range"]] as const)
+    assert.throws(() => exportGraph({ ...draft, settings }), new RegExp(`cannot be exported: its ${part}\\.`));
   assert.equal(importGraph(exportGraph({ ...draft, settings: { max_steps: 2 } }), "p1").settings!.max_steps, 2);
   const { view, starter } = await designer(["p1"]);
   await starter();
@@ -424,5 +426,11 @@ test("a design without a name for itself or a node is not exported, because it w
   const name = "\ufeff";
   const back = importGraph(exportGraph({ ...draft, name, nodes: [{ ...first, name }, ...others] }), "p1");
   assert.deepEqual([back.name, back.nodes[0].name], [name, name]);
+  assert.deepEqual(graphIssues(back), []);
+  // It is saved as the server would keep it: only what the server calls a space goes.
+  for (const [given, saved] of [["\ufeffDesk\ufeff", "\ufeffDesk\ufeff"], ["\u0085 Desk\u00a0\n", "Desk"], ["a  b", "a  b"]]) {
+    const payload = graphPayload(importGraph(exportGraph({ ...draft, name: given, description: given }), "p1"));
+    assert.deepEqual([payload.name, payload.description], [saved, saved]);
+  }
   assert.equal(importGraph(JSON.stringify({ name: "\u0085", nodes: [] }), "p1").name, "Imported agent");
 });

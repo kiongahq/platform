@@ -61,8 +61,8 @@ export function blankGraph(project = ""): GraphDraft {
 export function graphPayload(draft: GraphDraft) {
   return {
     project_id: draft.project_id,
-    name: draft.name.trim(),
-    description: (draft.description || "").trim(),
+    name: trimmed(draft.name),
+    description: trimmed(draft.description || ""),
     revision: draft.revision,
     nodes: draft.nodes.map((node) => ({
       id: node.id,
@@ -126,7 +126,7 @@ export function connectionIssue(
 export function graphIssues(draft: GraphDraft) {
   return [
     !draft.project_id ? "Choose a project." : "",
-    !draft.name.trim() ? "Enter a design name." : "",
+    !filled(draft.name) ? "Enter a design name." : "",
     draft.nodes.length > 100 ? "A design can have at most 100 nodes." : "",
     draft.edges.length > 300
       ? "A design can have at most 300 connections."
@@ -190,13 +190,15 @@ export function fromGraph(
 
 const plain = (value: unknown): value is Entity =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-/** Text with more than spaces, by the server's rules: they differ from trim() in two characters. */
-const filled = (value: unknown) => typeof value === "string" && /[^\s\u0085]|\ufeff/.test(value);
+/** Text without the spaces around it, by the server's rules: they differ from trim() in two characters. */
+const trimmed = (text: string) => text.replace(/^(?:[^\S\ufeff]|\u0085)+|(?:[^\S\ufeff]|\u0085)+$/g, "");
+const filled = (value: unknown) => typeof value === "string" && trimmed(value) !== "";
 const none = (value: unknown) => value === undefined || value === null;
 const optional = (value: unknown, type: string) =>
   none(value) || (typeof value === type && (type !== "number" || Number.isFinite(value)));
-/** The server reads these as whole numbers and refuses any other. */
-const whole = (value: unknown) => none(value) || Number.isSafeInteger(value);
+/** The server reads these as whole numbers and refuses any other. Says what is wrong, or "". */
+const wholeIssue = (value: unknown) =>
+  none(value) || Number.isSafeInteger(value) ? "" : Number.isInteger(value) ? "is out of range" : "is not a whole number";
 const limitNames: Record<string, string> = {
   max_steps: "maximum execution steps", timeout_seconds: "timeout", max_tokens: "maximum tokens",
 };
@@ -238,9 +240,9 @@ function importIssue(graph: unknown) {
   }
   if (!optional(graph.name, "string") || !optional(graph.description, "string"))
     return "its name or description is not text";
-  if (!whole(graph.schema_version)) return "its schema version is not a whole number";
-  const part = plain(graph.settings) && limits.find((limit) => !whole(graph.settings[limit]));
-  if (part) return `its ${limitNames[part]} is not a whole number`;
+  if (wholeIssue(graph.schema_version)) return `its schema version ${wholeIssue(graph.schema_version)}`;
+  const part = plain(graph.settings) && limits.find((limit) => wholeIssue(graph.settings[limit]));
+  if (part) return `its ${limitNames[part]} ${wholeIssue(graph.settings[part])}`;
   if (
     (graph.settings && !plain(graph.settings)) ||
     (graph.output && (!plain(graph.output) || (graph.output.format !== "json" && !emptyRule(graph.output)) ||
