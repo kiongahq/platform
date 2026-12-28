@@ -8,6 +8,7 @@ func TestNoTwoNodesGetTheSameLabel(t *testing.T) {
 		{[][2]string{{"a", ""}, {"b", "\u0085"}, {"c", " "}, {"d", "One"}}, [][2]string{{"a", "a"}, {"b", "b"}, {"c", "c"}, {"d", "One"}}},
 		{[][2]string{{"s1", "Search"}, {"s2", " Search"}, {"s3", "Search (s1)"}}, [][2]string{{"s1", "Search (s1)"}, {"s2", "Search (s2)"}, {"s3", "Search (s1) (s3)"}}},
 		{[][2]string{{"s3", "Search (s1)"}, {"s1", "Search"}, {"s2", "Search"}}, [][2]string{{"s3", "Search (s1) (s3)"}, {"s1", "Search (s1)"}, {"s2", "Search (s2)"}}},
+		{[][2]string{{"a", "Route A"}, {"b", "Route \t\n A"}, {"c", "Route\u00a0A"}, {"d", " Route  B "}}, [][2]string{{"a", "Route A (a)"}, {"b", "Route A (b)"}, {"c", "Route A (c)"}, {"d", "Route B"}}},
 		{[][2]string{{"a", ""}, {"b", "a"}}, [][2]string{{"a", "a (a)"}, {"b", "a (b)"}}},
 		{[][2]string{{"x", "A"}, {"y", "A"}, {"v", "A (x)"}, {"w", "A (x) (v)"}}, [][2]string{{"x", "A (x)"}, {"y", "A (y)"}, {"v", "A (x) (v)"}, {"w", "A (x) (v) (w)"}}},
 	} {

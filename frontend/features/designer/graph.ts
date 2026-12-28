@@ -139,9 +139,9 @@ function distinct(labels: Map<string, string>) {
   }
   return labels;
 }
-/** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that also names another node. */
+/** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that also names another node. A page shows several spaces as one, so a label has only single ones. */
 export function nodeLabels(nodes: GraphNode[]) {
-  const labels = distinct(new Map(nodes.map((node) => [node.id, trimmed(node.name || "") || node.id])));
+  const labels = distinct(new Map(nodes.map((node) => [node.id, trimmed(node.name || "").replace(spaces, " ") || node.id])));
   return (id: string) => labels.get(id) || id;
 }
 /** How a connection is named. Names can hold a port or the word between two of them, so whole labels are compared. */
@@ -223,6 +223,7 @@ const plain = (value: unknown): value is Entity =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 /** Text without the spaces around it, by the server's rules: they differ from trim() in two characters. */
 const space = /[^\S\ufeff]|\u0085/;
+const spaces = new RegExp(`(?:${space.source})+`, "g");
 function trimmed(text: string) {
   let from = 0,
     to = text.length;

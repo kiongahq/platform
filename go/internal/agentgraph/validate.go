@@ -42,11 +42,12 @@ func Runnable(issues []Issue) bool {
 // NodeLabels returns how messages name a node: by the label the author sees
 // on the canvas. The ID stands alone when there is no label, and is added when
 // that would also name another node: "Search" can be the name of two nodes, and
-// "Search (s1)" the name of a third.
+// "Search (s1)" the name of a third. A page shows several spaces as one, so a
+// label has only single ones.
 func NodeLabels(nodes []Node) func(id string) string {
 	labels, named := map[string]string{}, map[string]bool{}
 	for _, node := range nodes {
-		labels[node.ID] = cmp.Or(strings.TrimSpace(node.Name), node.ID)
+		labels[node.ID] = cmp.Or(strings.Join(strings.Fields(node.Name), " "), node.ID)
 	}
 	for again := true; again; {
 		again = false

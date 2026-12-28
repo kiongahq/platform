@@ -452,6 +452,13 @@ test("no two connections get the same label", async () => {
   fireEvent.click(view.getByRole("button", { name: "Remove connection Route (true) to Reply (p1 out output)" }));
   await waitFor(() => assert.deepEqual(rows(), ["Route (true) → Reply"]));
 
+  // Two names that a page and a screen reader cannot tell apart.
+  const alike = [{ id: "p1", kind: "prompt", name: "Route A" }, { id: "p2", kind: "prompt", name: "Route  A" }];
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file({ nodes: [nodes[0], ...alike, nodes[1]], edges: ["p1", "p2"].flatMap((id) => [{ from: "input", to: id }, { from: id, to: "output" }]) })] } });
+  await waitFor(() => assert.ok(view.container.querySelector('[data-design-node="p2"]')));
+  fireEvent.click(view.container.querySelector('[data-design-node="output"]')!);
+  for (const id of ["p1", "p2"]) await waitFor(() => view.getByRole("button", { name: `Remove connection Route A (${id}) to Reply` }));
+
   const labels = (names: Record<string, string>, edges: any[]) => edges.map(connectionLabels(edges, (id) => names[id] || id, "to"));
   assert.deepEqual(labels({}, [{ from: "a", to: "b", from_port: "out" }, { from: "a", to: "c", from_port: "false" }]), ["a to b", "a (false) to c"]);
   // The word between two names can be part of one of them.
@@ -466,6 +473,7 @@ test("no two nodes get the same label", () => {
     [[["a", ""], ["b", "\u0085"], ["c", " "], ["d", "One"]], ["a", "b", "c", "One"]],
     [[["s1", "Search"], ["s2", " Search"], ["s3", "Search (s1)"]], ["Search (s1)", "Search (s2)", "Search (s1) (s3)"]],
     [[["s3", "Search (s1)"], ["s1", "Search"], ["s2", "Search"]], ["Search (s1) (s3)", "Search (s1)", "Search (s2)"]],
+    [[["a", "Route A"], ["b", "Route \t\n A"], ["c", "Route\u00a0A"], ["d", " Route  B "]], ["Route A (a)", "Route A (b)", "Route A (c)", "Route B"]],
     [[["a", ""], ["b", "a"]], ["a (a)", "a (b)"]],
     [[["x", "A"], ["y", "A"], ["v", "A (x)"], ["w", "A (x) (v)"]], ["A (x)", "A (y)", "A (x) (v)", "A (x) (v) (w)"]],
   ] as [[string, string][], string[]][]) {
