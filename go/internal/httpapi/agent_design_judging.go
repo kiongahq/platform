@@ -386,7 +386,7 @@ func (s *Server) reviewCase(w http.ResponseWriter, r *http.Request) {
 			return agentEvaluation{}, store.ErrNotFound
 		}
 		current.Cases[index].Review = &caseReview{Status: req.Status, Note: strings.TrimSpace(req.Note), Reviewer: caller.Subject, ReviewedAt: time.Now().UTC()}
-		current.summarizeJudging()
+		current.measure()
 		return current, nil
 	}, "agent_evaluation.case_reviewed", actor(r))
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

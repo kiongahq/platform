@@ -140,20 +140,38 @@ func (e *agentEvaluation) missedFormat() bool {
 	return e.OutputRequirement != nil && !slices.ContainsFunc(e.Cases, func(item evaluationCase) bool { return item.Status == "succeeded" })
 }
 
-// summarize recomputes aggregate metrics from the case results.
+// summarize recomputes aggregate metrics from the case results, and decides
+// whether the evaluation passed.
 func (e *agentEvaluation) summarize() {
+	e.measure()
+	passed := 0
+	for _, item := range e.Cases {
+		if item.Status != "pending" && item.Passed {
+			passed++
+		}
+	}
+	e.PassRate = 0
+	if len(e.Cases) > 0 {
+		e.PassRate = float64(passed) / float64(len(e.Cases))
+	}
+	e.Passed, e.Error = e.Status == "completed" && e.PassRate >= e.Gate, ""
+	if e.Status == "completed" && e.missedFormat() {
+		e.Passed, e.Error = false, missedFormatMessage
+	}
+}
+
+// measure recomputes what the cases took and scored. A stored evaluation is
+// measured again when it is read, because an earlier release rounded these
+// figures. Whether it passed stays as it was decided.
+func (e *agentEvaluation) measure() {
 	e.CaseCount, e.Completed, e.CostUSD, e.InputTokens, e.OutputTokens = len(e.Cases), 0, 0, 0, 0
 	e.FailureReasons = map[string]int{}
-	passed := 0
 	durations := []int64{}
 	for _, item := range e.Cases {
 		if item.Status == "pending" {
 			continue
 		}
 		e.Completed++
-		if item.Passed {
-			passed++
-		}
 		// A run that did not start took no time that could be measured.
 		if item.RunID != "" {
 			durations = append(durations, item.DurationMS)
@@ -167,14 +185,6 @@ func (e *agentEvaluation) summarize() {
 		}
 	}
 	e.CostUSD = totalCost(e.CostUSD)
-	e.PassRate = 0
-	if len(e.Cases) > 0 {
-		e.PassRate = float64(passed) / float64(len(e.Cases))
-	}
-	e.Passed, e.Error = e.Status == "completed" && e.PassRate >= e.Gate, ""
-	if e.Status == "completed" && e.missedFormat() {
-		e.Passed, e.Error = false, missedFormatMessage
-	}
 	_, e.P95LatencyMS, _ = percentiles(durations)
 	e.summarizeJudging()
 }
@@ -417,6 +427,7 @@ func (s *Server) designEvaluations(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []evaluationView{}
 	for _, item := range evaluations {
+		item.measure()
 		item.Cases = nil
 		items = append(items, evaluationView{agentEvaluation: item, CoversCurrent: item.covers(hash, design.Output)})
 	}
@@ -433,6 +444,7 @@ func (s *Server) ownedEvaluation(r *http.Request) (agentEvaluation, bool) {
 	if err != nil || !projectAllowed(s.store, principal(r), item.ProjectID) {
 		return agentEvaluation{}, false
 	}
+	item.measure()
 	return item, true
 }
 
@@ -468,6 +480,7 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 	if updated.ID == "" {
 		updated = item
 	}
+	updated.measure()
 	writeJSON(w, 202, updated)
 }
 

@@ -431,6 +431,49 @@ func TestATinyCostIsKept(t *testing.T) {
 	}
 }
 
+// An earlier release rounded the figures that it stored. They are measured again,
+// and whether the evaluation passed stays as it was decided.
+func TestAnEvaluationFromAnEarlierReleaseShowsWhatItsCasesGive(t *testing.T) {
+	s := newStudio(t)
+	const tiny = 0.0000004
+	design, share, rounded := s.create(runnableDesign), 2.0/3, 0.6667
+	score := map[string]judgeScore{"tone": {Score: 0.69999}}
+	stored := func(id, status string) agentEvaluation {
+		return agentEvaluation{ID: id, ProjectID: "prj-demo", DesignID: design.ID, Status: status, Gate: 0.5, PassRate: 0.9, Passed: true, CreatedAt: time.Now().UTC(),
+			P95LatencyMS: pointer(3), JudgeScores: map[string]float64{"tone": 0.7}, ToolAccuracy: &rounded, Cases: []evaluationCase{
+				{fixtureCase: fixtureCase{ID: "a"}, RunID: "agr-1", Status: "succeeded", Passed: true, DurationMS: 640, Judge: score, ToolAccuracy: &share, Usage: designRunUsage{CostUSD: tiny, InputTokens: 7, OutputTokens: 2}},
+				{fixtureCase: fixtureCase{ID: "b"}, Status: "failed", Failures: []string{"run_failed: x"}}}}
+	}
+	for id, status := range map[string]string{"age-old": "completed", "age-running": "running"} {
+		if _, err := store.UpdateDoc(s.repo, agentEvaluationKind, id, func(agentEvaluation, bool) (agentEvaluation, error) { return stored(id, status), nil }, "", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(where string, got agentEvaluation) {
+		t.Helper()
+		if got.CostUSD != tiny || got.InputTokens != 7 || got.OutputTokens != 2 || got.CaseCount != 2 || got.Completed != 2 || got.P95LatencyMS == nil || *got.P95LatencyMS != 640 ||
+			got.JudgeScores["tone"] != 0.6999 || got.ToolAccuracy == nil || *got.ToolAccuracy != 0.6666 {
+			t.Errorf("%s: %+v", where, got)
+		}
+		if got.PassRate != 0.9 || !got.Passed {
+			t.Errorf("%s decided again whether the evaluation passed: %+v", where, got)
+		}
+	}
+	list := decodeInto[struct {
+		Items []agentEvaluation `json:"items"`
+	}](t, s.do("GET", "/api/v1/agent-designs/"+design.ID+"/evaluations", ""))
+	if len(list.Items) != 2 {
+		t.Fatalf("%+v", list)
+	}
+	for _, item := range list.Items {
+		check("the list", item)
+	}
+	check("the evaluation", decodeInto[agentEvaluation](t, s.do("GET", "/api/v1/agent-evaluations/age-old", "")))
+	check("a cancelled one", decodeInto[agentEvaluation](t, s.do("POST", "/api/v1/agent-evaluations/age-running/cancel", "")))
+	check("a finished one that is cancelled", decodeInto[agentEvaluation](t, s.do("POST", "/api/v1/agent-evaluations/age-old/cancel", "")))
+	check("a reviewed one", decodeInto[agentEvaluation](t, s.do("POST", "/api/v1/agent-evaluations/age-old/cases/a/review", `{"status":"accepted"}`)))
+}
+
 func TestEvaluationMeasuresOnlyRunsThatStarted(t *testing.T) {
 	refused, instant, slow := evaluationCase{Status: "failed"}, evaluationCase{Status: "succeeded", RunID: "agr-1"}, evaluationCase{Status: "succeeded", RunID: "agr-2", DurationMS: 640}
 	for name, test := range map[string]struct {
