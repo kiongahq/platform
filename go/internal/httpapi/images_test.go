@@ -582,6 +582,55 @@ func TestStartRacingADeleteLeavesNoBuild(t *testing.T) {
 	}
 }
 
+// A delete has listed the builds, and removes the record only after the new
+// build looked at it: the mark tells the start to take its build back.
+func TestStartDuringADeleteLeavesNoBuild(t *testing.T) {
+	for name, answer := range map[string]error{"created": nil, "answer lost": errors.New("timeout")} {
+		h := newImageHarness(t)
+		path := h.create(t, inlineImageBody(h.project, "trainer"))
+		h.dynamic.PrependReactor("create", "kiongaimagebuilds", func(action clienttesting.Action) (bool, runtime.Object, error) {
+			if err := store.BeginImageDelete(h.repo, strings.TrimPrefix(path, "/api/v1/images/"), "bob"); err != nil {
+				t.Error(err)
+			}
+			if answer == nil {
+				return false, nil, nil
+			}
+			object := action.(clienttesting.CreateAction).GetObject()
+			if err := h.dynamic.Tracker().Create(imageBuildsGVR, object, testNamespace); err != nil {
+				t.Error(err)
+			}
+			return true, nil, answer
+		})
+		expectStatus(t, h.do(t, http.MethodPost, path+"/builds", ""), http.StatusNotFound, name)
+		list, err := h.dynamic.Resource(imageBuildsGVR).Namespace(testNamespace).List(context.Background(), metav1.ListOptions{})
+		if err != nil || len(list.Items) != 0 {
+			t.Fatalf("%s: left behind: %v %v", name, list, err)
+		}
+	}
+}
+
+func TestDeleteThatFailsHalfwayGoesOn(t *testing.T) {
+	h := newImageHarness(t)
+	path := h.create(t, inlineImageBody(h.project, "trainer"))
+	build := h.build(t, path)
+	fail := true
+	h.dynamic.PrependReactor("delete", "kiongaimagebuilds", func(clienttesting.Action) (bool, runtime.Object, error) { return fail, nil, errors.New("timeout") })
+	expectStatus(t, h.do(t, http.MethodDelete, path, ""), http.StatusBadGateway, "delete")
+	if got := jsonBody(t, h.do(t, http.MethodGet, path, "")); got["deleting"] != true {
+		t.Fatalf("the image says so: %v", got)
+	}
+	refused := h.do(t, http.MethodPost, path+"/builds", "")
+	if refused.Code != http.StatusConflict || jsonBody(t, refused)["error"] != "image_deleting" {
+		t.Fatalf("start: %d %s", refused.Code, refused.Body.String())
+	}
+	fail = false
+	expectStatus(t, h.do(t, http.MethodDelete, path, ""), http.StatusNoContent, "delete again")
+	if _, err := h.dynamic.Resource(imageBuildsGVR).Namespace(testNamespace).Get(context.Background(), build, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the build goes with its image: %v", err)
+	}
+	expectStatus(t, h.do(t, http.MethodGet, path, ""), http.StatusNotFound, "read after delete")
+}
+
 // A custom resource that carries another image's labels says nothing about
 // this one.
 func TestBuildStatusOfAnotherImageIsIgnored(t *testing.T) {

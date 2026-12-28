@@ -16,6 +16,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -72,6 +74,17 @@ type ImageBuildReconciler struct {
 	Live   client.Reader
 	Config WorkloadConfig
 	Now    func() time.Time
+	// stopped holds what a cancel stopped until the outcome is stored. Its Job
+	// and pods are gone by then, so a status that could not be written is made
+	// from here again. One worker reconciles, so it needs no lock.
+	stopped map[types.NamespacedName]*stoppedBuild
+}
+
+// stoppedBuild is a Job that a cancel deleted, with the digest that its pod
+// still reported.
+type stoppedBuild struct {
+	job    *batchv1.Job
+	digest string
 }
 
 func (r *ImageBuildReconciler) now() metav1.Time {
@@ -103,11 +116,15 @@ func cancelRequested(build *kiongav1.KiongaImageBuild) bool {
 func (r *ImageBuildReconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
 	var build kiongav1.KiongaImageBuild
 	if err := r.Get(ctx, request.NamespacedName, &build); err != nil {
+		if apierrors.IsNotFound(err) {
+			delete(r.stopped, request.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !build.DeletionTimestamp.IsZero() || imageBuildFinal(build.Status.Phase) {
 		// Owner references remove the Job and the ConfigMap with the build. A
 		// final phase never changes: the Job may be long gone.
+		delete(r.stopped, request.NamespacedName)
 		return ctrl.Result{}, nil
 	}
 	before := build.Status.DeepCopy()
@@ -136,6 +153,9 @@ func (r *ImageBuildReconciler) reconcile(ctx context.Context, build *kiongav1.Ki
 			return ctrl.Result{}, invalid("NameTaken", "another Job in the namespace already has this build's name; start a new build")
 		}
 		return r.follow(ctx, build, &job)
+	}
+	if stopped := r.stopped[client.ObjectKeyFromObject(build)]; stopped != nil && metav1.IsControlledBy(stopped.job, build) {
+		return ctrl.Result{}, r.settleStopped(ctx, build, stopped)
 	}
 	claimed, started := build.Status.JobName != "", build.Status.StartedAt
 	if claimed && build.Status.Phase != kiongav1.ImageBuildRunning && started != nil && r.now().Sub(started.Time) < imageBuildClaim {
@@ -245,12 +265,34 @@ func (r *ImageBuildReconciler) succeeded(ctx context.Context, build *kiongav1.Ki
 	if err != nil || digest == "" {
 		return false, err
 	}
+	r.built(build, job, digest)
+	return true, nil
+}
+
+func (r *ImageBuildReconciler) built(build *kiongav1.KiongaImageBuild, job *batchv1.Job, digest string) {
 	build.Status.Image = job.Annotations[imageRepositoryAnnotation] + "@" + digest
 	r.finish(build, kiongav1.ImageBuildSucceeded, "Built", "pushed "+digest)
 	if job.Status.CompletionTime != nil {
 		build.Status.CompletedAt = job.Status.CompletionTime
 	}
-	return true, nil
+}
+
+// settleStopped decides how a build ended whose Job a cancel deleted: with the
+// image that its pod still reported, or cancelled.
+func (r *ImageBuildReconciler) settleStopped(ctx context.Context, build *kiongav1.KiongaImageBuild, stopped *stoppedBuild) error {
+	if stopped.digest == "" {
+		digest, err := buildDigest(ctx, r.Live, stopped.job)
+		if err != nil {
+			return err
+		}
+		stopped.digest = digest
+	}
+	if stopped.digest != "" {
+		r.built(build, stopped.job, stopped.digest)
+	} else {
+		r.finish(build, kiongav1.ImageBuildCancelled, "Cancelled", "the build was cancelled")
+	}
+	return nil
 }
 
 // follow turns the state of an existing Job into status.
@@ -283,16 +325,18 @@ func (r *ImageBuildReconciler) follow(ctx context.Context, build *kiongav1.Kiong
 		if done, err := r.succeeded(ctx, build, job); done || err != nil {
 			return ctrl.Result{}, err
 		}
+		// Kept before the delete, whose answer can be lost.
+		stopped := &stoppedBuild{job: job}
+		if r.stopped == nil {
+			r.stopped = map[types.NamespacedName]*stoppedBuild{}
+		}
+		r.stopped[client.ObjectKeyFromObject(build)] = stopped
 		background := metav1.DeletePropagationBackground
 		err := r.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &job.UID, ResourceVersion: &job.ResourceVersion}})
 		if err != nil && !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
-		if done, err := r.succeeded(ctx, build, job); done || err != nil {
-			return ctrl.Result{}, err
-		}
-		r.finish(build, kiongav1.ImageBuildCancelled, "Cancelled", "the build was cancelled")
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.settleStopped(ctx, build, stopped)
 	}
 	message, err := r.progress(ctx, job)
 	if err != nil {
@@ -430,6 +474,12 @@ func validateImageBuild(build *kiongav1.KiongaImageBuild) error {
 	if spec.GitSecretRef != nil {
 		if spec.Source == nil {
 			return invalid("InvalidSource", "gitSecretRef needs source")
+		}
+		// A name that the client itself refuses would be an error to retry, and
+		// every newer build would wait for it. It may be long, so it is not
+		// repeated.
+		if len(validation.IsDNS1123Subdomain(spec.GitSecretRef.Name)) > 0 {
+			return invalid("GitSecretInvalid", "gitSecretRef.name is not a valid Secret name")
 		}
 		if _, err := gitCredentialHost(spec.Source.Git); err != nil {
 			return err
@@ -569,7 +619,7 @@ func (r *ImageBuildReconciler) finish(build *kiongav1.KiongaImageBuild, phase, r
 }
 
 func (r *ImageBuildReconciler) SetupWithManager(manager ctrl.Manager) error {
-	// One worker (the default): ahead relies on it.
+	// One worker (the default): ahead and stopped rely on it.
 	return ctrl.NewControllerManagedBy(manager).Named("imagebuild").
 		// A cancel request is an annotation, so the generation stays the same.
 		For(&kiongav1.KiongaImageBuild{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).

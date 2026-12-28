@@ -73,7 +73,7 @@ func init() {
 	}
 	openapiPaths["/api/v1/images/{id}/builds"] = map[string]any{
 		"get":  map[string]any{"summary": "List an image's builds, newest first (the last 30)"},
-		"post": map[string]any{"summary": "Start a build; 409 build_active while one is unfinished"},
+		"post": map[string]any{"summary": "Start a build; 409 build_active while one is unfinished, image_deleting once a delete has begun"},
 	}
 	openapiPaths["/api/v1/images/{id}/builds/{build}"] = map[string]any{"get": map[string]any{"summary": "Read one build: pending, running, succeeded, failed or cancelled, with the image address by digest once it succeeded"}}
 	openapiPaths["/api/v1/images/{id}/builds/{build}/cancel"] = map[string]any{"post": map[string]any{"summary": "Ask for an unfinished build to stop. A build that completes first keeps its image; 409 build_finished once it has a result"}}
@@ -526,6 +526,10 @@ func (s *Server) startImageBuild(w http.ResponseWriter, r *http.Request) {
 	}
 	buildID := image.Name + "-" + randomToken()[:10]
 	started, err := store.StartImageBuild(s.store, image.ID, buildID, actor(r))
+	if errors.Is(err, store.ErrImageDeleting) {
+		writeError(w, http.StatusConflict, "image_deleting", err.Error()+"; if that did not finish, delete it again")
+		return
+	}
 	if errors.Is(err, store.ErrImageBuildActive) {
 		writeError(w, http.StatusConflict, "build_active", err.Error()+"; wait for it or cancel it")
 		return
@@ -538,24 +542,29 @@ func (s *Server) startImageBuild(w http.ResponseWriter, r *http.Request) {
 	// From here on the caller going away must not leave half a build.
 	ctx := context.WithoutCancel(r.Context())
 	builds := access.dynamic.Resource(imageBuildsGVR).Namespace(access.namespace)
-	if _, err := builds.Create(ctx, imageBuildObject(started, build, access.namespace), metav1.CreateOptions{}); err != nil {
-		if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsNotFound(err) || apierrors.IsBadRequest(err) {
-			// Kubernetes said no, so nothing runs.
-			now := time.Now().UTC()
-			build.Status, build.CompletedAt, build.Message = api.ImageBuildFailed, &now, "Kubernetes did not accept the build"
-			if _, recordErr := store.RecordImageBuilds(s.store, image.ID, []api.ImageBuild{build}); recordErr != nil {
-				log.Printf("record refused build %q: %v", build.ID, recordErr)
-			}
+	_, createErr := builds.Create(ctx, imageBuildObject(started, build, access.namespace), metav1.CreateOptions{})
+	if apierrors.IsInvalid(createErr) || apierrors.IsForbidden(createErr) || apierrors.IsNotFound(createErr) || apierrors.IsBadRequest(createErr) {
+		// Kubernetes said no, so nothing runs.
+		now := time.Now().UTC()
+		build.Status, build.CompletedAt, build.Message = api.ImageBuildFailed, &now, "Kubernetes did not accept the build"
+		if _, recordErr := store.RecordImageBuilds(s.store, image.ID, []api.ImageBuild{build}); recordErr != nil {
+			log.Printf("record refused build %q: %v", build.ID, recordErr)
 		}
-		writeImagesUnavailable(w, "Starting the build", err)
+		writeImagesUnavailable(w, "Starting the build", createErr)
 		return
 	}
-	if _, err := store.GetImage(s.store, image.ID); errors.Is(err, store.ErrNotFound) {
-		// The image was deleted meanwhile, maybe after its builds were listed.
+	// A delete marks the image, then lists its builds. When it listed them
+	// before this one existed, the mark or the missing record shows here, also
+	// when the answer to the creation was lost.
+	if current, err := store.GetImage(s.store, image.ID); errors.Is(err, store.ErrNotFound) || (err == nil && current.Deleting) {
 		if cleanupErr := deleteWorkload(ctx, access.dynamic, imageBuildsGVR, access.namespace, build.ID); cleanupErr != nil {
 			log.Printf("remove KiongaImageBuild %q of a deleted image: %v", build.ID, cleanupErr)
 		}
 		writeError(w, http.StatusNotFound, "not_found", "image not found")
+		return
+	}
+	if createErr != nil {
+		writeImagesUnavailable(w, "Starting the build", createErr)
 		return
 	}
 	s.pruneImageBuilds(ctx, access, started)
@@ -687,6 +696,12 @@ func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request) {
 			message += " by something you do not have access to"
 		}
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "image_in_use", "message": message + ". Change what runs it first.", "used_by": append([]string{}, visible...)})
+		return
+	}
+	// From here on the image takes no new build. When a later step fails, the
+	// record stays, and deleting it again goes on.
+	if err := store.BeginImageDelete(s.store, image.ID, actor(r)); err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeMutation(w, struct{}{}, err, http.StatusNoContent)
 		return
 	}
 	live, err := liveImageBuilds(r.Context(), access, image.ID)

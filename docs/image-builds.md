@@ -38,7 +38,8 @@ included.
 ### Build arguments
 
 Build arguments fill `ARG` lines. They are stored and shown in plain text and
-stay readable in the image's history. **They are not for secrets.**
+stay readable in the image's history. A value is one line. **They are not for
+secrets.**
 
 ### Private repositories
 
@@ -99,6 +100,10 @@ in the registry although the build says `cancelled`.
 `DELETE` answers `409 image_in_use` while an application, function, agent,
 model endpoint or pipeline definition runs the image, and names the ones you
 may see. Images already pushed stay in the registry; remove them there.
+
+Once a delete has begun, the image takes no new build (`409 image_deleting`). When
+Kubernetes does not answer halfway, the image stays with `deleting` set. Delete it
+again to finish.
 
 Reading needs the `images` service and access to the project. Creating,
 building, cancelling and deleting also need the `images_write` permission, held

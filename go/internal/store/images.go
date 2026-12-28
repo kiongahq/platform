@@ -16,6 +16,8 @@ const ImageKind = "image"
 var (
 	// ErrImageBuildActive refuses a second build while one is unfinished.
 	ErrImageBuildActive = errors.New("a build of this image is already waiting or running")
+	// ErrImageDeleting refuses to build an image that is being deleted.
+	ErrImageDeleting = errors.New("this image is being deleted")
 	// ErrImageBuildFinished refuses to cancel a build that has a result.
 	ErrImageBuildFinished = errors.New("the build has already finished")
 )
@@ -66,6 +68,9 @@ func StartImageBuild(docs Documents, id, buildID, actor string) (api.Image, erro
 	return UpdateDoc(docs, ImageKind, id, func(current api.Image, exists bool) (api.Image, error) {
 		if !exists {
 			return current, ErrNotFound
+		}
+		if current.Deleting {
+			return current, ErrImageDeleting
 		}
 		if slices.ContainsFunc(current.Builds, func(build api.ImageBuild) bool { return !build.Finished() }) {
 			return current, ErrImageBuildActive
@@ -134,6 +139,23 @@ func RecordImageBuilds(docs Documents, id string, observed []api.ImageBuild) (ap
 		}
 		return current, nil
 	}, "", "")
+}
+
+// BeginImageDelete marks an image so that it takes no new build. The mark and
+// a start are decided under one lock: a build is either recorded before the
+// mark, or refused.
+func BeginImageDelete(docs Documents, id, actor string) error {
+	_, err := UpdateDoc(docs, ImageKind, id, func(current api.Image, exists bool) (api.Image, error) {
+		if !exists {
+			return current, ErrNotFound
+		}
+		if current.Deleting {
+			return current, ErrSkipWrite
+		}
+		current.Deleting = true
+		return current, nil
+	}, "image.delete_requested", actor)
+	return err
 }
 
 // DeleteImage removes an image and its history.

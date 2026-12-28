@@ -217,6 +217,14 @@ test("deleting an image in use says what uses it", async () => {
   assert.deepEqual(navigations, []);
 });
 
+test("an image whose deletion did not finish can only be deleted again", async () => {
+  setup({ "/api/v1/images": list(image({ deleting: true })), "/api/v1/images/trainer-1": image({ deleting: true }) });
+  const view = app("images", { resource: "trainer-1" });
+  await waitFor(() => view.getByText(/choose Delete again/));
+  const disabled = (name: string) => (view.getByRole("button", { name }) as HTMLButtonElement).disabled;
+  assert.deepEqual(["Build trainer now", "Build now", "Edit", "Delete"].map(disabled), [true, true, true, false]);
+});
+
 test("image helpers", () => {
   assert.throws(() => parseBuildArgs("A=1\nnonsense"), /"nonsense" needs the form NAME=value/);
   assert.throws(() => parseBuildArgs("=x"), /NAME=value/);

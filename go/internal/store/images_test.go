@@ -44,6 +44,25 @@ func TestImageRecordKeepsItsIdentityAndHistory(t *testing.T) {
 	}
 }
 
+func TestImageBeingDeletedTakesNoBuild(t *testing.T) {
+	repo := New()
+	image := savedImage(t, repo)
+	if err := BeginImageDelete(repo, "absent", "bob"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete of nothing: %v", err)
+	}
+	for range 2 { // a second attempt goes on
+		if err := BeginImageDelete(repo, image.ID, "bob"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := StartImageBuild(repo, image.ID, "trainer-b1", "ada"); !errors.Is(err, ErrImageDeleting) {
+		t.Fatalf("start: %v", err)
+	}
+	if current, err := GetImage(repo, image.ID); err != nil || !current.Deleting || len(current.Builds) != 0 {
+		t.Fatalf("image: %+v %v", current, err)
+	}
+}
+
 func TestOneUnfinishedBuildPerImage(t *testing.T) {
 	repo := New()
 	image := savedImage(t, repo)

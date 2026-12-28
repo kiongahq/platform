@@ -74,8 +74,10 @@ func TestNormalizeImageRequestRefuses(t *testing.T) {
 		"argument value size": {with(inlineImage(), func(r *ImageRequest) {
 			r.BuildArgs = []ImageBuildArg{{Name: "A", Value: strings.Repeat("v", MaxBuildArgValue+1)}}
 		}), "build_args"},
-		"too many arguments": {with(inlineImage(), func(r *ImageRequest) { r.BuildArgs = many }), "build_args"},
-		"long description":   {with(inlineImage(), func(r *ImageRequest) { r.Description = strings.Repeat("d", 501) }), "description"},
+		"argument of two lines":  {with(inlineImage(), func(r *ImageRequest) { r.BuildArgs = []ImageBuildArg{{Name: "A", Value: "x\nB=y"}} }), "build_args"},
+		"argument with a return": {with(inlineImage(), func(r *ImageRequest) { r.BuildArgs = []ImageBuildArg{{Name: "A", Value: "x\r"}} }), "build_args"},
+		"too many arguments":     {with(inlineImage(), func(r *ImageRequest) { r.BuildArgs = many }), "build_args"},
+		"long description":       {with(inlineImage(), func(r *ImageRequest) { r.Description = strings.Repeat("d", 501) }), "description"},
 	}
 	for name, test := range cases {
 		if got := issueFields(NormalizeImageRequest(&test.request)); got != test.field {

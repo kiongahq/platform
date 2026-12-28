@@ -77,10 +77,13 @@ type Image struct {
 	Repositories []string     `json:"repositories,omitempty"`
 	BuildCount   int          `json:"build_count"`
 	Builds       []ImageBuild `json:"builds,omitempty"`
-	CreatedBy    string       `json:"created_by,omitempty"`
-	UpdatedBy    string       `json:"updated_by,omitempty"`
-	CreatedAt    time.Time    `json:"created_at"`
-	UpdatedAt    time.Time    `json:"updated_at"`
+	// Deleting is set before the builds of an image are stopped to delete it.
+	// Such an image takes no new build.
+	Deleting  bool      `json:"deleting,omitempty"`
+	CreatedBy string    `json:"created_by,omitempty"`
+	UpdatedBy string    `json:"updated_by,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // ImageBuild is one build in an image's history.
@@ -182,6 +185,9 @@ func NormalizeImageRequest(req *ImageRequest) error {
 			add("build_args", fmt.Sprintf("%q is not a valid build argument name", arg.Name))
 		case seen[arg.Name]:
 			add("build_args", fmt.Sprintf("%q is set twice", arg.Name))
+		case strings.ContainsAny(arg.Value, "\r\n"):
+			// The console edits one argument per line.
+			add("build_args", fmt.Sprintf("the value of %q must be one line", arg.Name))
 		case utf8.RuneCountInString(arg.Value) > MaxBuildArgValue || !utf8.ValidString(arg.Value) || strings.ContainsRune(arg.Value, 0):
 			add("build_args", fmt.Sprintf("the value of %q must be text of at most %d characters", arg.Name, MaxBuildArgValue))
 		}

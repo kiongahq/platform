@@ -248,13 +248,17 @@ func TestImageBuildArgumentsReachBuildctlUnchanged(t *testing.T) {
 
 func TestImageBuildSpecIsCheckedAgainByTheOperator(t *testing.T) {
 	cases := map[string]func(*kiongav1.ImageBuildSpec){
-		"no input":            func(s *kiongav1.ImageBuildSpec) { s.InlineDockerfile = "" },
-		"two inputs":          func(s *kiongav1.ImageBuildSpec) { s.Source = &kiongav1.SourceSpec{Git: "https://github.com/a/b.git"} },
-		"repository option":   func(s *kiongav1.ImageBuildSpec) { s.Repository = "x,push=false" },
-		"repository path":     func(s *kiongav1.ImageBuildSpec) { s.Repository = "../other" },
-		"large Dockerfile":    func(s *kiongav1.ImageBuildSpec) { s.InlineDockerfile = strings.Repeat("a", 65537) },
-		"argument name":       func(s *kiongav1.ImageBuildSpec) { s.BuildArgs = []kiongav1.BuildArg{{Name: "A=1,B", Value: "x"}} },
-		"argument twice":      func(s *kiongav1.ImageBuildSpec) { s.BuildArgs = []kiongav1.BuildArg{{Name: "A"}, {Name: "A"}} },
+		"no input":          func(s *kiongav1.ImageBuildSpec) { s.InlineDockerfile = "" },
+		"two inputs":        func(s *kiongav1.ImageBuildSpec) { s.Source = &kiongav1.SourceSpec{Git: "https://github.com/a/b.git"} },
+		"repository option": func(s *kiongav1.ImageBuildSpec) { s.Repository = "x,push=false" },
+		"repository path":   func(s *kiongav1.ImageBuildSpec) { s.Repository = "../other" },
+		"large Dockerfile":  func(s *kiongav1.ImageBuildSpec) { s.InlineDockerfile = strings.Repeat("a", 65537) },
+		"argument name":     func(s *kiongav1.ImageBuildSpec) { s.BuildArgs = []kiongav1.BuildArg{{Name: "A=1,B", Value: "x"}} },
+		"argument twice":    func(s *kiongav1.ImageBuildSpec) { s.BuildArgs = []kiongav1.BuildArg{{Name: "A"}, {Name: "A"}} },
+		"secret name": func(s *kiongav1.ImageBuildSpec) {
+			*s = gitBuild("x", "https://github.com/a/b.git").Spec
+			s.GitSecretRef = &kiongav1.SecretReference{Name: "bad/name"}
+		},
 		"secret needs source": func(s *kiongav1.ImageBuildSpec) { s.GitSecretRef = &kiongav1.SecretReference{Name: "github-read"} },
 		"plain http":          func(s *kiongav1.ImageBuildSpec) { *s = gitBuild("x", "http://github.com/a/b.git").Spec },
 		"credentials in URL": func(s *kiongav1.ImageBuildSpec) {
@@ -283,6 +287,27 @@ func TestImageBuildSpecIsCheckedAgainByTheOperator(t *testing.T) {
 		}
 		absent(t, c, ImageBuildJobName("checked-1"), &batchv1.Job{})
 	}
+}
+
+// The client refuses such a name itself, with an error that never clears.
+// The build ends all the same, and a newer one gets its slot.
+func TestImageBuildWithAnImpossibleSecretNameBlocksNobody(t *testing.T) {
+	bad := gitBuild("bad-1", "https://github.com/a/b.git")
+	bad.Spec.GitSecretRef = &kiongav1.SecretReference{Name: "bad/name"}
+	base := testClient(testScheme(t), bad, inlineBuild("next-1", 9))
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, inner client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+		if strings.Contains(key.Name, "/") {
+			return errors.New("invalid resource name")
+		}
+		return inner.Get(ctx, key, object, options...)
+	}})
+	reconciler := imageReconciler(c, 1)
+	reconcileOnce(t, reconciler, "bad-1")
+	if status := storedBuild(t, c, "bad-1").Status; status.Phase != kiongav1.ImageBuildFailed || strings.Contains(status.Message, "bad/name") {
+		t.Fatalf("status: %+v", status)
+	}
+	reconcileOnce(t, reconciler, "next-1")
+	imageJob(t, c, "next-1")
 }
 
 // Two images of different projects, or an image and a workload, never push to
@@ -575,6 +600,96 @@ func TestCancelKeepsAnImageThatOnlyThePodReports(t *testing.T) {
 		if status.Phase != test.phase || strings.HasSuffix(status.Image, "@"+digest) != (test.phase == kiongav1.ImageBuildSucceeded) {
 			t.Errorf("%s: %+v", name, status)
 		}
+	}
+}
+
+// The pod named its image while its Job went, and then something else failed.
+// The Job and the pod are gone, and the build still ends with its image.
+func TestCancelKeepsTheImageUntilItIsStored(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("e", 64)
+	unavailable := apierrors.NewServiceUnavailable("away")
+	for _, failure := range []string{"status", "answer", "pods"} {
+		base := testClient(testScheme(t), inlineBuild("kept-1", 0))
+		reconcileOnce(t, imageReconciler(base, 1), "kept-1")
+		cancelBuild(t, base, "kept-1")
+		pod := jobPod(imageJob(t, base, "kept-1"))
+		deleted, failed := false, false
+		failOnce := func(what string) error {
+			if deleted && !failed && failure == what {
+				failed = true
+				return unavailable
+			}
+			return nil
+		}
+		c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+			Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.DeleteOption) error {
+				if err := inner.Delete(ctx, object, options...); err != nil {
+					return err
+				}
+				if err := base.Create(ctx, pod); err != nil {
+					return err
+				}
+				pod.Status = terminated(corev1.ContainerStateTerminated{Message: digest})
+				if err := base.Status().Update(ctx, pod); err != nil {
+					return err
+				}
+				deleted = true
+				return failOnce("answer")
+			},
+			List: func(ctx context.Context, inner client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+				if _, pods := list.(*corev1.PodList); pods {
+					if err := failOnce("pods"); err != nil {
+						return err
+					}
+				}
+				return inner.List(ctx, list, options...)
+			},
+			SubResourceUpdate: func(ctx context.Context, inner client.Client, resource string, object client.Object, options ...client.SubResourceUpdateOption) error {
+				if err := failOnce("status"); err != nil {
+					return err
+				}
+				return inner.SubResource(resource).Update(ctx, object, options...)
+			},
+		})
+		reconciler := imageReconciler(c, 1)
+		if _, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "kept-1", Namespace: testNamespace}}); err == nil || !failed {
+			t.Fatalf("%s: the failure is to try again: %v", failure, err)
+		}
+		absent(t, base, ImageBuildJobName("kept-1"), &batchv1.Job{})
+		if failure == "status" { // the digest was read, so the pod may go
+			if err := base.Delete(context.Background(), pod); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reconcileOnce(t, reconciler, "kept-1")
+		if status := storedBuild(t, base, "kept-1").Status; status.Phase != kiongav1.ImageBuildSucceeded || !strings.HasSuffix(status.Image, "@"+digest) {
+			t.Errorf("%s: %+v", failure, status)
+		}
+		reconcileOnce(t, reconciler, "kept-1")
+		if len(reconciler.stopped) != 0 {
+			t.Errorf("%s: a stored outcome is forgotten: %v", failure, reconciler.stopped)
+		}
+	}
+}
+
+// Nothing kept for a build says anything about a later one with its name.
+func TestStoppedBuildIsNotMistakenForAnother(t *testing.T) {
+	c := testClient(testScheme(t), inlineBuild("again-1", 0))
+	reconciler := imageReconciler(c, 1)
+	other := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "x", OwnerReferences: []metav1.OwnerReference{{UID: "other", Controller: new(bool)}}}}
+	*other.OwnerReferences[0].Controller = true
+	key := types.NamespacedName{Name: "again-1", Namespace: testNamespace}
+	reconciler.stopped = map[types.NamespacedName]*stoppedBuild{key: {job: other, digest: "sha256:" + strings.Repeat("f", 64)}}
+	reconcileOnce(t, reconciler, "again-1")
+	if status := storedBuild(t, c, "again-1").Status; status.Phase != kiongav1.ImageBuildRunning || status.Image != "" {
+		t.Fatalf("status: %+v", status)
+	}
+	if err := c.Delete(context.Background(), storedBuild(t, c, "again-1")); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, reconciler, "again-1")
+	if len(reconciler.stopped) != 0 {
+		t.Fatalf("a deleted build is forgotten: %v", reconciler.stopped)
 	}
 }
 

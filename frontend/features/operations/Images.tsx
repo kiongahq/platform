@@ -256,7 +256,7 @@ export function Images({ identity, project, resource, onNavigate }: OperationsPr
                 </button>
                 <button
                   aria-label={`Build ${row.name} now`}
-                  disabled={!writable || action.busy || unfinished(row.last_build)}
+                  disabled={!writable || action.busy || row.deleting || unfinished(row.last_build)}
                   onClick={() =>
                     void action
                       .run(() => request(`/api/v1/images/${encode(row.id)}/builds`, { method: "POST" }), `Started a build of ${row.name}.`)
@@ -365,10 +365,13 @@ function ImageDetail({
       <State loading={detail.loading && !image} error={image ? "" : detail.error} retry={detail.reload}>
         {image && (
           <>
+            {image.deleting && (
+              <p className="feedback">This image is being deleted and takes no new build. If that did not finish, choose Delete again.</p>
+            )}
             <div className="button-row">
               <button
                 className="primary"
-                disabled={!writable || action.busy || active || editing}
+                disabled={!writable || action.busy || image.deleting || active || editing}
                 onClick={() =>
                   void action
                     .run(() => request(`${path}/builds`, { method: "POST" }), "Build started.")
@@ -391,7 +394,7 @@ function ImageDetail({
                 </button>
               )}
               <button
-                disabled={!writable || action.busy || editing}
+                disabled={!writable || action.busy || image.deleting || editing}
                 onClick={() => {
                   setSourceType(image.source ? "git" : "dockerfile");
                   setEditing(true);
