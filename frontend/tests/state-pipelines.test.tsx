@@ -228,3 +228,18 @@ test("the message of a saved flow goes with the next edit", async () => {
   fireEvent.input(name(), { target: { value: "edited" } });
   assert.equal(view.queryAllByText("Saved as revision 3.").length, 0, "it is no longer what is on screen");
 });
+
+test("the buttons above the editor stand together, in line with the tabs, and one node is one node", async () => {
+  gateway({ ...PROJECT, [VALIDATE]: (body: any) => ({ ...checked(body), layers: [["train"]] }) });
+  const view = render(<PipelineEditor view="pipeline-editor" identity={admin} project="p1" resource="" onNavigate={() => {}} />);
+  const row = (await view.findByRole("button", { name: "Start from scratch" })).parentElement!;
+  assert.deepEqual([...row.children].map((button) => button.textContent), ["Start from scratch", "Back to pipelines"]);
+  assert.ok(row.matches(".page-header > .heading-actions:last-child"));
+  await view.findByText(/^2 nodes, 1 stage, valid$/);
+  fireEvent.click(view.getAllByRole("button", { name: "Remove" })[1]);
+  await view.findByText(/^1 node, 1 stage, valid$/, undefined, { timeout: 5000 });
+  const bar = view.getByRole("button", { name: "Validate" }).parentElement!;
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.toolbar > \.tabs ~ :is\(button, a\) \{ align-self: center; \}/);
+  assert.equal(bar.querySelectorAll(":scope > .tabs ~ :is(button, a)").length, 2, "a button stands lower than the tabs");
+});

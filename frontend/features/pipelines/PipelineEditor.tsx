@@ -22,6 +22,8 @@ import {
   type ViewProps,
 } from "@/features/shared/View";
 
+const counted = (list: unknown[] | undefined, word: string) => `${list?.length || 0} ${word}${list?.length === 1 ? "" : "s"}`;
+
 type Job = Entity & {
   name: string;
   kind: string;
@@ -542,14 +544,16 @@ function FlowEditor({
           <h2>{resource ? "Edit flow" : "Compose a reusable flow"}</h2>
           <p>Define jobs, dependencies and execution settings.</p>
         </div>
-        {!resource && <button type="button" onClick={() => {
-          if (dirty && !confirm("Start over with an empty pipeline? Unsaved changes will be discarded.")) return;
-          adopt({ ...defaultDefinition(definition.project_id), name: "new-pipeline", jobs: [] });
-          setDirty(true);
-        }}>Start from scratch</button>}
-        <button type="button" onClick={() => onNavigate("pipelines")}>
-          Back to pipelines
-        </button>
+        <div className="heading-actions">
+          {!resource && <button type="button" onClick={() => {
+            if (dirty && !confirm("Start over with an empty pipeline? Unsaved changes will be discarded.")) return;
+            adopt({ ...defaultDefinition(definition.project_id), name: "new-pipeline", jobs: [] });
+            setDirty(true);
+          }}>Start from scratch</button>}
+          <button type="button" onClick={() => onNavigate("pipelines")}>
+            Back to pipelines
+          </button>
+        </div>
       </header>
       <DataState
         loading={!ready}
@@ -576,7 +580,7 @@ function FlowEditor({
             <span id="pipeline-preview-status" role="status">
               {validation
                 ? validation.valid
-                  ? `${validation.request.jobs?.length || 0} nodes, ${validation.layers?.length || 0} stages, valid`
+                  ? `${counted(validation.request.jobs, "node")}, ${counted(validation.layers, "stage")}, valid`
                   : issueSummary(validation.issues, mode, validation.request?.triggers)
                 : "Validating…"}
             </span>
