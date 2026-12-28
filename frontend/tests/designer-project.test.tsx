@@ -489,6 +489,21 @@ test("no two connections get the same label", async () => {
   assert.deepEqual(labels({ a: "A", b: "B to C", c: "A to B", d: "C" }, [{ from: "a", to: "b" }, { from: "c", to: "d" }]),
     ["A to B to C (a out b)", "A to B to C (c out d)"]);
   assert.deepEqual(labels({}, [{ from: "a", to: "b", to_port: "x" }, { from: "a", to: "b", to_port: "y" }]), ["a to b (a out b x)", "a to b (a out b y)"]);
+  // Ports from a file that look alike, and ports that look like the end of another label.
+  for (const [names, edges, want] of [
+    [{ a: "Route", b: "Reply" }, [["a", "b", "true"], ["a", "b", "true\u200b"]], ["Route (true) to Reply (a true b)", "Route (true\u200b) to Reply (a true\u200b b, connection 2)"]],
+    [{}, [["a", "b", "", "x"], ["a", "b", "", "x\u00ad"], ["a", "b", "", "\u200b"], ["a", "b"]],
+      ["a to b (a out b x)", "a to b (a out b x\u00ad, connection 2)", "a to b (a out b \u200b)", "a to b (a out b, connection 4)"]],
+    [{ a: "R", b: "S", c: "R", d: "S (a out b)" }, [["a", "b"], ["a", "b", "", "z"], ["c", "d"], ["c", "d", "", "z"], ["a", "b", "", ") (c out d"]], null],
+    [{ b: "B (a out b x)" }, [["a", "b", "", "y"], ["a", "b"]], null],
+    [{ a: "A", b: "B", c: "A", d: "B (a out b x)" }, [["a", "b", "", "x) (c out d"], ["a", "b", "", "q"], ["c", "d"], ["c", "d", "", "r"]],
+      ["A to B (a out b x) (c out d) (1)", "A to B (a out b q)", "A to B (a out b x) (c out d) (3)", "A to B (a out b x) (c out d r)"]],
+  ] as [Record<string, string>, string[][], string[] | null][]) {
+    const got = labels(names, edges.map(([from, to, from_port, to_port]) => ({ from, to, from_port, to_port })));
+    if (want) assert.deepEqual(got, want);
+    const seen = got.map((label) => label.normalize("NFC").replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ").trim());
+    assert.equal(new Set(seen).size, seen.length, JSON.stringify(got));
+  }
 });
 
 // The same table is in go/internal/agentgraph/labels_test.go.

@@ -125,21 +125,20 @@ export function connectionIssue(
     return "That connection would create a cycle.";
   return "";
 }
-/** Makes every label the only one of its kind, as somebody sees them: the key follows a label that something else has as well, until none is left. */
+/** Makes every label the only one of its kind, as somebody sees them: the key follows a label that something else has as well, until none is left. A key from a file can be written like the end of another label; what still looks alike then gets its number, and no two have one number. */
 function distinct(labels: Map<string, string>) {
-  const named = new Set<string>();
-  for (let again = true; again; ) {
-    again = false;
+  const named = new Set<string>(), numbered = new Set<string>(), ids = [...labels.keys()];
+  for (;;) {
     const uses = new Map<string, number>();
     for (const label of labels.values()) uses.set(visible(label), (uses.get(visible(label)) || 0) + 1);
-    for (const [id, label] of labels)
-      if (uses.get(visible(label))! > 1 && !named.has(id)) {
-        labels.set(id, `${label} (${id})`);
-        named.add(id);
-        again = true;
-      }
+    const alike = ids.filter((id) => uses.get(visible(labels.get(id)!))! > 1);
+    const done = alike.some((id) => !named.has(id)) ? named : numbered, open = alike.filter((id) => !done.has(id));
+    if (!open.length) return labels;
+    for (const id of open) {
+      labels.set(id, `${labels.get(id)} (${done === named ? id : ids.indexOf(id) + 1})`);
+      done.add(id);
+    }
   }
-  return labels;
 }
 /** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that also names another node. */
 export function nodeLabels(nodes: GraphNode[]) {
@@ -152,8 +151,8 @@ export function connectionLabels(edges: GraphEdge[], nodeName: (id: string) => s
   const keys = new Map<GraphEdge, string>(), used = new Set<string>();
   for (const [index, edge] of edges.entries()) {
     const key = [edge.from, portOf(edge), edge.to, ...(edge.to_port && edge.to_port !== "in" ? [edge.to_port] : [])].join(" ");
-    keys.set(edge, used.has(key) ? `${key}, connection ${index + 1}` : key);
-    used.add(key);
+    keys.set(edge, used.has(visible(key)) ? `${key}, connection ${index + 1}` : key);
+    used.add(visible(key));
   }
   const labels = distinct(new Map(edges.map((edge) => {
     const port = portOf(edge) !== "out" ? ` (${portOf(edge)})` : "";
