@@ -217,7 +217,7 @@ function importIssue(graph: unknown) {
       return `the position of ${which} is not a number`;
     if (
       !optional(node.config, "object") || Array.isArray(node.config) ||
-      Object.values(node.config || {}).some((value) => !["string", "number", "boolean"].includes(typeof value))
+      Object.values(node.config || {}).some((value) => value !== null && !["string", "number", "boolean"].includes(typeof value))
     )
       return `the configuration of ${which} has a value that is not text, a number, or true or false`;
   }
@@ -230,6 +230,7 @@ function importIssue(graph: unknown) {
   }
   if (!optional(graph.name, "string") || !optional(graph.description, "string"))
     return "its name or description is not text";
+  if (!optional(graph.schema_version, "number")) return "its schema version is not a number";
   if (
     (graph.settings && (!plain(graph.settings) || Object.values(graph.settings).some((value) => !optional(value, "number")))) ||
     (graph.output && (!plain(graph.output) || (graph.output.format !== "json" && !emptyRule(graph.output)) ||
@@ -239,9 +240,30 @@ function importIssue(graph: unknown) {
   return "";
 }
 
+/** The named fields of a record that hold something. */
+const only = (value: Entity, fields: string[]) =>
+  Object.fromEntries(fields.filter((field) => value[field] !== undefined && value[field] !== null).map((field) => [field, value[field]]));
+
+/** A graph file may be as large as this, in bytes. */
+export const mostFileBytes = 2097152;
+
+/** The text of a graph file that importGraph opens again, with line breaks when
+ * there is room for them. */
+export function exportGraph(draft: GraphDraft) {
+  const { name, description, settings, output, schema_version } = draft;
+  const { nodes, edges } = graphPayload(draft);
+  const graph = { schema_version: schema_version || 2, name, description, nodes, edges, settings, output };
+  for (const space of [2, 0]) {
+    const text = JSON.stringify(graph, null, space);
+    if (new TextEncoder().encode(text).length <= mostFileBytes) return text;
+  }
+  throw new Error("This design is larger than 2 MiB, so its file could not be imported again. Shorten the texts in its nodes, then export it.");
+}
+
 /** Opens a graph file. A file that the canvas cannot draw is refused as a whole,
- * in words for the person who chose it. Everything else is left to validation,
- * which also knows the components of this Kionga. */
+ * in words for the person who chose it. Only the fields of a graph are taken:
+ * the gateway accepts no others, and nobody has checked them. Everything else is
+ * left to validation, which also knows the components of this Kionga. */
 export function importGraph(text: string, project: string): GraphDraft {
   let value: any, issue = "";
   try {
@@ -256,7 +278,20 @@ export function importGraph(text: string, project: string): GraphDraft {
   const draft = fromGraph({ graph }, project, filled(graph.name) ? graph.name : undefined);
   return {
     ...draft,
-    output: graph.output && !emptyRule(graph.output) ? graph.output : undefined,
-    nodes: draft.nodes.map((node) => ({ ...node, name: filled(node.name) ? node.name : node.id })),
+    settings: graph.settings ? only(graph.settings, ["max_steps", "timeout_seconds", "max_tokens"]) : undefined,
+    output: graph.output && !emptyRule(graph.output)
+      ? { format: "json", ...only(graph.output, ["required_keys"]) }
+      : undefined,
+    nodes: draft.nodes.map((node) => ({
+      id: node.id,
+      kind: node.kind,
+      name: filled(node.name) ? node.name : node.id,
+      x: node.x,
+      y: node.y,
+      ...only(node, ["group"]),
+      // A value without content is an empty text, as on the server.
+      config: Object.fromEntries(Object.entries(node.config).map(([key, value]) => [key, value ?? ""])),
+    })),
+    edges: draft.edges.map((edge) => ({ from: edge.from, to: edge.to, ...only(edge, ["from_port", "to_port"]) })),
   };
 }

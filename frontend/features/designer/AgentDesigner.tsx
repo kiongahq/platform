@@ -21,6 +21,8 @@ import {
   importGraph,
   graphIssues,
   graphPayload,
+  exportGraph,
+  mostFileBytes,
   graphIdentity,
   runState,
   type GraphDraft,
@@ -668,24 +670,14 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           <button onClick={() => file.current?.click()}>Import graph</button>
           <button
             onClick={() => {
-              const blob = new Blob(
-                [
-                  JSON.stringify(
-                    {
-                      schema_version: draft.schema_version || 2,
-                      name: draft.name,
-                      description: draft.description,
-                      nodes: graphPayload(draft).nodes,
-                      edges: draft.edges,
-                      settings: draft.settings,
-                      output: draft.output,
-                    },
-                    null,
-                    2,
-                  ),
-                ],
-                { type: "application/json" },
-              );
+              let text = "";
+              try {
+                text = exportGraph(draft);
+              } catch (e) {
+                setError(errorMessage(e));
+                return;
+              }
+              const blob = new Blob([text], { type: "application/json" });
               const url = URL.createObjectURL(blob),
                 link = document.createElement("a");
               link.href = url;
@@ -715,7 +707,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               upload = input.files?.[0];
             input.value = "";
             if (!upload) return;
-            if (upload.size > 2097152) {
+            if (upload.size > mostFileBytes) {
               setError("Graph imports can be at most 2 MiB.");
               return;
             }

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
+import { blankGraph, exportGraph, importGraph, mostFileBytes } from "../features/designer/graph";
 
 const originalFetch = globalThis.fetch, originalConfirm = window.confirm;
 afterEach(() => {
@@ -229,6 +230,7 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
     [{ nodes, edges: [null] }, "connection 1 does not join two nodes of the graph"],
     [{ nodes, edges: [{ ...edges[0], from_port: {} }] }, "the ports of connection 1 are not text"],
     [{ nodes, edges, description: {} }, "its name or description is not text"],
+    [{ nodes, edges, schema_version: [[1]] }, "its schema version is not a number"],
     [{ nodes, edges, settings: { max_steps: "many" } }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: { required_keys: ["a"] } }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: "json" }, "its settings or reply format cannot be read"],
@@ -290,6 +292,45 @@ test("pasting stops at the number of connections that a file may have", async ()
   fireEvent.click(view.getByRole("button", { name: "Paste nodes" }));
   await view.findByText("A design can have at most 300 connections.");
   assert.equal(view.container.querySelectorAll(".design-node").length, 4);
+});
+
+test("only the fields of a graph are taken from a file, and a value without content is an empty text", async () => {
+  const { view, save } = await designer(["p1"]);
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  // So deep that writing it out again would end the page.
+  const deep = "[".repeat(50_000) + "]".repeat(50_000);
+  const text = JSON.stringify({
+    name: "Deep", note: "deep",
+    nodes: [{ ...nodes[0], note: "deep", config: { optional: null, limit: 4 } }, nodes[1]],
+    edges: [{ ...edges[0], from_port: "out", to_port: null, note: "deep" }],
+    settings: { max_steps: 7, timeout_seconds: null, note: 1 },
+    output: { format: "json", required_keys: ["answer"], note: "deep" },
+  }).replaceAll('"note":"deep"', `"note":${deep}`);
+  fireEvent.change(input, { target: { files: [file(text)] } });
+  await waitFor(() => assert.equal(view.container.querySelector<HTMLInputElement>("#design-name")!.value, "Deep"));
+  await save();
+  const graph = saved.at(-1)!;
+  assert.deepEqual(graph.edges, [{ from: "input", to: "output", from_port: "out" }]);
+  assert.deepEqual((graph.nodes as { config: object }[])[0].config, { optional: "", limit: "4" });
+  assert.deepEqual(graph.settings, { max_steps: 7 });
+  assert.deepEqual(graph.output, { format: "json", required_keys: ["answer"] });
+  assert.ok(!JSON.stringify(graph).includes("note"));
+  assert.ok(!JSON.stringify(importGraph(text, "p1")).includes("note")); // not in the open design either
+});
+
+test("an exported file is never too large to import", () => {
+  const sized = (bytes: number) => {
+    const draft = { ...blankGraph("p1"), description: "" };
+    // An accented letter takes two bytes in a file.
+    const room = bytes - Buffer.byteLength(JSON.stringify(JSON.parse(exportGraph(draft))));
+    return { ...draft, description: "é".repeat(Math.floor(room / 2)) + "e".repeat(room % 2) };
+  };
+  const small = exportGraph(sized(1000));
+  assert.ok(small.includes("\n"));
+  const full = exportGraph(sized(mostFileBytes));
+  assert.equal(Buffer.byteLength(full), mostFileBytes);
+  assert.equal(importGraph(full, "p1").nodes.length, 2);
+  assert.throws(() => exportGraph(sized(mostFileBytes + 1)), /larger than 2 MiB/);
 });
 
 test("an exported design comes back with its name and description", async () => {
