@@ -344,21 +344,22 @@ func (p *Postgres) lockRuntime(ctx context.Context, tx pgx.Tx, exclusive bool) e
 
 // insertRun records a new queued run under the shared runtime lock, so a
 // runtime change on any replica either sees this run and refuses, or commits
-// before it. See connectionWrite.
+// before it. See connectionWrite. A run is checked before this, so whatever
+// fails here is the storage.
 func (p *Postgres) insertRun(run api.PipelineRun, action, actor string, metadata map[string]any) error {
 	ctx := context.Background()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return err
+		return unavailable(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err = p.lockRuntime(ctx, tx, false); err != nil {
-		return err
+		return unavailable(err)
 	}
 	if err = p.writeTx(ctx, tx, "pipeline_run", run.ID, run, action, actor, metadata); err != nil {
-		return err
+		return unavailable(err)
 	}
-	return tx.Commit(ctx)
+	return unavailable(tx.Commit(ctx))
 }
 
 // RecordConnectionCheck stores the result of a check of the given record. The

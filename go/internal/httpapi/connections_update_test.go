@@ -252,7 +252,7 @@ func TestUpdateActiveRuntimeIsVerifiedBeforeItChanges(t *testing.T) {
 	if moved.Code != 200 || got.Endpoint != second.URL+"/api" || got.SecretRef != "env:KIONGA_PLATFORM_SECRET_PREFECT" || got.ActivatedAt == nil || got.Status != "healthy" || got.CheckedAt == nil || checks.Load() != before+1 {
 		t.Fatalf("verified change: %d %s", moved.Code, moved.Body.String())
 	}
-	if selected := (&Server{store: repository}).activeConnection("prefect"); selected == nil || selected.Endpoint != second.URL+"/api" {
+	if selected, _ := (&Server{store: repository}).activeConnection("prefect"); selected == nil || selected.Endpoint != second.URL+"/api" {
 		t.Fatalf("active runtime: %+v", selected)
 	}
 	if strings.Contains(moved.Body.String(), "private-test-token") {
@@ -404,7 +404,7 @@ func TestRuntimeDoesNotChangeUnderARunSubmittedBeforeTheWrite(t *testing.T) {
 		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "runs_active") {
 			t.Fatalf("%s under a run submitted before the write: %d %s", name, response.Code, response.Body.String())
 		}
-		selected := (&Server{store: base}).activeConnection("prefect")
+		selected, _ := (&Server{store: base}).activeConnection("prefect")
 		if selected == nil || selected.ID != current.ID || selected.Endpoint != current.Endpoint {
 			t.Fatalf("%s changed the runtime under a queued run: %+v", name, selected)
 		}

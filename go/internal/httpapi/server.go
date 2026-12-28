@@ -686,6 +686,10 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 func (s *Server) runFor(w http.ResponseWriter, r *http.Request, action string) (api.PipelineRun, bool) {
 	a := s.authorizerFor(r)
 	run, err := s.store.Run(r.PathValue("id"))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeUnavailable(w, "reading a run", err)
+		return run, false
+	}
 	if err != nil || !a.allowed(policy.PipelineRead, runResource(run)) {
 		writeError(w, http.StatusNotFound, "not_found", "run not found")
 		return run, false
@@ -755,6 +759,10 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if previous.ExecutionMode == "functions" {
 		def, err := s.executionDefinition(previous)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeUnavailable(w, "reading the flow of a run", err)
+			return
+		}
 		if err != nil {
 			writeError(w, 409, "definition_unavailable", "Cannot check the functions in this revision.")
 			return
@@ -826,6 +834,10 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	req.OwnerSubject = runOwnerSubject(r)
 	run, err := s.store.SubmitPipeline(req, actor(r))
+	if errors.Is(err, store.ErrUnavailable) {
+		writeUnavailable(w, "recording a run", err)
+		return
+	}
 	if err != nil {
 		status := http.StatusUnprocessableEntity
 		if err == store.ErrNotFound {
@@ -1245,28 +1257,41 @@ func (s *Server) reportRealtime(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// openfaas builds the serverless client from the environment; nil when the
-// integration is not configured.
-func (s *Server) openfaas() *integrations.OpenFaaS {
+// openfaas builds the serverless client; nil when the integration is not
+// configured. With an error nobody can tell whether it is.
+func (s *Server) openfaas() (*integrations.OpenFaaS, error) {
 	base := os.Getenv("OPENFAAS_URL")
 	password := os.Getenv("OPENFAAS_PASSWORD")
-	if connection := s.activeConnection("openfaas"); connection != nil {
+	connection, err := s.activeConnection("openfaas")
+	if err != nil {
+		return nil, err
+	}
+	if connection != nil {
 		base = connection.Endpoint
-		var err error
 		password, err = connectionToken(*connection)
 		if err != nil {
-			return nil
+			return nil, nil
 		}
 	}
 	if base == "" {
-		return nil
+		return nil, nil
 	}
 	user := os.Getenv("OPENFAAS_USER")
 	if user == "" {
 		user = "admin"
 	}
 	client := integrations.NewOpenFaaS(base, user, password)
-	return &client
+	return &client, nil
+}
+
+// writeNoFunctions answers a request that needs a function engine there is none
+// for. A connection that cannot be read is not a missing one.
+func writeNoFunctions(w http.ResponseWriter, err error) {
+	if err != nil {
+		writeUnavailable(w, "reading the function engine", err)
+		return
+	}
+	writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
 }
 
 func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
@@ -1283,7 +1308,11 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 		s.listKubernetesFunctions(w, r, persisted)
 		return
 	}
-	client := s.openfaas()
+	client, err := s.openfaas()
+	if err != nil {
+		writeNoFunctions(w, err)
+		return
+	}
 	if client == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 		return
@@ -1346,9 +1375,9 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	if !s.requireResource(w, r, policy.FunctionDeploy, policy.FunctionResource(req.ProjectID, req.Name)) {
 		return
 	}
-	client := s.openfaas()
+	client, err := s.openfaas()
 	if client == nil && !kubernetesMode() {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+		writeNoFunctions(w, err)
 		return
 	}
 	if err := enforceFunctionResources(s.store, principal(r), req); err != nil {
@@ -1452,9 +1481,9 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		client := s.openfaas()
+		client, err := s.openfaas()
 		if client == nil {
-			writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+			writeNoFunctions(w, err)
 			return
 		}
 		if err := client.DeleteFunction(r.Context(), name); err != nil {
@@ -1474,9 +1503,9 @@ func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	client := s.functionRuntime(project)
+	client, err := s.functionRuntime(project)
 	if client == nil {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+		writeNoFunctions(w, err)
 		return
 	}
 
@@ -1500,9 +1529,9 @@ func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runtime := s.functionRuntime(project)
+	runtime, err := s.functionRuntime(project)
 	if runtime == nil {
-		writeError(w, http.StatusConflict, "not_configured", "OPENFAAS_URL is not configured")
+		writeNoFunctions(w, err)
 		return
 	}
 

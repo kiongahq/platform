@@ -141,7 +141,7 @@ func TestKubernetesFunctionInvokeHonorsTheCallersDeadline(t *testing.T) {
 	previous := functionHTTPClient
 	functionHTTPClient = &http.Client{Timeout: 100 * time.Millisecond}
 	defer func() { functionHTTPClient = previous }()
-	runtime := (&Server{}).functionRuntime(project)
+	runtime, _ := (&Server{}).functionRuntime(project)
 	if runtime == nil {
 		t.Fatal("no Kubernetes function runtime")
 	}

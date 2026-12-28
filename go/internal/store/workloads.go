@@ -494,8 +494,8 @@ func (p *Postgres) UpsertPipelineDefinition(definitionID string, req api.UpsertP
 	if err != nil {
 		return api.PipelineDefinition{}, err
 	}
-	if !p.exists("project", req.ProjectID) {
-		return api.PipelineDefinition{}, ErrNotFound
+	if err := p.mustExist("project", req.ProjectID); err != nil {
+		return api.PipelineDefinition{}, err
 	}
 	if definitionID == "" {
 		for _, existing := range p.PipelineDefinitions() {
@@ -535,8 +535,8 @@ func (p *Postgres) UpsertFunction(req api.DeployFunctionRequest, owner, actor st
 	if err := ValidateFunctionRequest(req); err != nil {
 		return api.Function{}, err
 	}
-	if !p.exists("project", req.ProjectID) {
-		return api.Function{}, ErrNotFound
+	if err := p.mustExist("project", req.ProjectID); err != nil {
+		return api.Function{}, err
 	}
 	now := time.Now().UTC()
 	for _, fn := range p.Functions() {

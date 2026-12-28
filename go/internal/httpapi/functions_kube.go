@@ -47,18 +47,19 @@ type functionInvoker interface {
 
 // functionRuntime returns the invoker for this install, or nil when no
 // function runtime is configured.
-func (s *Server) functionRuntime(project string) functionInvoker {
+func (s *Server) functionRuntime(project string) (functionInvoker, error) {
 	if kubernetesMode() {
 		access, err := s.kube()
 		if err != nil {
-			return nil
+			return nil, nil
 		}
-		return kubeFunctions{access: access, project: project}
+		return kubeFunctions{access: access, project: project}, nil
 	}
-	if client := s.openfaas(); client != nil {
-		return client
+	client, err := s.openfaas()
+	if client == nil {
+		return nil, err // not client: a nil pointer in an interface is not nil
 	}
-	return nil
+	return client, nil
 }
 
 func interceptorURL() string {

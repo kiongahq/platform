@@ -106,7 +106,7 @@ func tokenOwnerProjects(ctx context.Context, repository store.Repository, value 
 		return scoped, nil
 	}
 	if err != nil {
-		return map[string]bool{}, err
+		return map[string]bool{}, fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
 	current := make(map[string]bool, len(access.ProjectIDs))
 	for _, id := range access.ProjectIDs {

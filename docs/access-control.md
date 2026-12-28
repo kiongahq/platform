@@ -352,6 +352,11 @@ A run or an agent is checked against what its owner already uses. If the owner's
 projects, grant, runs or agents cannot be read, the gateway answers 503 and starts
 nothing. "Check run" then says which check to try again.
 
+The same holds for the flow, the previous run of a rerun, the owner of each function
+and the connection that says which engine runs it. A schedule whose owner's access
+cannot be read starts nothing for that time. It never runs with the roles of the local
+administrator instead.
+
 If the policies, groups, access profile, projects, runs or entries that decide a
 page cannot be read, a log query answers 503 and an open stream ends with an `error`
 event. Neither moves the reader's position, so asking again, or connecting again

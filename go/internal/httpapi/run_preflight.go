@@ -110,9 +110,12 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 	} else {
 		result.add("concurrent runs", "pass", "Within your concurrent run quota.")
 	}
-	engineReady := s.prefectConfigured() || (req.DefinitionID != "" && kubernetesExecutorEnabled())
+	_, engineReady, engineErr := s.activePrefect()
+	engineReady = engineReady || (req.DefinitionID != "" && kubernetesExecutorEnabled())
 	if req.DefinitionID == "" {
-		if engineReady {
+		if engineErr != nil {
+			result.unread("engine", unreadEngine, engineErr)
+		} else if engineReady {
 			result.add("engine", "pass", "The pipeline engine is configured.")
 		} else {
 			result.add("engine", "fail", "No pipeline engine is configured (set PREFECT_API_URL or activate a Prefect connection on the Platform page).")
@@ -270,6 +273,8 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 	if overrides.RerunFromRunID != "" {
 		previous, err := s.store.Run(overrides.RerunFromRunID)
 		switch {
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			result.unread("rerun from failure", "The platform could not read the previous run.", err)
 		case err != nil || previous.ProjectID != req.ProjectID:
 			result.add("rerun from failure", "fail", "The previous run was not found in this project.")
 		case previous.DefinitionID != definition.ID:
@@ -317,21 +322,31 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		switch {
 		case err != nil:
 			log.Printf("preflight: checking function owners for %s failed: %v", definition.ID, err)
-			result.add("functions", "fail", "Could not check which project owns each function. Try again.")
+			result.unread("functions", "The platform could not check which project owns each function.", err)
 		case len(missing) > 0:
 			result.add("functions", "fail", "Not deployed in this project: "+strings.Join(missing, ", ")+". Deploy them here or update the flow.")
 		}
 	}
+	functions := definition.ExecutionMode == "functions"
+	if functions {
+		var runtime functionInvoker
+		runtime, engineErr = s.functionRuntime(definition.ProjectID)
+		engineReady = runtime != nil
+	}
 	switch {
-	case definition.ExecutionMode == "functions" && s.functionRuntime(definition.ProjectID) == nil:
+	case engineErr != nil && !engineReady:
+		result.unread("engine", unreadEngine, engineErr)
+	case functions && !engineReady:
 		result.add("engine", "fail", "OpenFaaS is not configured (set OPENFAAS_URL or activate an OpenFaaS connection on the Platform page).")
-	case definition.ExecutionMode != "functions" && !engineReady:
+	case !engineReady:
 		result.add("engine", "fail", "No pipeline engine is configured (set PREFECT_API_URL or activate a Prefect connection on the Platform page).")
 	default:
 		result.add("engine", "pass", "An execution engine is configured for this flow.")
 	}
 	return result
 }
+
+const unreadEngine = "The platform could not read which engine runs this."
 
 func lockReason(locked bool, field string) string {
 	if !locked {

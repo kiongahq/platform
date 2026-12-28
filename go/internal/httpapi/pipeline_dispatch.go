@@ -39,6 +39,16 @@ func (s *Server) executionDefinition(run api.PipelineRun) (api.PipelineDefinitio
 	return definition, nil
 }
 
+// loadProblem says why the flow of a run could not be loaded. A run keeps its
+// messages, so what the storage said stays in the gateway log.
+func loadProblem(runID string, err error) string {
+	if !errors.Is(err, store.ErrUnavailable) {
+		return err.Error()
+	}
+	log.Printf("pipelines: run %s: reading its flow failed: %v", runID, err)
+	return "The platform could not read the flow, so nothing started. Retry the run."
+}
+
 // ApplyNodeOverrides returns jobs with one run's node overrides applied and,
 // when nodes were selected, only the selected nodes plus everything they
 // depend on.
@@ -124,14 +134,11 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 	if run.ExecutionMode == "functions" {
 		definition, err := s.executionDefinition(run)
 		if err != nil {
-			failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: err.Error()}, "system")
+			failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: loadProblem(run.ID, err)}, "system")
 			return failed
 		}
-		if s.functionRuntime(run.ProjectID) == nil {
-			for _, job := range definition.Jobs {
-				run, _ = s.reportStep(run.ID, api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: "Not run: no function runtime is configured (Kubernetes, or OPENFAAS_URL / an OpenFaaS connection on Compose)"}, "system")
-			}
-			return run
+		if runtime, err := s.functionRuntime(run.ProjectID); runtime == nil {
+			return s.failWithoutFunctions(run, definition, err)
 		}
 		runCtx, done := s.startRunExecution(run.ID)
 		go func() {
@@ -143,7 +150,15 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 	if run.DefinitionID != "" && kubernetesExecutorEnabled() {
 		return s.dispatchKubernetes(run)
 	}
-	if !s.prefectConfigured() {
+	engine, configured, err := s.activePrefect()
+	if err != nil {
+		log.Printf("pipelines: run %s: %v", run.ID, err)
+		if failed, err := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "submit-to-engine", Status: "failed", Message: "The platform could not read which engine runs this, so nothing started. Retry the run."}, "system"); err == nil {
+			return failed
+		}
+		return run
+	}
+	if !configured {
 		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "submit-to-engine", Status: "failed", Message: "The pipeline engine is not configured (PREFECT_API_URL); the run was recorded but cannot execute."}, "system")
 		return failed
 	}
@@ -153,7 +168,7 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 	if run.DefinitionID != "" {
 		definition, err := s.executionDefinition(run)
 		if err != nil {
-			failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: err.Error()}, "system")
+			failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: loadProblem(run.ID, err)}, "system")
 			return failed
 		}
 		payload := map[string]any{"id": definition.ID, "revision": definition.Revision, "sha256": definition.SHA256, "jobs": definition.Jobs}
@@ -166,7 +181,7 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 		parameters["definition"] = payload
 		flowName = "pipeline-definition"
 	}
-	engineID, err := s.prefectClient().CreateFlowRun(ctx, flowName, "kionga", run.Name, parameters)
+	engineID, err := engine.CreateFlowRun(ctx, flowName, "kionga", run.Name, parameters)
 	if err != nil {
 		// The engine's address stays in the log, its answer goes nowhere: a
 		// failure page can hold anything, secrets included.
@@ -180,9 +195,26 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 	return run
 }
 
+// failWithoutFunctions ends a run that has no function engine, so that it does
+// not wait for one.
+func (s *Server) failWithoutFunctions(run api.PipelineRun, definition api.PipelineDefinition, err error) api.PipelineRun {
+	message := "Not run: no function runtime is configured (Kubernetes, or OPENFAAS_URL / an OpenFaaS connection on Compose)"
+	if err != nil {
+		log.Printf("pipelines: run %s: %v", run.ID, err)
+		message = unreadEngine + " Nothing started. Retry the run."
+	}
+	for _, job := range definition.Jobs {
+		if failed, err := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: message}, "system"); err == nil {
+			run = failed
+		}
+	}
+	return run
+}
+
 func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRun, definition api.PipelineDefinition) {
-	client := s.functionRuntime(run.ProjectID)
+	client, err := s.functionRuntime(run.ProjectID)
 	if client == nil {
+		s.failWithoutFunctions(run, definition, err)
 		return
 	}
 	report := func(req api.UpdateRunStepRequest) {

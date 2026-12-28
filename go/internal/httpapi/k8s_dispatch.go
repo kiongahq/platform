@@ -87,7 +87,7 @@ func (s *Server) dispatchKubernetes(run api.PipelineRun) api.PipelineRun {
 	}
 	definition, err := s.executionDefinition(run)
 	if err != nil {
-		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: err.Error()}, "system")
+		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: loadProblem(run.ID, err)}, "system")
 		return failed
 	}
 	maxParallel := 0
