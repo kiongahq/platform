@@ -3,6 +3,7 @@ package k8sexec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -48,7 +49,21 @@ type cluster struct {
 }
 
 func newCluster(outcome func(node, attempt string) (bool, int32, string)) *cluster {
-	return &cluster{client: fake.NewSimpleClientset(), outcome: outcome, started: map[string]time.Time{}}
+	c := &cluster{client: fake.NewSimpleClientset(), outcome: outcome, started: map[string]time.Time{}}
+	// Like Kubernetes, give every Job a UID.
+	made := 0
+	c.client.PrependReactor("create", "jobs", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		job := action.(kubetesting.CreateAction).GetObject().(*batchv1.Job).DeepCopy()
+		c.mu.Lock()
+		made++
+		job.UID = types.UID(fmt.Sprintf("job-%d", made))
+		c.mu.Unlock()
+		if err := c.client.Tracker().Create(batchv1.SchemeGroupVersion.WithResource("jobs"), job, job.Namespace); err != nil {
+			return true, nil, err
+		}
+		return true, job, nil
+	})
+	return c
 }
 
 func (c *cluster) finish(ctx context.Context) {
@@ -312,6 +327,72 @@ func TestEveryAttemptHasItsOwnJob(t *testing.T) {
 }
 
 // What Kubernetes says about a Job can name its accounts and admission rules.
+// A name does not say whose Job it is. What cannot be told apart is left alone.
+func TestOnlyTheJobOfThisAttemptIsWatchedAndRemoved(t *testing.T) {
+	jobs := batchv1.SchemeGroupVersion.WithResource("jobs")
+	run, charge := api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}, []api.PipelineJob{{Name: "charge", Kind: "container", Image: "img", Retries: 2}}
+	other := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: JobName("run-1", "charge", 1), Namespace: "kionga-prj-1", UID: "other", Labels: map[string]string{"kionga.dev/run": "run-0"}}}
+	stays := func(t *testing.T, c *cluster) {
+		t.Helper()
+		for _, action := range c.client.Actions() {
+			if action.GetVerb() == "delete" {
+				t.Errorf("a Job of somebody else was to be deleted: %+v", action)
+			}
+		}
+	}
+
+	for name, stop := range map[string]bool{"no answer about it": false, "cancelled meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(nil)
+			if err := c.client.Tracker().Add(other.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			asked := 0
+			c.client.PrependReactor("get", "jobs", func(kubetesting.Action) (bool, runtime.Object, error) {
+				if asked++; asked > createTries || stop && asked > 1 {
+					return false, nil, nil
+				}
+				if stop {
+					cancel()
+				}
+				return true, nil, errors.New("connection refused")
+			})
+			rec := &recorder{}
+			failures := executorFor(c).Run(ctx, run, charge, nil, rec, 1)
+			stays(t, c)
+			last := rec.steps[len(rec.steps)-1]
+			if !stop && (last.Status != "failed" || failures["charge"] == nil || !strings.Contains(last.Message, "nobody can tell whether it finished")) {
+				t.Errorf("%v %+v", failures, last)
+			}
+			if stop && (last.Status != "skipped" || strings.Contains(last.Message, "was deleted")) {
+				t.Errorf("%+v", last)
+			}
+		})
+	}
+
+	t.Run("it takes the name", func(t *testing.T) {
+		c := newCluster(nil)
+		c.client.PrependReactor("get", "jobs", func(action kubetesting.Action) (bool, runtime.Object, error) {
+			object, err := c.client.Tracker().Get(jobs, action.GetNamespace(), action.(kubetesting.GetAction).GetName())
+			if err != nil {
+				return true, nil, err
+			}
+			// Even with the same labels, and done, it is another Job.
+			replaced := object.(*batchv1.Job).DeepCopy()
+			replaced.UID, replaced.Status.Conditions = "other", []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			return true, replaced, nil
+		})
+		rec := &recorder{}
+		executorFor(c).Run(t.Context(), run, charge, nil, rec, 1)
+		stays(t, c)
+		if last := rec.steps[len(rec.steps)-1]; last.Status != "failed" || last.Attempt != 1 || !strings.Contains(last.Message, "another Job has taken the name kionga-prj-1/"+other.Name) {
+			t.Errorf("%+v", last)
+		}
+	})
+}
+
 func TestJobEventsKeepTheirDetailsInTheLog(t *testing.T) {
 	c := newCluster(func(string, string) (bool, int32, string) { return true, 0, "Completed" })
 	ctx, cancel := context.WithCancel(t.Context())
@@ -406,6 +487,9 @@ func TestCancelDeletesActiveJobAndStartsNoFurtherNode(t *testing.T) {
 			options := action.(interface{ GetDeleteOptions() metav1.DeleteOptions }).GetDeleteOptions()
 			if options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationBackground {
 				t.Fatalf("Job deleted without background propagation: %+v", options)
+			}
+			if options.Preconditions == nil || options.Preconditions.UID == nil || *options.Preconditions.UID != "job-1" {
+				t.Fatalf("Job deleted by its name only: %+v", options)
 			}
 			deleted = true
 		}

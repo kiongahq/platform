@@ -262,7 +262,11 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 			// Recheck ownership before every attempt: pinned retries, reruns
 			// and scheduled runs reuse a saved flow, and a name can change
 			// hands between attempts while a retry waits out its backoff.
-			missing, checkErr := s.unownedFunctions(run.ProjectID, []api.PipelineJob{job})
+			function, checkErr := s.store.Function(job.Function)
+			owned := checkErr == nil && function.ProjectID == run.ProjectID
+			if errors.Is(checkErr, store.ErrNotFound) {
+				checkErr = nil
+			}
 			timedOut, unchecked = false, checkErr != nil
 			switch {
 			case checkErr != nil:
@@ -273,7 +277,7 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 				// a failed attempt so the step can retry.
 				log.Printf("pipelines: run %s step %s: checking the owner of function %s failed: %v", run.ID, job.Name, job.Function, checkErr)
 				err = checkErr
-			case len(missing) > 0:
+			case !owned:
 				err := fmt.Errorf("function %s is not deployed in this project", job.Function)
 				report(api.UpdateRunStepRequest{Step: job.Name, Status: "failed", Message: err.Error(), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
 				return nil, err
@@ -293,7 +297,7 @@ func (s *Server) executeFunctionPipeline(ctx context.Context, run api.PipelineRu
 					if json.Unmarshal(raw, &output) != nil {
 						output = string(raw)
 					}
-					s.keepOutput(run, job.Name, output)
+					s.keepOutput(run, job.Name, output, function.UpdatedAt)
 					report(api.UpdateRunStepRequest{Step: job.Name, Status: "succeeded", Message: fmt.Sprintf("function %s completed (%d bytes)", job.Function, len(raw)), Attempt: attempt, WorkloadKind: "openfaas-call", WorkloadID: job.Function})
 					return output, nil
 				}
@@ -363,13 +367,18 @@ func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob,
 	if !sameJSON(parameters, previous.Parameters) && len(parameters)+len(previous.Parameters) > 0 {
 		return nil, nil, rerunRefusal("The previous run used other parameters. Use the same ones, or run the whole flow instead.")
 	}
-	changed := changedSteps(flow.Jobs, jobs)
+	changed := changedSteps(flow.Jobs, jobs, nil)
 	var kept functionOutputs
 	functions := previous.ExecutionMode == "functions"
 	if functions {
 		if kept, err = store.GetDoc[functionOutputs](s.store, functionOutputsKind, previous.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, nil, err
 		}
+		redeployed, err := s.redeployedSteps(previous, jobs, changed, kept)
+		if err != nil {
+			return nil, nil, err
+		}
+		changed = changedSteps(flow.Jobs, jobs, redeployed)
 	}
 	out, unkept, again := map[string]any{}, map[string]bool{}, map[string]bool{}
 	for _, step := range previous.Steps {
@@ -412,16 +421,40 @@ func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob,
 	return out, sortedNames(again), nil
 }
 
-// changedSteps tells for each of jobs whether it, or a step before it, does other
-// work than the step of that name in before.
-func changedSteps(before, jobs []api.PipelineJob) map[string]bool {
+// redeployedSteps names the steps that succeeded and look unchanged, but whose
+// function was deployed again since: the same name can now do other work.
+func (s *Server) redeployedSteps(previous api.PipelineRun, jobs []api.PipelineJob, changed map[string]bool, kept functionOutputs) (map[string]bool, error) {
+	succeeded, redeployed := map[string]bool{}, map[string]bool{}
+	for _, step := range previous.Steps {
+		succeeded[step.Name] = step.Status == "succeeded"
+	}
+	for _, job := range jobs {
+		if !succeeded[job.Name] || changed[job.Name] {
+			continue
+		}
+		deployed, known := kept.Deployed[job.Name]
+		if !known {
+			return nil, rerunRefusal("Nobody recorded which deployment of function " + job.Function + " the previous run used. Run the whole flow instead.")
+		}
+		function, err := s.store.Function(job.Function)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		redeployed[job.Name] = err != nil || !function.UpdatedAt.Equal(deployed)
+	}
+	return redeployed, nil
+}
+
+// changedSteps tells for each of jobs whether it, or a step before it, is one of
+// redeployed or does other work than the step of that name in before.
+func changedSteps(before, jobs []api.PipelineJob, redeployed map[string]bool) map[string]bool {
 	old := map[string]api.PipelineJob{}
 	for _, job := range before {
 		old[job.Name] = work(job)
 	}
 	changed := map[string]bool{}
 	for _, job := range jobs {
-		changed[job.Name] = !sameJSON(old[job.Name], work(job))
+		changed[job.Name] = redeployed[job.Name] || !sameJSON(old[job.Name], work(job))
 	}
 	for range jobs { // the list need not be in the order of the work
 		for _, job := range jobs {
@@ -452,6 +485,8 @@ func sameJSON(a, b any) bool {
 type functionOutputs struct {
 	ProjectID string         `json:"project_id"`
 	Steps     map[string]any `json:"steps"`
+	// Deployed says when the function that did a step had been deployed.
+	Deployed map[string]time.Time `json:"deployed"`
 }
 
 const (
@@ -459,22 +494,26 @@ const (
 	maxFunctionOutputBytes = 1 << 20 // of one run
 )
 
-// keepOutput stores what a step returned. When that fails the run goes on, and a
-// rerun that needs the output says that it is missing.
-func (s *Server) keepOutput(run api.PipelineRun, step string, output any) {
+// keepOutput stores what a step returned, and which deployment of its function
+// returned it. When that fails the run goes on, and a rerun that needs one of them
+// says that it is missing.
+func (s *Server) keepOutput(run api.PipelineRun, step string, output any, deployed time.Time) {
+	large := false
 	_, err := store.UpdateDoc(s.store, functionOutputsKind, run.ID, func(kept functionOutputs, _ bool) (functionOutputs, error) {
-		if kept.Steps == nil {
-			kept = functionOutputs{ProjectID: run.ProjectID, Steps: map[string]any{}}
+		if kept.Deployed == nil {
+			kept = functionOutputs{ProjectID: run.ProjectID, Steps: map[string]any{}, Deployed: map[string]time.Time{}}
 		}
-		kept.Steps[step] = output
+		kept.Steps[step], kept.Deployed[step] = output, deployed
 		text, err := json.Marshal(kept)
-		if err == nil && len(text) > maxFunctionOutputBytes {
-			err = errors.New("the outputs of the run are larger than 1 MiB")
+		if large = err == nil && len(text) > maxFunctionOutputBytes; large {
+			delete(kept.Steps, step)
 		}
 		return kept, err
 	}, "", "system")
 	if err != nil {
 		log.Printf("pipelines: run %s: the output of step %s was not kept: %v", run.ID, step, err)
+	} else if large {
+		log.Printf("pipelines: run %s: the output of step %s was not kept: the outputs of the run are larger than 1 MiB", run.ID, step)
 	}
 }
 

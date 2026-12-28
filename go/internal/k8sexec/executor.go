@@ -220,9 +220,9 @@ func (e *Executor) runNode(ctx context.Context, run api.PipelineRun, job api.Pip
 		}
 		workload := spec.Namespace + "/" + spec.Name
 		if err := e.create(ctx, spec); err != nil {
-			if ctx.Err() != nil || errors.Is(err, errOutcomeUnknown) {
-				// Make sure that a Job that did get created does not keep running.
-				e.deleteJob(spec.Namespace, spec.Name)
+			// Make sure that a Job that did get created does not keep running.
+			if !e.deleteJob(spec) {
+				workload = ""
 			}
 			if ctx.Err() != nil {
 				return nil, e.cancelled(ctx, job, attempt, workload, reporter)
@@ -237,6 +237,9 @@ func (e *Executor) runNode(ctx context.Context, run api.PipelineRun, job api.Pip
 			return nil, nil
 		}
 		if ctx.Err() != nil {
+			if !e.deleteJob(spec) {
+				workload = ""
+			}
 			return nil, e.cancelled(ctx, job, attempt, workload, reporter)
 		}
 		lastErr = err
@@ -260,18 +263,19 @@ const createTries = 5
 
 // create returns nil once the Job of this attempt exists. It may exist although
 // the answer got lost, so asking again is safe. When the answer stays away, the Job
-// may even have done its work. The error is meant for the run's readers.
+// may even have done its work. The error is meant for the run's readers. The UID
+// of the Job goes into spec, since a name alone does not say whose Job it is.
 func (e *Executor) create(ctx context.Context, spec *batchv1.Job) error {
 	for try := 1; ; try++ {
-		_, err := e.Client.BatchV1().Jobs(spec.Namespace).Create(ctx, spec, metav1.CreateOptions{})
+		made, err := e.Client.BatchV1().Jobs(spec.Namespace).Create(ctx, spec, metav1.CreateOptions{})
 		exists := apierrors.IsAlreadyExists(err)
 		if exists {
-			var found *batchv1.Job
-			if found, err = e.Client.BatchV1().Jobs(spec.Namespace).Get(ctx, spec.Name, metav1.GetOptions{}); err == nil && !sameAttempt(found, spec) {
+			if made, err = e.Client.BatchV1().Jobs(spec.Namespace).Get(ctx, spec.Name, metav1.GetOptions{}); err == nil && !sameAttempt(made, spec) {
 				return fmt.Errorf("Kubernetes already has another Job named %s/%s. Remove it, then retry the run", spec.Namespace, spec.Name)
 			}
 		}
 		if err == nil {
+			spec.UID = made.UID
 			return nil
 		}
 		log.Printf("create Job %s/%s: %v", spec.Namespace, spec.Name, err)
@@ -330,15 +334,31 @@ func (e *Executor) cancelled(ctx context.Context, job api.PipelineJob, attempt i
 // deleteJob removes a Job and, with background propagation, its pods. A
 // delete without a propagation policy orphans the pods, which keeps GPUs
 // and CPUs busy after cancellation. It uses its own context because the
-// run's context is already cancelled.
-func (e *Executor) deleteJob(namespace, name string) {
+// run's context is already cancelled. It removes only the Job of this attempt:
+// one with the UID that create found or, when create got no answer, one with
+// this attempt's labels. It reports false when it left a Job alone.
+func (e *Executor) deleteJob(spec *batchv1.Job) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	background := metav1.DeletePropagationBackground
-	err := e.Client.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &background})
-	if err != nil && !apierrors.IsNotFound(err) {
-		log.Printf("delete Job %s/%s: %v", namespace, name, err)
+	jobs, uid := e.Client.BatchV1().Jobs(spec.Namespace), spec.UID
+	if uid == "" {
+		found, err := jobs.Get(ctx, spec.Name, metav1.GetOptions{})
+		if err != nil {
+			log.Printf("look for Job %s/%s to delete it: %v", spec.Namespace, spec.Name, err)
+			return false
+		}
+		if !sameAttempt(found, spec) {
+			return false
+		}
+		uid = found.UID
 	}
+	background := metav1.DeletePropagationBackground
+	err := jobs.Delete(ctx, spec.Name, metav1.DeleteOptions{PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &uid}})
+	if err != nil && !apierrors.IsNotFound(err) {
+		log.Printf("delete Job %s/%s: %v", spec.Namespace, spec.Name, err)
+		return false
+	}
+	return true
 }
 
 func intPtr(value int) *int { return &value }
@@ -378,7 +398,6 @@ func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.Pipeli
 		current, err := e.Client.BatchV1().Jobs(created.Namespace).Get(ctx, created.Name, metav1.GetOptions{})
 		if err != nil {
 			if ctx.Err() != nil {
-				e.deleteJob(created.Namespace, created.Name)
 				return "", ctx.Err()
 			}
 			if apierrors.IsNotFound(err) {
@@ -393,10 +412,12 @@ func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.Pipeli
 				return "", fmt.Errorf("Kubernetes no longer answers about Job %s, so %w", workload, errOutcomeUnknown)
 			}
 			if err := e.sleep(ctx, e.poll()); err != nil {
-				e.deleteJob(created.Namespace, created.Name)
 				return "", err
 			}
 			continue
+		}
+		if current.UID != created.UID {
+			return "", fmt.Errorf("another Job has taken the name %s, so %w", workload, errOutcomeUnknown)
 		}
 		silentSince = time.Time{}
 		pods, _ := e.Client.CoreV1().Pods(created.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + created.Name})
@@ -414,7 +435,6 @@ func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.Pipeli
 			}
 		}
 		if err := e.sleep(ctx, e.poll()); err != nil {
-			e.deleteJob(created.Namespace, created.Name)
 			return "", err
 		}
 	}

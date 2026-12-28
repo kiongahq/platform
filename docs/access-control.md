@@ -183,9 +183,11 @@ be read once the rerun is recorded, the rerun ends as failed: without it nobody 
 tell which steps succeeded, and they would run again. The gateway keeps what the
 functions of a run return, up to 1 MiB for one run, until every step has succeeded. A
 rerun continues with those outputs, and is refused when a step needs one that was not
-kept. A schedule whose owner's access
-cannot be read starts nothing for that time. It never runs with the roles of the local
-administrator instead.
+kept. A step whose function was deployed again since runs again, with every step after
+it, because the same name can now do other work.
+
+A schedule whose owner's access cannot be read starts nothing for that time. It never
+runs with the roles of the local administrator instead.
 
 If the policies, groups, access profile, projects, runs or entries that decide a
 page cannot be read, a log query answers 503 and an open stream ends with an `error`

@@ -229,7 +229,8 @@ func TestRerunStartsNothingWithoutThePreviousRun(t *testing.T) {
 	defer engine.Close()
 	t.Setenv("PREFECT_API_URL", engine.URL)
 	t.Setenv("OPENFAAS_URL", engine.URL)
-	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: f.p1, Name: "not-deployed", Image: "registry.example/score:1"}, "eve", "eve"); err != nil {
+	function, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: f.p1, Name: "not-deployed", Image: "registry.example/score:1"}, "eve", "eve")
+	if err != nil {
 		t.Fatal(err)
 	}
 	cluster := kubefake.NewSimpleClientset()
@@ -256,6 +257,9 @@ func TestRerunStartsNothingWithoutThePreviousRun(t *testing.T) {
 			if _, err = f.repo.UpdateRunStep(previous.ID, api.UpdateRunStepRequest{Step: step, Status: status}, "system"); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if name == "functions" { // as the gateway does when a function has answered
+			(&Server{store: f.repo}).keepOutput(previous, "a", "done", function.UpdatedAt)
 		}
 		// rerun returns the run as it ends, and how often its engine was asked for work.
 		rerun := func(repo store.Repository, from string) (api.PipelineRun, int64) {
@@ -320,6 +324,10 @@ func TestDamagedRevisionStaysOutOfTheRun(t *testing.T) {
 	text, _ := json.Marshal(run)
 	if err != nil || run.Status != "failed" || !strings.Contains(string(text), "Retry the run.") || strings.Contains(string(text), "json:") {
 		t.Errorf("%v: %s", err, text)
+	}
+	// A rerun of it must not say that nobody recorded the flow.
+	if _, _, err = (&Server{store: f.repo}).finishedSteps(run, nil, nil); !errors.Is(err, store.ErrUnavailable) {
+		t.Errorf("a rerun of it: %v", err)
 	}
 }
 
@@ -413,10 +421,10 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 	rows := map[string]any{"a": map[string]any{"rows": 7.0}}
 
 	previous, calls := run("")
-	if previous.Status != "failed" || len(calls["extract"]) != 1 || !reflect.DeepEqual(kept(previous.ID), functionOutputs{ProjectID: f.p1, Steps: rows}) {
+	if previous.Status != "failed" || len(calls["extract"]) != 1 || !reflect.DeepEqual(kept(previous.ID).Steps, rows) {
 		t.Fatalf("the first run: %+v %v, kept %+v", previous, calls, kept(previous.ID))
 	}
-	server.keepOutput(previous, "large", strings.Repeat("x", maxFunctionOutputBytes))
+	server.keepOutput(previous, "large", strings.Repeat("x", maxFunctionOutputBytes), time.Now())
 	if !reflect.DeepEqual(kept(previous.ID).Steps, rows) {
 		t.Error("an output that is too large replaced what was kept")
 	}
@@ -446,6 +454,29 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 			t.Errorf("the rerun: %s, calls %v", text, calls)
 		}
 	}
+	// Where no step needs an output, it is no reason to refuse that it was not kept.
+	alone := []api.PipelineJob{jobs[0], jobs[1]}
+	alone[1].DependsOn = nil
+	large := kept(previous.ID)
+	server.keepOutput(previous, "a", strings.Repeat("x", maxFunctionOutputBytes), large.Deployed["a"])
+	lost("The output of a was not kept, and a later step needs it. Run the whole flow instead.")
+	if out, changed, err := server.finishedSteps(previous, alone, nil); err != nil || len(changed) != 0 || len(out) != 1 {
+		t.Errorf("%v %v %v", out, changed, err)
+	}
+
+	// The same function name can do other work after it was deployed again.
+	server.keepOutput(previous, "a", rows["a"], large.Deployed["a"])
+	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: f.p1, Name: "extract", Image: "registry.example/x:1"}, "eve", "eve"); err != nil {
+		t.Fatal(err)
+	}
+	result := server.preflight(f.person, request(previous.ID))
+	if checks, _ := json.Marshal(result.Checks); !result.Allowed || len(result.ReusedNodes) != 0 || !strings.Contains(string(checks), "Changed since that run, themselves or a step before them: a.") {
+		t.Errorf("Check run after a deployment: %v %s", result.ReusedNodes, checks)
+	}
+	if rerun, calls := run(previous.ID); rerun.Status != "succeeded" || len(calls["extract"]) != 1 || len(calls["score"]) != 1 {
+		t.Errorf("the rerun after a deployment: %+v, calls %v", rerun, calls)
+	}
+
 	if _, err = store.UpdateDoc(f.repo, functionOutputsKind, previous.ID, func(any, bool) (any, error) { return "damaged", nil }, "", "system"); err != nil {
 		t.Fatal(err)
 	}
@@ -453,13 +484,7 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 	if err = f.repo.DeleteDocument(functionOutputsKind, previous.ID, "", "system"); err != nil {
 		t.Fatal(err)
 	}
-	lost("The output of a was not kept, and a later step needs it. Run the whole flow instead.")
-
-	// Where no step needs it, the missing output is no reason to refuse.
-	flow.Jobs[1].DependsOn = nil
-	if out, changed, err := server.finishedSteps(previous, flow.Jobs, nil); err != nil || len(changed) != 0 || len(out) != 1 {
-		t.Errorf("%v %v %v", out, changed, err)
-	}
+	lost("Nobody recorded which deployment of function extract the previous run used. Run the whole flow instead.")
 }
 
 // A result may stand in for a step only when the step would do the same work again.
