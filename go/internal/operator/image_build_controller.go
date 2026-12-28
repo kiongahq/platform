@@ -162,6 +162,10 @@ func (r *ImageBuildReconciler) start(ctx context.Context, build *kiongav1.Kionga
 	if err := validateImageBuild(build); err != nil {
 		return ctrl.Result{}, err
 	}
+	// Checked before the queue: a refused build may wait for a slot as well.
+	if first := apimeta.FindStatusCondition(build.Status.Conditions, conditionStartRefused); first != nil && r.now().Sub(first.LastTransitionTime.Time) >= imageBuildStartLimit {
+		return ctrl.Result{}, invalid(conditionStartRefused, "the build could not start in the hour after Kubernetes first refused it, because of a quota or a policy in the workload namespace, or too many requests; start a new build once that is solved")
+	}
 	gitSecret, err := r.checkGitSecret(ctx, build)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -178,8 +182,10 @@ func (r *ImageBuildReconciler) start(ctx context.Context, build *kiongav1.Kionga
 	if err := controllerutil.SetControllerReference(build, job, r.Scheme()); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.saveDockerfile(ctx, build, name); err != nil {
-		return r.refused(ctx, build, err)
+	if err := r.saveDockerfile(ctx, build, name); startRefused(err) {
+		return r.refused(ctx, build, err), nil
+	} else if err != nil {
+		return ctrl.Result{}, err
 	}
 	started := r.now()
 	build.Status.JobName, build.Status.StartedAt = name, &started
@@ -193,18 +199,15 @@ func (r *ImageBuildReconciler) start(ctx context.Context, build *kiongav1.Kionga
 	case apierrors.IsAlreadyExists(err):
 		// An earlier attempt created it. The next pass reads and follows it.
 		return ctrl.Result{RequeueAfter: time.Second}, nil
-	case apierrors.IsForbidden(err), apierrors.IsTooManyRequests(err):
+	case startRefused(err):
 		// Kubernetes says that there is no Job, so the start is taken back. That
 		// is written here: the status may now equal the one of the last attempt.
 		build.Status.JobName, build.Status.StartedAt = "", nil
-		result, err := r.refused(ctx, build, err)
-		if bad := (errInvalid{}); errors.As(err, &bad) {
-			return result, err
+		result := r.refused(ctx, build, err)
+		if err := r.Status().Update(ctx, build); err != nil {
+			return ctrl.Result{}, err
 		}
-		if written := r.Status().Update(ctx, build); written != nil {
-			return ctrl.Result{}, written
-		}
-		return result, err
+		return result, nil
 	case apierrors.IsInvalid(err):
 		log.FromContext(ctx).Error(err, "the build Job is invalid", "imageBuild", build.Name)
 		return ctrl.Result{}, invalid("JobInvalid", "Kubernetes did not accept the build; the operator's log has the reason")
@@ -216,20 +219,24 @@ func (r *ImageBuildReconciler) start(ctx context.Context, build *kiongav1.Kionga
 	return ctrl.Result{}, nil
 }
 
-// refused reports a quota or an admission policy that stops a build before it
-// has a Job. It can clear, so the build tries again, for an hour. The API
-// server's text names internal objects, so it stays in the operator's log.
-func (r *ImageBuildReconciler) refused(ctx context.Context, build *kiongav1.KiongaImageBuild, err error) (ctrl.Result, error) {
-	if !apierrors.IsForbidden(err) {
-		return ctrl.Result{}, err
-	}
+// startRefused reports an answer that says that Kubernetes created nothing: a
+// quota, an admission policy or too many requests.
+func startRefused(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsTooManyRequests(err)
+}
+
+// refused reports that Kubernetes stopped a build before it has a Job. It can
+// clear, so the build tries again, for an hour. The API server's text names
+// internal objects, so it stays in the operator's log.
+func (r *ImageBuildReconciler) refused(ctx context.Context, build *kiongav1.KiongaImageBuild, err error) ctrl.Result {
 	log.FromContext(ctx).Error(err, "the build was refused", "imageBuild", build.Name)
-	if first := apimeta.FindStatusCondition(build.Status.Conditions, conditionStartRefused); first != nil && r.now().Sub(first.LastTransitionTime.Time) >= imageBuildStartLimit {
-		return ctrl.Result{}, invalid(conditionStartRefused, "Kubernetes refused to start the build for an hour, because of a quota or a policy in the workload namespace; start a new build once that is solved")
+	reason := "a quota or a policy in the workload namespace"
+	if apierrors.IsTooManyRequests(err) {
+		reason = "too many requests"
 	}
 	apimeta.SetStatusCondition(&build.Status.Conditions, metav1.Condition{Type: conditionStartRefused, Status: metav1.ConditionTrue, Reason: "Refused", Message: "Kubernetes refuses to start the build", LastTransitionTime: r.now(), ObservedGeneration: build.Generation})
-	r.report(build, kiongav1.ImageBuildPending, metav1.ConditionUnknown, conditionStartRefused, "waiting: Kubernetes refuses to start the build, because of a quota or a policy in the workload namespace")
-	return ctrl.Result{RequeueAfter: 3 * imageBuildPoll}, nil
+	r.report(build, kiongav1.ImageBuildPending, metav1.ConditionUnknown, conditionStartRefused, "waiting: Kubernetes refuses to start the build, because of "+reason)
+	return ctrl.Result{RequeueAfter: 3 * imageBuildPoll}
 }
 
 // succeeded finishes a build whose container ended well and named its image.
@@ -490,6 +497,8 @@ func (r *ImageBuildReconciler) job(build *kiongav1.KiongaImageBuild, name, gitSe
 	return newBuildJob(r.Config, request)
 }
 
+// buildPods are the pods that the Job itself made. Anyone who may create a pod
+// can give it the Job's label.
 func buildPods(ctx context.Context, reader client.Reader, job *batchv1.Job) ([]corev1.Pod, error) {
 	var pods corev1.PodList
 	if err := reader.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{"job-name": job.Name}); err != nil {

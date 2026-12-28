@@ -122,8 +122,9 @@ builds applications and functions from source:
 - The start is recorded before the Job exists. A build whose Job disappears
   before its result was read, or never appears, ends as failed with an unknown
   result. It is never started a second time.
-- When a quota or a policy refuses the Job, the build says so and tries again
-  for an hour. Meanwhile it takes no slot, so other builds go ahead.
+- When a quota, a policy or too many requests keep Kubernetes from creating the
+  Job, the build says so and tries again. Meanwhile it takes no slot, so other
+  builds go ahead. An hour after the first refusal it ends as failed.
 - A build has an hour. Kubernetes keeps its log for a day after it ends; a
   cancelled build's log goes at once.
 - The annotation `kionga.dev/cancel-requested: "true"` cancels a build.

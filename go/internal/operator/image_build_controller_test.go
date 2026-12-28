@@ -81,12 +81,7 @@ func endImageJob(t *testing.T, c client.Client, build string, conditions []batch
 	if err := c.Status().Update(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
-	controller := true
-	object := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-x", Namespace: testNamespace, Labels: map[string]string{"job-name": job.Name},
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: &controller}}},
-		Status: pod,
-	}
+	object := jobPod(job)
 	if err := c.Create(context.Background(), object); err != nil {
 		t.Fatal(err)
 	}
@@ -557,9 +552,7 @@ func TestCancelKeepsAnImageThatOnlyThePodReports(t *testing.T) {
 			if status == nil {
 				return
 			}
-			job, controller := imageJob(t, base, "pod-1"), true
-			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-x", Namespace: testNamespace, Labels: map[string]string{"job-name": job.Name},
-				OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: &controller}}}, Status: *status}
+			pod := jobPod(imageJob(t, base, "pod-1"))
 			if err := base.Create(context.Background(), pod); err != nil {
 				t.Fatal(err)
 			}
@@ -644,12 +637,14 @@ func TestRefusedImageBuildJobWaitsAndHidesKubernetesText(t *testing.T) {
 
 // Whatever is refused, a build does not wait for ever, and nobody waits for it.
 func TestRefusedImageBuildEndsAndBlocksNobody(t *testing.T) {
-	for _, refused := range []string{"Job", "ConfigMap"} {
+	quota := apierrors.NewForbidden(schema.GroupResource{Resource: "things"}, "first", errors.New("exceeded quota"))
+	busy := apierrors.NewTooManyRequests("exceeded rate", 1)
+	for refused, answer := range map[string]error{"Job": quota, "ConfigMap": quota, "Job, busy": busy, "ConfigMap, busy": busy} {
 		base := testClient(testScheme(t), inlineBuild("first", 0), inlineBuild("second", 1))
 		c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
 			_, job := object.(*batchv1.Job)
-			if job == (refused == "Job") && strings.HasPrefix(object.GetName(), "first") {
-				return apierrors.NewForbidden(schema.GroupResource{Resource: "things"}, object.GetName(), errors.New("exceeded quota"))
+			if job == strings.HasPrefix(refused, "Job") && strings.HasPrefix(object.GetName(), "first") {
+				return answer
 			}
 			return inner.Create(ctx, object, options...)
 		}})
@@ -669,14 +664,73 @@ func TestRefusedImageBuildEndsAndBlocksNobody(t *testing.T) {
 		}
 		now = now.Add(time.Second)
 		reconcileOnce(t, reconciler, "first")
-		if status := storedBuild(t, c, "first").Status; status.Phase != kiongav1.ImageBuildFailed || !strings.Contains(status.Message, "for an hour") || strings.Contains(status.Message, "exceeded") {
+		if status := storedBuild(t, c, "first").Status; status.Phase != kiongav1.ImageBuildFailed || !strings.Contains(status.Message, "in the hour after") || strings.Contains(status.Message, "exceeded") {
 			t.Fatalf("%s: %+v", refused, status)
 		}
 	}
 }
 
-// An answer that is no refusal of this build takes the start back as well, and
-// is tried again without a word to the user.
+// The hour also ends for a refused build that waits for a slot by then.
+func TestRefusedImageBuildEndsWhileItWaitsForASlot(t *testing.T) {
+	base, refuse := testClient(testScheme(t), inlineBuild("first", 0), inlineBuild("second", 1)), true
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
+		if refuse && strings.HasPrefix(object.GetName(), "first") {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "jobs"}, object.GetName(), errors.New("exceeded quota"))
+		}
+		return inner.Create(ctx, object, options...)
+	}})
+	reconciler, now := imageReconciler(c, 1), imageBuildEpoch.Add(time.Hour)
+	reconciler.Now = func() time.Time { return now }
+	reconcileOnce(t, reconciler, "first")
+	reconcileOnce(t, reconciler, "second") // takes the only slot
+	refuse = false
+	now = now.Add(imageBuildStartLimit - time.Second)
+	reconcileOnce(t, reconciler, "first")
+	if status := storedBuild(t, c, "first").Status; condition(status.Conditions, ConditionBuild).Reason != "WaitingForSlot" {
+		t.Fatalf("before the hour is over: %+v", status)
+	}
+	now = now.Add(time.Second)
+	reconcileOnce(t, reconciler, "first")
+	if status := storedBuild(t, c, "first").Status; status.Phase != kiongav1.ImageBuildFailed || condition(status.Conditions, ConditionBuild).Reason != conditionStartRefused {
+		t.Fatalf("after the hour: %+v", status)
+	}
+}
+
+// A pod with the label of a Job says nothing about the Job unless it is its own.
+func TestImageDigestComesFromThePodsOfTheJob(t *testing.T) {
+	other := "sha256:" + strings.Repeat("e", 64)
+	for name, own := range map[string]bool{"finished": true, "cancelled": false} {
+		c := testClient(testScheme(t), inlineBuild("own-1", 0))
+		reconciler := imageReconciler(c, 1)
+		reconcileOnce(t, reconciler, "own-1")
+		for _, owner := range []string{"", "another-job"} {
+			pod := jobPod(imageJob(t, c, "own-1"))
+			pod.Name = "a-" + owner + "x" // listed before the pod of the Job
+			if pod.OwnerReferences[0].UID = types.UID(owner); owner == "" {
+				pod.OwnerReferences = nil
+			}
+			if err := c.Create(context.Background(), pod); err != nil {
+				t.Fatal(err)
+			}
+			pod.Status = terminated(corev1.ContainerStateTerminated{Message: other})
+			if err := c.Status().Update(context.Background(), pod); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := ""
+		if own {
+			want = completeImageJob(t, c, "own-1", "a")
+		} else {
+			cancelBuild(t, c, "own-1")
+		}
+		reconcileOnce(t, reconciler, "own-1")
+		if status := storedBuild(t, c, "own-1").Status; !strings.HasSuffix(status.Image, want) || (status.Image != "") != own || (status.Phase == kiongav1.ImageBuildCancelled) == own {
+			t.Errorf("%s: %+v", name, status)
+		}
+	}
+}
+
+// Too many requests take the start back as well, and the build says so.
 func TestBusyKubernetesStartsTheImageBuildLater(t *testing.T) {
 	base, busy := testClient(testScheme(t), inlineBuild("busy-1", 0)), true
 	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
@@ -686,8 +740,11 @@ func TestBusyKubernetesStartsTheImageBuildLater(t *testing.T) {
 		return inner.Create(ctx, object, options...)
 	}})
 	reconciler := imageReconciler(c, 1)
-	if reconcileAgain(t, reconciler, "busy-1") == nil {
-		t.Fatal("the error must be returned, to try again")
+	if result := reconcileOnce(t, reconciler, "busy-1"); result.RequeueAfter == 0 {
+		t.Fatal("a refused build looks again")
+	}
+	if status := storedBuild(t, base, "busy-1").Status; status.JobName != "" || !strings.Contains(status.Message, "too many requests") {
+		t.Fatalf("status: %+v", status)
 	}
 	busy = false
 	reconcileOnce(t, reconciler, "busy-1")

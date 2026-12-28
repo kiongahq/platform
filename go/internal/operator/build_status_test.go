@@ -19,6 +19,13 @@ func builtImage(digit string) string {
 	return "registry.example.net/kionga/team-a-billing@sha256:" + strings.Repeat(digit, 64)
 }
 
+// jobPod is a pod as Kubernetes makes one for a Job.
+func jobPod(job *batchv1.Job) *corev1.Pod {
+	controller := true
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-x", Namespace: job.Namespace, Labels: map[string]string{"job-name": job.Name},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: &controller}}}}
+}
+
 // finishBuild completes a build Job and has its pod report the image digest.
 func finishBuild(t *testing.T, c client.Client, jobName, digit string) {
 	t.Helper()
@@ -28,7 +35,7 @@ func finishBuild(t *testing.T, c client.Client, jobName, digit string) {
 	if err := c.Status().Update(context.Background(), &job); err != nil {
 		t.Fatal(err)
 	}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: jobName + "-x", Namespace: testNamespace, Labels: map[string]string{"job-name": jobName}}}
+	pod := jobPod(&job)
 	if err := c.Create(context.Background(), pod); err != nil {
 		t.Fatal(err)
 	}

@@ -201,11 +201,11 @@ func jobFinished(job *batchv1.Job, kind batchv1.JobConditionType) bool {
 // buildDigest reads the digest the build script wrote to its termination
 // message.
 func buildDigest(ctx context.Context, reader client.Reader, job *batchv1.Job) (string, error) {
-	var pods corev1.PodList
-	if err := reader.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{"job-name": job.Name}); err != nil {
+	pods, err := buildPods(ctx, reader, job)
+	if err != nil {
 		return "", err
 	}
-	for _, pod := range pods.Items {
+	for _, pod := range pods {
 		for _, container := range pod.Status.ContainerStatuses {
 			terminated := container.State.Terminated
 			if container.Name != buildContainer || terminated == nil || terminated.ExitCode != 0 {
