@@ -385,10 +385,18 @@ function FlowEditor({
   // Changes with every edit, so it tells whether an answer still fits the source.
   const latest = useRef(validate);
   latest.current = validate;
+  // Buttons change the flow without an input event, so the change itself is noted here.
+  function edited() {
+    setDirty(true);
+    // It described the flow as it was sent.
+    notes.clear("save");
+  }
   function patch(patch: Partial<Definition>) {
+    edited();
     setDefinition((current) => ({ ...current, ...patch }));
   }
   function patchJob(index: number, patch: Partial<Job>) {
+    edited();
     setDefinition((current) => ({
       ...current,
       jobs: current.jobs.map((job, i) =>
@@ -510,11 +518,7 @@ function FlowEditor({
         <form
           id="pipeline-definition-form"
           onSubmit={save}
-          onInput={() => {
-            setDirty(true);
-            // It described the flow as it was sent.
-            notes.clear("save");
-          }}
+          onInput={edited}
           onChange={() => setDirty(true)}
         >
           <div className="toolbar">

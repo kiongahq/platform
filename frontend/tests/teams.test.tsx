@@ -791,6 +791,135 @@ test("sending a message posts {to, text} with the worker id, and clears the box 
   assert.equal(box.value, "");
   assert.deepEqual(bodies[1], { to: "atw-f", text: "Please also check the logout path" });
 });
+test("a message never goes to somebody else when its recipient stops while it is written", async () => {
+  const state = liveRun({ workers: [coordinator, { ...fixer, status: "running" }, { ...fixer, id: "atw-r", agent: "reviewer", status: "running" }] });
+  const view = openRun();
+  await rowLoaded(view, "bug-fixer");
+  const source = await stream(), to = () => view.getByLabelText("To") as HTMLSelectElement;
+  await waitFor(() => assert.equal(view.getByLabelText("Message").matches(":disabled"), false));
+  const send = () => view.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+  const stops = async (...ids: string[]) => {
+    state.workers = state.workers.map((worker) => (ids.includes(worker.id) ? { ...worker, status: "failed" } : worker));
+    act(() => source.emit("run", { seq: state.events.length + 1, type: "worker.failed", worker_id: ids[0] }));
+    state.events.push({ seq: state.events.length + 1, type: "worker.failed", worker_id: ids[0] });
+    await waitFor(() => ok(![...to().options].some((option) => ids.includes(option.value))));
+  };
+  // Nobody was chosen by hand here. The text still belongs to the one it was written for.
+  assert.equal(to().value, "atw-c");
+  fill(view, "Message", "For the coordinator");
+  await stops("atw-c");
+  assert.equal(to().value, "");
+  ok(send().disabled);
+  fill(view, "To", "atw-f");
+  assert.equal(send().disabled, false);
+  fill(view, "Message", "Only for the bug fixer");
+  await stops("atw-f");
+  view.getByText("bug-fixer can no longer receive messages. Choose who gets this one.");
+  assert.equal(to().value, "");
+  fireEvent.submit(view.container.querySelector("#team-send-message")!);
+  await view.findByText("Choose who gets this message.");
+  assert.equal(calls.filter((call) => call.method === "POST").length, 0);
+  assert.equal((view.getByLabelText("Message") as HTMLTextAreaElement).value, "Only for the bug fixer", "the text stays");
+  fill(view, "Message", "");
+  assert.equal(to().value, "atw-r", "without a text there is nothing to misdirect");
+});
+test("a run leaves the screen when access to it ends, also after it is over", async () => {
+  for (const refusedPath of [RUN, `${RUN}/workers`]) {
+    liveRun({ run: { status: "succeeded", report: "Secret result" }, workers: [{ ...coordinator, status: "completed" }], events: [{ seq: 1, type: "run.finished", preview: "x" }] });
+    const answer = globalThis.fetch;
+    let status = 200;
+    globalThis.fetch = (async (input: any, init: any) => (status !== 200 && String(input) === refusedPath ? json({ message: `Answer ${status}` }, status) : answer(input, init))) as typeof fetch;
+    const view = openRun();
+    await waitFor(() => assert.match(view.container.querySelector("#team-run-connection")!.textContent || "", /finished/));
+    const again = () => act(() => { window.dispatchEvent(new window.Event("kionga:refresh")); });
+    status = 503; again();
+    await view.findByText("Answer 503");
+    ok(view.container.querySelector("#team-workers"), "a passing fault leaves the run");
+    status = 403; again();
+    await view.findByText("Answer 403");
+    ok(!view.container.querySelector("#team-workers"), refusedPath);
+    ok(!view.container.querySelector("#team-run-status"));
+    cleanup();
+  }
+});
+test("a log that is refused takes the run away with the gateway's reason", async () => {
+  liveRun();
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any) => (/events\?after=/.test(String(input)) ? json({ message: "Not your project" }, 403) : answer(input, init))) as typeof fetch;
+  const view = openRun();
+  await view.findByText("Not your project");
+  ok(!view.container.querySelector("#team-workers"));
+});
+test("a run that ended is noticed without the stream, and its last state is asked for until it comes", async () => {
+  const realTimeout = globalThis.setTimeout, realInterval = globalThis.setInterval;
+  globalThis.setInterval = ((work: () => void, ms = 0) => realInterval(work, ms === 10000 ? 60 : ms)) as typeof setInterval;
+  globalThis.setTimeout = ((work: () => void, ms = 0) => realTimeout(work, ms === 2000 ? 30 : ms)) as typeof setTimeout;
+  try {
+    const state = liveRun();
+    const view = openRun();
+    await rowLoaded(view, "bug-fixer");
+    const source = await stream();
+    const answer = globalThis.fetch;
+    let failures = 0;
+    globalThis.fetch = (async (input: any, init: any) =>
+      String(input) === RUN && state.done && failures++ < 3 ? json({ message: "busy" }, 503) : answer(input, init)) as typeof fetch;
+    state.run = { ...state.run, status: "succeeded" };
+    state.done = true;
+    await waitFor(() => assert.match(view.container.querySelector("#team-run-connection")!.textContent || "", /finished/));
+    ok(source.closed, "nothing is read any more");
+    await waitFor(() => assert.match(statusOf(view) || "", /succeeded/i));
+    ok(failures > 3);
+    assert.equal(view.queryAllByText("busy").length, 0);
+  } finally { cleanup(); globalThis.setTimeout = realTimeout; globalThis.setInterval = realInterval; }
+});
+test("the last state is still asked for when a newer read fails in place of the one that was waiting", async () => {
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((work: () => void, ms = 0) => realTimeout(work, ms === 2000 ? 30 : ms)) as typeof setTimeout;
+  try {
+    const state = liveRun();
+    const view = openRun();
+    await rowLoaded(view, "bug-fixer");
+    const source = await stream(), answer = globalThis.fetch;
+    let reads = 0, release = () => {};
+    globalThis.fetch = (async (input: any, init: any) => {
+      if (String(input) !== RUN) return answer(input, init);
+      reads++;
+      if (reads === 1) await new Promise<void>((done) => { release = done; });
+      return reads === 2 ? json({ message: "busy" }, 503) : answer(input, init);
+    }) as typeof fetch;
+    state.run = { ...state.run, status: "succeeded" };
+    source.emit("end", { status: "succeeded" });
+    await waitFor(() => assert.equal(reads, 1));
+    window.dispatchEvent(new window.Event("kionga:refresh"));
+    await waitFor(() => assert.equal(view.queryAllByText("busy").length, 1));
+    release();
+    await waitFor(() => assert.match(statusOf(view) || "", /succeeded/i));
+    assert.equal(view.queryAllByText("busy").length, 0);
+  } finally { cleanup(); globalThis.setTimeout = realTimeout; }
+});
+test("no stream is opened when the end was found while the first page was on its way", async () => {
+  const realInterval = globalThis.setInterval;
+  globalThis.setInterval = ((work: () => void, ms = 0) => realInterval(work, ms === 10000 ? 60 : ms)) as typeof setInterval;
+  try {
+    liveRun({ events: [{ seq: 1, type: "run.started", ts: "2026-12-27T08:00:00Z" }] });
+    const answer = globalThis.fetch;
+    let pages = 0, release = () => {};
+    globalThis.fetch = (async (input: any, init: any) => {
+      if (!/events\?after=/.test(String(input))) return answer(input, init);
+      if (++pages > 1) return json({ events: [], done: true });
+      await new Promise<void>((done) => { release = done; });
+      return json({ events: [], done: false });
+    }) as typeof fetch;
+    FakeEventSource.last = null;
+    const view = openRun();
+    const connection = () => view.container.querySelector("#team-run-connection")?.textContent || "";
+    await waitFor(() => assert.match(connection(), /finished/));
+    release();
+    await new Promise((done) => setTimeout(done, 40));
+    ok(!FakeEventSource.last, "the run is over");
+    assert.match(connection(), /finished/);
+  } finally { cleanup(); globalThis.setInterval = realInterval; }
+});
 test("a person cannot message failed or cancelled workers, or any worker of a finished run", async () => {
   liveRun({ workers: [coordinator, { ...fixer, status: "failed" }, { ...fixer, id: "atw-x", agent: "reviewer", status: "cancelled" }, { ...fixer, id: "atw-d", agent: "writer", status: "completed" }] });
   const running = openRun();

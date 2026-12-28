@@ -210,3 +210,52 @@ test("an image that is uploaded after its article was closed says where it is", 
   await settle();
   assert.deepEqual(said, ["The image is in the media library. Its article was closed before the image could be added."]);
 });
+
+test("members and images leave the screen when the studio refuses them", async () => {
+  const member = { subject: "bo", display_name: "Bo", email: "bo@example.com", role: "author", disabled: false };
+  for (const [Page, address, answer, text] of [
+    [AuthorsView, "members", { can_manage: true, items: [member] }, "Bo"],
+    [MediaView, "media", { items: [{ id: "m1", alt: "A bicycle", width: 1, height: 1 }] }, "A bicycle"],
+  ] as const) {
+    let now: unknown = answer;
+    gateway({ [`GET /api/v1/editorial/${address}`]: () => now, "PUT /api/v1/editorial/members/bo": {} });
+    const view = render(studio(<Page />));
+    const shown = () => view.container.innerHTML.includes(text);
+    await waitFor(() => assert.ok(shown(), address));
+    if (Page === AuthorsView) {
+      now = refused("Bad gateway", 502);
+      fireEvent.change(view.getByLabelText("Role for Bo"), { target: { value: "editor" } });
+      await view.findByText("Bad gateway");
+      assert.ok(shown(), "a passing fault leaves the list");
+      now = refused("You are no longer a member", 403);
+      fireEvent.click(view.getByRole("button", { name: "Retry" }));
+      await view.findByText("You are no longer a member");
+      assert.ok(!shown() && !view.container.innerHTML.includes("bo@example.com"));
+      assert.equal(view.queryAllByRole("button", { name: "Add member" }).length, 0);
+    } else {
+      const sent = uploads();
+      now = refused("You are no longer a member", 403);
+      fireEvent.drop(view.container.querySelector(".media-drop")!, { dataTransfer: { files: [file("photo.png")] } });
+      await waitFor(() => assert.equal(sent.length, 1));
+      await act(async () => { sent[0].end(200, { file: { media_id: "m2" } }); });
+      await view.findByText("You are no longer a member");
+      assert.ok(!shown());
+    }
+    view.unmount();
+  }
+});
+
+test("a cover that is still uploading does not replace the cover of a restored revision", async () => {
+  const sent = uploads();
+  const { view, summary } = await open({ [`POST ${POST}/revisions/1/restore`]: { ...post, revision: 4, summary: "Restored", cover: { media_id: "old", alt: "" } } });
+  fireEvent.change(view.container.querySelector("#ed-cover-file")!, { target: { files: [file("late.png")] } });
+  await waitFor(() => assert.equal(sent.length, 1));
+  fireEvent.click(view.getByRole("button", { name: "History" }));
+  const dialog = await view.findByRole("dialog", { name: "Revision history", hidden: true });
+  fireEvent.click(dialog.querySelector('[data-restore="1"]')!);
+  await waitFor(() => assert.equal(summary.value, "Restored"));
+  await act(async () => { sent[0].end(200, { file: { media_id: "late" } }); });
+  await settle();
+  const covers = [...view.container.querySelectorAll<HTMLImageElement>('img[src^="/media/blog/"]')].map((image) => image.getAttribute("src"));
+  assert.deepEqual(covers, ["/media/blog/old/480"]);
+});

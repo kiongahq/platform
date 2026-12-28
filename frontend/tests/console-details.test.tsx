@@ -52,6 +52,17 @@ test("the run page shows why a step has no time", async () => {
   assert.deepEqual(times("train"), ["Not started yet", "—"]);
 });
 
+test("a run can be tried again once it has ended, not while it waits or works", async () => {
+  for (const [status, wanted] of [["queued", ["Cancel run"]], ["running", ["Cancel run"]], ["succeeded", ["Retry whole run"]], ["failed", ["Retry whole run"]], ["cancelled", ["Retry whole run"]]] as const) {
+    const run = { id: "run-1", name: "nightly", status, project_id: "p1", created_at: "2026-12-27T10:00:00Z", steps: [] };
+    globalThis.fetch = async (input) => reply(String(input).endsWith("/pipelines/runs/run-1") ? run : { items: [] });
+    const view = render(<Pipelines view="pipelines" identity={identity} project="" resource="run-1" onNavigate={() => {}} />);
+    const offered = () => [...view.container.querySelectorAll("button")].map((button) => button.textContent).filter((text) => /^(Cancel|Retry whole) run$/.test(text || ""));
+    await waitFor(() => assert.deepEqual(offered(), wanted, status));
+    view.unmount();
+  }
+});
+
 test("each empty table of the container agents says what is missing", async () => {
   globalThis.fetch = async () => reply({ items: [] });
   for (const [writes, agents] of [[true, "No agent is deployed yet. Use Deploy agent to add one."], [false, "No agent is deployed yet."]] as const) {

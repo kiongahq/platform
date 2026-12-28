@@ -251,3 +251,9 @@ test("a deletion that is refused after the person has moved on is still reported
     assert.equal(view.queryByText(/Detach the policies/)?.textContent, undefined);
   }
 });
+
+test("opening another page leaves the filters of this one behind", async () => {
+  const view = shell("logs", { search: "?project=p1&q=typed&run_id=r9", fixtures: { "/api/v1/project-options": { items: [{ id: "p1", name: "One" }] } } });
+  fireEvent.click(await navigation(view).findByRole("link", { name: "Pipelines" }));
+  assert.deepEqual(pushed, ["/console/pipelines?project=p1"]);
+});
