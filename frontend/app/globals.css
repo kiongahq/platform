@@ -289,6 +289,8 @@ button, .button, .button-link { white-space: nowrap; }
   #agent-designer .component-picker { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   #agent-designer .component-picker .field { grid-column: 1 / -1; }
   .table-wrap table th:first-child, .table-wrap table td:first-child, .table-scroll table th:first-child, .table-scroll table td:first-child { min-width: 140px; }
+  /* The first column is sticky and narrow: a long name wraps instead of running under the next one. */
+  .table-wrap table td:first-child .text-button, .table-scroll table td:first-child .text-button { white-space: normal; }
   .table-wrap td:last-child:has(button), .table-scroll td:last-child:has(button) { min-width: 144px; }
   .table-wrap td:last-child .button-row, .table-scroll td:last-child .button-row { min-width: 120px; max-width: 160px; }
 }
