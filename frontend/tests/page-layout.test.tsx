@@ -339,11 +339,15 @@ test("open details close, and never move to another record without a name of its
   }
   // One name at a time says as little: another record can have it after a reload.
   for (const table of tables) {
-    const view = render(table([same(a)]));
+    const view = render(table([]));
     const open = () => view.container.querySelectorAll(".row-details").length;
-    fireEvent.click(view.container.querySelector(".details-toggle")!);
-    view.rerender(table([same(b)]));
-    assert.equal(open(), 0, "the details moved to another record with the name");
+    for (const shared of [{ name: "Shared" }, { key: "shared" }, { subject: "shared" }]) {
+      view.rerender(table([{ ...a, ...shared }]));
+      fireEvent.click(view.container.querySelector(".details-toggle")!);
+      assert.equal(open(), 1);
+      view.rerender(table([{ ...b, ...shared }]));
+      assert.equal(open(), 0, `the details moved to another record with the ${Object.keys(shared)[0]}`);
+    }
     for (const known of [{ id: "r1" }, { name: "Shared", created_at: "2026-01-01T00:00:00Z" }]) {
       view.rerender(table([{ ...a, ...known }]));
       fireEvent.click(view.container.querySelector(".details-toggle")!);
