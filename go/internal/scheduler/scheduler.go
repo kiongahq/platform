@@ -198,6 +198,9 @@ func (s *Scheduler) recordClaim(definitionID string, index int, slot time.Time, 
 		current.RunID = runID
 		if submitErr != nil {
 			current.Error = submitErr.Error()
+			if errors.Is(submitErr, store.ErrUnavailable) {
+				current.Error = store.ErrUnavailable.Error() // the cause is for the log
+			}
 		}
 		return current, nil
 	}, "schedule.slot_fired", "scheduler")

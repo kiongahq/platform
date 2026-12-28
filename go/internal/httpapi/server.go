@@ -724,6 +724,10 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 		writeDenied(w, *deny)
 		return
 	}
+	if check.unavailable != nil {
+		writeUnavailable(w, "checking a run before it starts", check.unavailable)
+		return
+	}
 	if !check.Allowed {
 		status := http.StatusUnprocessableEntity
 		for _, item := range check.Checks {
@@ -1260,7 +1264,7 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := enforceFunctionResources(s.store, principal(r), req); err != nil {
-		writeError(w, http.StatusForbidden, "resource_not_provisioned", err.Error())
+		writeOverGrant(w, "resource_not_provisioned", err)
 		return
 	}
 	// Refuse another project's name before taking the write lock, so a
@@ -1268,7 +1272,7 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	// as below, so a caller at quota cannot tell whether a name is taken.
 	if owner, err := s.store.Function(req.Name); err == nil && owner.ProjectID != req.ProjectID {
 		if err := enforceFunctionQuota(s.store, principal(r)); err != nil {
-			writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
+			writeOverGrant(w, "quota_exceeded", err)
 			return
 		}
 		writeNameTaken(w, errNameTaken, req.Name)
@@ -1289,7 +1293,7 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	if isNew || existing.ProjectID != req.ProjectID {
 		if err := enforceFunctionQuota(s.store, principal(r)); err != nil {
-			writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
+			writeOverGrant(w, "quota_exceeded", err)
 			return
 		}
 	}

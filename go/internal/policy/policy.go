@@ -734,11 +734,20 @@ func cleanList(values []string) []string {
 
 // NormalizeStored is Normalize for a stored policy. It returns only the problems
 // with what the policy decides: a statement that was lost or cannot match may
-// have been a denial. A missing name or sid changes no decision.
-func NormalizeStored(p *Policy) Issues {
-	return slices.DeleteFunc(Normalize(p, nil), func(issue Issue) bool {
+// have been a denial. A missing name or sid changes no decision. Saving removes
+// blank condition values, so a stored one is damage: without it, the condition
+// would be gone and an allow statement would cover more.
+func NormalizeStored(p *Policy, knownProfiles []string) Issues {
+	var issues Issues
+	blank := func(value string) bool { return strings.TrimSpace(value) == "" }
+	for i, statement := range p.Statements {
+		if c := statement.Conditions; c != nil && (slices.ContainsFunc(c.IPCIDR, blank) || slices.ContainsFunc(c.ResourceProfile, blank)) {
+			issues = append(issues, Issue{Field: fmt.Sprintf("statements[%d].conditions", i), Message: "a value is empty"})
+		}
+	}
+	return append(issues, slices.DeleteFunc(Normalize(p, knownProfiles), func(issue Issue) bool {
 		return !strings.HasPrefix(issue.Field, "statements") || strings.HasSuffix(issue.Field, ".sid")
-	})
+	})...)
 }
 
 // Grants lists the (action, resource) pairs a policy's allow statements

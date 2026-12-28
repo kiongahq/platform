@@ -58,14 +58,6 @@ func writeFieldIssues(w http.ResponseWriter, issues policy.Issues) {
 	writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "validation_error", "message": issues.Error(), "details": issues})
 }
 
-func profileNames() []string {
-	out := []string{}
-	for _, profile := range store.ResourceProfiles() {
-		out = append(out, profile.Name)
-	}
-	return out
-}
-
 // ---- catalog, explain, effective --------------------------------------------
 
 func (s *Server) iamCatalog(w http.ResponseWriter, _ *http.Request) {
@@ -95,7 +87,7 @@ func (s *Server) iamCatalog(w http.ResponseWriter, _ *http.Request) {
 			{"key": "resource_tags", "description": "Project tags must all match: template, framework, accelerator, profile, owner."},
 			{"key": "resource_profile", "description": "request.resource_profile must be one of these profiles."},
 		},
-		"profiles": profileNames(),
+		"profiles": store.ResourceProfileNames(),
 	})
 }
 
@@ -177,8 +169,8 @@ func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 		ctx.Time = parsed.UTC()
 	}
 	if profile := strings.TrimSpace(query.Get("resource_profile")); profile != "" {
-		if !slices.Contains(profileNames(), profile) {
-			issues = append(issues, policy.Issue{Field: "resource_profile", Message: "unknown resource profile; use one of " + strings.Join(profileNames(), ", ")})
+		if !slices.Contains(store.ResourceProfileNames(), profile) {
+			issues = append(issues, policy.Issue{Field: "resource_profile", Message: "unknown resource profile; use one of " + strings.Join(store.ResourceProfileNames(), ", ")})
 		}
 		ctx.ResourceProfile = profile
 	}
@@ -403,7 +395,7 @@ func (s *Server) iamSavePolicy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p := policy.Policy{ID: id, Name: req.Name, Description: req.Description, Statements: req.Statements}
-	issues := policy.Normalize(&p, profileNames())
+	issues := policy.Normalize(&p, store.ResourceProfileNames())
 	switch {
 	case policy.ReservedID(id):
 		issues = append(policy.Issues{{Field: "id", Message: "the kionga- prefix is reserved for built-in role baselines, which cannot be changed"}}, issues...)

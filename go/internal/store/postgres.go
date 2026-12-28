@@ -120,6 +120,14 @@ func (p *Postgres) Models() []api.Model           { return list[api.Model](p, "m
 func (p *Postgres) Agents() []api.Agent           { return list[api.Agent](p, "agent") }
 func (p *Postgres) Tools() []api.Tool             { return list[api.Tool](p, "tool") }
 func (p *Postgres) Connections() []api.Connection { return list[api.Connection](p, "connection") }
+func (p *Postgres) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
+	runs, err := listContext[api.PipelineRun](ctx, p, "pipeline_run")
+	return runs, unavailable(err)
+}
+func (p *Postgres) AgentsContext(ctx context.Context) ([]api.Agent, error) {
+	agents, err := listContext[api.Agent](ctx, p, "agent")
+	return agents, unavailable(err)
+}
 func (p *Postgres) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
 	return listContext[api.Connection](ctx, p, "connection")
 }

@@ -117,7 +117,7 @@ func (s *Server) saveDefinition(w http.ResponseWriter, r *http.Request, req api.
 		return
 	}
 	if err := enforcePipelineResources(s.store, principal(r), req.Jobs); err != nil {
-		writeError(w, http.StatusForbidden, "resource_not_provisioned", err.Error())
+		writeOverGrant(w, "resource_not_provisioned", err)
 		return
 	}
 	registered := map[string]bool{}

@@ -38,6 +38,9 @@ type Repository interface {
 	Project(string) (api.Project, error)
 	SetProjectRepository(string, api.SetProjectRepositoryRequest, string) (api.Project, error)
 	Runs() []api.PipelineRun
+	// RunsContext is Runs, but returns ErrUnavailable when they cannot be read.
+	// Use it when a missing run would allow something.
+	RunsContext(context.Context) ([]api.PipelineRun, error)
 	PipelineDefinitions() []api.PipelineDefinition
 	PipelineDefinition(string) (api.PipelineDefinition, error)
 	UpsertPipelineDefinition(string, api.UpsertPipelineDefinitionRequest, string) (api.PipelineDefinition, error)
@@ -50,6 +53,8 @@ type Repository interface {
 	DeleteFunction(string, string) error
 	Models() []api.Model
 	Agents() []api.Agent
+	// AgentsContext is Agents, but returns ErrUnavailable like RunsContext.
+	AgentsContext(context.Context) ([]api.Agent, error)
 	Tools() []api.Tool
 	ServiceHealth(context.Context, bool) ([]ServiceHealth, error)
 	Connections() []api.Connection

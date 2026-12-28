@@ -305,6 +305,19 @@ type pipelineResourceUsage struct {
 	gpus        int
 }
 
+// grantOf returns the access profile of a person. missing says what they lack
+// without one. A profile that cannot be read is ErrUnavailable, not a refusal.
+func grantOf(repository store.Repository, subject, missing string) (api.UserAccess, error) {
+	access, err := repository.AccessFor(subject)
+	if errors.Is(err, store.ErrNotFound) {
+		return access, errors.New(missing)
+	}
+	if err != nil {
+		return access, fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+	}
+	return access, nil
+}
+
 // enforcePipelineResources evaluates the widest concurrently runnable layer
 // of a DAG. This lets users compose large sequential flows while preventing a
 // branch from requesting more CPU, memory, or accelerators than their grant.
@@ -312,9 +325,9 @@ func enforcePipelineResources(repository store.Repository, value auth.Principal,
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
+	access, err := grantOf(repository, value.Subject, "no compute grant has been provisioned")
 	if err != nil {
-		return errors.New("no compute grant has been provisioned")
+		return err
 	}
 	byName := make(map[string]api.PipelineJob, len(jobs))
 	for _, job := range jobs {
@@ -386,9 +399,9 @@ func enforceFunctionResources(repository store.Repository, value auth.Principal,
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
+	access, err := grantOf(repository, value.Subject, "no compute grant has been provisioned")
 	if err != nil {
-		return errors.New("no compute grant has been provisioned")
+		return err
 	}
 	cpu, err := pipelineQuantity(req.CPU, "cpu")
 	if err != nil {
@@ -421,9 +434,9 @@ func enforceAgentResources(repository store.Repository, value auth.Principal, re
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
+	access, err := grantOf(repository, value.Subject, "no compute grant has been provisioned")
 	if err != nil {
-		return errors.New("no compute grant has been provisioned")
+		return err
 	}
 	requested, err := agentCapacity(req.Autoscaling, req.Resources, req.Replicas)
 	if err != nil {
@@ -439,7 +452,11 @@ func enforceAgentResources(repository store.Repository, value auth.Principal, re
 	if err != nil {
 		return err
 	}
-	for _, agent := range repository.Agents() {
+	agents, err := repository.AgentsContext(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, agent := range agents {
 		// New records are charged to their creator. Legacy records did not carry
 		// ownership, so conservatively charge them when they are in an assigned
 		// project instead of silently allowing a tenant to exceed its grant.
@@ -566,17 +583,25 @@ func (s *Server) enforceRunQuota(value auth.Principal) error {
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
-	if err != nil || access.Compute.MaxRuns == 0 {
-		return errors.New("no concurrent run capacity has been provisioned")
+	const none = "no concurrent run capacity has been provisioned"
+	access, err := grantOf(repository, value.Subject, none)
+	if err != nil {
+		return err
+	}
+	if access.Compute.MaxRuns == 0 {
+		return errors.New(none)
 	}
 	// Without the whole list, a run of the caller would not be counted.
 	allowed, err := reachableProjects(context.Background(), repository, value)
 	if err != nil {
 		return err
 	}
+	runs, err := repository.RunsContext(context.Background())
+	if err != nil {
+		return err
+	}
 	active := 0
-	for _, run := range repository.Runs() {
+	for _, run := range runs {
 		if allowed[run.ProjectID] && (run.Status == "queued" || run.Status == "running" || (run.Status == "cancelled" && s.runExecuting(run.ID))) {
 			active++
 		}
@@ -591,9 +616,13 @@ func enforceFunctionQuota(repository store.Repository, value auth.Principal) err
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
-	if err != nil || access.Compute.MaxFunctions == 0 {
-		return errors.New("no function capacity has been provisioned")
+	const none = "no function capacity has been provisioned"
+	access, err := grantOf(repository, value.Subject, none)
+	if err != nil {
+		return err
+	}
+	if access.Compute.MaxFunctions == 0 {
+		return errors.New(none)
 	}
 	count := 0
 	for _, function := range repository.Functions() {

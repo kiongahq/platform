@@ -313,7 +313,7 @@ func AttachedBindings(docs Documents, subject string) ([]string, []policy.Bindin
 		var p policy.Policy
 		err := json.Unmarshal(raw, &p)
 		if err == nil {
-			if issues := policy.NormalizeStored(&p); len(issues) > 0 {
+			if issues := policy.NormalizeStored(&p, ResourceProfileNames()); len(issues) > 0 {
 				err = fmt.Errorf("%s %s", issues[0].Field, issues[0].Message)
 			}
 		}

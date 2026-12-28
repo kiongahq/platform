@@ -174,7 +174,8 @@ when a statement could not be saved today because of its effect, actions,
 resources or conditions.
 
 A run or an agent is checked against what its owner already uses. If the owner's
-projects cannot be read, the gateway answers 503 and starts nothing.
+projects, grant, runs or agents cannot be read, the gateway answers 503 and starts
+nothing. "Check run" then says which check to try again.
 
 If the policies, groups, access profile, projects, runs or entries that decide a
 page cannot be read, a log query answers 503 and an open stream ends with an `error`

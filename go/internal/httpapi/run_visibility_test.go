@@ -284,6 +284,7 @@ func (c *tracedStore) GetDocument(kind, id string) (json.RawMessage, error) {
 }
 
 func (c *tracedStore) AccessFor(subject string) (api.UserAccess, error) {
+	c.reading("access")
 	if err := c.failure("access"); err != nil {
 		return api.UserAccess{}, err
 	}
@@ -326,6 +327,30 @@ func (c *tracedStore) QueryLogsContext(ctx context.Context, filter api.LogFilter
 		return nil, err
 	}
 	return c.Store.QueryLogsContext(ctx, filter)
+}
+
+func (c *tracedStore) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
+	c.reading("runs")
+	if err := c.failure("runs"); err != nil {
+		return nil, err
+	}
+	return c.Store.RunsContext(ctx)
+}
+
+func (c *tracedStore) AgentsContext(ctx context.Context) ([]api.Agent, error) {
+	c.reading("agents")
+	if err := c.failure("agents"); err != nil {
+		return nil, err
+	}
+	return c.Store.AgentsContext(ctx)
+}
+
+func (c *tracedStore) PipelineDefinition(id string) (api.PipelineDefinition, error) {
+	c.reading("definition")
+	if err := c.failure("definition"); err != nil {
+		return api.PipelineDefinition{}, err
+	}
+	return c.Store.PipelineDefinition(id)
 }
 
 func (c *tracedStore) RunsByID(ctx context.Context, ids []string) ([]api.PipelineRun, error) {
