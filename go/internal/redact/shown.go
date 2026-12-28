@@ -476,6 +476,9 @@ func quotedPart(text string, open int) (close int, runs, ok bool) {
 var (
 	// wordStops matches what ends a word behind its closing quote.
 	wordStops = regexp.MustCompile(`^(?:[;&|<>)\s]|$)`)
+	// joined matches what starts like a redirection and is a part of the word:
+	// "a"<(true)b, and "a"<1-9>b in zsh.
+	joined = regexp.MustCompile(`^(?:[<>]\(|<[0-9]*-[0-9]*>)`)
 	// partStops matches what can also end it in a list: ["TOKEN=a", "deploy"].
 	partStops = regexp.MustCompile(`^[,}\]]+(?:$|\s)`)
 	// partStarts matches the text in front of a part of a list.
@@ -487,7 +490,7 @@ var (
 // option a comma. They stay readable only in what looks like a list.
 func (r *reading) stops() bool {
 	behind := r.text[r.close+1:]
-	return wordStops.MatchString(behind) || partStops.MatchString(behind) &&
+	return wordStops.MatchString(behind) && !joined.MatchString(behind) || partStops.MatchString(behind) &&
 		partStarts.MatchString(r.text[max(0, r.open-20):r.open]) && strings.ContainsAny(r.text[:r.open], "[{(")
 }
 
@@ -541,7 +544,7 @@ func nextWord(text string, list bool) (word string, length int) {
 				return `"`, 0
 			}
 			out.WriteString(text[at+1 : close])
-			if behind := text[close+1:]; behind != "" && (strings.IndexByte(";&|<>)", behind[0]) >= 0 || list && strings.IndexByte(",]}", behind[0]) >= 0) {
+			if behind := text[close+1:]; behind != "" && !joined.MatchString(behind) && (strings.IndexByte(";&|<>)", behind[0]) >= 0 || list && strings.IndexByte(",]}", behind[0]) >= 0) {
 				return out.String(), close + 1
 			}
 			at = close
@@ -603,6 +606,8 @@ func word(text string, at int, field, hidden bool) (end int, more, ok bool) {
 			at, afterQuote = close, true
 		case c <= '\x03':
 			afterQuote = true // a mask that was there before ends like a quote
+		case joined.MatchString(text[at:]):
+			return 0, false, false
 		case strings.IndexByte(",;&|<>)}]", c) >= 0:
 			behind := strings.TrimLeft(text[at:], ",;&|<>)}]")
 			run := text[at : len(text)-len(behind)]

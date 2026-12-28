@@ -205,13 +205,26 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`bash -xc 'set -- --api-key private'] next`:              `bash -xc 'set -- --api-key ` + more,
 		`bash -xc 'set -- --api-key private'}`:                   `bash -xc 'set -- --api-key ` + more,
 		// A value goes on behind something that was masked before.
-		`set -- --api-key [REDACTED]@private deploy`:         `set -- --api-key [REDACTED] deploy`,
-		`set -- --api-key [REDACTED],private deploy`:         `set -- --api-key [REDACTED] deploy`,
-		`bash -c "TOKEN=[REDACTED]private deploy" next`:      `bash -c "TOKEN=[REDACTED] deploy" next`,
-		`x "TOKEN=[REDACTED];private" deploy`:                `x "TOKEN=` + more + `" deploy`,
-		`password: [REDACTED] private`:                       `password: ` + more,
-		`TOKEN=[REDACTED] [more is hidden here]private next`: `TOKEN=` + more + ` next`,
-		"TOKEN=\x01private next \x03":                        "TOKEN=[REDACTED] next \u2403",
+		`set -- --api-key [REDACTED]@private deploy`:    `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key [REDACTED],private deploy`:    `set -- --api-key [REDACTED] deploy`,
+		`bash -c "TOKEN=[REDACTED]private deploy" next`: `bash -c "TOKEN=[REDACTED] deploy" next`,
+		`x "TOKEN=[REDACTED];private" deploy`:           `x "TOKEN=` + more + `" deploy`,
+		// What looks like a redirection can be a part of the word.
+		`set -- --api-key [REDACTED]<(true)private deploy`:    `set -- --api-key ` + more,
+		`set -- --api-key "abc"<(true)private deploy`:         `set -- --api-key ` + more,
+		`set -- --api-key "abc">(true)private deploy`:         `set -- --api-key ` + more,
+		`set -- --api-key abc<(true)private deploy`:           `set -- --api-key ` + more,
+		`set -- --api-key "abc"<1-9>private deploy`:           `set -- --api-key ` + more,
+		`set -- --api-key "--region"<(true)private deploy`:    `set -- --api-key ` + more,
+		`set -- --api-key --region<(true)private deploy`:      `set -- --api-key ` + more,
+		`bash -c 'set -- --api-key "abc"<(true)private' next`: `bash -c 'set -- --api-key ` + more,
+		`set -- "TOKEN=abc"<(true)private deploy`:             `set -- "TOKEN=` + more,
+		`TOKEN="abc"<(true)private deploy`:                    `TOKEN=` + more,
+		`set -- --api-key "abc" <(true) deploy`:               `set -- --api-key [REDACTED] <(true) deploy`,
+		`set -- --api-key "abc"<in deploy`:                    `set -- --api-key [REDACTED]<in deploy`,
+		`password: [REDACTED] private`:                        `password: ` + more,
+		`TOKEN=[REDACTED] [more is hidden here]private next`:  `TOKEN=` + more + ` next`,
+		"TOKEN=\x01private next \x03":                         "TOKEN=[REDACTED] next \u2403",
 
 		`TOKEN=[REDACTED];deploy`: `TOKEN=[REDACTED];deploy`,
 		// These can be no word at all, and then the next one is the value.
@@ -304,7 +317,7 @@ func (c commands) behind(line string) string {
 
 func (c commands) line(depth int) string {
 	bare := []string{"ss", "s\rs", "s,s", "s,", "'s',", `'ss'`, `'s s'`, `'s;s'`, `'s"s'`, Mask, Mask + "@s", `"` + Mask + `;s"`, `"ss"`, `"s s"`, `"s's"`, `'s',s`}
-	hard := append([]string{`s\ s`, `s\;s`, `\'s`, `\"s`, `"s\"s"`, `"s\\"`, `s$(Dx s)s`, "s`Dx s`s", `"s$(Dx "s s")s"`, `${D:-s s}s`, `$'s\'s'`, "\\\ns", "$(Dx s\n)s", "${D:-s\n}s", `"s"}s`}, bare...)
+	hard := append([]string{Mask + "<(s)s", `"ss"<(s)s`, `"ss">(s)s`, `s\ s`, `s\;s`, `\'s`, `\"s`, `"s\"s"`, `"s\\"`, `s$(Dx s)s`, "s`Dx s`s", `"s$(Dx "s s")s"`, `${D:-s s}s`, `$'s\'s'`, "\\\ns", "$(Dx s\n)s", "${D:-s\n}s", `"s"}s`}, bare...)
 	var text strings.Builder
 	for i := range 1 + c.IntN(4) {
 		if i > 0 {
