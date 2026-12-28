@@ -207,7 +207,7 @@ test("a single button keeps a distance to the block below it, and none to a butt
   const [scope, after] = rule.slice(0, rule.indexOf(" {")).split(" > :where(button, .button):where(:has(+ ");
   const next = after.slice(0, -2);
   document.body.innerHTML = `<main class="app-main"><section class="panel"><button>a</button><div class="table-wrap"></div><button>b</button><button>c</button><p></p><button>d</button></section>
-    <form class="action-form"><button>e</button><p></p></form></main>`;
+    ${["action-form", "resource-detail", "team-transcript"].map((name) => `<section class="panel ${name}"><button>in a grid</button><p></p></section>`).join("")}</main>`;
   const spaced = [...document.querySelectorAll("button")].filter((item) => item.parentElement!.matches(scope) && item.nextElementSibling?.matches(next));
   assert.deepEqual(spaced.map((item) => item.textContent), ["a", "c"]);
   document.body.innerHTML = "";
@@ -228,4 +228,19 @@ test("on Logs the team events keep the run, its help and its button apart from t
   assert.ok(row.nextElementSibling!.matches(".table-wrap") || row.nextElementSibling!.querySelector(".table-wrap"), "the table follows the row");
   assert.deepEqual([...panel.children].filter((item) => item.matches("button, p")).length, 0, "nothing loose in the panel");
   assert.match(css, /\.button-row > p \{ margin-block: 0; \}/);
+});
+
+test("the line under a row goes on below its actions, and stops where a note or details follow", () => {
+  // The browser draws a collapsed border with the table, below a sticky cell and its background.
+  assert.doesNotMatch(css, /border-collapse: collapse/);
+  assert.match(css, /\ntable, [^{]*\{[^}]*border-collapse: separate; border-spacing: 0;/);
+  assert.match(css, /\nth, td \{ border-bottom: 1px solid var\(--color-rule\);/);
+  // A line drawn in another way would stay when the border goes, and be double when it does not.
+  for (const line of css.split("\n").filter((item) => item.includes("actions-column"))) assert.doesNotMatch(line, /box-shadow|border-bottom/);
+  const without = css.match(/\n(tbody tr:has\([^{]*) \{ border-bottom: 0; \}/)![1];
+  const view = render(<ResourceTable rows={[{ id: "a", name: "First" }, { id: "b", name: "Second" }, { id: "c", name: "Third" }]} columns={[{ key: "name", label: "Name" }]}
+    actions={() => <button>Edit</button>} details={(row) => <p>All about {row.name}</p>} note={(row) => row.id === "b" ? <p>Checked</p> : undefined} />);
+  fireEvent.click(button(view, "Details", 0));
+  const lineless = [...view.container.querySelectorAll("tbody > tr")].filter((row) => [...row.children].every((cell) => cell.matches(without)));
+  assert.deepEqual(lineless.map((row) => row.firstElementChild!.textContent), ["First", "Second"]);
 });
