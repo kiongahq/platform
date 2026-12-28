@@ -53,23 +53,48 @@ type Validation = {
   layers?: string[][];
   issues: Issue[];
 };
-/** The part of the flow that an issue is about. */
-const issuePlace = (issue: Issue) =>
-  [
+/** What the form calls the parts that the gateway names by their address in the YAML. */
+const FIELD_NAMES: [RegExp, string][] = [
+  [/^metadata\.project$/, "Project"],
+  [/^metadata\.name$/, "Name"],
+  [/^metadata\.version$/, "Version"],
+  [/^spec\.executionMode$/, "Execution"],
+  [/^spec\.nodes$/, "Jobs"],
+  [/^spec\.nodes\[\d+\]\.id$/, "Node ID"],
+  [/\.type$/, "Type"],
+  [/\.image$/, "Image"],
+  [/\.function$/, "Function"],
+  [/\.resources\.cpu$/, "CPU"],
+  [/\.resources\.memory$/, "Memory"],
+  [/\.resources\.gpu$/, "GPUs"],
+  [/\.retry\.max$/, "Retries"],
+  [/\.retry\.backoffSeconds$/, "Retry backoff"],
+  [/\.timeoutSeconds$/, "Timeout"],
+  [/\.dependsOn$/, "Runs after"],
+  [/^spec\.parameters\./, "Default parameters"],
+  [/^spec\.overridable\.parameters$/, "Parameters overridable at run time"],
+  [/^spec\.triggers\[\d+\]\.cron$/, "Cron expression"],
+  [/^spec\.triggers\[\d+\]\.timezone$/, "Timezone"],
+];
+/** The part of the flow that an issue is about. The YAML has lines and addresses, the form has fields. */
+const issuePlace = (issue: Issue, mode: "form" | "yaml") => {
+  const field = FIELD_NAMES.find(([address]) => address.test(issue.path || ""))?.[1];
+  return [
     issue.node && `Node ${issue.node}`,
     issue.line && `Line ${issue.line}`,
-    !issue.node && !issue.line && issue.path,
+    mode === "form" && field ? field : !issue.node && !issue.line && issue.path,
   ]
     .filter(Boolean)
     .join(", ");
+};
 /** Says what is wrong with a flow, not only how much. The full list is under the form. */
-function issueSummary(issues: Issue[] = []) {
+function issueSummary(issues: Issue[] = [], mode: "form" | "yaml") {
   if (!issues.length) return "Not valid";
   // Every new flow starts here. It is the next step rather than a mistake.
   if (issues.length === 1 && issues[0].path === "metadata.project" && !issues[0].line)
     return "Choose a project for this flow.";
   const [first] = issues,
-    place = issuePlace(first);
+    place = issuePlace(first, mode);
   return `${issues.length === 1 ? "1 issue" : `${issues.length} issues. The first`}: ${place && `${place}: `}${first.message}`;
 }
 const DISCARD =
@@ -250,6 +275,8 @@ function FlowEditor({
     [message, setMessage] = useState(""),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
+    // A field is marked only once a save was refused: an empty new flow is no mistake.
+    [refused, setRefused] = useState(false),
     [busy, setBusy] = useState(false),
     // Something to edit is on screen. It stays there while the flow is read again.
     [ready, setReady] = useState(!resource),
@@ -390,6 +417,7 @@ function FlowEditor({
     setDirty(true);
     // It described the flow as it was sent.
     notes.clear("save");
+    setNotice("");
   }
   function patch(patch: Partial<Definition>) {
     edited();
@@ -443,8 +471,9 @@ function FlowEditor({
     notes.clear("save");
     try {
       const result = await validate();
+      setRefused(!result?.valid);
       if (!result?.valid)
-        throw new Error("Fix the highlighted issues before saving.");
+        throw new Error("Fix the issues listed above before saving.");
       const id = resource;
       const saved = await request<Entity>(
         id
@@ -490,6 +519,8 @@ function FlowEditor({
       .filter((trigger) => trigger.type === "schedule");
   const schedules = schedulesOf(definition.triggers);
   // Pause and resume act on the saved flow by position, so they list what is saved.
+  const wrong = (path: string) =>
+    (refused && validation?.issues?.some((issue) => issue.path === path)) || undefined;
   const activeSchedules = schedulesOf(definitionQuery.data?.triggers);
   return (
     <>
@@ -533,7 +564,7 @@ function FlowEditor({
               {validation
                 ? validation.valid
                   ? `${validation.request.jobs?.length || 0} nodes, ${validation.layers?.length || 0} stages, valid`
-                  : issueSummary(validation.issues)
+                  : issueSummary(validation.issues, mode)
                 : "Validating…"}
             </span>
             <button type="button" onClick={() => void validate()}>
@@ -560,6 +591,7 @@ function FlowEditor({
                   <Select
                     name="project_id"
                     required
+                    aria-invalid={wrong("metadata.project")}
                     value={definition.project_id}
                     onChange={(e) => patch({ project_id: e.target.value })}
                   >
@@ -576,6 +608,7 @@ function FlowEditor({
                   <input
                     name="name"
                     required
+                    aria-invalid={wrong("metadata.name")}
                     value={definition.name}
                     onChange={(e) => patch({ name: e.target.value })}
                   />
@@ -585,6 +618,7 @@ function FlowEditor({
                   <input
                     name="version"
                     required
+                    aria-invalid={wrong("metadata.version")}
                     value={definition.version}
                     onChange={(e) => patch({ version: e.target.value })}
                   />
@@ -593,6 +627,7 @@ function FlowEditor({
                   Execution
                   <Select
                     name="execution_mode"
+                    aria-invalid={wrong("spec.executionMode")}
                     value={definition.execution_mode}
                     onChange={(e) => patch({ execution_mode: e.target.value })}
                   >
@@ -680,6 +715,7 @@ function FlowEditor({
                         Node ID
                         <input
                           data-field="name"
+                          aria-invalid={wrong(`spec.nodes[${index}].id`)}
                           required
                           pattern="[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
                           value={job.name}
@@ -704,6 +740,7 @@ function FlowEditor({
                         Type
                         <Select
                           data-field="kind"
+                          aria-invalid={wrong(`spec.nodes[${index}].type`)}
                           value={job.kind}
                           onChange={(e) =>
                             patchJob(index, {
@@ -726,6 +763,7 @@ function FlowEditor({
                           Function
                           <Select
                             data-field="function"
+                            aria-invalid={wrong(`spec.nodes[${index}].function`)}
                             value={job.function || ""}
                             onChange={(e) =>
                               patchJob(index, { function: e.target.value })
@@ -753,6 +791,7 @@ function FlowEditor({
                             Image
                             <input
                               data-field="image"
+                              aria-invalid={wrong(`spec.nodes[${index}].image`)}
                               value={job.image || ""}
                               onChange={(e) =>
                                 patchJob(index, { image: e.target.value })
@@ -781,6 +820,7 @@ function FlowEditor({
                         CPU
                         <input
                           data-field="cpu"
+                          aria-invalid={wrong(`spec.nodes[${index}].resources.cpu`)}
                           value={job.resources?.cpu || ""}
                           onChange={(e) =>
                             patchJob(index, {
@@ -796,6 +836,7 @@ function FlowEditor({
                         Memory
                         <input
                           data-field="memory"
+                          aria-invalid={wrong(`spec.nodes[${index}].resources.memory`)}
                           value={job.resources?.memory || ""}
                           onChange={(e) =>
                             patchJob(index, {
@@ -811,6 +852,7 @@ function FlowEditor({
                         GPUs
                         <input
                           data-field="gpu"
+                          aria-invalid={wrong(`spec.nodes[${index}].resources.gpu`)}
                           type="number"
                           min={0}
                           value={job.resources?.gpu || 0}
@@ -828,6 +870,7 @@ function FlowEditor({
                         Retries
                         <input
                           data-field="retries"
+                          aria-invalid={wrong(`spec.nodes[${index}].retry.max`)}
                           type="number"
                           min={0}
                           max={10}
@@ -854,6 +897,7 @@ function FlowEditor({
                         Timeout (seconds)
                         <input
                           data-field="timeout_seconds"
+                          aria-invalid={wrong(`spec.nodes[${index}].timeoutSeconds`)}
                           type="number"
                           min={0}
                           max={86400}
@@ -984,6 +1028,7 @@ function FlowEditor({
                     Cron expression
                     <input
                       id={i === 0 ? "definition-cron" : undefined}
+                      aria-invalid={wrong(`spec.triggers[${schedule.index}].cron`)}
                       value={schedule.cron || ""}
                       onChange={(e) =>
                         patch({
@@ -1001,6 +1046,7 @@ function FlowEditor({
                     Timezone
                     <input
                       id={i === 0 ? "definition-timezone" : undefined}
+                      aria-invalid={wrong(`spec.triggers[${schedule.index}].timezone`)}
                       value={schedule.timezone || "UTC"}
                       onChange={(e) =>
                         patch({
@@ -1038,9 +1084,7 @@ function FlowEditor({
           <ul id="definition-issues" className="issue-list" role="list">
             {validation?.issues?.map((issue, index) => (
               <li key={index}>
-                <strong>
-                  {issuePlace(issue)}
-                </strong>{" "}
+                {issuePlace(issue, mode) && <><strong>{issuePlace(issue, mode)}:</strong>{" "}</>}
                 {issue.message}
                 {issue.line && mode === "yaml" && (
                   <button
@@ -1176,6 +1220,7 @@ function FlowEditor({
                       onClick={async () => {
                         if (dirty && !confirm(DISCARD)) return;
                         setBusy(true);
+                        setNotice("");
                         notes.clear();
                         try {
                           await request(
@@ -1319,47 +1364,49 @@ function FlowEditor({
                   </CodeBlock>
                 </div>
               )}
-              <button
-                onClick={async () => {
-                  if (dirty && !confirm(DISCARD)) return;
-                  notes.clear();
-                  const chosen = ++switching.current,
-                    source = latest.current;
-                  try {
-                    const saved = await request<Entity>(
-                      `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
-                    );
-                    if (switching.current !== chosen) return;
-                    if (latest.current !== source) {
-                      notes.fail("yaml", "You changed the flow while its saved YAML was loading. Your changes are still here.");
-                      return;
+              <div className="button-row">
+                <button
+                  onClick={async () => {
+                    if (dirty && !confirm(DISCARD)) return;
+                    notes.clear();
+                    const chosen = ++switching.current,
+                      source = latest.current;
+                    try {
+                      const saved = await request<Entity>(
+                        `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
+                      );
+                      if (switching.current !== chosen) return;
+                      if (latest.current !== source) {
+                        notes.fail("yaml", "You changed the flow while its saved YAML was loading. Your changes are still here.");
+                        return;
+                      }
+                      setYaml(saved.yaml);
+                      setMode("yaml");
+                      setDirty(false);
+                    } catch (failure) {
+                      if (onScreen.current && switching.current === chosen) notes.fail("yaml", failure);
                     }
-                    setYaml(saved.yaml);
-                    setMode("yaml");
-                    setDirty(false);
-                  } catch (failure) {
-                    if (onScreen.current && switching.current === chosen) notes.fail("yaml", failure);
-                  }
-                }}
-              >
-                View saved YAML
-              </button>
-              <button
-                onClick={async () => {
-                  notes.clear();
-                  try {
-                    const saved = await request<Entity>(
-                      `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
-                    );
-                    await navigator.clipboard.writeText(saved.yaml);
-                    notes.say("yaml", "YAML copied.");
-                  } catch (failure) {
-                    if (onScreen.current) notes.fail("yaml", failure);
-                  }
-                }}
-              >
-                Copy saved YAML
-              </button>
+                  }}
+                >
+                  View saved YAML
+                </button>
+                <button
+                  onClick={async () => {
+                    notes.clear();
+                    try {
+                      const saved = await request<Entity>(
+                        `/api/v1/pipelines/definitions/${encodeURIComponent(resource)}/yaml`,
+                      );
+                      await navigator.clipboard.writeText(saved.yaml);
+                      notes.say("yaml", "YAML copied.");
+                    } catch (failure) {
+                      if (onScreen.current) notes.fail("yaml", failure);
+                    }
+                  }}
+                >
+                  Copy saved YAML
+                </button>
+              </div>
               {notes.at("yaml")}
             </section>
           </>

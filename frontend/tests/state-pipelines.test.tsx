@@ -150,3 +150,30 @@ test("adding or removing a node with its button counts as an unsaved edit", asyn
     view.unmount();
   }
 });
+
+test("a refused save names the wrong field as the form does, and marks only that one", async () => {
+  const issue = (path: string, message: string, node?: string) => ({ path, message, node });
+  let issues = [issue("spec.triggers[0].cron", "cron is invalid"), issue("spec.nodes[0].resources.cpu", "CPU is no quantity", "train")];
+  const { view } = await editor({ ...PROJECT, [VALIDATE]: (body: any) => ({ ...checked(body), valid: !issues.length, issues, yaml: "kind: Pipeline" }), [READ]: { ...saved(2), jobs: [{ name: "train", kind: "container", image: "train:1", depends_on: [] }] }, [SAVE]: { id: "a", revision: 3 } });
+  const marked = () => [...view.container.querySelectorAll<HTMLElement>("[aria-invalid=true]")].map((field) => field.dataset.field || field.id);
+  const listed = () => [...view.container.querySelectorAll("#definition-issues strong")].map((place) => place.textContent);
+  await waitFor(() => assert.deepEqual(listed(), ["Cron expression:", "Node train, CPU:"]));
+  assert.equal(marked().length, 0, "nobody tried to save yet");
+  fireEvent.click(view.getByRole("button", { name: "Save flow" }));
+  await view.findByText("Fix the issues listed above before saving.");
+  assert.deepEqual(marked(), ["cpu", "definition-cron"]);
+  issues = [];
+  fireEvent.input(view.getAllByLabelText("Cron expression")[0], { target: { value: "0 3 * * *" } });
+  await waitFor(() => assert.equal(marked().length, 0), { timeout: 5000 });
+  fireEvent.click(view.getByRole("button", { name: "Save flow" }));
+  await view.findByText("Saved as revision 3.");
+});
+
+test("the message of a saved flow goes with the next edit", async () => {
+  const { view, name } = await editor({ ...PROJECT, [VALIDATE]: checked, [SAVE]: { id: "a", revision: 3 } });
+  fireEvent.click(view.getByRole("button", { name: "Save flow" }));
+  await view.findByText("Saved as revision 3.");
+  await waitFor(() => assert.ok(name().matches(":enabled")));
+  fireEvent.input(name(), { target: { value: "edited" } });
+  assert.equal(view.queryAllByText("Saved as revision 3.").length, 0, "it is no longer what is on screen");
+});

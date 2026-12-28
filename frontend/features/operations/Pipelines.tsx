@@ -213,7 +213,7 @@ export function Pipelines({
                       <p key={index}>
                         {trigger.paused ? "Paused" : "Active"}{" "}
                         <code>{trigger.cron}</code> {trigger.timezone || "UTC"}
-                        <small>Next {date(trigger.next_run_at)}</small>
+                        <small>{trigger.paused ? "No runs while paused" : `Next ${date(trigger.next_run_at)}`}</small>
                       </p>
                     )),
               },
@@ -732,7 +732,17 @@ function RunConfiguration({
       names.length > 0 && !names.some((name) => allowed.parameters?.includes(name)),
     fixedNodes =
       !allowed.nodes && !allowed.resources && !allowed.retries && !allowed.timeout &&
-      !(allowed.image && definition?.jobs?.some((job: RecordData) => job.kind === "container"));
+      !(allowed.image && definition?.jobs?.some((job: RecordData) => job.kind === "container")),
+    fixedFields = [
+      !allowed.image && "the image",
+      !allowed.resources && "CPU and memory",
+      !allowed.retries && "the retries",
+      !allowed.timeout && "the timeout",
+    ].filter(Boolean),
+    /** Whether one run can change anything of this node. */
+    changeable = (job: RecordData) =>
+      allowed.nodes || allowed.resources || allowed.retries || allowed.timeout ||
+      (allowed.image && job.kind === "container");
   const [parameters, setParameters] = useState<RecordData>({}),
     [nodes, setNodes] = useState<RecordData>({}),
     [selected, setSelected] = useState<string[]>([]),
@@ -949,7 +959,12 @@ function RunConfiguration({
             {fixedNodes && (
               <p>This flow does not allow changes to its nodes for one run.</p>
             )}
-            {!fixedNodes && (definition.jobs || []).map((job: RecordData) => (
+            {!fixedNodes && fixedFields.length > 0 && (
+              <p>
+                For its nodes this flow sets: {fixedFields.join(", ")}. That cannot be changed for one run.
+              </p>
+            )}
+            {(definition.jobs || []).filter(changeable).map((job: RecordData) => (
               <fieldset key={job.name}>
                 <legend>{job.name}</legend>
                 {definition.overridable?.nodes && (
@@ -965,7 +980,7 @@ function RunConfiguration({
                         )
                       }
                     />
-                    Run node
+                    Run {job.name}
                   </label>
                 )}
                 <div className="form-grid">
@@ -983,11 +998,10 @@ function RunConfiguration({
                       "Timeout seconds",
                       definition.overridable?.timeout,
                     ],
-                  ].map(([field, label, allowed]) => (
+                  ].filter(([, , allowed]) => allowed).map(([field, label]) => (
                     <label key={String(field)}>
                       {String(label)}
                       <input
-                        disabled={!allowed}
                         value={nodes[job.name]?.[String(field)] || ""}
                         placeholder={String(
                           job[String(field)] ||
@@ -1004,7 +1018,6 @@ function RunConfiguration({
                           })
                         }
                       />
-                      {!allowed && <small>Not overridable.</small>}
                     </label>
                   ))}
                 </div>

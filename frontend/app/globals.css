@@ -72,6 +72,7 @@ code, pre, kbd, .mono { font-family: var(--font-mono); font-size: .88em; } code 
 pre, .code-block { overflow: auto; padding: var(--space-4); background: var(--color-graphite); color: var(--color-graphite-ink); border: 1px solid var(--color-graphite-2); border-radius: var(--radius-card); white-space: pre-wrap; word-break: break-word; }
 kbd { border: 1px solid var(--color-rule-2); border-bottom-width: 2px; border-radius: var(--radius-input); padding: 0 var(--space-1); background: var(--color-paper-2); }
 input, select, textarea { border-color: var(--color-control-border); width: 100%; padding: var(--space-2) var(--space-3); color: var(--color-ink); background: var(--color-key-face); }
+:is(input, select, textarea)[aria-invalid="true"] { border-color: var(--color-danger); }
 textarea { min-height: 100px; resize: vertical; } input[type="checkbox"], input[type="radio"] { width: 18px; min-height: 18px; accent-color: var(--color-accent); vertical-align: middle; }
 label, .field { display: grid; gap: var(--space-2); font-size: 14px; font-weight: 500; } label small { font-weight: 400; }
 form { display: grid; gap: var(--space-4); } fieldset { min-width: 0; border: 1px solid var(--color-rule); border-radius: var(--radius-card); padding: var(--space-4); } .form-lock { display: contents; } legend { padding-inline: var(--space-2); font-weight: 500; }
@@ -304,6 +305,8 @@ label:has(> input[type="checkbox"]) > input, label:has(> input[type="radio"]) > 
   .table-wrap table th:first-child, .table-wrap table td:first-child, .table-scroll table th:first-child, .table-scroll table td:first-child { position: sticky; left: 0; background: var(--color-paper); z-index: 1; max-width: 140px; overflow-wrap: anywhere; }
 }
 
+/* The buttons of a row stay side by side while the other columns have room to give. */
+@media (min-width: 961px) { :is(.table-wrap, .table-scroll) td:last-child > .button-row { flex-wrap: nowrap; } }
 @media (min-width: 961px) {
   .app-shell:not(.studio-shell) .app-sidebar { gap: var(--space-3); }
   .app-shell:not(.studio-shell) .sidebar-nav { min-height: 160px; overflow-y: auto; flex: 1; }

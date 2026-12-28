@@ -76,6 +76,10 @@ func TestDefinitionYAMLLifecycle(t *testing.T) {
 	if paused.Code != http.StatusOK || !definition.Triggers[0].Paused || definition.Triggers[0].NextRunAt != nil || definition.Revision != 2 {
 		t.Fatalf("pause: %d %+v", paused.Code, definition)
 	}
+	// Every revision shows its own time, so the message leaves it out.
+	if message := store.PipelineRevisions(data, definition.ID)[0].Message; message != "Schedule paused" {
+		t.Fatalf("pause message: %q", message)
+	}
 
 	rollback := do(t, handler, "POST", "/api/v1/pipelines/definitions/"+definition.ID+"/revisions/1/rollback", "")
 	definition = api.PipelineDefinition{}

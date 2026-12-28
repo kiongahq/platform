@@ -133,6 +133,8 @@ test("a flow that allows no changes says so once", async () => {
   const flows = [
     { id: "fixed", name: "Fixed", project_id: "p1", version: "1", jobs, parameters: { epochs: 3 }, overridable: { parameters: [] } },
     { id: "open", name: "Open", project_id: "p1", version: "1", jobs, parameters: { epochs: 3 }, overridable: { parameters: ["epochs"], resources: true } },
+    { id: "choice", name: "Choice", project_id: "p1", version: "1", jobs, overridable: { nodes: true } },
+    { id: "image", name: "Image", project_id: "p1", version: "1", jobs: [jobs[0], { name: "test", kind: "function", function: "f" }], overridable: { image: true } },
   ];
   gateway({ ...FLOWS, "GET /api/v1/pipelines/definitions": { items: flows } });
   const view = page("pipelines");
@@ -149,6 +151,15 @@ test("a flow that allows no changes says so once", async () => {
   choose("open");
   await waitFor(() => assert.equal(dialog.queryAllByLabelText(/^CPU/).length, 2));
   assert.ok(dialog.getByLabelText(/^epochs/).matches(":enabled"));
+  // What stays as the flow has it is said once, and only what can change has a field.
+  dialog.getByText("For its nodes this flow sets: the image, the retries, the timeout. That cannot be changed for one run.");
+  assert.equal(dialog.queryAllByLabelText(/^(Image digest|Retries|Timeout seconds)/).length, 0);
+  choose("choice");
+  dialog.getByLabelText("Run train");
+  dialog.getByLabelText("Run test");
+  choose("image");
+  assert.equal(dialog.getAllByLabelText(/^Image digest/).length, 1);
+  assert.deepEqual([...document.querySelectorAll("dialog legend")].map((legend) => legend.textContent), ["train"], "a node without a choice has no empty box");
 });
 
 test("a queued run says since when, and that no worker has started it", async () => {
@@ -523,3 +534,16 @@ test("a problem of the live tail goes with it", () => tailing(async (streams) =>
   fireEvent.click(view.getByLabelText("Live tail"));
   assert.equal(view.queryAllByText("Live tail is reconnecting.").length, 0);
 }));
+
+test("a paused schedule has no next run", async () => {
+  const trigger = (extra: object) => ({ type: "schedule", cron: "0 3 * * *", timezone: "UTC", ...extra });
+  const flows = [
+    { id: "a", name: "Paused flow", project_id: "p1", version: "1", jobs: [], triggers: [trigger({ paused: true })] },
+    { id: "b", name: "Active flow", project_id: "p1", version: "1", jobs: [], triggers: [trigger({ next_run_at: "2026-12-29T03:00:00Z" })] },
+  ];
+  gateway({ ...FLOWS, "GET /api/v1/pipelines/definitions": { items: flows } });
+  const view = page("pipelines");
+  const row = async (name: string) => (await view.findByText(name)).closest("tr")!.textContent || "";
+  assert.match(await row("Paused flow"), /Paused.*No runs while paused/);
+  assert.match(await row("Active flow"), /Active.*Next .*2026/);
+});
