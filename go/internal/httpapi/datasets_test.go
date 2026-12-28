@@ -106,7 +106,11 @@ func TestDatasetRefusalNamesEveryWrongField(t *testing.T) {
 		{map[string]string{"prefix": "/harbor"}, []string{"prefix"}},
 		{map[string]string{"prefix": "a/../b"}, []string{"prefix"}},
 		{map[string]string{"prefix": strings.Repeat("a", 513)}, []string{"prefix"}},
+		{map[string]string{"prefix": strings.Repeat("é", 257)}, []string{"prefix"}},
+		{map[string]string{"name": "long-prefix", "prefix": strings.Repeat("é", 256)}, nil},
 		{map[string]string{"description": strings.Repeat("a", 501)}, []string{"description"}},
+		{map[string]string{"description": strings.Repeat("é", 501)}, []string{"description"}},
+		{map[string]string{"name": "long-description", "description": strings.Repeat("é", 500)}, nil},
 		{map[string]string{"name": "", "bucket": "", "prefix": "/"}, []string{"name", "bucket", "prefix"}},
 		{nil, nil},
 	} {

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiongahq/platform/internal/store"
 )
@@ -50,10 +51,11 @@ func (d projectDataset) problems() (string, map[string]string) {
 	if !datasetBucketName.MatchString(d.Bucket) || strings.Contains(d.Bucket, "..") {
 		wrong("bucket", "Bucket: use 3 to 63 lowercase letters, numbers, hyphens and single dots, and start and end with a letter or number.")
 	}
+	// Object stores limit a key in bytes, not in characters.
 	if len(d.Prefix) > 512 || strings.HasPrefix(d.Prefix, "/") || strings.Contains(d.Prefix, "..") {
-		wrong("prefix", "Object prefix: use at most 512 characters, no slash at the start and no two dots in a row.")
+		wrong("prefix", "Object prefix: use at most 512 bytes (a letter such as é counts as two), no slash at the start and no two dots in a row.")
 	}
-	if len(d.Description) > 500 {
+	if utf8.RuneCountInString(d.Description) > 500 {
 		wrong("description", "Description: use at most 500 characters.")
 	}
 	return strings.Join(all, " "), fields
