@@ -498,6 +498,7 @@ button, .button, .button-link { white-space: nowrap; }
 /* Seven counters: one line, or three above four, or one above three pairs. Every line is full. */
 #design-kpis { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 1px; margin-block: var(--space-5) var(--space-6); overflow: hidden; border: 1px solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-rule); }
 #design-kpis > div { padding: var(--space-3); background: var(--color-key-face); }
+#design-kpis[aria-busy="true"] dd { color: var(--color-muted); }
 #design-kpis dt { font-size: 12px; } #design-kpis dd { margin: 0; font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
 @media (max-width: 1280px) { #design-kpis { grid-template-columns: repeat(12,minmax(0,1fr)); } #design-kpis > div { grid-column: span 3; } #design-kpis > div:nth-child(-n+3) { grid-column: span 4; } }
 @media (max-width: 640px) { #design-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); } #design-kpis > div:nth-child(n) { grid-column: auto; } #design-kpis > div:first-child { grid-column: 1 / -1; } }

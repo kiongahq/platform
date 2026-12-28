@@ -51,7 +51,8 @@ test("the counters carry their units in the value", async () => {
   answers({ "/api/v1/agent-designs/overview": { ...overview, runs: 0, success_rate: null, p95_latency_ms: null, cost_usd: 0.0123 } });
   const none = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="" onNavigate={() => {}} />);
   await waitFor(() => assert.equal(kpis(none).Runs, "0"));
-  assert.equal(kpis(none)["P95 latency"], "Unavailable");
+  assert.equal(kpis(none)["P95 latency"], "Not measured");
+  assert.equal(kpis(none)["Success rate"], "Not measured");
   assert.equal(kpis(none)["Measured cost"], "$0.0123");
 });
 
@@ -95,4 +96,68 @@ test("evaluations show latency, cost and judge scores in words", async () => {
   const text = view.container.textContent!;
   for (const part of ["accuracy 0.9, tone 1", "not equal: 2, run failed: 1", "None", "Not judged", "640 ms", "$0.0042", "Not measured"]) assert.ok(text.includes(part), part);
   assert.ok(!text.includes("{"), "no raw record is shown");
+});
+
+const DESIGN: any = { id: "d1", project_id: "p1", name: "Support", description: "", revision: 1, nodes: [], edges: [] };
+const studio = () => render(<DesignStudio draft={DESIGN} dirty={false} writable onValidate={async () => {}} onIssueNode={() => {}}
+  onSettingsChange={() => {}} onOutputChange={() => {}} onNodeStatus={() => {}} validation={null} />);
+
+test("an evaluation that still runs has no verdict and no measurements of 0", async () => {
+  const running = { status: "running", passed: false, gate: 0.8, pass_rate: 0, p95_latency_ms: 0, cost_usd: 0, case_count: 4, failure_reasons: {} };
+  const full = { ...running, id: "e2", completed: 1, p95_latency_ms: 640, pass_rate: 0.25, cases: [
+    { id: "c1", status: "succeeded", passed: true, judge: { accuracy: { score: 0.9, reason: "Names the right day" }, tone: { score: 0.666667 } } },
+    { id: "c2", status: "failed", passed: false },
+    { id: "c3", status: "pending", passed: false },
+  ] };
+  answers({
+    "/api/v1/agent-designs/d1/evaluations": { items: [
+      { ...running, id: "e1", completed: 0 }, full, { ...running, id: "e3", status: "cancelled", completed: 2, p95_latency_ms: 1240 },
+    ] },
+    "/api/v1/agent-evaluations/e2": full,
+  });
+  const view = studio();
+  fireEvent.click(view.getByRole("tab", { name: "Evaluations" }));
+  await view.findByText("0 of 4 cases run");
+  const rows = () => [...view.container.querySelectorAll("tbody > tr")].map((row) => [...row.children].slice(2, 8).map((cell) => cell.textContent));
+  assert.deepEqual(rows(), [
+    ["0 of 4 cases run", "80% not decided", "Not measured", "Not measured", "Not judged so far", "None so far"],
+    ["1 of 4 cases run", "80% not decided", "640 ms", "Not measured", "Not judged so far", "None so far"],
+    ["2 of 4 cases run", "80% not decided", "1.2 s", "Not measured", "Not judged so far", "None so far"],
+  ]);
+  fireEvent.click(view.getAllByRole("button", { name: "View" })[1]);
+  const heading = await view.findByRole("heading", { name: "Evaluation e2" });
+  const opened = heading.parentElement!;
+  assert.equal(opened.querySelector("p")!.textContent, "running / 1 of 4 cases");
+  const cases = [...opened.querySelectorAll("tbody > tr")].map((row) => [row.children[3].textContent!.toLowerCase(), row.children[5].textContent]);
+  assert.deepEqual(cases, [["passed", "accuracy 0.9 (Names the right day), tone 0.67"], ["failed", "Not judged"], ["pending", "Not judged"]]);
+});
+
+test("the counters tell loading, a failure and a second reading apart", async () => {
+  let answer: (response: Response) => void = () => {};
+  globalThis.fetch = async (input) => String(input).includes("/overview") ? new Promise<Response>((resolve) => { answer = resolve; }) : Response.json({ items: [] });
+  const view = studio();
+  const busy = () => view.container.querySelector("#design-kpis")!.getAttribute("aria-busy");
+  await waitFor(() => assert.equal(kpis(view).Runs, "Loading"));
+  answer(Response.json({ message: "The store does not answer." }, { status: 503 }));
+  await waitFor(() => assert.equal(kpis(view).Runs, "Not loaded"));
+  assert.match(view.getByRole("alert").textContent!, /The counters could not be loaded\. The store does not answer\./);
+  fireEvent.click(view.getByRole("button", { name: "Load counters again" }));
+  await waitFor(() => assert.equal(busy(), "true"));
+  answer(Response.json(overview));
+  await waitFor(() => assert.equal(kpis(view).Runs, "4"));
+  assert.equal(busy(), "false");
+  assert.equal(view.queryByRole("alert"), null);
+  fireEvent(window, new window.Event("kionga:refresh"));
+  await waitFor(() => assert.equal(busy(), "true"));
+  assert.equal(kpis(view).Runs, "4", "the counters of before stay while they are read again");
+  assert.match(readFileSync(new URL("../app/globals.css", import.meta.url), "utf8"), /#design-kpis\[aria-busy="true"\] dd \{ color: var\(--color-muted\); \}/);
+  answer(Response.json({ ...overview, runs: 5 }));
+  await waitFor(() => assert.equal(kpis(view).Runs, "5"));
+});
+
+test("a graph that somebody may only look at does not say that it can be saved", async () => {
+  answers();
+  const reader = { ...identity, roles: ["user"], permissions: {} };
+  const view = render(<AgentDesigner identity={reader} view="agent-designer" project="p1" resource="" onNavigate={() => {}} />);
+  await waitFor(() => assert.equal(view.container.querySelector("#design-graph-summary > strong")?.textContent, "View only"));
 });

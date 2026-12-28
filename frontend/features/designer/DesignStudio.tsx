@@ -41,9 +41,16 @@ type StudioProps = {
 const LATENCY = "p95_latency_ms";
 /** What evaluations and their comparison measure. */
 const MEASURED = [
-  { key: LATENCY, label: "P95 latency", render: (item: Entity) => duration(item[LATENCY]) },
+  // Before its first case an evaluation holds 0, which nobody measured.
+  { key: LATENCY, label: "P95 latency", render: (item: Entity) => duration(item.completed === 0 ? undefined : item[LATENCY]) },
   { key: "cost_usd", label: "Cost", render: (item: Entity) => cost(item.cost_usd) },
 ];
+/** The gateway decides the gate and the pass rate over all cases, so they hold once every case has run. */
+const finished = (evaluation: Entity) => evaluation.status === "completed";
+const soFar = (evaluation: Entity, text: string) => (finished(evaluation) ? text : `${text} so far`);
+const inWords = (parts: Record<string, unknown> | undefined, word: (name: string, value: any) => string) =>
+  Object.entries(parts || {}).map(([name, value]) => word(name, value)).join(", ");
+const score = (value: number) => Math.round(value * 100) / 100;
 /** Each design gets its own panels, so an answer that arrives after another design was opened changes nothing there. */
 export function DesignStudio(props: StudioProps) {
   const { draft } = props;
@@ -384,7 +391,8 @@ function StudioPanels({
     (runGraph?.nodes || draft.nodes).find((node) => node.id === id)?.name || id;
   return (
     <section className="designer-studio">
-      <dl id="design-kpis">
+      {/* While they are read again, the counters of before stay, marked as such. */}
+      <dl id="design-kpis" aria-busy={overview.loading}>
         {([
           ["Designs", "designs"],
           ["Published versions", "versions"],
@@ -397,16 +405,23 @@ function StudioPanels({
           <div key={key}>
             <dt>{label}</dt>
             <dd>
-              {overview.data?.[key] === null ||
-              overview.data?.[key] === undefined
-                ? "Unavailable"
-                : shown
-                  ? shown(overview.data[key])
-                  : overview.data[key]}
+              {!overview.data
+                ? overview.error ? "Not loaded" : "Loading"
+                : overview.data[key] === null || overview.data[key] === undefined
+                  ? "Not measured"
+                  : shown
+                    ? shown(overview.data[key])
+                    : overview.data[key]}
             </dd>
           </div>
         ))}
       </dl>
+      {overview.error && (
+        <div className="feedback error" role="alert">
+          <p>The counters could not be loaded. {overview.error}</p>
+          <button onClick={overview.reload}>Load counters again</button>
+        </div>
+      )}
       <div className="tabs" role="tablist" aria-label="Agent studio panels">
         {tabs.map((value) => (
           <button
@@ -835,30 +850,27 @@ function StudioPanels({
                   {
                     key: "pass_rate",
                     label: "Pass rate",
-                    render: (item) => percent(item.pass_rate),
+                    render: (item) =>
+                      finished(item) ? percent(item.pass_rate) : `${item.completed || 0} of ${item.case_count || 0} cases run`,
                   },
                   {
                     key: "gate",
                     label: "Gate",
                     render: (item) =>
-                      `${percent(item.gate)} ${item.passed ? "passed" : "failed"}`,
+                      `${percent(item.gate)} ${finished(item) ? (item.passed ? "passed" : "failed") : "not decided"}`,
                   },
                   ...MEASURED,
                   {
                     key: "judge_scores",
                     label: "Judge scores",
                     render: (item) =>
-                      Object.entries(item.judge_scores || {})
-                        .map(([criterion, score]) => `${criterion} ${score}`)
-                        .join(", ") || "Not judged",
+                      inWords(item.judge_scores, (criterion, mean) => `${criterion} ${score(mean)}`) || soFar(item, "Not judged"),
                   },
                   {
                     key: "failure_reasons",
                     label: "Failure reasons",
                     render: (item) =>
-                      Object.entries(item.failure_reasons || {})
-                        .map(([reason, count]) => `${reason.replaceAll("_", " ")}: ${count}`)
-                        .join(", ") || "None",
+                      inWords(item.failure_reasons, (reason, count) => `${reason.replaceAll("_", " ")}: ${count}`) || soFar(item, "None"),
                   },
                 ]}
                 actions={(item) => (
@@ -938,8 +950,8 @@ function StudioPanels({
                 <h3>Evaluation {evaluation.id}</h3>
                 <p>
                   {evaluation.status} / {evaluation.completed} of{" "}
-                  {evaluation.case_count} cases /{" "}
-                  {percent(evaluation.pass_rate)} passed
+                  {evaluation.case_count} cases
+                  {finished(evaluation) && ` / ${percent(evaluation.pass_rate)} passed`}
                 </p>
                 {evaluation.error && <p>{evaluation.error}</p>}
                 <Detail value={evaluation.slices} />
@@ -953,7 +965,7 @@ function StudioPanels({
                       key: "passed",
                       label: "Result",
                       render: (item) => (
-                        <Status value={item.passed ? "Passed" : "Failed"} />
+                        <Status value={item.status === "pending" ? "Pending" : item.passed ? "Passed" : "Failed"} />
                       ),
                     },
                     {
@@ -964,7 +976,8 @@ function StudioPanels({
                     {
                       key: "judge",
                       label: "Judge",
-                      render: (item) => JSON.stringify(item.judge || {}),
+                      render: (item) =>
+                        inWords(item.judge, (criterion, given) => `${criterion} ${score(given.score)}${given.reason ? ` (${given.reason})` : ""}`) || "Not judged",
                     },
                   ]}
                   actions={(item) => (
