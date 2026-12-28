@@ -345,13 +345,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         draft.edges.filter((e) => kept.has(e.from) && kept.has(e.to)),
       ),
     };
-    setMessage(`Copied ${nodes.length} nodes.`);
+    setMessage(`Copied ${nodes.length} ${nodes.length === 1 ? "node" : "nodes"}.`);
   }
   function paste() {
     const clip = copied.current;
     if (!clip) return;
     if (draft.nodes.length + clip.nodes.length > 100) {
       setError("A design can have at most 100 nodes.");
+      return;
+    }
+    if (draft.edges.length + clip.edges.length > 300) {
+      setError("A design can have at most 300 connections.");
       return;
     }
     const ids = new Map(
@@ -894,7 +898,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           <p className="graph-help">
             Drag components onto the canvas. Move nodes by their labels, connect
             output and input handles, and right-click a node to configure it.
-            Drag the background to pan.
+            Drag the background to pan. Hold Shift, Ctrl or Command and click to select several nodes.
           </p>
           <div className="graph-workbench">
             <aside className="graph-palette">
@@ -1108,7 +1112,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           aria-label={`${node.kind} ${node.name} ${node.id}`}
                           aria-description={nodeStatus[node.id]?.status}
                           aria-pressed={selected.includes(node.id)}
-                          onClick={() => setSelected([node.id])}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
@@ -1333,21 +1336,23 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                       (e) =>
                         e.from === selectedNode.id || e.to === selectedNode.id,
                     )
-                    .map((edge, i) => (
+                    .map((edge, i) => {
+                      const source = `${nodeName(edge.from)}${edge.from_port && edge.from_port !== "out" ? ` (${edge.from_port})` : ""}`;
+                      return (
                       <div className="connection-row" key={i}>
                         <span>
-                          {nodeName(edge.from)}
-                          {edge.from_port && edge.from_port !== "out" ? ` (${edge.from_port})` : ""} → {nodeName(edge.to)}
+                          {source} → {nodeName(edge.to)}
                         </span>
                         <button
                           disabled={!writable}
-                          aria-label={`Remove connection ${nodeName(edge.from)} to ${nodeName(edge.to)}`}
+                          aria-label={`Remove connection ${source} to ${nodeName(edge.to)}`}
                           onClick={() => disconnect([edge])}
                         >
                           Remove
                         </button>
                       </div>
-                    ))}
+                      );
+                    })}
                   <button
                     disabled={
                       !writable ||

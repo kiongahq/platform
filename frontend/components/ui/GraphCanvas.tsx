@@ -315,7 +315,13 @@ export const GraphCanvas = forwardRef<
           setReady(true);
         }}
         onMoveEnd={(_, viewport) => onZoom?.(viewport.zoom)}
-        onNodeClick={(_, node) => onSelect?.([node.id])}
+        onNodeClick={(event, node) =>
+          onSelect?.(
+            event.shiftKey || event.metaKey || event.ctrlKey
+              ? [...new Set([...nodes.filter((n) => n.selected).map((n) => n.id), node.id])]
+              : [node.id],
+          )
+        }
         onPaneClick={() => {
           onSelect?.([]);
           onSelectEdges?.([]);

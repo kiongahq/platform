@@ -62,7 +62,8 @@ export function ExecutionGraph({
       <GraphCanvas
         label="Pipeline dependency graph"
         onSelect={(ids) => {
-          if (ids[0]) onSelect?.(ids[0]);
+          const id = ids.at(-1); // the newest, also when a click adds to a selection
+          if (id) onSelect?.(id);
         }}
         nodes={jobs.map((job) => ({
           id: job.name,

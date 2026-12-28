@@ -194,6 +194,9 @@ const filled = (value: unknown) => typeof value === "string" && value.trim() !==
 const optional = (value: unknown, type: string) =>
   value === undefined || value === null || (typeof value === type && value === value);
 
+/** An empty rule asks for nothing, as on the server. */
+const emptyRule = (output: Entity) => !output.format && !output.required_keys?.length;
+
 /** Says why the canvas cannot open what a file holds, or "" when it can. */
 function importIssue(graph: unknown) {
   if (!plain(graph) || !Array.isArray(graph.nodes)) return "it has no list of nodes";
@@ -216,7 +219,7 @@ function importIssue(graph: unknown) {
       !optional(node.config, "object") || Array.isArray(node.config) ||
       Object.values(node.config || {}).some((value) => !["string", "number", "boolean"].includes(typeof value))
     )
-      return `the configuration of ${which} has values that are not text`;
+      return `the configuration of ${which} has a value that is not text, a number, or true or false`;
   }
   for (const [index, edge] of (graph.edges || []).entries()) {
     const which = `connection ${index + 1}`;
@@ -229,7 +232,7 @@ function importIssue(graph: unknown) {
     return "its name or description is not text";
   if (
     (graph.settings && (!plain(graph.settings) || Object.values(graph.settings).some((value) => !optional(value, "number")))) ||
-    (graph.output && (!plain(graph.output) || graph.output.format !== "json" ||
+    (graph.output && (!plain(graph.output) || (graph.output.format !== "json" && !emptyRule(graph.output)) ||
       (graph.output.required_keys && !(Array.isArray(graph.output.required_keys) && graph.output.required_keys.every(filled)))))
   )
     return "its settings or reply format cannot be read";
@@ -249,9 +252,11 @@ export function importGraph(text: string, project: string): GraphDraft {
   const graph = plain(value) && value.graph ? value.graph : value;
   issue ||= importIssue(graph);
   if (issue) throw new Error(`This file cannot be imported: ${issue}. The open design is unchanged.`);
-  const draft = fromGraph(graph, project, filled(graph.name) ? graph.name : undefined);
+  // Wrapped, so that exactly the graph that was checked is opened.
+  const draft = fromGraph({ graph }, project, filled(graph.name) ? graph.name : undefined);
   return {
     ...draft,
+    output: graph.output && !emptyRule(graph.output) ? graph.output : undefined,
     nodes: draft.nodes.map((node) => ({ ...node, name: filled(node.name) ? node.name : node.id })),
   };
 }

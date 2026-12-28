@@ -210,6 +210,7 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
     [[], "it has no list of nodes"],
     ["7", "it has no list of nodes"],
     [{ graph: "text" }, "it has no list of nodes"],
+    [{ graph: { graph } }, "it has no list of nodes"],
     [{ nodes: "three" }, "it has no list of nodes"],
     [{ nodes, edges: "one" }, "its connections are not a list"],
     [{ nodes, edges: { from: "input" } }, "its connections are not a list"],
@@ -222,13 +223,14 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
     [bad({ name: 7 }), "the name or group of node 1 is not text"],
     [bad({ group: {} }), "the name or group of node 1 is not text"],
     [bad({ x: "left" }), "the position of node 1 is not a number"],
-    [bad({ config: ["a"] }), "the configuration of node 1 has values that are not text"],
-    [bad({ config: { template: { a: 1 } } }), "the configuration of node 1 has values that are not text"],
+    [bad({ config: ["a"] }), "the configuration of node 1 has a value that is not text, a number, or true or false"],
+    [bad({ config: { template: { a: 1 } } }), "the configuration of node 1 has a value that is not text, a number, or true or false"],
     [{ nodes, edges: [edges[0], { from: "input" }] }, "connection 2 does not join two nodes of the graph"],
     [{ nodes, edges: [null] }, "connection 1 does not join two nodes of the graph"],
     [{ nodes, edges: [{ ...edges[0], from_port: {} }] }, "the ports of connection 1 are not text"],
     [{ nodes, edges, description: {} }, "its name or description is not text"],
     [{ nodes, edges, settings: { max_steps: "many" } }, "its settings or reply format cannot be read"],
+    [{ nodes, edges, output: { required_keys: ["a"] } }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: "json" }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: { format: "json", required_keys: "a" } }, "its settings or reply format cannot be read"],
   ] as [unknown, string][]) {
@@ -253,6 +255,41 @@ test("a graph file opens with its name, and a node without a name gets its ID", 
   fireEvent.change(input, { target: { files: [file({ nodes })] } });
   await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 2));
   assert.equal(view.container.querySelector<HTMLInputElement>("#design-name")!.value, "Imported agent");
+});
+
+test("the graph that was checked is the one that opens, and an empty reply rule asks for nothing", async () => {
+  const { view, save } = await designer(["p1"]);
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  for (const [index, extra] of [{ graph: { nodes: 1 } }, { graph: { edges: {} } }, { output: {} }, { output: null }, { output: { format: "", required_keys: [] } }].entries()) {
+    fireEvent.change(input, { target: { files: [file({ graph: { name: `File ${index}`, nodes, edges, ...extra } })] } });
+    await waitFor(() => assert.equal(view.container.querySelector<HTMLInputElement>("#design-name")!.value, `File ${index}`));
+    assert.equal(view.container.querySelectorAll(".design-node").length, 2);
+  }
+  await save();
+  assert.equal(saved.at(-1)!.output ?? null, null);
+  assert.deepEqual((saved.at(-1)!.edges as unknown[]).length, 1);
+});
+
+test("pasting stops at the number of connections that a file may have", async () => {
+  const { view } = await designer(["p1"]);
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const pair = [{ id: "c1", kind: "condition", name: "First" }, { id: "c2", kind: "condition", name: "Second" }];
+  const many = Array.from({ length: 150 }, () => ({ from: "c1", to: "c2", from_port: "true" }));
+  fireEvent.change(input, { target: { files: [file({ nodes: pair, edges: many })] } });
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 2));
+  const [first, second] = view.container.querySelectorAll("[data-design-select]");
+  fireEvent.click(first);
+  fireEvent.click(second);
+  fireEvent.click(view.getByRole("button", { name: "Copy nodes" }));
+  await view.findByText("Copied 1 node.");
+  fireEvent.click(first, { shiftKey: true });
+  fireEvent.click(view.getByRole("button", { name: "Copy nodes" }));
+  await view.findByText("Copied 2 nodes.");
+  fireEvent.click(view.getByRole("button", { name: "Paste nodes" }));
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 4)); // 300 connections
+  fireEvent.click(view.getByRole("button", { name: "Paste nodes" }));
+  await view.findByText("A design can have at most 300 connections.");
+  assert.equal(view.container.querySelectorAll(".design-node").length, 4);
 });
 
 test("an exported design comes back with its name and description", async () => {
@@ -284,7 +321,7 @@ test("node settings name what is connected and say when this Kionga lacks the co
   const { view } = await designer(["p1"]);
   const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
   const middle = [{ id: "c1", kind: "condition", name: "Is it open?" }, { id: "x1", kind: "crystal_ball", name: "Oracle" }];
-  const joined = [{ from: "input", to: "c1" }, { from: "c1", to: "x1", from_port: "true" }, { from: "x1", to: "output" }];
+  const joined = [{ from: "input", to: "c1" }, { from: "c1", to: "x1", from_port: "true" }, { from: "c1", to: "x1", from_port: "false" }, { from: "x1", to: "output" }];
   fireEvent.change(input, { target: { files: [file({ nodes: [nodes[0], ...middle, nodes[1]], edges: joined })] } });
   await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 4));
   const settings = () => view.container.querySelector(".graph-inspector")!.textContent!;
@@ -293,6 +330,7 @@ test("node settings name what is connected and say when this Kionga lacks the co
   await waitFor(() => assert.match(settings(), /Question → Is it open\?Remove/));
   assert.match(settings(), /Is it open\? \(true\) → Oracle/);
   assert.doesNotMatch(settings(), /has no component/);
+  for (const port of ["true", "false"]) view.getByRole("button", { name: `Remove connection Is it open? (${port}) to Oracle` });
   select("Oracle");
   await waitFor(() => assert.match(settings(), /This Kionga has no component crystal_ball\. Remove the node, or the design cannot run\./));
   fireEvent.click(view.getByRole("button", { name: "Remove connection Oracle to Reply" }));
