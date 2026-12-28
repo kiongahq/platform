@@ -212,6 +212,23 @@ test("test case lists accept a second entry", async () => {
   assert.equal(contains.value, "refund,");
 });
 
+test("a list keeps what is typed in the moment it appears", async () => {
+  routes[`GET ${base}/fixtures`] = () => ({ revision: 1, cases: [{ id: "one", input: "Hi", expected: {} }] });
+  const view = render(<Studio />);
+  let contains: HTMLInputElement | undefined;
+  // Runs right after the field is in the page, before React runs its effects.
+  const watch = new window.MutationObserver(() => {
+    if (contains || !(contains = view.queryByLabelText("Contains") as HTMLInputElement || undefined)) return;
+    fireEvent.change(contains, { target: { value: "refund," } });
+  });
+  watch.observe(view.container, { childList: true, subtree: true });
+  tab(view, "Tests");
+  await view.findByLabelText("Contains");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  watch.disconnect();
+  assert.equal(contains?.value, "refund,");
+});
+
 test("a prompt that asks for JSON without a required format says replies are not checked", () => {
   const nodes = [...design.nodes, { id: "prompt", kind: "prompt", name: "Prompt", x: 0, y: 0, config: { template: "Reply with only a JSON object." } }];
   const view = render(<Studio initial={{ ...design, nodes }} />);

@@ -112,8 +112,14 @@ func runNodes(run designRun) []completedNode {
 	return nodes
 }
 
+// callShares is divisible by every number from 1 to 20, the most calls that a case
+// can require. So each share of them is a whole number of these parts, and the
+// mean of such shares is exact.
+const callShares = 232_792_560
+
 // scoreCalls returns the share of required nodes that completed, and a
-// missing_call failure for each one that did not.
+// missing_call failure for each one that did not. A node counts once, however
+// often the case names it.
 func scoreCalls(calls []string, run designRun) (*float64, []string) {
 	if len(calls) == 0 {
 		return nil, nil
@@ -123,14 +129,19 @@ func scoreCalls(calls []string, run designRun) (*float64, []string) {
 		done[node.NodeID] = true
 	}
 	failures, hit := []string{}, 0
+	required := map[string]bool{}
 	for _, call := range calls {
+		if required[call] {
+			continue
+		}
+		required[call] = true
 		if done[call] {
 			hit++
 		} else {
 			failures = append(failures, "missing_call: "+call)
 		}
 	}
-	accuracy := float64(hit) / float64(len(calls))
+	accuracy := float64(hit) / float64(len(required))
 	return &accuracy, failures
 }
 
@@ -269,7 +280,7 @@ func (m scoreMeans) means() map[string]float64 {
 // slices over the finished cases.
 func (e *agentEvaluation) summarizeJudging() {
 	scores := scoreMeans{}
-	accuracy, accuracyCases := 0.0, 0
+	accuracy, accuracyCases := int64(0), int64(0)
 	type tally struct {
 		cases, passed int
 		scores        scoreMeans
@@ -281,7 +292,7 @@ func (e *agentEvaluation) summarizeJudging() {
 		}
 		scores.add(item.Judge)
 		if item.ToolAccuracy != nil {
-			accuracy += *item.ToolAccuracy
+			accuracy += int64(math.Round(*item.ToolAccuracy * callShares))
 			accuracyCases++
 		}
 		tags := item.Tags
@@ -312,8 +323,8 @@ func (e *agentEvaluation) summarizeJudging() {
 	e.JudgeScores = scores.means()
 	e.ToolAccuracy = nil
 	if accuracyCases > 0 {
-		// Rounded down like the scores. A share such as 2/3 is not exact, hence 1e-6.
-		value := math.Floor(accuracy/float64(accuracyCases)*1e4+1e-6) / 1e4
+		// Rounded down like the scores.
+		value := float64(accuracy*10_000/(accuracyCases*callShares)) / 10_000
 		e.ToolAccuracy = &value
 	}
 	e.Slices = []sliceResult{}

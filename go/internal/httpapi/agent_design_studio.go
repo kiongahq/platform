@@ -8,10 +8,12 @@ import (
 	"io"
 	"log"
 	"math"
+	"math/big"
 	"net/http"
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -435,7 +437,15 @@ func (e *publishRefusal) Error() string { return e.message }
 // missedGate never shows the share as the limit that it missed: it rounds down,
 // and the limit keeps its digits.
 func missedGate(passRate, gate float64) string {
-	return fmt.Sprintf("The evaluation passed %v%% of cases; the gate requires %v%%.", math.Floor(passRate*1000)/10, math.Round(gate*1e10)/1e8)
+	return fmt.Sprintf("The evaluation passed %v%% of cases; the gate requires %s%%.", math.Floor(passRate*1000)/10, inPercent(gate))
+}
+
+// inPercent keeps every digit of a limit, so that 0.8000000000001 is not 80%.
+func inPercent(limit float64) string {
+	value, _ := new(big.Rat).SetString(strconv.FormatFloat(limit, 'g', -1, 64))
+	value.Mul(value, big.NewRat(100, 1))
+	digits, _ := value.FloatPrec()
+	return value.FloatString(digits)
 }
 
 // passingEvaluation returns what a version records of the evaluation that

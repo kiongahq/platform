@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -271,7 +272,8 @@ func TestAMissedGateDoesNotReadAsReached(t *testing.T) {
 	for _, test := range []struct {
 		passRate, gate float64
 		want           string
-	}{{2.0 / 3, 0.667, "passed 66.6% of cases; the gate requires 66.7%."}, {2.0 / 3, 0.6667, "passed 66.6% of cases; the gate requires 66.67%."}, {0.29, 0.3, "passed 29% of cases; the gate requires 30%."}, {0, 1, "passed 0% of cases; the gate requires 100%."}} {
+	}{{2.0 / 3, 0.667, "passed 66.6% of cases; the gate requires 66.7%."}, {2.0 / 3, 0.6667, "passed 66.6% of cases; the gate requires 66.67%."}, {0.29, 0.3, "passed 29% of cases; the gate requires 30%."}, {0, 1, "passed 0% of cases; the gate requires 100%."},
+		{0.8, 0.8000000000001, "passed 80% of cases; the gate requires 80.00000000001%."}, {0.56, 0.57, "passed 56% of cases; the gate requires 57%."}, {0, 1e-7, "passed 0% of cases; the gate requires 0.00001%."}} {
 		if got := missedGate(test.passRate, test.gate); !strings.HasSuffix(got, test.want) {
 			t.Errorf("%s; want %s", got, test.want)
 		}
@@ -282,13 +284,27 @@ func TestMeanToolAccuracyNeverReadsAsMoreThanItIs(t *testing.T) {
 	for _, test := range []struct {
 		shares []float64
 		want   float64
-	}{{[]float64{2.0 / 3, 2.0 / 3}, 0.6666}, {[]float64{1.0 / 3, 2.0 / 3}, 0.5}, {[]float64{0.7, 0.7, 0.7}, 0.7}, {[]float64{1, 1}, 1}} {
+	}{{[]float64{2.0 / 3, 2.0 / 3}, 0.6666}, {[]float64{1.0 / 3, 2.0 / 3}, 0.5}, {[]float64{0.7, 0.7, 0.7}, 0.7}, {[]float64{1, 1}, 1},
+		{[]float64{7.0 / 16, 1.0 / 9, 0, 1.0 / 7, 0, 1.0 / 13, 12.0 / 17, 4.0 / 19}, 0.2105}, {[]float64{3.0 / 11, 8.0 / 11}, 0.5}} {
 		var e agentEvaluation
 		for i := range test.shares {
 			e.Cases = append(e.Cases, evaluationCase{Status: "completed", ToolAccuracy: &test.shares[i]})
 		}
 		if e.summarizeJudging(); *e.ToolAccuracy != test.want {
 			t.Errorf("%v have the mean %v; want %v", test.shares, *e.ToolAccuracy, test.want)
+		}
+	}
+}
+
+func TestACallThatACaseNamesTwiceCountsOnce(t *testing.T) {
+	run := designRun{Events: []json.RawMessage{json.RawMessage(`{"type":"node.completed","node_id":"b"}`)}}
+	share, failures := scoreCalls([]string{"b", "b", "c", "a", "c"}, run)
+	if *share != 1.0/3 || !slices.Equal(failures, []string{"missing_call: c", "missing_call: a"}) {
+		t.Errorf("%v %v", *share, failures)
+	}
+	for parts := int64(1); parts <= 20; parts++ {
+		if callShares%parts != 0 {
+			t.Errorf("a share of %d calls is not exact", parts)
 		}
 	}
 }

@@ -1222,7 +1222,11 @@ function percent(value: any) {
     : "Unavailable";
 }
 /** The limit itself has every digit that somebody gave it. */
-const limit = (value: any) => (typeof value === "number" ? `${Number((value * 100).toPrecision(12))}%` : "Unavailable");
+function limit(value: any) {
+  if (typeof value !== "number") return "Unavailable";
+  const [digits, power = 0] = String(value).split("e");
+  return `${Number(`${digits}e${Number(power) + 2}`)}%`; // moves the point: 0.57 * 100 is not 57
+}
 /** A case that the older evaluation did not have has no result there. */
 const outcome = (passed?: boolean) => (passed === undefined ? "New" : passed ? "Passed" : "Failed");
 const entries = (text: string) =>
@@ -1242,11 +1246,12 @@ function ListInput({
 }) {
   const [text, setText] = useState(value.join(", "));
   const current = value.join(",");
-  useEffect(() => {
-    setText((typed) =>
-      entries(typed).join(",") === current ? typed : current.replaceAll(",", ", "),
-    );
-  }, [current]);
+  const [seen, setSeen] = useState(current);
+  // While rendering, not in an effect: a late effect undid what was typed at once.
+  if (seen !== current) {
+    setSeen(current);
+    if (entries(text).join(",") !== current) setText(current.replaceAll(",", ", "));
+  }
   return (
     <input
       value={text}
