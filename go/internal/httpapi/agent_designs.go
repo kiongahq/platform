@@ -168,15 +168,14 @@ func validateAgentDesign(req saveDesignRequest) []string {
 	for id := range nodes {
 		indegree[id] = 0
 	}
-	for _, edge := range req.Edges {
+	// Compared as they are stored: an edge without a port uses the first one.
+	_, stored := normalizedRequest(req)
+	for index, edge := range req.Edges {
 		if nodes[edge.From].ID == "" || nodes[edge.To].ID == "" || edge.From == edge.To {
 			issues = append(issues, "Connections must link two different existing nodes.")
 			continue
 		}
-		key := edge.From + ">" + edge.To
-		if edge.FromPort != "" || edge.ToPort != "" {
-			key = edge.From + "." + edge.FromPort + ">" + edge.To + "." + edge.ToPort
-		}
+		key := edge.From + "." + stored.Edges[index].FromPort + ">" + edge.To + "." + stored.Edges[index].ToPort
 		if seen[key] {
 			issues = append(issues, fmt.Sprintf("The connection from %s to %s is duplicated.", label(edge.From), label(edge.To)))
 			continue

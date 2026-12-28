@@ -146,12 +146,18 @@ export function nodeLabels(nodes: GraphNode[]) {
 }
 /** How a connection is named. Names can hold a port or the word between two of them, so whole labels are compared. */
 export function connectionLabels(edges: GraphEdge[], nodeName: (id: string) => string, between: string) {
-  const key = (edge: GraphEdge) => [edge.from, edge.from_port || "out", edge.to, ...(edge.to_port ? [edge.to_port] : [])].join(" ");
+  // A graph from a file can hold one connection twice, so a later one gets its place in the list.
+  const keys = new Map<GraphEdge, string>(), used = new Set<string>();
+  for (const [index, edge] of edges.entries()) {
+    const key = [edge.from, edge.from_port || "out", edge.to, ...(edge.to_port ? [edge.to_port] : [])].join(" ");
+    keys.set(edge, used.has(key) ? `${key}, connection ${index + 1}` : key);
+    used.add(key);
+  }
   const labels = distinct(new Map(edges.map((edge) => {
     const port = edge.from_port && edge.from_port !== "out" ? ` (${edge.from_port})` : "";
-    return [key(edge), `${nodeName(edge.from)}${port} ${between} ${nodeName(edge.to)}`];
+    return [keys.get(edge)!, `${nodeName(edge.from)}${port} ${between} ${nodeName(edge.to)}`];
   })));
-  return (edge: GraphEdge) => labels.get(key(edge))!;
+  return (edge: GraphEdge) => labels.get(keys.get(edge)!)!;
 }
 
 export function graphIssues(draft: GraphDraft) {

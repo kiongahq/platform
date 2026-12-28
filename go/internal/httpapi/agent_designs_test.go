@@ -131,6 +131,29 @@ func TestDesignWithoutConnectionsAnswersWithAnEmptyList(t *testing.T) {
 	send("GET", "/api/v1/agent-designs", "", 200, 2)
 }
 
+// A connection without a port and one that names the default port are the same.
+func TestDesignSaveRefusesOneConnectionTwice(t *testing.T) {
+	plain, named, other := designEdge{From: "input", To: "check"}, designEdge{From: "input", To: "check", FromPort: "out"}, designEdge{From: "input", To: "check", ToPort: "in"}
+	yes, no := designEdge{From: "check", To: "output", FromPort: "true"}, designEdge{From: "check", To: "output", FromPort: "false"}
+	for _, test := range []struct {
+		edges []designEdge
+		want  int
+	}{
+		{[]designEdge{plain, yes, no}, 0},
+		{[]designEdge{plain, plain}, 1},
+		{[]designEdge{plain, named}, 1},
+		{[]designEdge{named, other, plain}, 2},
+		{[]designEdge{plain, yes, no, no}, 1},
+	} {
+		issues := validateAgentDesign(saveDesignRequest{Name: "Twice", Nodes: []designNode{
+			{ID: "input", Kind: "input", Name: "Question"}, {ID: "check", Kind: "condition", Name: "Check"}, {ID: "output", Kind: "output", Name: "Reply"},
+		}, Edges: test.edges})
+		if got := strings.Count(strings.Join(issues, "\n"), "is duplicated."); got != test.want {
+			t.Errorf("%v: %d duplicates, want %d: %v", test.edges, got, test.want, issues)
+		}
+	}
+}
+
 func TestDesignSaveIssuesNameNodesByTheirLabels(t *testing.T) {
 	req := saveDesignRequest{Name: "Labels", Nodes: []designNode{
 		{ID: "input", Kind: "input", Name: "Question"},

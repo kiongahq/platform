@@ -459,6 +459,14 @@ test("no two connections get the same label", async () => {
   fireEvent.click(view.container.querySelector('[data-design-node="output"]')!);
   for (const id of ["p1", "p2"]) await waitFor(() => view.getByRole("button", { name: `Remove connection Route A (${id}) to Reply` }));
 
+  // One connection twice, once with its port written out.
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file({ nodes: [nodes[0], nodes[1]], edges: [{ from: "input", to: "output" }, { from: "input", from_port: "out", to: "output" }] })] } });
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 2));
+  fireEvent.click(view.container.querySelector('[data-design-node="output"]')!);
+  await waitFor(() => assert.deepEqual(rows(), ["Question → Reply (input out output)", "Question → Reply (input out output, connection 2)"]));
+  fireEvent.click(view.getByRole("button", { name: "Remove connection Question to Reply (input out output, connection 2)" }));
+  await waitFor(() => assert.deepEqual(rows(), ["Question → Reply"]));
+
   const labels = (names: Record<string, string>, edges: any[]) => edges.map(connectionLabels(edges, (id) => names[id] || id, "to"));
   assert.deepEqual(labels({}, [{ from: "a", to: "b", from_port: "out" }, { from: "a", to: "c", from_port: "false" }]), ["a to b", "a (false) to c"]);
   // The word between two names can be part of one of them.
