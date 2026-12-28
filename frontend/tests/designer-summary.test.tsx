@@ -91,6 +91,10 @@ test("evaluations show latency, cost and judge scores in words", async () => {
       { id: "e5", status: "completed", passed: false, gate: 0.8000000000001, pass_rate: 0.8 },
       { id: "e6", status: "completed", passed: true, gate: 0.57, pass_rate: 0.6 },
       { id: "e7", status: "completed", passed: true, gate: 1e-7, pass_rate: 0.6 },
+      { id: "e8", status: "completed", passed: false, gate: 0.35000000000000003, pass_rate: 7 / 20 },
+      { id: "e9", status: "completed", passed: true, gate: 0, pass_rate: 0.6 },
+      { id: "e10", status: "completed", passed: true, gate: 1, pass_rate: 1 },
+      { id: "e11", status: "completed", passed: true, gate: 0.005, pass_rate: 0.6 },
     ] },
   });
   const design: any = { id: "d1", project_id: "p1", name: "Support", description: "", revision: 1, nodes: [], edges: [] };
@@ -101,7 +105,7 @@ test("evaluations show latency, cost and judge scores in words", async () => {
   const text = view.container.textContent!;
   for (const part of ["accuracy 0.9, tone 1", "not equal: 2, run failed: 1", "None", "Not judged", "640 ms", "$0.0042", "Not measured"]) assert.ok(text.includes(part), part);
   assert.ok(!text.includes("{"), "no raw record is shown");
-  for (const part of ["66.6%", "66.7% failed", "29%", "29% passed", "80%", "80.00000000001% failed", "57% passed", "0.00001% passed"]) view.getByRole("cell", { name: part });
+  for (const part of ["66.6%", "66.7% failed", "29%", "29% passed", "80%", "80.00000000001% failed", "57% passed", "0.00001% passed", "35%", "35.000000000000003% failed", "0% passed", "100% passed", "0.5% passed"]) view.getByRole("cell", { name: part });
 });
 
 const DESIGN: any = { id: "d1", project_id: "p1", name: "Support", description: "", revision: 1, nodes: [], edges: [] };

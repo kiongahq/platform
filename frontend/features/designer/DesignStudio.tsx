@@ -1225,7 +1225,12 @@ function percent(value: any) {
 function limit(value: any) {
   if (typeof value !== "number") return "Unavailable";
   const [digits, power = 0] = String(value).split("e");
-  return `${Number(`${digits}e${Number(power) + 2}`)}%`; // moves the point: 0.57 * 100 is not 57
+  const [whole, part = ""] = digits.split(".");
+  // Moves the point in the text, because 0.57 * 100 is not 57 and a number can lose the last digit.
+  const at = whole.length + Number(power) + 2;
+  const all = ("0".repeat(Math.max(0, 1 - at)) + whole + part).padEnd(at, "0");
+  const point = Math.max(at, 1);
+  return `${all.slice(0, point).replace(/^0+(?=\d)/, "")}${`.${all.slice(point)}`.replace(/\.?0*$/, "")}%`;
 }
 /** A case that the older evaluation did not have has no result there. */
 const outcome = (passed?: boolean) => (passed === undefined ? "New" : passed ? "Passed" : "Failed");

@@ -374,7 +374,11 @@ func TestDesignerDoesNotDiscloseStorageErrors(t *testing.T) {
 
 	// An evaluation whose runs cannot be saved keeps the reason of each case.
 	s.api = New(failingWrites{s.repo, designRunKind}, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}})
-	result, _ := json.Marshal(s.evaluate(design.ID, `{"cases":[{"id":"greets","input":"hello","expected":{}}]}`))
+	evaluation := s.evaluate(design.ID, `{"cases":[{"id":"greets","input":"hello","expected":{"calls":["model"]}},{"id":"free","input":"hello","expected":{}}]}`)
+	if evaluation.ToolAccuracy == nil || *evaluation.ToolAccuracy != 0 || evaluation.FailureReasons["missing_call"] != 1 || evaluation.Cases[1].ToolAccuracy != nil {
+		t.Errorf("a run that did not start has calls: %+v", evaluation)
+	}
+	result, _ := json.Marshal(evaluation)
 	if !strings.Contains(string(result), "run_failed: "+runNotStarted) || strings.Contains(string(result), "10.0.0.7") {
 		t.Errorf("evaluation: %s", result)
 	}

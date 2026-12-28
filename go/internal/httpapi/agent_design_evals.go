@@ -291,7 +291,10 @@ func (s *Server) executeEvaluation(ctx context.Context, caller runCaller, design
 			} else {
 				log.Printf("agent evaluation %s: %v", evaluation.ID, err)
 			}
-			result.Status, result.Failures = "failed", []string{"run_failed: " + message}
+			// A run that did not start made none of the calls that the case requires.
+			accuracy, missing := scoreCalls(item.Expected.Calls, designRun{})
+			result.Status, result.ToolAccuracy = "failed", accuracy
+			result.Failures = append([]string{"run_failed: " + message}, missing...)
 		} else {
 			result.RunID, result.Status, result.Output, result.DurationMS, result.Usage = run.ID, run.Status, truncateRunes(run.Output, 4000), run.DurationMS, run.Usage
 			result.Failures = scoreCase(item.fixtureCase, run)
