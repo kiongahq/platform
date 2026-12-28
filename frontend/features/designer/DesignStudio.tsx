@@ -50,9 +50,6 @@ const finished = (evaluation: Entity) => evaluation.status === "completed";
 const soFar = (evaluation: Entity, text: string) => (finished(evaluation) ? text : `${text} so far`);
 const inWords = (parts: Record<string, unknown> | undefined, word: (name: string, value: any) => string) =>
   Object.entries(parts || {}).map(([name, value]) => word(name, value)).join(", ");
-// Rounded, 0.699 would read as the 0.7 that it missed. Fifteen digits hold every
-// score as the judge gave it, and only drop what adding up binary numbers leaves.
-const score = (value: number) => Number(value.toPrecision(15));
 /** Each design gets its own panels, so an answer that arrives after another design was opened changes nothing there. */
 export function DesignStudio(props: StudioProps) {
   const { draft } = props;
@@ -866,7 +863,7 @@ function StudioPanels({
                     key: "judge_scores",
                     label: "Judge scores",
                     render: (item) =>
-                      inWords(item.judge_scores, (criterion, mean) => `${criterion} ${score(mean)}`) || soFar(item, "Not judged"),
+                      inWords(item.judge_scores, (criterion, mean) => `${criterion} ${mean}`) || soFar(item, "Not judged"),
                   },
                   {
                     key: "failure_reasons",
@@ -979,7 +976,7 @@ function StudioPanels({
                       key: "judge",
                       label: "Judge",
                       render: (item) =>
-                        inWords(item.judge, (criterion, given) => `${criterion} ${score(given.score)}${given.reason ? ` (${given.reason})` : ""}`) || "Not judged",
+                        inWords(item.judge, (criterion, given) => `${criterion} ${given.score}${given.reason ? ` (${given.reason})` : ""}`) || "Not judged",
                     },
                   ]}
                   actions={(item) => (

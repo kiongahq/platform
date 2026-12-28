@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -231,25 +233,53 @@ func judgeCase(ctx context.Context, item fixtureCase, run designRun, result *eva
 	}
 }
 
+// scoreMeans adds up judge scores by criterion. The decimals of a score count, not
+// the binary number next to them: three times 0.9 has the mean 0.9.
+type scoreMeans map[string]*struct {
+	sum   big.Rat
+	count int64
+}
+
+func (m scoreMeans) add(scores map[string]judgeScore) {
+	for criterion, score := range scores {
+		if m[criterion] == nil {
+			m[criterion] = new(struct {
+				sum   big.Rat
+				count int64
+			})
+		}
+		value, _ := new(big.Rat).SetString(strconv.FormatFloat(score.Score, 'g', -1, 64))
+		m[criterion].sum.Add(&m[criterion].sum, value)
+		m[criterion].count++
+	}
+}
+
+// means have four digits and are never more than what the scores give: 0.69999
+// must not read as the 0.7 that it missed.
+func (m scoreMeans) means() map[string]float64 {
+	out := map[string]float64{}
+	for criterion, scores := range m {
+		mean := new(big.Rat).Mul(&scores.sum, big.NewRat(10_000, scores.count))
+		out[criterion] = float64(new(big.Int).Div(mean.Num(), mean.Denom()).Int64()) / 10_000
+	}
+	return out
+}
+
 // summarizeJudging computes mean judge scores, tool accuracy and per-tag
 // slices over the finished cases.
 func (e *agentEvaluation) summarizeJudging() {
-	sums, counts := map[string]float64{}, map[string]int{}
+	scores := scoreMeans{}
 	accuracy, accuracyCases := 0.0, 0
 	type tally struct {
 		cases, passed int
-		sums          map[string]float64
-		counts        map[string]int
+		scores        scoreMeans
 	}
 	slices := map[string]*tally{}
 	for _, item := range e.Cases {
 		if item.Status == "pending" {
 			continue
 		}
-		for criterion, score := range item.Judge {
-			sums[criterion] += score.Score
-			counts[criterion]++
-		}
+		scores.add(item.Judge)
 		if item.ToolAccuracy != nil {
 			accuracy += *item.ToolAccuracy
 			accuracyCases++
@@ -261,26 +291,20 @@ func (e *agentEvaluation) summarizeJudging() {
 		for _, tag := range tags {
 			slice := slices[tag]
 			if slice == nil {
-				slice = &tally{sums: map[string]float64{}, counts: map[string]int{}}
+				slice = &tally{scores: scoreMeans{}}
 				slices[tag] = slice
 			}
 			slice.cases++
 			if item.Passed {
 				slice.passed++
 			}
-			for criterion, score := range item.Judge {
-				slice.sums[criterion] += score.Score
-				slice.counts[criterion]++
-			}
+			slice.scores.add(item.Judge)
 		}
 		if item.JudgeProvenance != nil {
 			e.Judge = item.JudgeProvenance
 		}
 	}
-	e.JudgeScores = map[string]float64{}
-	for criterion, sum := range sums {
-		e.JudgeScores[criterion] = math.Round(sum/float64(counts[criterion])*1e4) / 1e4
-	}
+	e.JudgeScores = scores.means()
 	e.ToolAccuracy = nil
 	if accuracyCases > 0 {
 		value := math.Round(accuracy/float64(accuracyCases)*1e4) / 1e4
@@ -289,11 +313,8 @@ func (e *agentEvaluation) summarizeJudging() {
 	e.Slices = []sliceResult{}
 	for tag, slice := range slices {
 		result := sliceResult{Tag: tag, Cases: slice.cases, Passed: slice.passed, PassRate: float64(slice.passed) / float64(slice.cases)}
-		if len(slice.sums) > 0 {
-			result.JudgeScores = map[string]float64{}
-			for criterion, sum := range slice.sums {
-				result.JudgeScores[criterion] = math.Round(sum/float64(slice.counts[criterion])*1e4) / 1e4
-			}
+		if len(slice.scores) > 0 {
+			result.JudgeScores = slice.scores.means()
 		}
 		e.Slices = append(e.Slices, result)
 	}

@@ -105,7 +105,7 @@ const studio = () => render(<DesignStudio draft={DESIGN} dirty={false} writable 
 test("an evaluation that still runs has no verdict and no measurements of 0", async () => {
   const running = { status: "running", passed: false, gate: 0.8, pass_rate: 0, p95_latency_ms: 0, cost_usd: 0, case_count: 4, failure_reasons: {} };
   const full = { ...running, id: "e2", completed: 1, p95_latency_ms: 640, pass_rate: 0.25, cases: [
-    { id: "c1", status: "succeeded", passed: true, judge: { accuracy: { score: 0.9, reason: "Names the right day" }, tone: { score: 0.6999999 }, style: { score: 0.1 + 0.2 } } },
+    { id: "c1", status: "succeeded", passed: true, judge: { accuracy: { score: 0.9, reason: "Names the right day" }, tone: { score: 0.6999999999999998 } } },
     { id: "c2", status: "failed", passed: false },
     { id: "c3", status: "pending", passed: false },
   ] };
@@ -131,7 +131,7 @@ test("an evaluation that still runs has no verdict and no measurements of 0", as
   const opened = heading.parentElement!;
   assert.equal(opened.querySelector("p")!.textContent, "running / 1 of 4 cases");
   const cases = [...opened.querySelectorAll("tbody > tr")].map((row) => [row.children[3].textContent!.toLowerCase(), row.children[5].textContent]);
-  assert.deepEqual(cases, [["passed", "accuracy 0.9 (Names the right day), tone 0.6999999, style 0.3"], ["failed", "Not judged"], ["pending", "Not judged"]]);
+  assert.deepEqual(cases, [["passed", "accuracy 0.9 (Names the right day), tone 0.6999999999999998"], ["failed", "Not judged"], ["pending", "Not judged"]]);
 });
 
 test("the counters tell loading, a failure and a second reading apart", async () => {

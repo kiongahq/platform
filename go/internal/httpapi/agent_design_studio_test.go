@@ -252,6 +252,21 @@ func TestValidateRejectsResourcesOutsideTheProject(t *testing.T) {
 	}
 }
 
+func TestMeanScoreNeverReadsAsMoreThanItIs(t *testing.T) {
+	for _, test := range []struct {
+		scores []float64
+		want   float64
+	}{{[]float64{0.6999999}, 0.6999}, {[]float64{0.6999999999999998}, 0.6999}, {[]float64{0.7}, 0.7}, {[]float64{0.9, 0.9, 0.9}, 0.9}, {[]float64{0.1, 0.2, 0.3}, 0.2}, {[]float64{0.29}, 0.29}, {[]float64{1, 1}, 1}, {[]float64{0}, 0}} {
+		scores := scoreMeans{}
+		for _, score := range test.scores {
+			scores.add(map[string]judgeScore{"safety": {Score: score}})
+		}
+		if got := scores.means()["safety"]; got != test.want {
+			t.Errorf("%v: %v, want %v", test.scores, got, test.want)
+		}
+	}
+}
+
 func TestPlaygroundRunStreamsEventsAndConfinesTheRunCredential(t *testing.T) {
 	s := newStudio(t)
 	design := s.create(runnableDesign)
