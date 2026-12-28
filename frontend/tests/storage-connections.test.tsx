@@ -267,6 +267,25 @@ test("Langflow hides Register storage from non-administrators and keeps the othe
     assert.ok(view.getByRole("button", { name }), name);
 });
 
+test("a dataset form says what a name may have, and marks the field that was refused", async () => {
+  api(langflowRoutes);
+  const usual = globalThis.fetch, refusal = "Name: use 2 to 63 lowercase letters.";
+  globalThis.fetch = (async (input: any, init: any) => init?.method === "POST"
+    ? Response.json({ error: "invalid_request", message: refusal, fields: { name: refusal } }, { status: 422 })
+    : usual(input, init)) as typeof fetch;
+  const view = render(<LangflowView view="langflow" identity={admin} project="p1" resource="" onNavigate={() => {}} />);
+  await view.findByText("Local canvas");
+  fireEvent.click(view.getByRole("button", { name: "Register project datasets" }));
+  const name = await view.findByRole("textbox", { name: /^Name/ }) as HTMLInputElement;
+  assert.match(document.getElementById(name.getAttribute("aria-describedby")!)!.textContent!, /^Lowercase letters, numbers and hyphens/);
+  assert.match(document.getElementById(view.getByRole("textbox", { name: /^Object prefix/ }).getAttribute("aria-describedby")!)!.textContent!, /whole bucket/);
+  fireEvent.change(name, { target: { value: "Harbor" } });
+  fireEvent.submit(name.closest("form")!);
+  await waitFor(() => assert.equal(name.getAttribute("aria-invalid"), "true"));
+  assert.equal(view.getByRole("textbox", { name: /^Bucket/ }).getAttribute("aria-invalid"), "false");
+  assert.ok(within(name.closest("label")!).getByText(refusal));
+});
+
 test("Langflow registered storage follows the selected project", async () => {
   const routes = {
     ...langflowRoutes,

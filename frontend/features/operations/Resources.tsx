@@ -186,17 +186,19 @@ export function Functions({ identity, project, onNavigate }: OperationsProps) {
               : "Not configured"}
         </p>
         {query.data?.configured === false && (
-          <p>
-            {can(identity, "connections_write") ? (
-              <>
+          can(identity, "connections_write") ? (
+            <>
+              <p>
                 To deploy functions, add an OpenFaaS connection, test it, then
-                select Use for new operations.{" "}
+                select Use for new operations.
+              </p>
+              <div className="button-row">
                 <button onClick={() => onNavigate("platform")}>Connect OpenFaaS</button>
-              </>
-            ) : (
-              "Functions cannot be deployed yet. Ask an administrator to connect OpenFaaS."
-            )}
-          </p>
+              </div>
+            </>
+          ) : (
+            <p>Functions cannot be deployed yet. Ask an administrator to connect OpenFaaS.</p>
+          )
         )}
         <Table
           rows={rows}

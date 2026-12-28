@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -83,6 +84,54 @@ func TestDatasetCatalogScopesProjectBucketAndPrefix(t *testing.T) {
 		response := call(t, alice, "GET", path, "")
 		if response.Code != 422 || len(seen) != 2 {
 			t.Fatalf("out-of-prefix read reached proxy: %d, upstream=%v", response.Code, seen)
+		}
+	}
+}
+
+func TestDatasetRefusalNamesEveryWrongField(t *testing.T) {
+	repository := store.New()
+	project, err := repository.CreateProject(api.CreateProjectRequest{Name: "Dataset fields"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := domainServer(repository, auth.Principal{Subject: "admin", Roles: []string{auth.RoleAdmin}})
+	good := map[string]string{"project_id": project.ID, "name": "harbor-demand", "bucket": "team-data", "prefix": "harbor/", "description": "Demand"}
+	for _, test := range []struct {
+		change map[string]string
+		fields []string
+	}{
+		{map[string]string{"name": "Harbor-Demand"}, []string{"name"}},
+		{map[string]string{"bucket": "team..data"}, []string{"bucket"}},
+		{map[string]string{"bucket": "Team"}, []string{"bucket"}},
+		{map[string]string{"prefix": "/harbor"}, []string{"prefix"}},
+		{map[string]string{"prefix": "a/../b"}, []string{"prefix"}},
+		{map[string]string{"prefix": strings.Repeat("a", 513)}, []string{"prefix"}},
+		{map[string]string{"description": strings.Repeat("a", 501)}, []string{"description"}},
+		{map[string]string{"name": "", "bucket": "", "prefix": "/"}, []string{"name", "bucket", "prefix"}},
+		{nil, nil},
+	} {
+		body := maps.Clone(good)
+		maps.Copy(body, test.change)
+		data, _ := json.Marshal(body)
+		response := call(t, admin, "POST", "/api/v1/admin/datasets", string(data))
+		var got struct {
+			Message string            `json:"message"`
+			Fields  map[string]string `json:"fields"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		want := 201
+		if test.fields != nil {
+			want = 422
+		}
+		if response.Code != want || len(got.Fields) != len(test.fields) {
+			t.Errorf("%v: %d %s", test.change, response.Code, response.Body.String())
+		}
+		for _, field := range test.fields {
+			if got.Fields[field] == "" || !strings.Contains(got.Message, got.Fields[field]) {
+				t.Errorf("%v: nothing about %s in %s", test.change, field, response.Body.String())
+			}
 		}
 	}
 }

@@ -1193,7 +1193,10 @@ test("functions without a runtime give each person their next step", async () =>
   setup(fixtures);
   const gone: string[] = [];
   const view = app("functions", { identity: manager, onNavigate: (name: string) => gone.push(name) });
-  fireEvent.click(await view.findByRole("button", { name: "Connect OpenFaaS" }));
+  const connect = await view.findByRole("button", { name: "Connect OpenFaaS" });
+  assert.equal(connect.closest("p"), null, "the button is a part of the sentence");
+  assert.equal(connect.parentElement!.className, "button-row");
+  fireEvent.click(connect);
   assert.deepEqual(gone, ["platform"]);
   cleanup();
   setup(fixtures);

@@ -418,9 +418,9 @@ function LangflowResources({
       path: "/api/v1/datasets",
       admin: "/api/v1/admin/datasets",
       fields: [
-        { name: "name", label: "Name", required: true },
+        { name: "name", label: "Name", required: true, help: "Lowercase letters, numbers and hyphens, such as harbor-demand." },
         { name: "bucket", label: "Bucket", required: true },
-        { name: "prefix", label: "Object prefix" },
+        { name: "prefix", label: "Object prefix", help: "The folder in the bucket, such as training/churn/. Empty means the whole bucket." },
         { name: "description", label: "Description" },
       ],
     },
