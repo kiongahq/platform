@@ -224,14 +224,19 @@ test("a file that the canvas cannot open is refused in plain words and leaves th
     [bad({ name: 7 }), "the name or group of node 1 is not text"],
     [bad({ group: {} }), "the name or group of node 1 is not text"],
     [bad({ x: "left" }), "the position of node 1 is not a number"],
+    [JSON.stringify(bad({ x: 12345 })).replace("12345", "1e999"), "the position of node 1 is not a number"],
     [bad({ config: ["a"] }), "the configuration of node 1 has a value that is not text, a number, or true or false"],
     [bad({ config: { template: { a: 1 } } }), "the configuration of node 1 has a value that is not text, a number, or true or false"],
     [{ nodes, edges: [edges[0], { from: "input" }] }, "connection 2 does not join two nodes of the graph"],
     [{ nodes, edges: [null] }, "connection 1 does not join two nodes of the graph"],
     [{ nodes, edges: [{ ...edges[0], from_port: {} }] }, "the ports of connection 1 are not text"],
     [{ nodes, edges, description: {} }, "its name or description is not text"],
-    [{ nodes, edges, schema_version: [[1]] }, "its schema version is not a number"],
+    [{ nodes, edges, schema_version: [[1]] }, "its schema version is not a whole number"],
+    [{ nodes, edges, schema_version: 1.5 }, "its schema version is not a whole number"],
     [{ nodes, edges, settings: { max_steps: "many" } }, "its settings or reply format cannot be read"],
+    [{ nodes, edges, settings: { max_steps: 1.5 } }, "its settings or reply format cannot be read"],
+    [{ nodes, edges, output: { format: "json", required_keys: false } }, "its settings or reply format cannot be read"],
+    [{ nodes, edges, output: { format: "json", required_keys: ["\u0085"] } }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: { required_keys: ["a"] } }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: "json" }, "its settings or reply format cannot be read"],
     [{ nodes, edges, output: { format: "json", required_keys: "a" } }, "its settings or reply format cannot be read"],
@@ -303,8 +308,8 @@ test("only the fields of a graph are taken from a file, and a value without cont
     name: "Deep", note: "deep",
     nodes: [{ ...nodes[0], note: "deep", config: { optional: null, limit: 4 } }, nodes[1]],
     edges: [{ ...edges[0], from_port: "out", to_port: null, note: "deep" }],
-    settings: { max_steps: 7, timeout_seconds: null, note: 1 },
-    output: { format: "json", required_keys: ["answer"], note: "deep" },
+    settings: { max_steps: 7, timeout_seconds: null, note: "deep", hint: "hi" },
+    output: { format: "json", required_keys: ["answer", "\ufeff"], note: "deep" },
   }).replaceAll('"note":"deep"', `"note":${deep}`);
   fireEvent.change(input, { target: { files: [file(text)] } });
   await waitFor(() => assert.equal(view.container.querySelector<HTMLInputElement>("#design-name")!.value, "Deep"));
@@ -313,7 +318,7 @@ test("only the fields of a graph are taken from a file, and a value without cont
   assert.deepEqual(graph.edges, [{ from: "input", to: "output", from_port: "out" }]);
   assert.deepEqual((graph.nodes as { config: object }[])[0].config, { optional: "", limit: "4" });
   assert.deepEqual(graph.settings, { max_steps: 7 });
-  assert.deepEqual(graph.output, { format: "json", required_keys: ["answer"] });
+  assert.deepEqual(graph.output, { format: "json", required_keys: ["answer", "\ufeff"] });
   assert.ok(!JSON.stringify(graph).includes("note"));
   assert.ok(!JSON.stringify(importGraph(text, "p1")).includes("note")); // not in the open design either
 });

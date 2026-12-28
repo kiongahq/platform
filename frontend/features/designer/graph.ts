@@ -190,9 +190,14 @@ export function fromGraph(
 
 const plain = (value: unknown): value is Entity =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const filled = (value: unknown) => typeof value === "string" && value.trim() !== "";
+/** Text with more than spaces, by the server's rules: they differ from trim() in two characters. */
+const filled = (value: unknown) => typeof value === "string" && /[^\s\u0085]|\ufeff/.test(value);
+const none = (value: unknown) => value === undefined || value === null;
 const optional = (value: unknown, type: string) =>
-  value === undefined || value === null || (typeof value === type && value === value);
+  none(value) || (typeof value === type && (type !== "number" || Number.isFinite(value)));
+/** The server reads these as whole numbers and refuses any other. */
+const whole = (value: unknown) => none(value) || Number.isSafeInteger(value);
+const limits = ["max_steps", "timeout_seconds", "max_tokens"];
 
 /** An empty rule asks for nothing, as on the server. */
 const emptyRule = (output: Entity) => !output.format && !output.required_keys?.length;
@@ -230,11 +235,11 @@ function importIssue(graph: unknown) {
   }
   if (!optional(graph.name, "string") || !optional(graph.description, "string"))
     return "its name or description is not text";
-  if (!optional(graph.schema_version, "number")) return "its schema version is not a number";
+  if (!whole(graph.schema_version)) return "its schema version is not a whole number";
   if (
-    (graph.settings && (!plain(graph.settings) || Object.values(graph.settings).some((value) => !optional(value, "number")))) ||
+    (graph.settings && (!plain(graph.settings) || limits.some((limit) => !whole(graph.settings[limit])))) ||
     (graph.output && (!plain(graph.output) || (graph.output.format !== "json" && !emptyRule(graph.output)) ||
-      (graph.output.required_keys && !(Array.isArray(graph.output.required_keys) && graph.output.required_keys.every(filled)))))
+      !(none(graph.output.required_keys) || (Array.isArray(graph.output.required_keys) && graph.output.required_keys.every(filled)))))
   )
     return "its settings or reply format cannot be read";
   return "";
@@ -275,10 +280,10 @@ export function importGraph(text: string, project: string): GraphDraft {
   issue ||= importIssue(graph);
   if (issue) throw new Error(`This file cannot be imported: ${issue}. The open design is unchanged.`);
   // Wrapped, so that exactly the graph that was checked is opened.
-  const draft = fromGraph({ graph }, project, filled(graph.name) ? graph.name : undefined);
+  const draft = fromGraph({ graph }, project, graph.name?.trim() ? graph.name : undefined);
   return {
     ...draft,
-    settings: graph.settings ? only(graph.settings, ["max_steps", "timeout_seconds", "max_tokens"]) : undefined,
+    settings: graph.settings ? only(graph.settings, limits) : undefined,
     output: graph.output && !emptyRule(graph.output)
       ? { format: "json", ...only(graph.output, ["required_keys"]) }
       : undefined,
