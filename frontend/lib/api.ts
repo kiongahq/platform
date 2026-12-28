@@ -2,14 +2,16 @@
  * plain text or with a severity, and sometimes without any message. */
 function refusal(status: number, body: Record<string, any>) {
   const said: string = body.message || body.error_description || "";
-  const problems = (Array.isArray(body.issues) ? body.issues : [])
+  const found: string[] = (Array.isArray(body.issues) ? body.issues : [])
     .filter((issue: any) => typeof issue === "string" || !issue?.severity || issue.severity === "error")
     .map((issue: any) => (typeof issue === "string" ? issue : issue?.message))
     .filter((text: unknown): text is string => typeof text === "string" && text !== "" && !said.includes(text));
+  const problems = [...new Set(found)]; // two test cases can lack the same thing
   const more = problems.length - 3;
-  return [said, ...problems.slice(0, 3), more > 0 && `There ${more === 1 ? "is 1 more problem" : `are ${more} more problems`}.`]
-    .filter(Boolean)
-    .join(" ") || `Request failed (${status})`;
+  const parts = [said, ...problems.slice(0, 3)].filter(Boolean);
+  if (more > 0) parts.push(`There ${more === 1 ? "is 1 more problem" : `are ${more} more problems`}.`);
+  if (parts.length < 2) return parts[0] || `Request failed (${status})`;
+  return parts.map((part) => (/[.!?]$/.test(part) ? part : part + ".")).join(" ");
 }
 export class APIError extends Error {
   constructor(
