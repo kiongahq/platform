@@ -86,6 +86,8 @@ test("evaluations show latency, cost and judge scores in words", async () => {
     "/api/v1/agent-designs/d1/evaluations": { items: [
       { id: "e1", status: "completed", passed: true, gate: 0.8, pass_rate: 1, p95_latency_ms: 1240, cost_usd: 0, judge_scores: { accuracy: 0.9, tone: 1 }, failure_reasons: { not_equal: 2, run_failed: 1 } },
       { id: "e2", status: "completed", passed: true, gate: 0.8, pass_rate: 1, p95_latency_ms: 640, cost_usd: 0.0042 },
+      { id: "e3", status: "completed", passed: false, gate: 0.667, pass_rate: 2 / 3 },
+      { id: "e4", status: "completed", passed: true, gate: 0.29, pass_rate: 0.29 },
     ] },
   });
   const design: any = { id: "d1", project_id: "p1", name: "Support", description: "", revision: 1, nodes: [], edges: [] };
@@ -96,6 +98,7 @@ test("evaluations show latency, cost and judge scores in words", async () => {
   const text = view.container.textContent!;
   for (const part of ["accuracy 0.9, tone 1", "not equal: 2, run failed: 1", "None", "Not judged", "640 ms", "$0.0042", "Not measured"]) assert.ok(text.includes(part), part);
   assert.ok(!text.includes("{"), "no raw record is shown");
+  for (const part of ["66.6%", "66.7% failed", "29%", "29% passed"]) view.getByRole("cell", { name: part });
 });
 
 const DESIGN: any = { id: "d1", project_id: "p1", name: "Support", description: "", revision: 1, nodes: [], edges: [] };

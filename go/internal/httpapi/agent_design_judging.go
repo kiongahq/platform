@@ -288,7 +288,12 @@ func (e *agentEvaluation) summarizeJudging() {
 		if len(tags) == 0 {
 			tags = []string{"untagged"}
 		}
+		counted := map[string]bool{} // a tag that a case names twice is one tag
 		for _, tag := range tags {
+			if counted[tag] {
+				continue
+			}
+			counted[tag] = true
 			slice := slices[tag]
 			if slice == nil {
 				slice = &tally{scores: scoreMeans{}}
@@ -307,7 +312,8 @@ func (e *agentEvaluation) summarizeJudging() {
 	e.JudgeScores = scores.means()
 	e.ToolAccuracy = nil
 	if accuracyCases > 0 {
-		value := math.Round(accuracy/float64(accuracyCases)*1e4) / 1e4
+		// Rounded down like the scores. A share such as 2/3 is not exact, hence 1e-6.
+		value := math.Floor(accuracy/float64(accuracyCases)*1e4+1e-6) / 1e4
 		e.ToolAccuracy = &value
 	}
 	e.Slices = []sliceResult{}

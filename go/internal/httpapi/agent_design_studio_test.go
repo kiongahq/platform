@@ -267,6 +267,45 @@ func TestMeanScoreNeverReadsAsMoreThanItIs(t *testing.T) {
 	}
 }
 
+func TestAMissedGateDoesNotReadAsReached(t *testing.T) {
+	for _, test := range []struct {
+		passRate, gate float64
+		want           string
+	}{{2.0 / 3, 0.667, "passed 66.6% of cases; the gate requires 66.7%."}, {2.0 / 3, 0.6667, "passed 66.6% of cases; the gate requires 66.67%."}, {0.29, 0.3, "passed 29% of cases; the gate requires 30%."}, {0, 1, "passed 0% of cases; the gate requires 100%."}} {
+		if got := missedGate(test.passRate, test.gate); !strings.HasSuffix(got, test.want) {
+			t.Errorf("%s; want %s", got, test.want)
+		}
+	}
+}
+
+func TestMeanToolAccuracyNeverReadsAsMoreThanItIs(t *testing.T) {
+	for _, test := range []struct {
+		shares []float64
+		want   float64
+	}{{[]float64{2.0 / 3, 2.0 / 3}, 0.6666}, {[]float64{1.0 / 3, 2.0 / 3}, 0.5}, {[]float64{0.7, 0.7, 0.7}, 0.7}, {[]float64{1, 1}, 1}} {
+		var e agentEvaluation
+		for i := range test.shares {
+			e.Cases = append(e.Cases, evaluationCase{Status: "completed", ToolAccuracy: &test.shares[i]})
+		}
+		if e.summarizeJudging(); *e.ToolAccuracy != test.want {
+			t.Errorf("%v have the mean %v; want %v", test.shares, *e.ToolAccuracy, test.want)
+		}
+	}
+}
+
+func TestATagThatACaseNamesTwiceCountsOnce(t *testing.T) {
+	judged := func(score float64, passed bool, tags ...string) evaluationCase {
+		return evaluationCase{fixtureCase: fixtureCase{Tags: tags}, Status: "completed", Passed: passed, Judge: map[string]judgeScore{"safety": {Score: score}}}
+	}
+	for _, scores := range [][]float64{{0.8, 0.5}, {0.5, 0.8}} {
+		e := agentEvaluation{Cases: []evaluationCase{judged(scores[0], true, "support", "support"), judged(scores[1], false, "support")}}
+		e.summarizeJudging()
+		if len(e.Slices) != 1 || e.Slices[0].Cases != 2 || e.Slices[0].Passed != 1 || e.Slices[0].PassRate != 0.5 || e.Slices[0].JudgeScores["safety"] != 0.65 {
+			t.Errorf("%v: %+v", scores, e.Slices)
+		}
+	}
+}
+
 func TestPlaygroundRunStreamsEventsAndConfinesTheRunCredential(t *testing.T) {
 	s := newStudio(t)
 	design := s.create(runnableDesign)

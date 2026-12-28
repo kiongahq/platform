@@ -432,6 +432,12 @@ type publishRefusal struct {
 
 func (e *publishRefusal) Error() string { return e.message }
 
+// missedGate never shows the share as the limit that it missed: it rounds down,
+// and the limit keeps its digits.
+func missedGate(passRate, gate float64) string {
+	return fmt.Sprintf("The evaluation passed %v%% of cases; the gate requires %v%%.", math.Floor(passRate*1000)/10, math.Round(gate*1e10)/1e8)
+}
+
 // passingEvaluation returns what a version records of the evaluation that
 // approved it, or a refusal. The evaluation stays while the transaction is
 // open: retention deletes evaluations in a transaction of the same design.
@@ -451,7 +457,7 @@ func passingEvaluation(tx store.DesignTx, item agentVersion, id string) (*versio
 	case result.missedFormat():
 		return nil, failed(missedFormatMessage)
 	case !result.Passed:
-		return nil, failed(fmt.Sprintf("The evaluation passed %.0f%% of cases; the gate requires %.0f%%.", result.PassRate*100, result.Gate*100))
+		return nil, failed(missedGate(result.PassRate, result.Gate))
 	}
 	return &versionEvaluation{ID: result.ID, PassRate: result.PassRate, Cases: len(result.Cases), Gate: result.Gate, Passed: true}, nil
 }

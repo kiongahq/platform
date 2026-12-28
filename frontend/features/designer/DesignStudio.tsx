@@ -856,7 +856,7 @@ function StudioPanels({
                     key: "gate",
                     label: "Gate",
                     render: (item) =>
-                      `${percent(item.gate)} ${finished(item) ? (item.passed ? "passed" : "failed") : "not decided"}`,
+                      `${limit(item.gate)} ${finished(item) ? (item.passed ? "passed" : "failed") : "not decided"}`,
                   },
                   ...MEASURED,
                   {
@@ -1215,11 +1215,14 @@ function StudioPanels({
     </section>
   );
 }
+/** A share is never shown as more than it is: 66.67% must not read as the 66.7% that it missed. */
 function percent(value: any) {
   return typeof value === "number"
-    ? `${Math.round(value * 1000) / 10}%`
+    ? `${Math.floor(value * 1000) / 10}%`
     : "Unavailable";
 }
+/** The limit itself has every digit that somebody gave it. */
+const limit = (value: any) => (typeof value === "number" ? `${Number((value * 100).toPrecision(12))}%` : "Unavailable");
 /** A case that the older evaluation did not have has no result there. */
 const outcome = (passed?: boolean) => (passed === undefined ? "New" : passed ? "Passed" : "Failed");
 const entries = (text: string) =>
