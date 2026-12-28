@@ -202,9 +202,10 @@ func jobFinished(job *batchv1.Job, kind batchv1.JobConditionType) bool {
 // message.
 func buildDigest(ctx context.Context, reader client.Reader, job *batchv1.Job) (string, error) {
 	pods, err := buildPods(ctx, reader, job)
-	if err != nil {
-		return "", err
-	}
+	return podDigest(pods), err
+}
+
+func podDigest(pods []corev1.Pod) string {
 	for _, pod := range pods {
 		for _, container := range pod.Status.ContainerStatuses {
 			terminated := container.State.Terminated
@@ -212,11 +213,11 @@ func buildDigest(ctx context.Context, reader client.Reader, job *batchv1.Job) (s
 				continue
 			}
 			if digest := strings.TrimSpace(terminated.Message); digestPattern.MatchString(digest) {
-				return digest, nil
+				return digest
 			}
 		}
 	}
-	return "", nil
+	return ""
 }
 
 // buildRequest is one image to build and push, whoever asked for it:

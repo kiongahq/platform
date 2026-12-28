@@ -622,13 +622,47 @@ func cancelBuild(t *testing.T, c client.Client, name string) {
 	}
 }
 
+// addBuildPod gives a build's Job a pod in the given state.
+func addBuildPod(t *testing.T, c client.Client, build string, status corev1.PodStatus) *corev1.Pod {
+	t.Helper()
+	pod := jobPod(imageJob(t, c, build))
+	if err := c.Create(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+	setPod(t, c, pod, status)
+	return pod
+}
+
+func setPod(t *testing.T, c client.Client, pod *corev1.Pod, status corev1.PodStatus) {
+	t.Helper()
+	pod.Status = status
+	if err := c.Status().Update(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setJob does what the Job controller does with a Job.
+func setJob(t *testing.T, c client.Client, build string, conditions ...batchv1.JobConditionType) {
+	t.Helper()
+	job := imageJob(t, c, build)
+	job.Status.Conditions = nil
+	for _, kind := range conditions {
+		job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{Type: kind, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(imageBuildEpoch.Add(time.Hour))})
+	}
+	if err := c.Status().Update(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pushedPod(digit string) (corev1.PodStatus, string) {
+	digest := "sha256:" + strings.Repeat(digit, 64)
+	status := terminated(corev1.ContainerStateTerminated{Message: digest})
+	status.Phase = corev1.PodSucceeded
+	return status, digest
+}
+
 func TestCancelledImageBuildStopsItsJob(t *testing.T) {
-	base := testClient(testScheme(t), inlineBuild("waiting", 0), inlineBuild("running", 1), inlineBuild("finished", 2))
-	var preconditions *metav1.Preconditions
-	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.DeleteOption) error {
-		preconditions = (&client.DeleteOptions{}).ApplyOptions(options).Preconditions
-		return inner.Delete(ctx, object, options...)
-	}})
+	c := testClient(testScheme(t), inlineBuild("waiting", 0), inlineBuild("running", 1), inlineBuild("finished", 2))
 	reconciler := imageReconciler(c, 5)
 
 	cancelBuild(t, c, "waiting")
@@ -636,28 +670,46 @@ func TestCancelledImageBuildStopsItsJob(t *testing.T) {
 	absent(t, c, ImageBuildJobName("waiting"), &batchv1.Job{})
 
 	reconcileOnce(t, reconciler, "running")
-	version := imageJob(t, c, "running").ResourceVersion
+	pod := addBuildPod(t, c, "running", corev1.PodStatus{Phase: corev1.PodRunning})
 	cancelBuild(t, c, "running")
+	unfinished := func(when string) {
+		t.Helper()
+		if result := reconcileOnce(t, reconciler, "running"); result.RequeueAfter == 0 {
+			t.Fatalf("%s: a build that stops is looked at again", when)
+		}
+		if status := storedBuild(t, c, "running").Status; status.Phase != kiongav1.ImageBuildRunning || !strings.Contains(status.Message, "stopping") {
+			t.Fatalf("%s: %+v", when, status)
+		}
+		if job := imageJob(t, c, "running"); job.Spec.Suspend == nil || !*job.Spec.Suspend {
+			t.Fatalf("%s: a suspended Job stops its pod: %+v", when, job.Spec.Suspend)
+		}
+	}
+	unfinished("asked")
+	unfinished("the Job controller has not seen it")
+	setJob(t, c, "running", batchv1.JobSuspended)
+	unfinished("the container still works")
+	setPod(t, c, pod, corev1.PodStatus{Phase: corev1.PodFailed})
 	reconcileOnce(t, reconciler, "running")
 	absent(t, c, ImageBuildJobName("running"), &batchv1.Job{})
-	if preconditions == nil || preconditions.ResourceVersion == nil || *preconditions.ResourceVersion != version {
-		t.Fatalf("the Job is deleted only as it was read: %+v", preconditions)
-	}
 	for _, name := range []string{"waiting", "running"} {
 		if status := storedBuild(t, c, name).Status; status.Phase != kiongav1.ImageBuildCancelled || status.CompletedAt == nil {
 			t.Fatalf("%s: %+v", name, status)
 		}
 	}
 
-	// The build completed before the cancel was seen: its image is real.
+	// The build completed before the cancel was seen: its image is real, and its
+	// log stays.
 	reconcileOnce(t, reconciler, "finished")
 	digest := completeImageJob(t, c, "finished", "b")
 	cancelBuild(t, c, "finished")
 	reconcileOnce(t, reconciler, "finished")
+	reconcileOnce(t, reconciler, "finished")
 	if status := storedBuild(t, c, "finished").Status; status.Phase != kiongav1.ImageBuildSucceeded || !strings.HasSuffix(status.Image, digest) {
 		t.Fatalf("a finished build keeps its result: %+v", status)
 	}
-	imageJob(t, c, "finished")
+	if job := imageJob(t, c, "finished"); job.Spec.Suspend != nil {
+		t.Fatalf("nothing is left to stop: %+v", job.Spec)
+	}
 }
 
 func TestCancelThatRacesCompletionLosesNoImage(t *testing.T) {
@@ -665,16 +717,16 @@ func TestCancelThatRacesCompletionLosesNoImage(t *testing.T) {
 	reconcileOnce(t, imageReconciler(base, 1), "race-1")
 	cancelBuild(t, base, "race-1")
 	completed := false
-	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.DeleteOption) error {
-		if !completed {
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Update: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.UpdateOption) error {
+		if _, job := object.(*batchv1.Job); job && !completed {
 			completed = true
 			completeImageJob(t, base, "race-1", "c")
 		}
-		return inner.Delete(ctx, object, options...)
+		return inner.Update(ctx, object, options...)
 	}})
 	reconciler := imageReconciler(c, 1)
-	if _, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "race-1", Namespace: testNamespace}}); err == nil {
-		t.Fatal("the Job changed, so the delete is a conflict to try again")
+	if err := reconcileAgain(t, reconciler, "race-1"); err == nil {
+		t.Fatal("the Job changed, so stopping it is a conflict to try again")
 	}
 	reconcileOnce(t, reconciler, "race-1")
 	if status := storedBuild(t, base, "race-1").Status; status.Phase != kiongav1.ImageBuildSucceeded || status.Image == "" {
@@ -682,140 +734,175 @@ func TestCancelThatRacesCompletionLosesNoImage(t *testing.T) {
 	}
 }
 
-// The pod reports its image before the Job completes. Neither a cancel that
-// finds it so nor one that meets it on the way loses the image.
-func TestCancelKeepsAnImageThatOnlyThePodReports(t *testing.T) {
-	digest := "sha256:" + strings.Repeat("d", 64)
-	pushed := terminated(corev1.ContainerStateTerminated{Message: digest})
+// Whatever the Job and its pod show once a cancel has suspended it decides how
+// the build ends.
+func TestCancelEndsWithWhatThePodReports(t *testing.T) {
+	pushed, digest := pushedPod("d")
+	refused := pushed
+	refused.ContainerStatuses = []corev1.ContainerStatus{{Name: buildContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: digest}}}}
+	refused.Phase = corev1.PodFailed
+	running := corev1.PodStatus{Phase: corev1.PodRunning}
 	for name, test := range map[string]struct {
-		before, during *corev1.PodStatus
-		phase          string
+		job    []batchv1.JobConditionType
+		pod    *corev1.PodStatus
+		later  time.Duration
+		phase  string
+		remain bool
 	}{
-		"before the cancel":     {&pushed, nil, kiongav1.ImageBuildSucceeded},
-		"while the Job goes":    {nil, &pushed, kiongav1.ImageBuildSucceeded},
-		"the container failed":  {&corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: buildContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: digest}}}}}, nil, kiongav1.ImageBuildCancelled},
-		"the container runs on": {&corev1.PodStatus{Phase: corev1.PodRunning}, nil, kiongav1.ImageBuildCancelled},
+		"pushed":                          {[]batchv1.JobConditionType{batchv1.JobSuspended}, &pushed, 0, kiongav1.ImageBuildSucceeded, false},
+		"pushed, not suspended yet":       {nil, &pushed, 0, kiongav1.ImageBuildSucceeded, false},
+		"pushed and complete":             {[]batchv1.JobConditionType{batchv1.JobComplete}, &pushed, 0, kiongav1.ImageBuildSucceeded, true},
+		"complete, and its pod is gone":   {[]batchv1.JobConditionType{batchv1.JobComplete}, nil, 0, kiongav1.ImageBuildCancelled, false},
+		"the container failed":            {[]batchv1.JobConditionType{batchv1.JobSuspended}, &refused, 0, kiongav1.ImageBuildCancelled, false},
+		"stopping counts as failing":      {[]batchv1.JobConditionType{batchv1.JobSuspended, batchv1.JobFailed}, nil, 0, kiongav1.ImageBuildCancelled, false},
+		"only failed, the pod still ends": {[]batchv1.JobConditionType{batchv1.JobFailed}, &running, 0, kiongav1.ImageBuildRunning, true},
+		"only failed, the pod is gone":    {[]batchv1.JobConditionType{batchv1.JobFailed}, nil, 0, kiongav1.ImageBuildCancelled, false},
+		"the pod is gone":                 {[]batchv1.JobConditionType{batchv1.JobSuspended}, nil, 0, kiongav1.ImageBuildCancelled, false},
+		"no pod, not suspended yet":       {nil, nil, time.Hour, kiongav1.ImageBuildRunning, true},
+		"it still works":                  {[]batchv1.JobConditionType{batchv1.JobSuspended}, &running, imageBuildStop - time.Second, kiongav1.ImageBuildRunning, true},
+		"its node is gone":                {[]batchv1.JobConditionType{batchv1.JobSuspended}, &running, imageBuildStop, kiongav1.ImageBuildCancelled, false},
 	} {
-		base := testClient(testScheme(t), inlineBuild("pod-1", 0))
-		reconcileOnce(t, imageReconciler(base, 1), "pod-1")
-		cancelBuild(t, base, "pod-1")
-		addPod := func(status *corev1.PodStatus) {
-			if status == nil {
-				return
-			}
-			pod := jobPod(imageJob(t, base, "pod-1"))
-			if err := base.Create(context.Background(), pod); err != nil {
-				t.Fatal(err)
-			}
-			pod.Status = *status
-			if err := base.Status().Update(context.Background(), pod); err != nil {
-				t.Fatal(err)
-			}
-		}
-		addPod(test.before)
-		c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.DeleteOption) error {
-			// Kubernetes may remove the pods of the Job at once.
-			if err := base.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(testNamespace)); err != nil {
-				return err
-			}
-			addPod(test.during)
-			return inner.Delete(ctx, object, options...)
-		}})
+		c := testClient(testScheme(t), inlineBuild("pod-1", 0))
 		reconcileOnce(t, imageReconciler(c, 1), "pod-1")
-		status := storedBuild(t, base, "pod-1").Status
+		cancelBuild(t, c, "pod-1")
+		reconcileOnce(t, imageReconciler(c, 1), "pod-1")
+		if test.pod != nil {
+			addBuildPod(t, c, "pod-1", *test.pod)
+		}
+		setJob(t, c, "pod-1", test.job...)
+		reconciler := imageReconciler(c, 1)
+		reconciler.Now = func() time.Time { return imageBuildEpoch.Add(time.Hour + test.later) }
+		reconcileOnce(t, reconciler, "pod-1")
+		status := storedBuild(t, c, "pod-1").Status
 		if status.Phase != test.phase || strings.HasSuffix(status.Image, "@"+digest) != (test.phase == kiongav1.ImageBuildSucceeded) {
 			t.Errorf("%s: %+v", name, status)
 		}
-	}
-}
-
-// The pod named its image while its Job went, and then something else failed.
-// The Job and the pod are gone, and the build still ends with its image.
-func TestCancelKeepsTheImageUntilItIsStored(t *testing.T) {
-	digest := "sha256:" + strings.Repeat("e", 64)
-	unavailable := apierrors.NewServiceUnavailable("away")
-	for _, failure := range []string{"status", "answer", "pods"} {
-		base := testClient(testScheme(t), inlineBuild("kept-1", 0))
-		reconcileOnce(t, imageReconciler(base, 1), "kept-1")
-		cancelBuild(t, base, "kept-1")
-		pod := jobPod(imageJob(t, base, "kept-1"))
-		deleted, failed := false, false
-		failOnce := func(what string) error {
-			if deleted && !failed && failure == what {
-				failed = true
-				return unavailable
-			}
-			return nil
-		}
-		c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
-			Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.DeleteOption) error {
-				if err := inner.Delete(ctx, object, options...); err != nil {
-					return err
-				}
-				if err := base.Create(ctx, pod); err != nil {
-					return err
-				}
-				pod.Status = terminated(corev1.ContainerStateTerminated{Message: digest})
-				if err := base.Status().Update(ctx, pod); err != nil {
-					return err
-				}
-				deleted = true
-				return failOnce("answer")
-			},
-			List: func(ctx context.Context, inner client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
-				if _, pods := list.(*corev1.PodList); pods {
-					if err := failOnce("pods"); err != nil {
-						return err
-					}
-				}
-				return inner.List(ctx, list, options...)
-			},
-			SubResourceUpdate: func(ctx context.Context, inner client.Client, resource string, object client.Object, options ...client.SubResourceUpdateOption) error {
-				if err := failOnce("status"); err != nil {
-					return err
-				}
-				return inner.SubResource(resource).Update(ctx, object, options...)
-			},
-		})
-		reconciler := imageReconciler(c, 1)
-		if _, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "kept-1", Namespace: testNamespace}}); err == nil || !failed {
-			t.Fatalf("%s: the failure is to try again: %v", failure, err)
-		}
-		absent(t, base, ImageBuildJobName("kept-1"), &batchv1.Job{})
-		if failure == "status" { // the digest was read, so the pod may go
-			if err := base.Delete(context.Background(), pod); err != nil {
-				t.Fatal(err)
-			}
-		}
-		reconcileOnce(t, reconciler, "kept-1")
-		if status := storedBuild(t, base, "kept-1").Status; status.Phase != kiongav1.ImageBuildSucceeded || !strings.HasSuffix(status.Image, "@"+digest) {
-			t.Errorf("%s: %+v", failure, status)
-		}
-		reconcileOnce(t, reconciler, "kept-1")
-		if len(reconciler.stopped) != 0 {
-			t.Errorf("%s: a stored outcome is forgotten: %v", failure, reconciler.stopped)
+		var job batchv1.Job
+		if err := c.Get(context.Background(), client.ObjectKey{Name: ImageBuildJobName("pod-1"), Namespace: testNamespace}, &job); (err == nil) != test.remain {
+			t.Errorf("%s: the Job is there: %v", name, err == nil)
 		}
 	}
 }
 
-// Nothing kept for a build says anything about a later one with its name.
-func TestStoppedBuildIsNotMistakenForAnother(t *testing.T) {
-	c := testClient(testScheme(t), inlineBuild("again-1", 0))
-	reconciler := imageReconciler(c, 1)
-	other := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "x", OwnerReferences: []metav1.OwnerReference{{UID: "other", Controller: new(bool)}}}}
-	*other.OwnerReferences[0].Controller = true
-	key := types.NamespacedName{Name: "again-1", Namespace: testNamespace}
-	reconciler.stopped = map[types.NamespacedName]*stoppedBuild{key: {job: other, digest: "sha256:" + strings.Repeat("f", 64)}}
-	reconcileOnce(t, reconciler, "again-1")
-	if status := storedBuild(t, c, "again-1").Status; status.Phase != kiongav1.ImageBuildRunning || status.Image != "" {
+// The pod reports its image before the Job completes. A cancel that finds it so
+// stops nothing.
+func TestCancelFindsTheImageOfAPodThatHasEnded(t *testing.T) {
+	c := testClient(testScheme(t), inlineBuild("pod-1", 0))
+	reconcileOnce(t, imageReconciler(c, 1), "pod-1")
+	pushed, digest := pushedPod("a")
+	addBuildPod(t, c, "pod-1", pushed)
+	cancelBuild(t, c, "pod-1")
+	reconcileOnce(t, imageReconciler(c, 1), "pod-1")
+	if status := storedBuild(t, c, "pod-1").Status; status.Phase != kiongav1.ImageBuildSucceeded || !strings.HasSuffix(status.Image, "@"+digest) {
 		t.Fatalf("status: %+v", status)
 	}
-	if err := c.Delete(context.Background(), storedBuild(t, c, "again-1")); err != nil {
+	reconcileOnce(t, imageReconciler(c, 1), "pod-1")
+	if job := imageJob(t, c, "pod-1"); job.Spec.Suspend != nil {
+		t.Fatal("the Job completes on its own")
+	}
+}
+
+// Any answer can be lost, and the operator can stop at any time. The image, or
+// that there is none, is known until it is stored: every pass here is made by an
+// operator that has just started.
+func TestCancelKeepsTheOutcomeUntilItIsStored(t *testing.T) {
+	pushed, digest := pushedPod("e")
+	for _, phase := range []string{kiongav1.ImageBuildSucceeded, kiongav1.ImageBuildCancelled} {
+		for _, failure := range []string{"suspend", "suspended", "pods", "status", "stored", "delete", "deleted"} {
+			base := testClient(testScheme(t), inlineBuild("kept-1", 0))
+			reconcileOnce(t, imageReconciler(base, 1), "kept-1")
+			cancelBuild(t, base, "kept-1")
+			failed := false
+			// around fails once, before or after something is done.
+			around := func(before, after string, do func() error) error {
+				if !failed && failure == before {
+					failed = true
+					return apierrors.NewServiceUnavailable("away")
+				}
+				err := do()
+				if err == nil && !failed && failure == after {
+					failed = true
+					return apierrors.NewServiceUnavailable("away")
+				}
+				return err
+			}
+			c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+				Update: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.UpdateOption) error {
+					return around("suspend", "suspended", func() error { return inner.Update(ctx, object, options...) })
+				},
+				Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.DeleteOption) error {
+					if phase := storedBuild(t, base, "kept-1").Status.Phase; !imageBuildFinal(phase) {
+						t.Errorf("%s: the Job goes before the outcome is stored: %s", failure, phase)
+					}
+					return around("delete", "deleted", func() error { return inner.Delete(ctx, object, options...) })
+				},
+				List: func(ctx context.Context, inner client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+					if _, pods := list.(*corev1.PodList); !pods {
+						return inner.List(ctx, list, options...)
+					}
+					return around("pods", "", func() error { return inner.List(ctx, list, options...) })
+				},
+				SubResourceUpdate: func(ctx context.Context, inner client.Client, resource string, object client.Object, options ...client.SubResourceUpdateOption) error {
+					if build, ours := object.(*kiongav1.KiongaImageBuild); !ours || !imageBuildFinal(build.Status.Phase) {
+						return inner.SubResource(resource).Update(ctx, object, options...)
+					}
+					return around("status", "stored", func() error { return inner.SubResource(resource).Update(ctx, object, options...) })
+				},
+			})
+			ended := false
+			for range 8 {
+				_ = reconcileAgain(t, imageReconciler(c, 1), "kept-1")
+				var job batchv1.Job
+				if err := base.Get(context.Background(), client.ObjectKey{Name: ImageBuildJobName("kept-1"), Namespace: testNamespace}, &job); err != nil || !suspended(&job) || ended {
+					continue
+				}
+				ended = true
+				if setJob(t, base, "kept-1", batchv1.JobSuspended); phase == kiongav1.ImageBuildSucceeded {
+					addBuildPod(t, base, "kept-1", pushed)
+				}
+			}
+			if !failed || !ended {
+				t.Fatalf("%s, %s: failed %v, ended %v", phase, failure, failed, ended)
+			}
+			status := storedBuild(t, base, "kept-1").Status
+			if status.Phase != phase || strings.HasSuffix(status.Image, "@"+digest) != (phase == kiongav1.ImageBuildSucceeded) {
+				t.Errorf("%s, %s: %+v", phase, failure, status)
+			}
+			absent(t, base, ImageBuildJobName("kept-1"), &batchv1.Job{})
+		}
+	}
+}
+
+// Somebody else can suspend a Job, and a build can fail before a cancel.
+func TestOnlyACancelMakesABuildCancelled(t *testing.T) {
+	c := testClient(testScheme(t), inlineBuild("paused", 0), inlineBuild("broken", 1))
+	reconciler := imageReconciler(c, 5)
+	reconcileOnce(t, reconciler, "paused")
+	job, suspend := imageJob(t, c, "paused"), true
+	job.Spec.Suspend = &suspend
+	if err := c.Update(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
-	reconcileOnce(t, reconciler, "again-1")
-	if len(reconciler.stopped) != 0 {
-		t.Fatalf("a deleted build is forgotten: %v", reconciler.stopped)
+	setJob(t, c, "paused", batchv1.JobSuspended)
+	reconcileOnce(t, reconciler, "paused")
+	imageJob(t, c, "paused")
+	if phase := storedBuild(t, c, "paused").Status.Phase; phase != kiongav1.ImageBuildRunning {
+		t.Fatalf("suspended without a cancel: %s", phase)
+	}
+	setJob(t, c, "paused", batchv1.JobSuspended, batchv1.JobFailed)
+	reconcileOnce(t, reconciler, "paused")
+	imageJob(t, c, "paused") // and nobody asked for it to go
+	if phase := storedBuild(t, c, "paused").Status.Phase; phase != kiongav1.ImageBuildFailed {
+		t.Fatalf("failed without a cancel: %s", phase)
+	}
+	reconcileOnce(t, reconciler, "broken")
+	setJob(t, c, "broken", batchv1.JobFailed)
+	cancelBuild(t, c, "broken")
+	reconcileOnce(t, reconciler, "broken")
+	reconcileOnce(t, reconciler, "broken")
+	imageJob(t, c, "broken") // with the log that says why
+	if status := storedBuild(t, c, "broken").Status; status.Phase != kiongav1.ImageBuildFailed {
+		t.Fatalf("failed before the cancel: %+v", status)
 	}
 }
 
@@ -967,6 +1054,8 @@ func TestImageDigestComesFromThePodsOfTheJob(t *testing.T) {
 			want = completeImageJob(t, c, "own-1", "a")
 		} else {
 			cancelBuild(t, c, "own-1")
+			reconcileOnce(t, reconciler, "own-1")
+			setJob(t, c, "own-1", batchv1.JobSuspended)
 		}
 		reconcileOnce(t, reconciler, "own-1")
 		if status := storedBuild(t, c, "own-1").Status; !strings.HasSuffix(status.Image, want) || (status.Image != "") != own || (status.Phase == kiongav1.ImageBuildCancelled) == own {
@@ -1010,6 +1099,14 @@ func TestImageBuildIgnoresAJobItDoesNotOwn(t *testing.T) {
 	if status := storedBuild(t, c, "taken-1").Status; status.Phase != kiongav1.ImageBuildFailed || status.Image != "" || condition(status.Conditions, ConditionBuild).Reason != "NameTaken" {
 		t.Fatalf("status: %+v", status)
 	}
+	job, suspend := imageJob(t, c, "taken-1"), true
+	job.Spec.Suspend = &suspend
+	if err := c.Update(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	cancelBuild(t, c, "taken-1")
+	reconcileOnce(t, imageReconciler(c, 1), "taken-1")
+	imageJob(t, c, "taken-1") // still there
 }
 
 func TestImageBuildConcurrencySetting(t *testing.T) {

@@ -142,7 +142,10 @@ builds applications and functions from source:
   builds go ahead. An hour after the first refusal it ends as failed.
 - A build has an hour. Kubernetes keeps its log for a day after it ends; a
   cancelled build's log goes at once.
-- The annotation `kionga.dev/cancel-requested: "true"` cancels a build.
+- The annotation `kionga.dev/cancel-requested: "true"` cancels a build. The
+  operator suspends its Job, waits until the container has stopped, for two
+  minutes at most, stores how the build ended and then deletes the Job. The
+  build says that it is stopping meanwhile, and keeps its slot.
 
 Rootless BuildKit needs user namespaces. On Ubuntu 24.04 and later nodes that
 means `kernel.apparmor_restrict_unprivileged_userns=0`. A Dockerfile is code:
