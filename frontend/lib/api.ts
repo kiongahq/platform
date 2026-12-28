@@ -1,11 +1,22 @@
+/** A refusal and what has to be corrected. The gateway lists that beside its message, as
+ * plain text or with a severity, and sometimes without any message. */
+function refusal(status: number, body: Record<string, any>) {
+  const said: string = body.message || body.error_description || "";
+  const problems = (Array.isArray(body.issues) ? body.issues : [])
+    .filter((issue: any) => typeof issue === "string" || !issue?.severity || issue.severity === "error")
+    .map((issue: any) => (typeof issue === "string" ? issue : issue?.message))
+    .filter((text: unknown): text is string => typeof text === "string" && text !== "" && !said.includes(text));
+  const more = problems.length - 3;
+  return [said, ...problems.slice(0, 3), more > 0 && `There ${more === 1 ? "is 1 more problem" : `are ${more} more problems`}.`]
+    .filter(Boolean)
+    .join(" ") || `Request failed (${status})`;
+}
 export class APIError extends Error {
   constructor(
     public status: number,
     public body: Record<string, any>,
   ) {
-    super(
-      body.message || body.error_description || `Request failed (${status})`,
-    );
+    super(refusal(status, body));
     this.name = "APIError";
   }
   get code() {
