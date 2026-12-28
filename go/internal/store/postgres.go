@@ -441,14 +441,17 @@ func (p *Postgres) CreateProject(req api.CreateProjectRequest, actors ...string)
 }
 
 func (p *Postgres) SubmitPipeline(req api.SubmitPipelineRequest, actors ...string) (api.PipelineRun, error) {
-	if !p.exists("project", req.ProjectID) {
-		return api.PipelineRun{}, ErrNotFound
+	if err := p.mustExist("project", req.ProjectID); err != nil {
+		return api.PipelineRun{}, err
 	}
 	steps, mode := defaultSteps("pending"), "prefect"
 	var definition *api.PipelineDefinition
 	if req.DefinitionID != "" {
 		found, err := p.PipelineDefinition(req.DefinitionID)
-		if err != nil || found.ProjectID != req.ProjectID {
+		if err != nil {
+			return api.PipelineRun{}, err
+		}
+		if found.ProjectID != req.ProjectID {
 			return api.PipelineRun{}, ErrNotFound
 		}
 		definition = &found
@@ -541,8 +544,8 @@ func (p *Postgres) RegisterModel(req api.RegisterModelRequest, actor string) (ap
 	if err != nil {
 		return api.Model{}, err
 	}
-	if !p.exists("project", req.ProjectID) {
-		return api.Model{}, ErrNotFound
+	if err := p.mustExist("project", req.ProjectID); err != nil {
+		return api.Model{}, err
 	}
 	if req.Name == "" || req.Version == "" || req.ArtifactURI == "" {
 		return api.Model{}, errors.New("name, version and artifact_uri are required")
@@ -624,8 +627,8 @@ func (p *Postgres) DeployAgent(req api.DeployAgentRequest, actor string) (api.Ag
 	if err := NormalizeAgentRequest(&req); err != nil {
 		return api.Agent{}, err
 	}
-	if !p.exists("project", req.ProjectID) {
-		return api.Agent{}, ErrNotFound
+	if err := p.mustExist("project", req.ProjectID); err != nil {
+		return api.Agent{}, err
 	}
 	agent := api.Agent{ID: id("agt"), ProjectID: req.ProjectID, OwnerSubject: req.OwnerSubject, Name: req.Name, Version: req.Version, Image: req.Image, GraphModule: req.GraphModule, FlowJSON: req.FlowJSON, SnapshotID: req.SnapshotID, SnapshotRev: req.SnapshotRev, LLMBackend: req.LLMBackend, Status: "pending", Replicas: req.Replicas, Autoscaling: req.Autoscaling, Scaling: req.Scaling, Resources: req.Resources, Tools: req.Tools, CreatedAt: time.Now().UTC()}
 	return agent, p.write("agent", agent.ID, agent, "agent.deployed", actor, nil)
@@ -914,9 +917,10 @@ func get[T any](p *Postgres, kind, resourceID string) (T, error) {
 	}
 	if err != nil {
 		var value T
-		return value, err
+		return value, unavailable(err)
 	}
-	return decodeStoredValue[T](raw)
+	value, err := decodeStoredValue[T](raw)
+	return value, unavailable(err)
 }
 
 func decodeStoredValue[T any](raw []byte) (T, error) {
@@ -930,10 +934,17 @@ func decodeStoredValue[T any](raw []byte) (T, error) {
 	return value, nil
 }
 
-func (p *Postgres) exists(kind, resourceID string) bool {
+// mustExist returns ErrNotFound for a record that is not there, and
+// ErrUnavailable when nobody can tell.
+func (p *Postgres) mustExist(kind, resourceID string) error {
 	var exists bool
-	_ = p.pool.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3)`, p.tenant, kind, resourceID).Scan(&exists)
-	return exists
+	if err := p.pool.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3)`, p.tenant, kind, resourceID).Scan(&exists); err != nil {
+		return unavailable(err)
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func actorOrAnonymous(actor string) string {

@@ -305,7 +305,7 @@ func (p *Postgres) GetDocumentContext(ctx context.Context, kind, resourceID stri
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return raw, err
+	return raw, unavailable(err)
 }
 
 func (p *Postgres) ListDocuments(kind string) []json.RawMessage {

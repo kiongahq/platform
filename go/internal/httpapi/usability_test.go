@@ -61,7 +61,7 @@ func TestActivatedPrefectPersistsAndDrivesRuntime(t *testing.T) {
 	}
 	reloaded := store.New(path)
 	s := &Server{store: reloaded}
-	if s.activeConnection("prefect") == nil {
+	if active, err := s.activeConnection("prefect"); err != nil || active == nil {
 		t.Fatal("activation not persisted")
 	}
 	result, err := s.prefectClient().CreateFlowRun(t.Context(), "training-pipeline", "kionga", "test", nil)

@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,8 +18,15 @@ import (
 	"github.com/kiongahq/platform/pkg/api"
 )
 
-func (s *Server) activeConnection(kind string) *api.Connection {
-	return newestActive(s.store.Connections(), kind)
+// activeConnection returns the connection that new operations of a kind use, or
+// nil without one. With an error nobody can tell, so the address from the
+// environment must not be used in its place.
+func (s *Server) activeConnection(kind string) (*api.Connection, error) {
+	connections, err := s.store.ConnectionsContext(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("%w: the active %s connection: %w", store.ErrUnavailable, kind, err)
+	}
+	return newestActive(connections, kind), nil
 }
 
 func newestActive(connections []api.Connection, kind string) *api.Connection {
@@ -50,8 +59,23 @@ func connectionToken(c api.Connection) (string, error) {
 
 var connectionHTTPClient = &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 
+// prefectClient returns the client for the active engine. Without an address
+// every call fails, also when the connection could not be read.
 func (s *Server) prefectClient() integrations.Prefect {
-	return prefectFor(s.activeConnection("prefect"))
+	client, _, err := s.activePrefect()
+	if err != nil {
+		log.Printf("pipelines: %v", err)
+	}
+	return client
+}
+
+// activePrefect also reports whether an engine is configured.
+func (s *Server) activePrefect() (integrations.Prefect, bool, error) {
+	c, err := s.activeConnection("prefect")
+	if err != nil {
+		return integrations.NewPrefect("", ""), false, err
+	}
+	return prefectFor(c), c != nil || os.Getenv("PREFECT_API_URL") != "", nil
 }
 
 // prefectFor returns the client for the active connection, or for
@@ -70,7 +94,11 @@ func prefectFor(c *api.Connection) integrations.Prefect {
 }
 
 func (s *Server) prefectConfigured() bool {
-	return s.activeConnection("prefect") != nil || os.Getenv("PREFECT_API_URL") != ""
+	_, configured, err := s.activePrefect()
+	if err != nil {
+		log.Printf("pipelines: %v", err)
+	}
+	return configured
 }
 
 // connectionSecretIssue is the credential reference rule create and update
