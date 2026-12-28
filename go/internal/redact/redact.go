@@ -196,7 +196,7 @@ func inlineName(text string) (name, separator string) {
 // stays readable: it can be the target of the command. The patterns above still
 // apply to it, and "token" with 16 or more characters after it is one of them.
 // An argument that can only be another option is not a value, but other text may
-// start with a hyphen.
+// start with a hyphen: --region and --region=eu are options, --region=a b is not.
 func optionValue(option, next string) bool {
 	return Key(option) && !switchName.MatchString(option) && !otherOption.MatchString(next) && !Plain(option, next)
 }
@@ -209,7 +209,7 @@ var (
 	switchName     = regexp.MustCompile(`(?i)^-*(?:use|no|has|is|with|without|enable|disable|allow|require|show|hide|print|skip)[_-]`)
 	shell          = regexp.MustCompile(`^(?:/[A-Za-z0-9._/-]*/)?(?:sh|bash|dash|zsh|ksh|ash|fish)$`)
 	shellOption    = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`) // also -lc and -ce
-	otherOption    = regexp.MustCompile(`^(?:-[A-Za-z]|--[a-z]+(?:-[a-z]+)*(?:=.*)?)$`)
+	otherOption    = regexp.MustCompile("^(?:-[A-Za-z]|--[a-z]+(?:-[a-z]+)*(?:=[^\\s\\\\`(]*)?)$")
 )
 
 // assignment finds a secret name and what separates it from its value:
@@ -244,7 +244,7 @@ func maskAssignments(text string) string {
 	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
 		flag := strings.Trim(separator, " \t\r\n\f\v\\\"'") == "" // also "--key" value
-		if flag && (at[2] < 0 || !optionValue(name, nextWord(text[start:]))) {
+		if flag && (at[2] < 0 || !optionValue(name, nextWord(text[start:], false))) {
 			continue // ordinary words, or an option without a value
 		}
 		assigned := strings.TrimSpace(separator) == "="
@@ -253,7 +253,9 @@ func maskAssignments(text string) string {
 		if end <= to || end == start {
 			continue
 		}
-		start -= ownSign(at[2] >= 0, separator)
+		if sign, alone := ownSign(at[2] >= 0, separator); !alone {
+			start -= sign
+		}
 		if start > to {
 			flush()
 			out.WriteString(text[to:start])

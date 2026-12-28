@@ -46,7 +46,8 @@ func Shown(text string) string {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
 		rest := text[start:]
 		word := rest[:len(rest)-len(strings.TrimLeft(rest, letters))]
-		if rest == "" || masks.MatchString(rest) || Plain(name, word) && ends.MatchString(rest[len(word):]) {
+		sign, alone := ownSign(at[2] >= 0, separator)
+		if sign == 0 && (rest == "" || masks.MatchString(rest)) || Plain(name, word) && ends.MatchString(rest[len(word):]) {
 			continue
 		}
 		kind := strings.TrimSpace(separator)
@@ -54,11 +55,11 @@ func Shown(text string) string {
 			if kind != "" {
 				continue // cutPatterns has seen --api-key" already: the quote closes a longer text
 			}
-			if at[2] < 0 || !optionValue(name, nextWord(rest)) {
+			if at[2] < 0 || !optionValue(name, nextWord(rest, false)) {
 				continue // ordinary words, or an option without a value
 			}
 		}
-		start -= ownSign(at[2] >= 0, separator)
+		start -= sign
 		v := value{
 			name: at[0], start: start,
 			cookie: at[6] >= 0 && cookieName.MatchString(name),
@@ -67,7 +68,10 @@ func Shown(text string) string {
 			line:   kind != "" && kind != separator || strings.HasSuffix(kind, ":"),
 			header: strings.HasSuffix(kind, ":"),
 			// TOKEN= deploy runs deploy.
-			more: strings.Contains(separator, "\n") || kind == "=" && separator != kind && separator[0] == '=',
+			more: alone || strings.Contains(separator, "\n") || kind == "=" && separator != kind && separator[0] == '=',
+		}
+		if alone && rest != "" {
+			v.start = at[1]
 		}
 		// TOKEN=a;COOKIE=b; c=d is hidden up to the first space, and the second
 		// name goes on after it.
@@ -194,7 +198,7 @@ func hiddenOption(text string) int {
 		front, back := strings.TrimLeft(word, `$\"'`), strings.TrimRight(word, `\"'`)
 		quoted := strings.ContainsAny(strings.TrimRight(front, `\"'`), `\"'`) ||
 			strings.ContainsAny(word[len(back):], `"'`) && (front != word || len(word)-len(back) > 1)
-		next := strings.TrimRight(nextWord(rest), ",])}")
+		next := nextWord(rest, between[0] == ',')
 		if strings.HasPrefix(name, "-") && Key(name) && !switchName.MatchString(name) && rest != "" && !masks.MatchString(rest) &&
 			(redirected || quoted && optionValue(name, next)) {
 			return start
@@ -367,31 +371,61 @@ func nextStop(text string) int {
 	return len(text)
 }
 
-// nextWord returns the word that an option is followed by, without the quotes
-// around it. "--region a" is one word with a space, and --region" a" is made of
-// two parts: both keep what shows that they are no option of their own.
-func nextWord(text string) string {
-	open := opening.FindString(text)
-	if open == "" {
-		return text[:nextStop(text)]
+// nextWord returns the word that an option is followed by, as a shell hands it
+// over: without its quotes, and with every part of --region" a". A backslash
+// stays in it. In a list such as ["--api-key", "a"] a word ends at its quote.
+// What cannot be read comes back as a quote, which is no option.
+func nextWord(text string, list bool) string {
+	if open := opening.FindString(text); len(open) > 1 { // \"a b\"
+		word, behind, closed := strings.Cut(text[len(open):], open)
+		if !closed || !stops.MatchString(behind) {
+			return open
+		}
+		if !list {
+			word += behind[:len(behind)-len(strings.TrimLeft(behind, ",:}]"))]
+		}
+		return word
 	}
-	word, behind, closed := strings.Cut(text[len(open):], open)
-	if !closed || !stops.MatchString(behind) {
-		return open
+	var word strings.Builder
+	for at := 0; at < len(text); at++ {
+		switch c := text[at]; c {
+		case ' ', '\t', '\r', '\n':
+			return word.String()
+		case '\\':
+			word.WriteString(text[at:min(at+2, len(text))])
+			at++
+		case '"', '\'':
+			close, _, ok := quotedPart(text, at)
+			if !ok {
+				return `"`
+			}
+			word.WriteString(text[at+1 : close])
+			if behind := text[close+1:]; behind != "" && (strings.IndexByte(";&|<>)", behind[0]) >= 0 || list && strings.IndexByte(",]}", behind[0]) >= 0) {
+				return word.String()
+			}
+			at = close
+		default:
+			word.WriteByte(c)
+		}
 	}
-	return word
+	return word.String()
 }
 
 // spacedSign is a separator with a space before the sign, as in --api-key =a.
-var spacedSign = regexp.MustCompile(`\s[=:]$`)
+var spacedSign = regexp.MustCompile(`\s[=:](\s*)$`)
 
 // ownSign returns how much of the separator behind a name can belong to the
-// value. A shell gives --api-key =a the value "=a".
-func ownSign(option bool, separator string) int {
-	if option && spacedSign.MatchString(separator) {
-		return 1
+// value, and whether that is a word of its own. A shell gives --api-key =a the
+// value "=a". The value in --api-key = a is "=" for a shell and "a" for others.
+func ownSign(option bool, separator string) (length int, alone bool) {
+	if !option {
+		return 0, false
 	}
-	return 0
+	at := spacedSign.FindStringSubmatchIndex(separator)
+	if at == nil {
+		return 0, false
+	}
+	return len(separator) - at[0] - 1, at[2] < at[3]
 }
 
 // word returns the end of a word that has parts with and without quotes. An

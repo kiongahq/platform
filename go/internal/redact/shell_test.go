@@ -96,17 +96,29 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`run(["x", "--api-key" , "private"])`:     `run(["x", "--api-key" ` + more,
 
 		// The value looks like another option, or starts with a sign.
-		`set -- --api-key "--region private" deploy`:   `set -- --api-key [REDACTED] deploy`,
-		`set -- --api-key '--region private' deploy`:   `set -- --api-key [REDACTED] deploy`,
-		`set -- --api-key "--region"" private" deploy`: `set -- --api-key [REDACTED] deploy`,
-		`set -- --api-key --region" private" deploy`:   `set -- --api-key [REDACTED] deploy`,
-		`set -- --api-key $'--region private' deploy`:  `set -- --api-key ` + more,
-		`set -- --api-key \"--region private\" deploy`: `set -- --api-key ` + more,
-		`set -- --api-key "--region" eu`:               `set -- --api-key "--region" eu`,
-		`set -- --api-key =private deploy`:             `set -- --api-key ` + more,
-		`set -- --api-key :private`:                    `set -- --api-key [REDACTED]`,
-		`set -- --api-key = private`:                   `set -- --api-key = [REDACTED]`,
-		`set -- --max-tokens =77 deploy`:               `set -- --max-tokens =77 deploy`,
+		`set -- --api-key "--region private" deploy`:    `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key '--region private' deploy`:    `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key "--region"" private" deploy`:  `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key --region" private" deploy`:    `set -- --api-key [REDACTED] deploy`,
+		`set -- --api-key $'--region private' deploy`:   `set -- --api-key ` + more,
+		`set -- --api-key \"--region private\" deploy`:  `set -- --api-key ` + more,
+		`set -- --api-key "--region" eu`:                `set -- --api-key "--region" eu`,
+		`set -- --api-key =private deploy`:              `set -- --api-key ` + more,
+		`set -- --api-key :private`:                     `set -- --api-key [REDACTED]`,
+		`set -- --api-key = private deploy`:             `set -- --api-key ` + more,
+		`set -- --api-key =`:                            `set -- --api-key [REDACTED]`,
+		`set -- --api-key : private deploy`:             `set -- --api-key ` + more,
+		`set -- --max-tokens = 77 deploy`:               `set -- --max-tokens = 77 deploy`,
+		`run(["x", "--api-key", "--region,"])`:          `run(["x", "--api-key", ` + more,
+		`run(["x", "--api-key", "--region", "eu"])`:     `run(["x", "--api-key", "--region", "eu"])`,
+		`bash -c "x --api-key \"--region\", next"`:      `bash -c "x --api-key [REDACTED] next"`,
+		`set -- --api-key --region="$(printf private)"`: `set -- --api-key ` + more,
+		`set -- --max-tokens =77 deploy`:                `set -- --max-tokens =77 deploy`,
+		"set -- --api-key =\nprivate":                   "set -- --api-key " + more,
+		`set -- --api-key --region"";deploy`:            `set -- --api-key --region"";deploy`,
+		`set -- --api-key --region""|deploy`:            `set -- --api-key --region""|deploy`,
+		`set -- --api-key --region=(private`:            `set -- --api-key ` + more,
+		"set -- --api-key --region=`private":            "set -- --api-key " + more,
 
 		// There is more than one way to read these, or a command in the value.
 		"COOKIE=$(printf first\n)private deploy":         "COOKIE=" + more,
@@ -226,6 +238,60 @@ func TestShellCommandsShowNoSecretAndHideNothingSilently(t *testing.T) {
 	}
 }
 
+// writings returns the ways to write one argument: plain, with each kind of quote,
+// and every two of these behind each other.
+func writings(value string) (words []string) {
+	special := regexp.MustCompile(`[^A-Za-z0-9=:,.-]`)
+	inDouble := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`")
+	write := []func(string) string{
+		func(s string) string { return special.ReplaceAllString(s, `\$0`) },
+		func(s string) string { return `"` + inDouble.Replace(s) + `"` },
+		func(s string) string { return "'" + s + "'" },
+		func(s string) string { return "$'" + s + "'" },
+	}
+	for _, one := range write {
+		words = append(words, one(value))
+		for cut := 1; cut < len(value); cut++ {
+			for _, other := range write {
+				words = append(words, one(value[:cut])+other(value[cut:]))
+			}
+		}
+	}
+	return words
+}
+
+// A shell gives all writings of a value to the command as the same argument, so the
+// mask stands for exactly that argument, or has a note.
+func TestShownHidesTheArgumentBehindAnOption(t *testing.T) {
+	for _, value := range []string{"--region", "--region,", "--region]", "--region:", "--region=west", "--region=west private", "--region=west,", "--region=(private)", "--region=`private`", "--region private", "-r", "-r private", "--", "=", "=private", ":", ",", ",private", "private,", "private private", "--region=west;private"} {
+		for _, name := range []string{"--api-key", `"--api-key"`, `'--api-key'`, `--"api-key"`, `$'--api-key'`} {
+			for _, word := range writings(value) {
+				command := "set -- " + name + " " + word + " deploy"
+				got := Shown(command)
+				if otherOption.MatchString(value) && got == command {
+					continue // it can only be another option
+				}
+				if got != "set -- "+name+" "+Mask+" deploy" && got != "set -- "+name+" "+hiddenMore && got != "set -- "+name+" "+hiddenMore+" deploy" {
+					t.Errorf("%s\nis shown as\n%s", command, got)
+				}
+			}
+		}
+	}
+}
+
+// Outside a shell a backslash is a part of the value, so what follows it is not
+// taken for another option.
+func TestABackslashIsAPartOfTheValueBehindAnOption(t *testing.T) {
+	for _, value := range []string{`\--region`, `-\-region`, `\-r`, `\--region=west`} {
+		command := "run --api-key " + value + " deploy"
+		for name, got := range map[string]string{"Shown": Shown(command), "String": String(command)} {
+			if strings.Contains(got, value) {
+				t.Errorf("%s shows the value: %s", name, got)
+			}
+		}
+	}
+}
+
 func TestShownIsFast(t *testing.T) {
 	for _, part := range []string{"TOKEN=a ", "TOKEN='a' ", `TOKEN="a";`, "TOKEN=a,", "password: a\n", "cookie=a;", `"token":"x",`, "max_tokens=1 ", "# x\n", "#", "# TOKEN=a ", "$X TOKEN=a\n", `'TOKEN=a' `, `"X=1 TOKEN=a" `, "https://a:b@c ", "--token a ", "x token ", "TOKEN=a\n "} {
 		for _, around := range []string{"%", `"X %"`, `'X "Y %"'`} {
@@ -234,6 +300,20 @@ func TestShownIsFast(t *testing.T) {
 			if Shown(text); time.Since(began) > 3*time.Second {
 				t.Errorf("%q in %s: %v", part, around, time.Since(began))
 			}
+		}
+	}
+}
+
+// String shows a sign that stands alone behind an option, and hides the word
+// behind it: --api-key = a.
+func TestStringKeepsASignThatStandsAlone(t *testing.T) {
+	for text, want := range map[string]string{
+		`run --api-key = private`:         `run --api-key = [REDACTED]`,
+		`run --api-key = --region`:        `run --api-key = [REDACTED]`,
+		"run --api-key --region=(private": "run --api-key [REDACTED]",
+	} {
+		if got := String(text); got != want {
+			t.Errorf("%q became %q, want %q", text, got, want)
 		}
 	}
 }
