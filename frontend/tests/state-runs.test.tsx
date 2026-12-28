@@ -309,6 +309,26 @@ test("earlier lines do not appear after all lines were withdrawn", async () => {
   assert.equal(asked.length, 3, "nothing is left to ask for");
 });
 
+test("of two requests for earlier lines only the last one asked counts", async () => {
+  for (const order of [[3, 1], [1, 3]]) {
+    const { view, asked, shown } = await heldLogs();
+    await asked[0].give({ items: [line(11)], next_before: 11 });
+    fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+    fireEvent.click(view.getByRole("button", { name: "Refresh logs" }));
+    await asked[2].give(refused("Bad gateway", 502));
+    fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+    assert.equal(asked.length, 4);
+    for (const which of order) {
+      await asked[which].give(which === 1 ? { items: [line(10)], next_before: 10 } : { items: [], next_before: 0 });
+      assert.deepEqual(shown(), ["line-11"], `line 10 was withdrawn before the last request, answers ${order}`);
+      const waiting = order[0] === 1 && which === 1;
+      assert.equal(view.queryAllByRole("button", { name: "Load earlier lines" }).filter((button) => (button as HTMLButtonElement).disabled).length, waiting ? 1 : 0, "the page waits for the last request");
+    }
+    assert.equal(asked.length, 4, "an older request is not sent again");
+    cleanup();
+  }
+});
+
 test("lines stay on screen with the error when loading them again fails for a while", async () => {
   const { view, asked, shown } = await heldLogs();
   await asked[0].give({ items: [line(1)] });

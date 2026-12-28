@@ -46,6 +46,7 @@ export function Logs({
   // that were withdrawn since.
   const asked = useRef(0),
     answered = useRef(0),
+    lastEarlier = useRef(0),
     first = useRef(before);
   first.current = before;
   function params(extra: RecordData = {}) {
@@ -68,7 +69,10 @@ export function Logs({
   async function load(earlier = false, signal?: AbortSignal) {
     const gone = () => signal?.aborted || shown.current !== key,
       turn = ++asked.current,
-      outdated = () => gone() || turn < answered.current;
+      // Of two requests for earlier lines, only the last one asked counts.
+      replaced = () => earlier && lastEarlier.current !== turn,
+      outdated = () => gone() || replaced() || turn < answered.current;
+    if (earlier) lastEarlier.current = turn;
     const seen = new Set(lines.map((line) => line.sequence));
     setLoading(true);
     setError("");
@@ -79,7 +83,7 @@ export function Logs({
       );
       if (outdated()) {
         // The lines were read again meanwhile, so the earlier ones are too.
-        if (earlier && !gone() && first.current > 0) await load(true, signal);
+        if (earlier && !gone() && !replaced() && first.current > 0) await load(true, signal);
         return;
       }
       if (!earlier) answered.current = turn;
@@ -105,7 +109,7 @@ export function Logs({
       }
       setError((error as Error).message);
     } finally {
-      if (!gone()) setLoading(false);
+      if (!gone() && !replaced()) setLoading(false);
     }
   }
   useEffect(() => {
