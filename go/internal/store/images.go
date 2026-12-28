@@ -19,6 +19,8 @@ var (
 	ErrImageBuildActive = errors.New("a build of this image is already waiting or running")
 	// ErrImageDeleting refuses to build an image that is being deleted.
 	ErrImageDeleting = errors.New("this image is being deleted")
+	// ErrImageBuildLost refuses a build that arrived after it was given up.
+	ErrImageBuildLost = errors.New("the build arrived after it was given up")
 	// ErrImageBuildFinished refuses to cancel a build that has a result.
 	ErrImageBuildFinished = errors.New("the build has already finished")
 )
@@ -86,6 +88,32 @@ func StartImageBuild(docs Documents, id, buildID, actor string) (api.Image, erro
 	}, "image.build_started", actor)
 }
 
+// ConfirmImageBuild tells whether the build that a start created is still
+// wanted, and records with arrived that Kubernetes has it. That and giving a
+// build up are decided under one lock, so only one of them happens. It is
+// ErrNotFound when the image or its record of the build is gone or going.
+func ConfirmImageBuild(docs Documents, id, buildID string, arrived bool) (api.ImageBuild, error) {
+	var confirmed api.ImageBuild
+	_, err := UpdateDoc(docs, ImageKind, id, func(current api.Image, exists bool) (api.Image, error) {
+		index := slices.IndexFunc(current.Builds, func(build api.ImageBuild) bool { return build.ID == buildID })
+		if !exists || current.Deleting || index < 0 {
+			return current, ErrNotFound
+		}
+		build := &current.Builds[index]
+		if build.Lost() {
+			return current, ErrImageBuildLost
+		}
+		known := build.Arrived || !arrived
+		build.Arrived = build.Arrived || arrived
+		confirmed = *build
+		if known {
+			return current, ErrSkipWrite
+		}
+		return current, nil
+	}, "", "")
+	return confirmed, err
+}
+
 // RequestImageBuildCancel records who asked for a build to stop. The build is
 // cancelled once the operator says so.
 func RequestImageBuildCancel(docs Documents, id, buildID, actor string) (api.Image, error) {
@@ -107,7 +135,8 @@ func RequestImageBuildCancel(docs Documents, id, buildID, actor string) (api.Ima
 
 // RecordImageBuilds stores build states read back from the cluster, without
 // an audit record: it is bookkeeping, not a user change. A finished build
-// never changes again, whatever a slower reader brings.
+// never changes again, whatever a slower reader brings. One that arrived is not
+// changed by a reader who did not know that and has not seen it.
 func RecordImageBuilds(docs Documents, id string, observed []api.ImageBuild) (api.Image, error) {
 	return UpdateDoc(docs, ImageKind, id, func(current api.Image, exists bool) (api.Image, error) {
 		if !exists {
@@ -122,12 +151,15 @@ func RecordImageBuilds(docs Documents, id string, observed []api.ImageBuild) (ap
 				continue
 			}
 			next := observed[index]
-			if build.Status == next.Status && build.Message == next.Message && build.Image == next.Image && sameTime(build.StartedAt, next.StartedAt) && sameTime(build.CompletedAt, next.CompletedAt) {
+			if build.Arrived && !next.Arrived {
+				continue
+			}
+			if build.Arrived == next.Arrived && build.Status == next.Status && build.Message == next.Message && build.Image == next.Image && sameTime(build.StartedAt, next.StartedAt) && sameTime(build.CompletedAt, next.CompletedAt) {
 				continue
 			}
 			changed = true
 			build.Status, build.Message, build.Image = next.Status, next.Message, next.Image
-			build.StartedAt, build.CompletedAt = next.StartedAt, next.CompletedAt
+			build.StartedAt, build.CompletedAt, build.Arrived = next.StartedAt, next.CompletedAt, next.Arrived
 			if build.Status == api.ImageBuildSucceeded && build.Image != "" {
 				current.LatestImage = build.Image
 				if repository := imageRepository(build.Image); !slices.Contains(current.Repositories, repository) {

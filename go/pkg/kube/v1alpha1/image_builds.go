@@ -56,6 +56,7 @@ type BuildArg struct {
 //
 // +kubebuilder:validation:XValidation:rule="has(self.source) != has(self.inlineDockerfile)",message="set exactly one of source or inlineDockerfile"
 // +kubebuilder:validation:XValidation:rule="!has(self.gitSecretRef) || has(self.source)",message="gitSecretRef needs source"
+// +kubebuilder:validation:XValidation:rule="!has(self.source) || !self.source.git.contains('?')",message="source.git must not have a query (?), which can hold a credential; name a Secret in gitSecretRef"
 type ImageBuildSpec struct {
 	// Repository is the image repository below the operator's registry prefix.
 	// The operator pushes to <registry>/<namespace>.images.<repository>, which

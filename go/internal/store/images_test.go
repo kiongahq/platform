@@ -209,3 +209,68 @@ func TestImageChangesAreAuditedAndBookkeepingIsNot(t *testing.T) {
 		}
 	}
 }
+
+// Whether a build arrived and whether it was given up are decided by its record,
+// so that a start and somebody who looks for the build cannot both be right.
+func TestImageBuildArrivesOrIsLost(t *testing.T) {
+	repo := New()
+	image := savedImage(t, repo)
+	start := func(id string) api.ImageBuild {
+		t.Helper()
+		started, err := StartImageBuild(repo, image.ID, id, "ada")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return started.Builds[0]
+	}
+	missing := func(build api.ImageBuild) api.ImageBuild {
+		build.Status, build.Message = api.ImageBuildFailed, api.ImageBuildLost
+		return build
+	}
+	record := func(build api.ImageBuild) api.ImageBuild {
+		t.Helper()
+		after, err := RecordImageBuilds(repo, image.ID, []api.ImageBuild{build})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return after.Builds[0]
+	}
+
+	first := start("trainer-1")
+	if build, err := ConfirmImageBuild(repo, image.ID, first.ID, false); err != nil || build.Arrived {
+		t.Fatalf("nobody knows whether it arrived: %+v, %v", build, err)
+	}
+	if after := record(missing(first)); !after.Lost() {
+		t.Fatalf("not given up: %+v", after)
+	}
+	if _, err := ConfirmImageBuild(repo, image.ID, first.ID, true); err != ErrImageBuildLost {
+		t.Fatalf("arrived after it was given up: %v", err)
+	}
+
+	second := start("trainer-2")
+	arrived, err := ConfirmImageBuild(repo, image.ID, second.ID, true)
+	if err != nil || !arrived.Arrived {
+		t.Fatalf("%+v, %v", arrived, err)
+	}
+	if after := record(missing(second)); after.Finished() || !after.Arrived {
+		t.Fatalf("given up by somebody who did not know: %+v", after)
+	}
+	if after := record(missing(arrived)); !after.Lost() {
+		t.Fatalf("it is gone: %+v", after)
+	}
+
+	seen := start("trainer-3")
+	seen.Arrived = true
+	if after := record(seen); !after.Arrived {
+		t.Fatalf("somebody saw it: %+v", after)
+	}
+	if _, err := ConfirmImageBuild(repo, image.ID, "trainer-9", true); err != ErrNotFound {
+		t.Errorf("a build without a record: %v", err)
+	}
+	if _, err := BeginImageDelete(repo, image, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfirmImageBuild(repo, image.ID, seen.ID, true); err != ErrNotFound {
+		t.Errorf("the image is being deleted: %v", err)
+	}
+}

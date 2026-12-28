@@ -42,8 +42,6 @@ const (
 	// imageBuildGrace is how long a recorded build may be without its custom
 	// resource: the record is written first.
 	imageBuildGrace = 2 * time.Minute
-	// imageBuildLost is the message of a build that ended for that reason.
-	imageBuildLost = "the build is no longer in Kubernetes, so its result is unknown; start a new build"
 	// maxImageRequest leaves room for a 64 KiB Dockerfile with every
 	// character escaped in JSON.
 	maxImageRequest = 1 << 20
@@ -197,7 +195,8 @@ func imageBuildObject(image api.Image, build api.ImageBuild, namespace string) *
 }
 
 // observeBuild merges a custom resource's status into an unfinished build.
-// object is nil when the resource does not exist.
+// object is nil when the resource does not exist. The build must be read before
+// the resources: that it had arrived by then makes a missing one a lost one.
 func observeBuild(build api.ImageBuild, object *unstructured.Unstructured, now time.Time) api.ImageBuild {
 	if build.Finished() {
 		return build
@@ -205,10 +204,11 @@ func observeBuild(build api.ImageBuild, object *unstructured.Unstructured, now t
 	if object == nil {
 		if now.Sub(build.CreatedAt) > imageBuildGrace {
 			build.Status, build.CompletedAt = api.ImageBuildFailed, &now
-			build.Message = imageBuildLost
+			build.Message = api.ImageBuildLost
 		}
 		return build
 	}
+	build.Arrived = true
 	status := readWorkloadStatus(object)
 	at := func(field string) *time.Time {
 		text, _ := status.Raw[field].(string)
@@ -567,14 +567,13 @@ func (s *Server) startImageBuild(w http.ResponseWriter, r *http.Request) {
 	// when the answer to the creation was lost. An image that was created again
 	// under this name has no record of this build. A build that took so long to
 	// arrive that a reader gave it up can have a successor already.
-	current, err := store.GetImage(s.store, image.ID)
-	late := slices.ContainsFunc(current.Builds, func(item api.ImageBuild) bool { return item.ID == build.ID && lostBuild(item) })
-	if errors.Is(err, store.ErrNotFound) || err == nil && (current.Deleting || !holdsBuild(current, build.ID)) {
+	confirmed, err := store.ConfirmImageBuild(s.store, image.ID, build.ID, createErr == nil)
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrImageBuildLost) {
 		if cleanupErr := deleteWorkload(ctx, access.dynamic, imageBuildsGVR, access.namespace, build.ID); cleanupErr != nil {
 			log.Printf("remove KiongaImageBuild %q, which nobody waits for: %v", build.ID, cleanupErr)
 		}
-		if late {
-			writeImagesUnavailable(w, "Starting the build", errors.New("the build arrived after it was given up"))
+		if errors.Is(err, store.ErrImageBuildLost) {
+			writeImagesUnavailable(w, "Starting the build", err)
 			return
 		}
 		writeError(w, http.StatusNotFound, "not_found", "image not found")
@@ -585,22 +584,17 @@ func (s *Server) startImageBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("read image %q after its build started: %v", image.ID, err)
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "the build was sent to Kubernetes, but its record could not be read; look at the image's builds before you start another")
+		log.Printf("record that build %q of image %q started: %v", build.ID, image.ID, err)
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "the build was sent to Kubernetes, but that could not be recorded; look at the image's builds before you start another")
 		return
 	}
-	writeJSON(w, http.StatusAccepted, build)
-}
-
-// lostBuild tells whether a build ended because its resource was missing.
-func lostBuild(build api.ImageBuild) bool {
-	return build.Status == api.ImageBuildFailed && build.Message == imageBuildLost
+	writeJSON(w, http.StatusAccepted, confirmed)
 }
 
 // holdsBuild tells whether the image's record accounts for a resource of that
 // name. It does not for a build that was given up.
 func holdsBuild(image api.Image, name string) bool {
-	return slices.ContainsFunc(image.Builds, func(build api.ImageBuild) bool { return build.ID == name && !lostBuild(build) })
+	return slices.ContainsFunc(image.Builds, func(build api.ImageBuild) bool { return build.ID == name && !build.Lost() })
 }
 
 // removeStrayBuilds removes the resources in live that no record accounts for:

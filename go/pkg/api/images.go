@@ -100,14 +100,27 @@ type ImageBuild struct {
 	GitSecretRef    string             `json:"git_secret_ref,omitempty"`
 	CancelRequested bool               `json:"cancel_requested,omitempty"`
 	StartedBy       string             `json:"started_by,omitempty"`
-	CreatedAt       time.Time          `json:"created_at"`
-	StartedAt       *time.Time         `json:"started_at,omitempty"`
-	CompletedAt     *time.Time         `json:"completed_at,omitempty"`
+	// Arrived is set once Kubernetes is known to have had the build. Whoever
+	// did not know that when they looked for it cannot give it up as missing.
+	Arrived     bool       `json:"arrived,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
 }
 
 // Finished reports a status that never changes again.
 func (b ImageBuild) Finished() bool {
 	return b.Status == ImageBuildSucceeded || b.Status == ImageBuildFailed || b.Status == ImageBuildCancelled
+}
+
+// ImageBuildLost is the message of a build that ended because it was not in
+// Kubernetes.
+const ImageBuildLost = "the build is no longer in Kubernetes, so its result is unknown; start a new build"
+
+// Lost reports a build that was given up as missing. Its resource, should it
+// appear after all, is to be removed.
+func (b ImageBuild) Lost() bool {
+	return b.Status == ImageBuildFailed && b.Message == ImageBuildLost
 }
 
 // ImageID identifies an image by its project and name: two projects may use

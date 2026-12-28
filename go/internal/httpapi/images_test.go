@@ -57,6 +57,13 @@ func (r *imageRepo) GetDocument(kind, id string) (json.RawMessage, error) {
 	return r.Store.GetDocument(kind, id)
 }
 
+func (r *imageRepo) UpdateDocument(kind, id string, change func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if r.broken && kind == store.ImageKind {
+		return nil, errors.New("connection lost")
+	}
+	return r.Store.UpdateDocument(kind, id, change, action, actor)
+}
+
 type imageHarness struct {
 	*kubeHarness
 	repo    *imageRepo
@@ -711,6 +718,68 @@ func TestBuildThatArrivesTooLateIsTakenBack(t *testing.T) {
 		expectStatus(t, h.do(t, http.MethodPost, path+"/builds", ""), http.StatusBadGateway, name)
 		h.expectOnly(t, name)
 		h.expectOnly(t, name+", next", h.build(t, path))
+	}
+}
+
+// Somebody looks at the images while a build starts, before it is in the
+// cluster, and records what they saw long after the start answered 202.
+func TestStartedBuildIsNotGivenUpByAnOlderLook(t *testing.T) {
+	h := newImageHarness(t)
+	path := h.create(t, inlineImageBody(h.project, "trainer"))
+	id := strings.TrimPrefix(path, "/api/v1/images/")
+	var before api.Image
+	h.dynamic.PrependReactor("create", "kiongaimagebuilds", func(clienttesting.Action) (bool, runtime.Object, error) {
+		var err error
+		if before, err = store.GetImage(h.repo, id); err != nil {
+			t.Error(err)
+		}
+		return false, nil, nil
+	})
+	build := h.build(t, path)
+	seen := []api.ImageBuild{observeBuild(before.Builds[0], nil, time.Now().Add(2*imageBuildGrace))}
+	if !seen[0].Lost() {
+		t.Fatalf("the older look saw %+v", seen[0])
+	}
+	after, err := store.RecordImageBuilds(h.repo, id, seen)
+	if err != nil || after.Builds[0].Finished() || !after.Builds[0].Arrived {
+		t.Fatalf("%+v, %v", after.Builds, err)
+	}
+	expectStatus(t, h.do(t, http.MethodPost, path+"/builds", ""), http.StatusConflict, "second start")
+	expectStatus(t, h.do(t, http.MethodGet, "/api/v1/images", ""), http.StatusOK, "list")
+	h.expectOnly(t, "started", build)
+
+	// A build that arrived and is gone since is still given up.
+	if err := h.dynamic.Tracker().Delete(imageBuildsGVR, testNamespace, build); err != nil {
+		t.Fatal(err)
+	}
+	h.giveUp(t, id)
+	if image, err := store.GetImage(h.repo, id); err != nil || !image.Builds[0].Lost() {
+		t.Errorf("%+v, %v", image.Builds, err)
+	}
+	h.expectOnly(t, "next", h.build(t, path))
+}
+
+// A start whose answer from the cluster was lost learns from the next look that
+// the build arrived.
+func TestLookRecordsThatABuildArrived(t *testing.T) {
+	h := newImageHarness(t)
+	path := h.create(t, inlineImageBody(h.project, "trainer"))
+	id := strings.TrimPrefix(path, "/api/v1/images/")
+	h.dynamic.PrependReactor("create", "kiongaimagebuilds", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if err := h.dynamic.Tracker().Create(imageBuildsGVR, action.(clienttesting.CreateAction).GetObject(), testNamespace); err != nil {
+			t.Error(err)
+		}
+		return true, nil, errors.New("timeout")
+	})
+	expectStatus(t, h.do(t, http.MethodPost, path+"/builds", ""), http.StatusBadGateway, "start")
+	before, err := store.GetImage(h.repo, id)
+	if err != nil || before.Builds[0].Arrived {
+		t.Fatalf("%+v, %v", before.Builds, err)
+	}
+	expectStatus(t, h.do(t, http.MethodGet, path, ""), http.StatusOK, "look")
+	seen := observeBuild(before.Builds[0], nil, time.Now().Add(2*imageBuildGrace))
+	if after, err := store.RecordImageBuilds(h.repo, id, []api.ImageBuild{seen}); err != nil || after.Builds[0].Finished() || !after.Builds[0].Arrived {
+		t.Errorf("%+v, %v", after.Builds, err)
 	}
 }
 
