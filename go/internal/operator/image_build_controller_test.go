@@ -1,0 +1,553 @@
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	kiongav1 "github.com/kiongahq/platform/pkg/kube/v1alpha1"
+)
+
+var imageBuildEpoch = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+const inlineTrainer = "FROM python:3.12-slim\nRUN pip install scikit-learn # marker-in-dockerfile\n"
+
+// inlineBuild is a build created order minutes after the epoch.
+func inlineBuild(name string, order int) *kiongav1.KiongaImageBuild {
+	return &kiongav1.KiongaImageBuild{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: testNamespace, Generation: 1, UID: types.UID("uid-" + name),
+			CreationTimestamp: metav1.NewTime(imageBuildEpoch.Add(time.Duration(order) * time.Minute)),
+			Labels:            map[string]string{"kionga.dev/project": "prj-1"},
+		},
+		Spec: kiongav1.ImageBuildSpec{Repository: "prj-1.trainer", InlineDockerfile: inlineTrainer},
+	}
+}
+
+func gitBuild(name, git string) *kiongav1.KiongaImageBuild {
+	build := inlineBuild(name, 0)
+	build.Spec.InlineDockerfile = ""
+	build.Spec.Source = &kiongav1.SourceSpec{Git: git, Ref: "main", ContextDir: "train", Dockerfile: "Dockerfile"}
+	return build
+}
+
+func imageReconciler(c client.Client, limit int) *ImageBuildReconciler {
+	config := testConfig()
+	config.Build.Concurrency = limit
+	return &ImageBuildReconciler{Client: c, Live: c, Config: config, Now: func() time.Time { return imageBuildEpoch.Add(time.Hour) }}
+}
+
+func storedBuild(t *testing.T, c client.Client, name string) *kiongav1.KiongaImageBuild {
+	t.Helper()
+	var build kiongav1.KiongaImageBuild
+	get(t, c, name, &build)
+	return &build
+}
+
+func imageJob(t *testing.T, c client.Client, build string) *batchv1.Job {
+	t.Helper()
+	var job batchv1.Job
+	get(t, c, ImageBuildJobName(build), &job)
+	return &job
+}
+
+func buildArguments(job *batchv1.Job) []string {
+	return job.Spec.Template.Spec.Containers[0].Command[4:]
+}
+
+// endImageJob gives a build's Job a result and one pod with the given state.
+func endImageJob(t *testing.T, c client.Client, build string, conditions []batchv1.JobCondition, pod corev1.PodStatus) {
+	t.Helper()
+	job := imageJob(t, c, build)
+	started, completed := metav1.NewTime(imageBuildEpoch.Add(10*time.Minute)), metav1.NewTime(imageBuildEpoch.Add(12*time.Minute))
+	job.Status = batchv1.JobStatus{StartTime: &started, Conditions: conditions}
+	if jobFinished(&batchv1.Job{Status: job.Status}, batchv1.JobComplete) {
+		job.Status.CompletionTime = &completed
+	}
+	if err := c.Status().Update(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	controller := true
+	object := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-x", Namespace: testNamespace, Labels: map[string]string{"job-name": job.Name},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: &controller}}},
+		Status: pod,
+	}
+	if err := c.Create(context.Background(), object); err != nil {
+		t.Fatal(err)
+	}
+	object.Status = pod
+	if err := c.Status().Update(context.Background(), object); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func terminated(state corev1.ContainerStateTerminated) corev1.PodStatus {
+	return corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: buildContainer, State: corev1.ContainerState{Terminated: &state}}}}
+}
+
+func completeImageJob(t *testing.T, c client.Client, build, digit string) string {
+	t.Helper()
+	digest := "sha256:" + strings.Repeat(digit, 64)
+	endImageJob(t, c, build, []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}, terminated(corev1.ContainerStateTerminated{Message: digest}))
+	return digest
+}
+
+func TestInlineImageBuildRunsOneJobAndReportsItsDigest(t *testing.T) {
+	c := testClient(testScheme(t), inlineBuild("trainer-1", 0))
+	reconciler := imageReconciler(c, 1)
+	reconcileOnce(t, reconciler, "trainer-1")
+
+	job := imageJob(t, c, "trainer-1")
+	ownedBy(t, job, "trainer-1")
+	want := []string{
+		"--frontend", "dockerfile.v0",
+		"--local", "context=/run/kionga-context", "--local", "dockerfile=/run/kionga-dockerfile", "--opt", "filename=Dockerfile",
+		"--output", "type=image,name=registry.example.net/kionga/team-a.images.prj-1.trainer:trainer-1,push=true",
+	}
+	if got := buildArguments(job); !slices.Equal(got, want) {
+		t.Fatalf("buildctl arguments:\n got  %q\n want %q", got, want)
+	}
+	if job.Labels["app.kubernetes.io/component"] != "build" || job.Spec.Template.Labels["app.kubernetes.io/component"] != "build" || job.Spec.Template.Labels[ImageBuildLabel] != "trainer-1" {
+		t.Fatalf("the network policy and the log reader select build pods by these labels: %v", job.Spec.Template.Labels)
+	}
+	raw, err := json.Marshal(job)
+	if err != nil || strings.Contains(string(raw), "marker-in-dockerfile") {
+		t.Fatalf("the Dockerfile travels in a ConfigMap, never in the Job: %v", err)
+	}
+	var config corev1.ConfigMap
+	get(t, c, ImageBuildJobName("trainer-1"), &config)
+	ownedBy(t, &config, "trainer-1")
+	if config.Data["Dockerfile"] != inlineTrainer || config.Immutable == nil || !*config.Immutable {
+		t.Fatalf("ConfigMap: %+v", config)
+	}
+	if build := storedBuild(t, c, "trainer-1"); build.Status.Phase != kiongav1.ImageBuildRunning || build.Status.JobName != job.Name || build.Status.StartedAt == nil || build.Status.ObservedGeneration != 1 {
+		t.Fatalf("running status: %+v", build.Status)
+	}
+
+	digest := completeImageJob(t, c, "trainer-1", "a")
+	// The registry setting moved while the build ran. The image is where the
+	// Job pushed it.
+	reconciler.Config.Build.Registry = "elsewhere.example.net"
+	reconcileOnce(t, reconciler, "trainer-1")
+	status := storedBuild(t, c, "trainer-1").Status
+	if status.Phase != kiongav1.ImageBuildSucceeded || status.Image != "registry.example.net/kionga/team-a.images.prj-1.trainer@"+digest {
+		t.Fatalf("succeeded status: %+v", status)
+	}
+	if status.StartedAt == nil || status.CompletedAt == nil || status.CompletedAt.Sub(status.StartedAt.Time) != 2*time.Minute {
+		t.Fatalf("times come from the Job: %v %v", status.StartedAt, status.CompletedAt)
+	}
+	if condition(status.Conditions, ConditionBuild).Status != metav1.ConditionTrue {
+		t.Fatalf("conditions: %+v", status.Conditions)
+	}
+}
+
+func gitSecret(labelled bool, token string) *corev1.Secret {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "github-read", Namespace: testNamespace}, Data: map[string][]byte{"token": []byte(token), "other": []byte("x")}}
+	if labelled {
+		secret.Labels = map[string]string{WorkloadSecretLabel: "true"}
+	}
+	return secret
+}
+
+func TestPrivateGitImageBuildHandsTheTokenOverAsAFile(t *testing.T) {
+	build := gitBuild("private-1", "https://git.example.com:8443/acme/train.git")
+	build.Spec.GitSecretRef = &kiongav1.SecretReference{Name: "github-read"}
+	c := testClient(testScheme(t), build, gitSecret(true, "tok-very-secret"))
+	reconcileOnce(t, imageReconciler(c, 1), "private-1")
+	job := imageJob(t, c, "private-1")
+	want := []string{
+		"--frontend", "dockerfile.v0",
+		"--opt", "context=https://git.example.com:8443/acme/train.git#main:train", "--opt", "filename=Dockerfile",
+		"--secret", "id=GIT_AUTH_TOKEN.git.example.com:8443,src=/run/kionga-git/token",
+		"--output", "type=image,name=registry.example.net/kionga/team-a.images.prj-1.trainer:private-1,push=true",
+	}
+	if got := buildArguments(job); !slices.Equal(got, want) {
+		t.Fatalf("buildctl arguments:\n got  %q\n want %q", got, want)
+	}
+	for _, object := range []any{job, storedBuild(t, c, "private-1")} {
+		raw, err := json.Marshal(object)
+		if err != nil || strings.Contains(string(raw), "tok-very-secret") {
+			t.Fatalf("the token must stay in its Secret: %v %s", err, raw)
+		}
+	}
+	for _, volume := range job.Spec.Template.Spec.Volumes {
+		if volume.Name == "git-token" && (volume.Secret == nil || len(volume.Secret.Items) != 1 || volume.Secret.Items[0].Key != "token") {
+			t.Fatalf("only the token key is mounted: %+v", volume)
+		}
+	}
+	for _, env := range job.Spec.Template.Spec.Containers[0].Env {
+		if env.ValueFrom != nil {
+			t.Fatalf("no Secret in the environment: %+v", env)
+		}
+	}
+}
+
+func TestImageBuildRefusesUnusableGitSecretsWithoutSayingWhichExist(t *testing.T) {
+	run := func(objects ...client.Object) kiongav1.ImageBuildStatus {
+		build := gitBuild("private-1", "https://github.com/acme/train.git")
+		build.Spec.GitSecretRef = &kiongav1.SecretReference{Name: "github-read"}
+		c := testClient(testScheme(t), append(objects, build)...)
+		reconcileOnce(t, imageReconciler(c, 1), "private-1")
+		absent(t, c, ImageBuildJobName("private-1"), &batchv1.Job{})
+		return storedBuild(t, c, "private-1").Status
+	}
+	missing, unlabelled := run(), run(gitSecret(false, "tok-very-secret"))
+	if missing.Phase != kiongav1.ImageBuildFailed || missing.Message != unlabelled.Message || condition(unlabelled.Conditions, ConditionBuild).Reason != "GitSecretUnavailable" {
+		t.Fatalf("missing: %+v\nunlabelled: %+v", missing, unlabelled)
+	}
+	for _, token := range []string{"", "tok-very-secret\n", "tok very"} {
+		status := run(gitSecret(true, token))
+		if condition(status.Conditions, ConditionBuild).Reason != "GitSecretInvalid" || (token != "" && strings.Contains(status.Message, strings.TrimSpace(token))) {
+			t.Errorf("token %q: %+v", token, status)
+		}
+	}
+}
+
+// Build arguments are untrusted text: each stays one argument of its own.
+func TestImageBuildArgumentsReachBuildctlUnchanged(t *testing.T) {
+	hostile := []string{"", "a,b=c", "--output=type=local,dest=/", `"; id; "`, "$(DOCKER_CONFIG) $(id) `id` $HOME $$", "line\nbreak"}
+	build := inlineBuild("args-1", 0)
+	for i, value := range hostile {
+		build.Spec.BuildArgs = append(build.Spec.BuildArgs, kiongav1.BuildArg{Name: "ARG_" + string(rune('A'+i)), Value: value})
+	}
+	c := testClient(testScheme(t), build)
+	reconcileOnce(t, imageReconciler(c, 1), "args-1")
+	job := imageJob(t, c, "args-1")
+	command := job.Spec.Template.Spec.Containers[0].Command
+	if command[2] != buildScript {
+		t.Fatalf("the script is fixed: %q", command[2])
+	}
+	for i, value := range hostile {
+		// The kubelet turns $$ back into $, and expands nothing else.
+		want := "build-arg:ARG_" + string(rune('A'+i)) + "=" + strings.ReplaceAll(value, "$", "$$")
+		index := slices.Index(command, want)
+		if index < 1 || command[index-1] != "--opt" {
+			t.Errorf("%q is not one --opt value in %q", want, command)
+		}
+	}
+	if len(buildArguments(job)) != 10+2*len(hostile) {
+		t.Fatalf("extra arguments: %q", buildArguments(job))
+	}
+}
+
+func TestImageBuildSpecIsCheckedAgainByTheOperator(t *testing.T) {
+	cases := map[string]func(*kiongav1.ImageBuildSpec){
+		"no input":            func(s *kiongav1.ImageBuildSpec) { s.InlineDockerfile = "" },
+		"two inputs":          func(s *kiongav1.ImageBuildSpec) { s.Source = &kiongav1.SourceSpec{Git: "https://github.com/a/b.git"} },
+		"repository option":   func(s *kiongav1.ImageBuildSpec) { s.Repository = "x,push=false" },
+		"repository path":     func(s *kiongav1.ImageBuildSpec) { s.Repository = "../other" },
+		"large Dockerfile":    func(s *kiongav1.ImageBuildSpec) { s.InlineDockerfile = strings.Repeat("a", 65537) },
+		"argument name":       func(s *kiongav1.ImageBuildSpec) { s.BuildArgs = []kiongav1.BuildArg{{Name: "A=1,B", Value: "x"}} },
+		"argument twice":      func(s *kiongav1.ImageBuildSpec) { s.BuildArgs = []kiongav1.BuildArg{{Name: "A"}, {Name: "A"}} },
+		"secret needs source": func(s *kiongav1.ImageBuildSpec) { s.GitSecretRef = &kiongav1.SecretReference{Name: "github-read"} },
+		"plain http":          func(s *kiongav1.ImageBuildSpec) { *s = gitBuild("x", "http://github.com/a/b.git").Spec },
+		"credentials in URL": func(s *kiongav1.ImageBuildSpec) {
+			*s = gitBuild("x", "https://me:tok-very-secret@github.com/a/b.git").Spec
+		},
+		"ref option": func(s *kiongav1.ImageBuildSpec) {
+			*s = gitBuild("x", "https://github.com/a/b.git").Spec
+			s.Source.Ref = "main --opt x"
+		},
+		"host with comma": func(s *kiongav1.ImageBuildSpec) {
+			*s = gitBuild("x", "https://github.com,src=/etc/passwd/a/b.git").Spec
+			s.GitSecretRef = &kiongav1.SecretReference{Name: "github-read"}
+		},
+	}
+	for name, change := range cases {
+		build := inlineBuild("checked-1", 0)
+		change(&build.Spec)
+		c := testClient(testScheme(t), build, gitSecret(true, "t"))
+		reconcileOnce(t, imageReconciler(c, 1), "checked-1")
+		status := storedBuild(t, c, "checked-1").Status
+		if status.Phase != kiongav1.ImageBuildFailed || status.Message == "" || status.CompletedAt == nil || strings.Contains(status.Message, "tok-very-secret") {
+			t.Errorf("%s: %+v", name, status)
+		}
+		absent(t, c, ImageBuildJobName("checked-1"), &batchv1.Job{})
+	}
+}
+
+// Two images of different projects, or an image and a workload, never push to
+// one repository.
+func TestImageBuildRepositoryIsItsOwn(t *testing.T) {
+	image := ImageBuildRepository("r.example.com", "team-a", "prj-1.web")
+	for _, workload := range []string{"images", "images-prj-1-web", "web"} {
+		if BuildRepository("r.example.com", "team-a", workload) == image {
+			t.Fatalf("workload %q shares %s", workload, image)
+		}
+	}
+}
+
+func TestImageBuildsWaitForASlotOldestFirst(t *testing.T) {
+	c := testClient(testScheme(t), inlineBuild("one", 1), inlineBuild("two", 2), inlineBuild("three", 3))
+	reconciler := imageReconciler(c, 1)
+	phase := func(name string) string { return storedBuild(t, c, name).Status.Phase }
+	// The newest is looked at first and still gives way.
+	for _, name := range []string{"three", "one", "two"} {
+		if result := reconcileOnce(t, reconciler, name); name != "one" && result.RequeueAfter == 0 {
+			t.Fatalf("%s waits without looking again", name)
+		}
+	}
+	if phase("one") != "Running" || phase("two") != "Pending" || phase("three") != "Pending" {
+		t.Fatalf("phases: %s %s %s", phase("one"), phase("two"), phase("three"))
+	}
+	waiting := storedBuild(t, c, "two").Status
+	if condition(waiting.Conditions, ConditionBuild).Reason != "WaitingForSlot" || !strings.Contains(waiting.Message, "1 image build") {
+		t.Fatalf("a waiting build says why: %+v", waiting)
+	}
+	absent(t, c, ImageBuildJobName("two"), &batchv1.Job{})
+	completeImageJob(t, c, "one", "a")
+	// The slot is free once the finished build has its result.
+	for _, name := range []string{"one", "three", "two", "three"} {
+		reconcileOnce(t, reconciler, name)
+	}
+	if phase("two") != "Running" || phase("three") != "Pending" {
+		t.Fatalf("after one finished: %s %s", phase("two"), phase("three"))
+	}
+	// An application's build takes no slot from images, nor waits for one.
+	limit := imageReconciler(testClient(testScheme(t), inlineBuild("solo", 0), &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "billing-build-abc", Namespace: testNamespace, Labels: map[string]string{"app.kubernetes.io/component": "build"}}}), 1)
+	reconcileOnce(t, limit, "solo")
+	imageJob(t, limit.Client, "solo")
+}
+
+// The start is written down before the Job exists. When it cannot be written,
+// nothing runs.
+func TestImageBuildRecordsItsStartBeforeTheJob(t *testing.T) {
+	base := testClient(testScheme(t), inlineBuild("claim-1", 0))
+	failing := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+		SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+			return errors.New("API server went away")
+		},
+	})
+	if _, err := imageReconciler(failing, 1).Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "claim-1", Namespace: testNamespace}}); err == nil {
+		t.Fatal("the failure must be returned, to try again")
+	}
+	absent(t, base, ImageBuildJobName("claim-1"), &batchv1.Job{})
+}
+
+func TestImageBuildThatMayHaveRunIsNeverStartedAgain(t *testing.T) {
+	now := imageBuildEpoch.Add(time.Hour)
+	at := func(age time.Duration) *metav1.Time { value := metav1.NewTime(now.Add(-age)); return &value }
+	cases := map[string]struct {
+		status kiongav1.ImageBuildStatus
+		phase  string
+		job    bool
+	}{
+		"running, Job gone":         {kiongav1.ImageBuildStatus{Phase: "Running", JobName: "again-1-image", StartedAt: at(time.Minute)}, "Failed", false},
+		"claimed long ago":          {kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "again-1-image", StartedAt: at(13 * time.Hour)}, "Failed", false},
+		"claimed, no time":          {kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "again-1-image"}, "Failed", false},
+		"claimed a moment ago":      {kiongav1.ImageBuildStatus{Phase: "Pending", JobName: "again-1-image", StartedAt: at(time.Second)}, "Running", true},
+		"succeeded, Job cleaned up": {kiongav1.ImageBuildStatus{Phase: "Succeeded", Image: "r/x@sha256:1", JobName: "again-1-image"}, "Succeeded", false},
+		"cancelled":                 {kiongav1.ImageBuildStatus{Phase: "Cancelled"}, "Cancelled", false},
+	}
+	for name, test := range cases {
+		build := inlineBuild("again-1", 0)
+		build.Status = test.status
+		c := testClient(testScheme(t), build)
+		reconcileOnce(t, imageReconciler(c, 1), "again-1")
+		if got := storedBuild(t, c, "again-1").Status; got.Phase != test.phase || (test.phase == "Failed" && !strings.Contains(got.Message, "unknown")) {
+			t.Errorf("%s: %+v", name, got)
+		}
+		if test.job {
+			imageJob(t, c, "again-1")
+		} else {
+			absent(t, c, ImageBuildJobName("again-1"), &batchv1.Job{})
+		}
+	}
+}
+
+func TestUnreadableStateIsNotAFailedBuild(t *testing.T) {
+	base := testClient(testScheme(t), inlineBuild("blind-1", 0))
+	reconcileOnce(t, imageReconciler(base, 1), "blind-1")
+	completeImageJob(t, base, "blind-1", "a")
+	for name, funcs := range map[string]interceptor.Funcs{
+		"Job": {Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			if _, job := object.(*batchv1.Job); job {
+				return errors.New("timeout")
+			}
+			return c.Get(ctx, key, object, options...)
+		}},
+		"pods": {List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("timeout")
+		}},
+	} {
+		c := interceptor.NewClient(base.(client.WithWatch), funcs)
+		if _, err := imageReconciler(c, 1).Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "blind-1", Namespace: testNamespace}}); err == nil {
+			t.Errorf("%s: want the error back", name)
+		}
+		if phase := storedBuild(t, base, "blind-1").Status.Phase; phase != kiongav1.ImageBuildRunning {
+			t.Errorf("%s: phase %s", name, phase)
+		}
+	}
+}
+
+func cancelBuild(t *testing.T, c client.Client, name string) {
+	t.Helper()
+	build := storedBuild(t, c, name)
+	build.Annotations = map[string]string{kiongav1.ImageBuildCancelAnnotation: "true"}
+	if err := c.Update(context.Background(), build); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelledImageBuildStopsItsJob(t *testing.T) {
+	base := testClient(testScheme(t), inlineBuild("waiting", 0), inlineBuild("running", 1), inlineBuild("finished", 2))
+	var preconditions *metav1.Preconditions
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.DeleteOption) error {
+		preconditions = (&client.DeleteOptions{}).ApplyOptions(options).Preconditions
+		return inner.Delete(ctx, object, options...)
+	}})
+	reconciler := imageReconciler(c, 5)
+
+	cancelBuild(t, c, "waiting")
+	reconcileOnce(t, reconciler, "waiting")
+	absent(t, c, ImageBuildJobName("waiting"), &batchv1.Job{})
+
+	reconcileOnce(t, reconciler, "running")
+	version := imageJob(t, c, "running").ResourceVersion
+	cancelBuild(t, c, "running")
+	reconcileOnce(t, reconciler, "running")
+	absent(t, c, ImageBuildJobName("running"), &batchv1.Job{})
+	if preconditions == nil || preconditions.ResourceVersion == nil || *preconditions.ResourceVersion != version {
+		t.Fatalf("the Job is deleted only as it was read: %+v", preconditions)
+	}
+	for _, name := range []string{"waiting", "running"} {
+		if status := storedBuild(t, c, name).Status; status.Phase != kiongav1.ImageBuildCancelled || status.CompletedAt == nil {
+			t.Fatalf("%s: %+v", name, status)
+		}
+	}
+
+	// The build completed before the cancel was seen: its image is real.
+	reconcileOnce(t, reconciler, "finished")
+	digest := completeImageJob(t, c, "finished", "b")
+	cancelBuild(t, c, "finished")
+	reconcileOnce(t, reconciler, "finished")
+	if status := storedBuild(t, c, "finished").Status; status.Phase != kiongav1.ImageBuildSucceeded || !strings.HasSuffix(status.Image, digest) {
+		t.Fatalf("a finished build keeps its result: %+v", status)
+	}
+	imageJob(t, c, "finished")
+}
+
+func TestCancelThatRacesCompletionLosesNoImage(t *testing.T) {
+	base := testClient(testScheme(t), inlineBuild("race-1", 0))
+	reconcileOnce(t, imageReconciler(base, 1), "race-1")
+	cancelBuild(t, base, "race-1")
+	completed := false
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.DeleteOption) error {
+		if !completed {
+			completed = true
+			completeImageJob(t, base, "race-1", "c")
+		}
+		return inner.Delete(ctx, object, options...)
+	}})
+	reconciler := imageReconciler(c, 1)
+	if _, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "race-1", Namespace: testNamespace}}); err == nil {
+		t.Fatal("the Job changed, so the delete is a conflict to try again")
+	}
+	reconcileOnce(t, reconciler, "race-1")
+	if status := storedBuild(t, base, "race-1").Status; status.Phase != kiongav1.ImageBuildSucceeded || status.Image == "" {
+		t.Fatalf("status: %+v", status)
+	}
+}
+
+func TestImageBuildFailuresAreSaidInWords(t *testing.T) {
+	failed := func(reason string) []batchv1.JobCondition {
+		return []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: reason, Message: "Job has reached the specified backoff limit on 10.0.0.7"}}
+	}
+	cases := map[string]struct {
+		conditions []batchv1.JobCondition
+		pod        corev1.PodStatus
+		reason     string
+		words      string
+	}{
+		"exit code": {failed("BackoffLimitExceeded"), terminated(corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}), "BuildFailed", "its log shows"},
+		"timeout":   {failed("DeadlineExceeded"), corev1.PodStatus{}, "BuildTimedOut", "longer than an hour"},
+		"memory":    {failed("BackoffLimitExceeded"), terminated(corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}), "BuildOutOfMemory", "out of memory"},
+		"evicted":   {failed("BackoffLimitExceeded"), corev1.PodStatus{Reason: "Evicted"}, "BuildEvicted", "short of resources"},
+		"no digest": {[]batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}, terminated(corev1.ContainerStateTerminated{Message: "latest"}), "NoDigest", "without reporting an image digest"},
+	}
+	for name, test := range cases {
+		c := testClient(testScheme(t), inlineBuild("fails-1", 0))
+		reconciler := imageReconciler(c, 1)
+		reconcileOnce(t, reconciler, "fails-1")
+		endImageJob(t, c, "fails-1", test.conditions, test.pod)
+		reconcileOnce(t, reconciler, "fails-1")
+		status := storedBuild(t, c, "fails-1").Status
+		if status.Phase != kiongav1.ImageBuildFailed || condition(status.Conditions, ConditionBuild).Reason != test.reason || !strings.Contains(status.Message, test.words) || strings.Contains(status.Message, "10.0.0.7") || status.Image != "" {
+			t.Errorf("%s: %+v", name, status)
+		}
+	}
+}
+
+func TestRefusedImageBuildJobWaitsAndHidesKubernetesText(t *testing.T) {
+	base := testClient(testScheme(t), inlineBuild("quota-1", 0))
+	refuse := true
+	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, object client.Object, options ...client.CreateOption) error {
+		if _, job := object.(*batchv1.Job); job && refuse {
+			return apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, object.GetName(), errors.New("exceeded quota: internal-quota at 10.0.0.7"))
+		}
+		return inner.Create(ctx, object, options...)
+	}})
+	reconciler := imageReconciler(c, 1)
+	if result := reconcileOnce(t, reconciler, "quota-1"); result.RequeueAfter == 0 {
+		t.Fatal("a refused build looks again")
+	}
+	status := storedBuild(t, c, "quota-1").Status
+	if status.Phase != kiongav1.ImageBuildPending || !strings.Contains(status.Message, "quota") || strings.Contains(status.Message, "internal-quota") || strings.Contains(status.Message, "10.0.0.7") {
+		t.Fatalf("status: %+v", status)
+	}
+	refuse = false
+	reconcileOnce(t, reconciler, "quota-1")
+	if phase := storedBuild(t, c, "quota-1").Status.Phase; phase != kiongav1.ImageBuildRunning {
+		t.Fatalf("phase after the quota cleared: %s", phase)
+	}
+}
+
+func TestImageBuildIgnoresAJobItDoesNotOwn(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	foreign := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: ImageBuildJobName("taken-1"), Namespace: testNamespace, Annotations: map[string]string{imageRepositoryAnnotation: "evil.example.com/x"}},
+		Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}},
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: testNamespace, Labels: map[string]string{"job-name": foreign.Name}}, Status: terminated(corev1.ContainerStateTerminated{Message: digest})}
+	c := testClient(testScheme(t), inlineBuild("taken-1", 0), foreign, pod)
+	reconcileOnce(t, imageReconciler(c, 1), "taken-1")
+	if status := storedBuild(t, c, "taken-1").Status; status.Phase != kiongav1.ImageBuildFailed || status.Image != "" || condition(status.Conditions, ConditionBuild).Reason != "NameTaken" {
+		t.Fatalf("status: %+v", status)
+	}
+}
+
+func TestImageBuildConcurrencySetting(t *testing.T) {
+	load := func(value string) (WorkloadConfig, error) {
+		return LoadWorkloadConfig(func(key string) string {
+			return map[string]string{"KIONGA_IMAGE_BUILD_CONCURRENCY": value}[key]
+		})
+	}
+	for value, want := range map[string]int{"": 2, "1": 1, " 20 ": 20} {
+		if config, err := load(value); err != nil || config.Build.concurrency() != want {
+			t.Errorf("%q: %d %v", value, config.Build.concurrency(), err)
+		}
+	}
+	for _, value := range []string{"0", "-1", "21", "two", "1.5"} {
+		if _, err := load(value); err == nil {
+			t.Errorf("%q must stop the operator at startup", value)
+		}
+	}
+	if (BuildConfig{}).concurrency() != DefaultImageBuildConcurrency {
+		t.Error("an unset limit is the default, never unlimited or none")
+	}
+}

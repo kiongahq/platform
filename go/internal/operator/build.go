@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"strings"
@@ -122,7 +123,7 @@ func (r *WorkloadReconciler) resolveImage(ctx context.Context, object client.Obj
 	switch {
 	case jobFinished(&job, batchv1.JobComplete):
 		build.CompletedAt = job.Status.CompletionTime
-		digest, err := r.buildDigest(ctx, &job)
+		digest, err := buildDigest(ctx, r, &job)
 		if err != nil {
 			return "", err
 		}
@@ -199,9 +200,9 @@ func jobFinished(job *batchv1.Job, kind batchv1.JobConditionType) bool {
 
 // buildDigest reads the digest the build script wrote to its termination
 // message.
-func (r *WorkloadReconciler) buildDigest(ctx context.Context, job *batchv1.Job) (string, error) {
+func buildDigest(ctx context.Context, reader client.Reader, job *batchv1.Job) (string, error) {
 	var pods corev1.PodList
-	if err := r.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{"job-name": job.Name}); err != nil {
+	if err := reader.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{"job-name": job.Name}); err != nil {
 		return "", err
 	}
 	for _, pod := range pods.Items {
@@ -218,17 +219,53 @@ func (r *WorkloadReconciler) buildDigest(ctx context.Context, job *batchv1.Job) 
 	return "", nil
 }
 
+// buildRequest is one image to build and push, whoever asked for it:
+// applications, functions and image builds share newBuildJob.
+type buildRequest struct {
+	name, namespace string
+	// labels are added to the ones every build carries; the chart's network
+	// policy selects build pods by those.
+	labels, annotations map[string]string
+	repository, tag     string
+	// inputs are the buildctl arguments that say what to build. They reach
+	// buildctl as they are, one element each, never through a shell.
+	inputs  []string
+	volumes []corev1.Volume
+	mounts  []corev1.VolumeMount
+}
+
+// gitInputs are the buildctl arguments for a Git source.
+func gitInputs(source *kiongav1.SourceSpec) []string {
+	inputs := []string{"--opt", "context=" + BuildContext(source)}
+	if source.Dockerfile != "" {
+		inputs = append(inputs, "--opt", "filename="+source.Dockerfile)
+	}
+	return inputs
+}
+
 func (r *WorkloadReconciler) buildJob(object client.Object, source *kiongav1.SourceSpec, name, hash string) *batchv1.Job {
-	config := r.Config.Build
-	output := "type=image,name=" + BuildRepository(config.Registry, object.GetNamespace(), object.GetName()) + ":" + hash + ",push=true"
+	return newBuildJob(r.Config, buildRequest{
+		name: name, namespace: object.GetNamespace(),
+		labels:     map[string]string{"kionga.dev/workload": object.GetName(), "kionga.dev/source-hash": hash},
+		repository: BuildRepository(r.Config.Build.Registry, object.GetNamespace(), object.GetName()), tag: hash,
+		inputs: gitInputs(source),
+	})
+}
+
+// newBuildJob is the rootless BuildKit Job for one image.
+func newBuildJob(workloads WorkloadConfig, request buildRequest) *batchv1.Job {
+	config := workloads.Build
+	output := "type=image,name=" + request.repository + ":" + request.tag + ",push=true"
 	if config.Insecure {
 		output += ",registry.insecure=true"
 	}
-	args := []string{"--frontend", "dockerfile.v0", "--opt", "context=" + BuildContext(source)}
-	if source.Dockerfile != "" {
-		args = append(args, "--opt", "filename="+source.Dockerfile)
-	}
+	args := append([]string{"--frontend", "dockerfile.v0"}, request.inputs...)
 	args = append(args, "--output", output)
+	for i := range args {
+		// The kubelet replaces $(NAME) in a command with the container's
+		// environment, which holds cluster addresses. $$ is a literal $.
+		args[i] = strings.ReplaceAll(args[i], "$", "$$")
+	}
 	backoff, deadline, ttl := int32(0), int64(3600), int32(86400)
 	user, automount := int64(1000), false
 	volumes := []corev1.Volume{
@@ -247,9 +284,12 @@ func (r *WorkloadReconciler) buildJob(object client.Object, source *kiongav1.Sou
 		mounts = append(mounts, corev1.VolumeMount{Name: "push", MountPath: "/home/user/.docker", ReadOnly: true})
 		env = append(env, corev1.EnvVar{Name: "DOCKER_CONFIG", Value: "/home/user/.docker"})
 	}
-	labels := map[string]string{"app.kubernetes.io/managed-by": "kionga-operator", "app.kubernetes.io/component": "build", "kionga.dev/workload": object.GetName(), "kionga.dev/source-hash": hash}
+	volumes = append(volumes, request.volumes...)
+	mounts = append(mounts, request.mounts...)
+	labels := map[string]string{"app.kubernetes.io/managed-by": "kionga-operator", "app.kubernetes.io/component": "build"}
+	maps.Copy(labels, request.labels)
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: object.GetNamespace(), Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: request.name, Namespace: request.namespace, Labels: labels, Annotations: request.annotations},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &backoff, ActiveDeadlineSeconds: &deadline, TTLSecondsAfterFinished: &ttl,
 			Template: corev1.PodTemplateSpec{
@@ -257,7 +297,7 @@ func (r *WorkloadReconciler) buildJob(object client.Object, source *kiongav1.Sou
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
 					AutomountServiceAccountToken: &automount,
-					ImagePullSecrets:             r.Config.ImagePullSecrets,
+					ImagePullSecrets:             workloads.ImagePullSecrets,
 					Volumes:                      volumes,
 					Containers: []corev1.Container{{
 						Name: buildContainer, Image: config.Image,

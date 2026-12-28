@@ -14,6 +14,7 @@ import (
 var (
 	HTTPScaledObjectGVK = schema.GroupVersionKind{Group: "http.keda.sh", Version: "v1alpha1", Kind: "HTTPScaledObject"}
 	InferenceServiceGVK = schema.GroupVersionKind{Group: "serving.kserve.io", Version: "v1beta1", Kind: "InferenceService"}
+	ImageBuildGVK       = schema.GroupVersionKind{Group: "kionga.dev", Version: "v1alpha1", Kind: "KiongaImageBuild"}
 )
 
 // Capabilities records which optional APIs the cluster serves.
@@ -23,10 +24,15 @@ type Capabilities struct {
 	KEDAHTTP bool
 	// KServe is true when KServe serves InferenceService.
 	KServe bool
+	// ImageBuilds is true when the cluster has the KiongaImageBuild
+	// definition. A chart from before it has neither the definition nor the
+	// permissions, and a controller for a kind that is not there stops the
+	// whole operator.
+	ImageBuilds bool
 }
 
 func (c Capabilities) String() string {
-	return fmt.Sprintf("keda-http=%t kserve=%t", c.KEDAHTTP, c.KServe)
+	return fmt.Sprintf("keda-http=%t kserve=%t image-builds=%t", c.KEDAHTTP, c.KServe, c.ImageBuilds)
 }
 
 // DetectCapabilities asks the API server's discovery endpoint which optional
@@ -40,6 +46,9 @@ func DetectCapabilities(client discovery.DiscoveryInterface) (Capabilities, erro
 		return capabilities, err
 	}
 	if capabilities.KServe, err = serves(client, InferenceServiceGVK, "inferenceservices"); err != nil {
+		return capabilities, err
+	}
+	if capabilities.ImageBuilds, err = serves(client, ImageBuildGVK, "kiongaimagebuilds"); err != nil {
 		return capabilities, err
 	}
 	return capabilities, nil
