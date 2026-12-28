@@ -259,8 +259,24 @@ test("a finished evaluation updates the counters", async () => {
   const button = await view.findByRole("button", { name: "Run evaluation" });
   const loads = counterLoads();
   fireEvent.submit(button.closest("form")!);
+  await view.findByText("Evaluation started.");
   await view.findByText("Evaluation completed: passed quality gate.", {}, { timeout: 3000 });
+  assert.equal(view.queryByText("Evaluation started."), null, "the page still says that it started");
   await waitFor(() => assert.ok(counterLoads() > loads, "the counters were not refreshed"));
+});
+
+test("an evaluation that stopped says so, and the list shows its state as a badge", async () => {
+  let status = "running";
+  routes[`GET ${base}/fixtures`] = () => ({ revision: 1, cases: [{ id: "one", input: "Hi", expected: {} }] });
+  routes[`GET ${base}/evaluations`] = () => ({ items: [{ id: "e1", status }] });
+  routes[`POST ${base}/evaluations`] = () => ({ id: "e1", status: "running" });
+  routes["GET /api/v1/agent-evaluations/e1"] = () => ({ id: "e1", status: status = "failed", error: "The gateway restarted." });
+  const view = render(<Studio />);
+  tab(view, "Evaluations");
+  fireEvent.submit((await view.findByRole("button", { name: "Run evaluation" })).closest("form")!);
+  await view.findByText("Evaluation failed. The gateway restarted.", {}, { timeout: 3000 });
+  assert.equal(view.queryByText("Evaluation started."), null);
+  await waitFor(() => assert.equal(view.getByRole("checkbox", { name: "Compare evaluation e1" }).closest("tr")!.querySelector(".status")?.textContent, "failed"));
 });
 
 test("an evaluation without one reply in the required format says why it failed", async () => {

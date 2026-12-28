@@ -289,6 +289,10 @@ function StudioPanels({
       })
         .then((value) => {
           setEvaluation(value);
+          if (["failed", "cancelled"].includes(value.status)) {
+            evaluations.reload();
+            setMessage(`Evaluation ${value.status}.${value.error ? ` ${value.error}` : ""}`);
+          }
           if (value.status === "completed") {
             evaluations.reload();
             overview.reload();
@@ -463,7 +467,7 @@ function StudioPanels({
               </p>
             )}
             <div className={runGraph ? "playground-live" : undefined}>
-            <div>
+            <div className="playground-chat">
             {turns.some(turn => turn.role === "Agent" && turn.text) && (
               <label className="field">
                 Playback voice
@@ -596,10 +600,7 @@ function StudioPanels({
                         id: `case-${crypto.randomUUID().slice(0, 8)}`,
                         input: last.input,
                         expected: {
-                          contains: last.output
-                            .split(/\s+/)
-                            .filter((v) => v.length > 4)
-                            .slice(0, 3),
+                          contains: telling(last.output),
                         },
                       },
                     ],
@@ -780,7 +781,7 @@ function StudioPanels({
                 })) as Field[]
               }
               submit="Run evaluation"
-              done="Evaluation started."
+              done=""
               onSubmit={async (values) => {
                 const item = await request<Entity>(`${path}/evaluations`, {
                   method: "POST",
@@ -791,6 +792,8 @@ function StudioPanels({
                   },
                 });
                 setEvaluation(item);
+                // The message about the end takes the place of this one.
+                setMessage("Evaluation started.");
                 evaluations.reload();
               }}
             />
@@ -824,7 +827,7 @@ function StudioPanels({
                       </label>
                     ),
                   },
-                  { key: "status", label: "Status" },
+                  { key: "status", label: "Status", render: (item) => <Status value={item.status} /> },
                   {
                     key: "pass_rate",
                     label: "Pass rate",
@@ -1192,6 +1195,12 @@ function StudioPanels({
       </div>
     </section>
   );
+}
+// Words of a reply that a later reply should contain too, without the
+// punctuation around them.
+export function telling(output: string) {
+  const words = output.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*[\p{L}\p{N}]/gu) || [];
+  return [...new Set(words.filter((word) => word.length > 4))].slice(0, 3);
 }
 function percent(value: any) {
   return typeof value === "number"
