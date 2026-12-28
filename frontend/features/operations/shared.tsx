@@ -18,7 +18,7 @@ import {
 import { request } from "@/lib/api";
 import { isRefusal } from "@/lib/refusal";
 import { fieldLabel, isStateField, statusText } from "@/lib/labels";
-import { FormLock, useHeldFocus, usePlacedFeedback, useRowDetails } from "@/features/shared/View";
+import { FormLock, useHeldFocus, detailKeys, usePlacedFeedback, useRowDetails } from "@/features/shared/View";
 import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
@@ -523,16 +523,13 @@ export function Table({
 }) {
   const more = useRowDetails();
   const occurrences = new Map<string, number>();
-  const keys = rows.map((row, index) => {
-    const identity =
-      rowKey?.(row) ??
-      JSON.stringify([
-        row.id ?? row.name ?? row.key ?? row.subject ?? index,
-        row.kind,
-        row.version,
-        row.project_id,
-        row.namespace,
-      ]);
+  const names = rows.map((row) => {
+    const name = row.id ?? row.name ?? row.key ?? row.subject;
+    return rowKey?.(row) ?? (name == null ? null : JSON.stringify([name, row.kind, row.version, row.project_id, row.namespace]));
+  });
+  const opened = detailKeys(rows, names);
+  const keys = rows.map((_row, index) => {
+    const identity = names[index] ?? String(index);
     const occurrence = occurrences.get(identity) || 0;
     occurrences.set(identity, occurrence + 1);
     return `${identity}:${occurrence}`;
@@ -572,7 +569,7 @@ export function Table({
                   ) : Array.isArray(row[column.key]) ? (
                     row[column.key].join(", ")
                   ) : opens(row, column) ? (
-                    more.button(`${column.key} ${keys[index]}`, "View details")
+                    more.button(`${column.key} ${opened[index]}`, "View details")
                   ) : (
                     String(row[column.key] ?? "—")
                   )}
@@ -591,7 +588,7 @@ export function Table({
             )}
             {columns.map((column) => (
               <Fragment key={column.key}>
-                {opens(row, column) && more.row(`${column.key} ${keys[index]}`, span, () => (
+                {opens(row, column) && more.row(`${column.key} ${opened[index]}`, span, () => (
                   <>
                     <h3>{column.label}</h3>
                     <RecordDetails value={row[column.key]} />

@@ -544,6 +544,21 @@ export function Modal({
   );
 }
 /**
+ * What open details go by. A name that several rows share, or none, does not tell which
+ * row was opened, so the content decides. Details then close when a row changes, and
+ * never move to another record.
+ */
+export function detailKeys(rows: Entity[], names: (string | null)[]) {
+  const unique = (name: string | null) => name !== null && names.indexOf(name) === names.lastIndexOf(name);
+  const seen = new Map<string, number>();
+  return rows.map((row, index) => {
+    const key = unique(names[index]) ? names[index]! : JSON.stringify([names[index], row]),
+      earlier = seen.get(key) || 0;
+    seen.set(key, earlier + 1);
+    return `${key}:${earlier}`;
+  });
+}
+/**
  * The details of a table's rows. A button in the row opens them in a full-width row
  * below it, so the row's own cells keep their place and size.
  */
@@ -602,7 +617,7 @@ export function ResourceTable({
   /** Shown under a row, for what one of its actions reported. */
   note?: (row: Entity) => ReactNode;
   /** What tells a row without an id apart. Its place is no name: a new row on top takes it. */
-  rowKey?: (row: Entity, index: number) => string;
+  rowKey?: (row: Entity) => string;
 }) {
   const more = useRowDetails();
   const last = actions || details,
@@ -610,8 +625,11 @@ export function ResourceTable({
   // A name can occur twice, as with the versions of a prompt. The version keeps what is
   // open in a row with that row when another one goes.
   const seen = new Map<string, number>();
-  const keys = rows.map((row, index) => {
-    const name = rowKey ? rowKey(row, index) : row.id ? String(row.id) : JSON.stringify([row.name || index, row.version, row.created_at]),
+  const names = rows.map((row) =>
+    rowKey ? rowKey(row) : row.id ? String(row.id) : row.name ? JSON.stringify([row.name, row.version, row.created_at]) : null);
+  const opened = detailKeys(rows, names);
+  const keys = rows.map((_row, index) => {
+    const name = names[index] ?? String(index),
       earlier = seen.get(name) || 0;
     seen.set(name, earlier + 1);
     return `${name}:${earlier}`;
@@ -656,7 +674,7 @@ export function ResourceTable({
                 <td>
                   <div className="button-row">
                     {actions?.(row)}
-                    {details && more.button(keys[i])}
+                    {details && more.button(opened[i])}
                   </div>
                 </td>
               )}
@@ -666,7 +684,7 @@ export function ResourceTable({
                 <td className="row-note" colSpan={span}>{under}</td>
               </tr>
             )}
-            {details && more.row(keys[i], span, () => details(row))}
+            {details && more.row(opened[i], span, () => details(row))}
             </Fragment>;
           })}
           {!rows.length && (

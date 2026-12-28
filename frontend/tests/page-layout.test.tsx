@@ -183,6 +183,9 @@ test("what fills the width keeps a distance to what follows it", () => {
   // A form or detail view that is a grid keeps its distances with its own gap.
   document.body.innerHTML = `<main class="app-main">${["action-form", "resource-detail", "team-transcript"].map((name) => `<section class="panel ${name}"><label class="field"></label><details></details><p></p></section>`).join("")}</main>`;
   assert.equal(document.querySelectorAll(selector).length, 0);
+  // The sign-in page has no main area of the console around its form.
+  document.body.innerHTML = `<main class="login-shell"><section class="login-card"><form></form><p></p></section></main>`;
+  assert.equal(document.querySelectorAll(selector).length, 1);
   document.body.innerHTML = "";
   // A stack or grid has a gap of its own, which the distance between panels must not double.
   assert.ok(css.indexOf(":is(.stack, .grid, .card-grid, .stat-grid, .resource-detail) > .panel + .panel { margin-top: 0; }") > css.indexOf(".panel + .panel, .field + .panel"));
@@ -283,11 +286,13 @@ test("the cost chart draws no point where nothing was priced", async () => {
     gateway(operations([], values.map((value, index) => bucket(`2026-01-01T0${index}:00:00Z`, value))));
     const view = render(<AgentOperations agent={{ id: "a1", name: "Support" }} />);
     const title = await view.findByText("Cost (USD)");
-    const chart = title.closest("figure")!, found = [chart.querySelectorAll("circle").length, chart.querySelector(".empty-state")?.textContent];
+    const chart = title.closest("figure")!, found = [chart.querySelectorAll("circle").length, chart.querySelector(".empty-state")?.textContent,
+      ...[...chart.querySelectorAll("polyline")].map((line) => line.getAttribute("points")!.split(" ").length)];
     view.unmount();
     return found;
   };
-  assert.deepEqual(await costs([0, 0.02]), [1, undefined]);
+  assert.deepEqual(await costs([0, 0.02]), [1, undefined, 1]);
+  assert.deepEqual(await costs([0.02, 0.03, 0, 0.04]), [3, undefined, 2, 1], "a line runs across a gap");
   assert.deepEqual(await costs([0, 0]), [0, "Not measured in this window."]);
 });
 
@@ -310,5 +315,43 @@ test("the details of a run's event close when the next run starts", async () => 
   fireEvent.click(button(view, "Details", 0));
   assert.equal(view.container.querySelectorAll(".row-details").length, 1);
   await ask("second");
+  assert.equal(view.container.querySelectorAll(".row-details").length, 0);
+});
+
+test("open details close, and never move to another record without a name of its own", () => {
+  const columns = [{ key: "at", label: "Time" }, { key: "payload", label: "Payload" }];
+  const [a, b] = [{ at: "1", payload: { of: "a" } }, { at: "2", payload: { of: "b" } }];
+  const same = (row: object) => ({ ...row, name: "Shared" });
+  const tables = [
+    (rows: any[]) => <ResourceTable rows={rows} columns={columns.slice(0, 1)} details={(row) => <Facts value={row.payload} />} />,
+    (rows: any[]) => <Table rows={rows} columns={columns} />,
+  ];
+  for (const table of tables) for (const [one, two] of [[a, b], [same(a), same(b)]]) {
+    const view = render(table([one, two]));
+    const open = () => [...view.container.querySelectorAll(".row-details")].map((row) => factsIn(row).Of);
+    fireEvent.click(view.container.querySelector(".details-toggle")!);
+    assert.deepEqual(open(), ["a"]);
+    view.rerender(table([two, one]));
+    assert.deepEqual(open(), ["a"], "the details follow their record");
+    view.rerender(table([two]));
+    assert.deepEqual(open(), [], "the details of a record that is gone show another");
+    view.unmount();
+  }
+});
+
+test("a session's details do not move to another agent's session with the same id", async () => {
+  const agent = (id: string) => ({ id, name: id, version: "1", project_id: "p1", status: "ready" });
+  const session = (agent_id: string) => ({ items: [{ id: "shared", agent_id, status: "succeeded" }] });
+  const answers = (first: object, second: object) => gateway({
+    "GET /api/v1/agents": () => ({ items: [agent("a1"), agent("a2")] }), "GET /api/v1/agents/a1/sessions": first, "GET /api/v1/agents/a2/sessions": second,
+  });
+  answers(session("a1"), { items: [] });
+  const view = render(<AgentsView view="agents" identity={admin} project="" resource="" onNavigate={() => {}} />);
+  const sessions = () => within(view.getByRole("heading", { name: "Sessions" }).closest("section")!);
+  fireEvent.click(await waitFor(() => sessions().getByRole("button", { name: "Details" })));
+  assert.equal(view.container.querySelectorAll(".row-details").length, 1);
+  answers({ items: [] }, session("a2"));
+  fireEvent(window, new window.Event("kionga:refresh"));
+  await waitFor(() => assert.equal(sessions().getAllByRole("cell")[1].textContent, "a2"));
   assert.equal(view.container.querySelectorAll(".row-details").length, 0);
 });
