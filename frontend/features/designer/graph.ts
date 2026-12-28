@@ -115,7 +115,7 @@ export function connectionIssue(
     return "Choose two different compatible ports.";
   if (
     draft.edges.some(
-      (e) => e.from === from && e.to === to && (e.from_port || first) === port,
+      (e) => e.from === from && e.to === to && (e.from_port || first) === port && (e.to_port || "in") === "in",
     )
   )
     return "These ports are already connected.";
