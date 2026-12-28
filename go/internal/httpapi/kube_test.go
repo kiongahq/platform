@@ -44,6 +44,7 @@ func newKubeHarness(t *testing.T, coreObjects ...runtime.Object) *kubeHarness {
 		applicationsGVR:     "KiongaApplicationList",
 		functionsGVR:        "KiongaFunctionList",
 		modelDeploymentsGVR: "KiongaModelDeploymentList",
+		imageBuildsGVR:      "KiongaImageBuildList",
 	})
 	// The labelled Secret the shared application fixture references.
 	coreObjects = append([]runtime.Object{workloadSecret("billing-db", true)}, coreObjects...)
