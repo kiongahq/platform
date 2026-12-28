@@ -239,6 +239,37 @@ async function heldLogs() {
   return { view, asked, shown, again: () => view.rerender(at(++round)) };
 }
 
+test("a line that may be read again comes with the earlier ones, however many lines there are", async () => {
+  const { view, asked, shown, again } = await heldLogs();
+  const earlier = () => fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+  const from = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, index) => line(last - index));
+  await asked[0].give({ items: from(1801, 2000), next_before: 1801 });
+  for (const first of [1601, 1401, 1201]) {
+    earlier();
+    await asked.at(-1)!.give({ items: from(first, 2000), next_before: first });
+  }
+  earlier();
+  await asked.at(-1)!.give({ items: from(1010, 2000), next_before: 1001 }); // 1001 to 1009 are withheld
+  again();
+  await asked.at(-1)!.give({ items: [...from(1010, 2000), line(1005)], next_before: 1001 });
+  assert.equal(shown()[0], "line-1010", "a refresh adds no earlier line");
+  earlier();
+  assert.match(asked.at(-1)!.url, /before=1010(&|$)/);
+  await asked.at(-1)!.give({ items: [line(1005), line(1000)] });
+  assert.deepEqual(shown(), ["line-1000", "line-1005"]);
+});
+
+test("a line that may be read again can be loaded when there were no earlier ones", async () => {
+  const { view, shown, again } = await runLogs({ items: [line(3)] });
+  await view.findByText("line-3");
+  assert.equal(view.queryAllByRole("button", { name: "Load earlier lines" }).length, 0);
+  await again({ items: [line(3), line(2)] });
+  assert.deepEqual(shown(), ["line-3"]);
+  fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
+  await settle();
+  assert.deepEqual(shown(), ["line-2", "line-3"]);
+});
+
 test("a slow answer to an older question never brings withdrawn lines back", async () => {
   const { view, asked, shown, again } = await heldLogs();
   again();
@@ -289,10 +320,12 @@ test("lines leave the screen when loading them again fails, and return with Retr
 });
 
 /** Stands in for the browser's event streams, and keeps every one that was opened. */
-async function tailing(work: (streams: { url: string; closed: boolean; send: (...lines: any[]) => void; onerror?: () => void; onopen?: () => void }[]) => Promise<void>) {
+async function tailing(work: (streams: { url: string; closed: boolean; readyState: number; send: (...lines: any[]) => void; onerror?: () => void; onopen?: () => void }[]) => Promise<void>) {
   const streams: any[] = [], before = (globalThis as any).EventSource;
   (globalThis as any).EventSource = class {
+    static CLOSED = 2;
     closed = false;
+    readyState = 1;
     constructor(public url: string) { streams.push(this); }
     // A test may send to a closed stream: an event can be on its way already.
     addEventListener(_: string, listener: (event: unknown) => void) {
@@ -449,4 +482,44 @@ test("lines stay beside a connection problem, and the live tail goes on where it
   fireEvent.click(live);
   fireEvent.click(live);
   assert.match(streams[1].url, /after=5(&|$)/);
+}));
+
+test("a live tail that ended says so, and the next refresh or Retry opens another", () => tailing(async (streams) => {
+  const { view, asked, shown, again } = await heldLogs();
+  const end = (stream: (typeof streams)[number]) => { stream.readyState = 2; act(() => stream.onerror!()); };
+  await asked[0].give({ items: [line(4)] });
+  fireEvent.click(view.getByLabelText("Live tail"));
+  again();
+  assert.equal(asked.length, 1, "an open tail needs no refresh");
+  end(streams[0]);
+  assert.equal(asked.length, 2, "and one that ended does");
+  await asked[1].give({ items: [line(5), line(4)] });
+  assert.deepEqual(shown(), ["line-4", "line-5"]);
+  assert.match(streams[1].url, /after=5(&|$)/);
+  assert.equal(view.queryAllByText(/The live tail ended/).length, 0);
+  end(streams[1]);
+  view.getByText(/The live tail ended/);
+  view.getByText(/Live tail stopped/);
+  assert.equal(view.queryAllByText(/reconnecting/).length, 0);
+  assert.deepEqual(shown(), ["line-4", "line-5"]);
+  assert.equal(asked.length, 2, "nothing is asked for again on its own");
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await asked[2].give({ items: [line(6)] });
+  assert.equal(streams.length, 3);
+  view.getByText(/Live tail on/);
+  end(streams[2]);
+  again();
+  await asked[3].give(refused("You may not read these logs", 403));
+  view.getByText("You may not read these logs");
+  assert.equal(streams.length, 3, "a refusal opens no other");
+}));
+
+test("a problem of the live tail goes with it", () => tailing(async (streams) => {
+  const { view, asked } = await heldLogs();
+  await asked[0].give({ items: [line(4)] });
+  fireEvent.click(view.getByLabelText("Live tail"));
+  act(() => streams[0].onerror!());
+  view.getByText("Live tail is reconnecting.");
+  fireEvent.click(view.getByLabelText("Live tail"));
+  assert.equal(view.queryAllByText("Live tail is reconnecting.").length, 0);
 }));

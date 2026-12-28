@@ -11,6 +11,7 @@ import { has, date, State, Table, type OperationsProps, type RecordData } from "
 const pageLines = 200, mostLines = 1000; // the gateway returns up to 1,000
 // The lines before a sequence number, or the newest ones when end is 0.
 type Range = { end: number; limit: number };
+const ended = "The live tail ended. Retry reads the logs and starts it again.";
 // Keyed by project, filters and window. A change drops the lines, the paging
 // position, the live cursor and every reply still on its way, all at once.
 function LogLines({
@@ -31,7 +32,9 @@ function LogLines({
     [range, setRange] = useState<Range>({ end: 0, limit: pageLines }),
     [busy, setBusy] = useState<"" | "read" | "refresh">(""),
     [loaded, setLoaded] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    // What is wrong with the live tail, for as long as this one is open.
+    [trouble, setTrouble] = useState("");
   // The live tail starts behind this line.
   const newest = useRef(0);
   // The one read that is on its way. It says what this person may read at its
@@ -77,7 +80,8 @@ function LogLines({
         kept = found.filter((line) => line.sequence >= top);
       setError("");
       setRange(range);
-      setBefore(kept.length < found.length ? before : page.next_before || 0);
+      // Lines left out here come next, also those that were withheld until now.
+      setBefore(kept.length < found.length ? top : page.next_before || 0);
       setLines(kept);
       setLoaded(true);
       // A page can hold only lines that this person may not read. The tail then
@@ -122,17 +126,18 @@ function LogLines({
     return () => reading.current?.abort();
   }, [revision]);
   // Adds the lines that arrived since. The place in the list, the filters and the
-  // earlier lines stay. One that comes during a read waits for its end.
+  // earlier lines stay. One that comes during a read waits for its end. A tail that
+  // ended brings nothing, so this goes on in its place and opens the next one.
   const asked = useRef(refresh);
   useEffect(() => {
-    if (asked.current === refresh || live || !atEnd || busy) return;
+    if (asked.current === refresh || (live && trouble !== ended) || !atEnd || busy) return;
     asked.current = refresh;
     void show("refresh", async (ask) => {
       const limit = Math.min(mostLines, lines.length + pageLines);
       // With more new lines than one reply holds, the list starts at its first line.
       return { page: await ask({ end: 0, limit }), range, top: lines[0]?.sequence };
     });
-  }, [refresh, live, atEnd, busy]);
+  }, [refresh, live, atEnd, busy, trouble]);
   // The first page sets the cursor, so the tail opens after it.
   useEffect(() => {
     if (!live || !loaded || !atEnd || busy) return;
@@ -153,20 +158,24 @@ function LogLines({
         });
         newest.current = next.at(-1)?.sequence || newest.current;
       } catch {
-        setError("A log update could not be read.");
+        setTrouble("A log update could not be read.");
       }
     });
-    stream.onerror = () => { if (!stopped) setError("Live tail is reconnecting."); };
-    stream.onopen = () => { if (!stopped) setError(""); };
+    // The browser connects again after a lost connection, not after a refusal.
+    stream.onerror = () => {
+      if (!stopped) setTrouble(stream.readyState === EventSource.CLOSED ? ended : "Live tail is reconnecting.");
+    };
+    stream.onopen = () => { if (!stopped) setTrouble(""); };
     return () => {
       stopped = true;
       stream.close();
+      setTrouble("");
     };
   }, [live, loaded, atEnd, busy]);
   return (
     <>
       <State
-        error={error}
+        error={error || trouble}
         data={lines.length ? lines : undefined}
         loading={busy === "read"}
         retry={retry}
@@ -201,7 +210,7 @@ function LogLines({
           </button>
         )}
         <p role="status">
-          {lines.length} lines shown. Live tail {!live ? "off" : !atEnd ? "paused while earlier lines are shown" : error && !loaded ? "waits until the lines load" : "on"}.
+          {lines.length} lines shown. Live tail {!live ? "off" : !atEnd ? "paused while earlier lines are shown" : error && !loaded ? "waits until the lines load" : trouble === ended ? "stopped" : "on"}.
         </p>
       </div>
     </>
