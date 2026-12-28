@@ -385,15 +385,18 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 	}
 	result := s.preflight(principal(r), req)
 	a := s.authorizerFor(r)
+	// The engine is not the business of somebody whom a policy keeps from this run.
+	refuse := func(name string, deny *policy.Decision) {
+		result.Checks = slices.DeleteFunc(result.Checks, func(check PreflightCheck) bool { return check.Name == "engine" })
+		result.add(name, "fail", deny.Reason)
+	}
 	if deny := a.deniedFunction(req.ProjectID, result.Nodes); deny != nil {
-		result.add("function access", "fail", deny.Reason)
+		refuse("function access", deny)
 	}
 	if result.Checks[0].Status == "fail" {
 		// Without the project there is nothing to decide about.
 	} else if deny := a.deniedRun(req); deny != nil {
-		// The engine is not the business of somebody who may not run this.
-		result.Checks = slices.DeleteFunc(result.Checks, func(check PreflightCheck) bool { return check.Name == "engine" })
-		result.add("pipeline access", "fail", deny.Reason)
+		refuse("pipeline access", deny)
 	} else if result.Allowed {
 		s.checkRunner(r.Context(), req, &result)
 	}

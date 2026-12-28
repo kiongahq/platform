@@ -160,6 +160,11 @@ func TestFunctionPolicyOnDelegatedCalls(t *testing.T) {
 	if !strings.Contains(preflight.Body.String(), "function access") || decodeBody[PreflightResult](t, preflight).Allowed {
 		t.Fatal(preflight.Body)
 	}
+	for _, about := range []string{`"engine"`, "OpenFaaS", "execution engine"} {
+		if strings.Contains(preflight.Body.String(), about) {
+			t.Errorf("somebody who may not call the function learns about the engine: %s", preflight.Body)
+		}
+	}
 	expectStatus(t, f.user("POST", "/api/v1/pipelines/submit", body), 403, "function pipeline")
 	expectStatus(t, f.user("POST", "/api/v1/pipelines/runs/"+run.ID+"/retry", ""), 403, "retry")
 	def.OwnerSubject = f.userName
