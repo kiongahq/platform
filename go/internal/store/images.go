@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -143,9 +144,9 @@ func RecordImageBuilds(docs Documents, id string, observed []api.ImageBuild) (ap
 
 // BeginImageDelete marks an image so that it takes no new build. The mark and
 // a start are decided under one lock: a build is either recorded before the
-// mark, or refused.
-func BeginImageDelete(docs Documents, id, actor string) error {
-	_, err := UpdateDoc(docs, ImageKind, id, func(current api.Image, exists bool) (api.Image, error) {
+// mark, or refused. DeleteImage takes the image that this returns.
+func BeginImageDelete(docs Documents, id, actor string) (api.Image, error) {
+	return UpdateDoc(docs, ImageKind, id, func(current api.Image, exists bool) (api.Image, error) {
 		if !exists {
 			return current, ErrNotFound
 		}
@@ -155,13 +156,26 @@ func BeginImageDelete(docs Documents, id, actor string) error {
 		current.Deleting = true
 		return current, nil
 	}, "image.delete_requested", actor)
-	return err
 }
 
-// DeleteImage removes an image and its history.
-func DeleteImage(docs Documents, id, actor string) error {
-	return docs.DeleteDocument(ImageKind, id, "image.deleted", actor)
+// DeleteImage removes an image and its history. It is ErrNotFound when somebody
+// else deleted it since, also when an image of that name was created again.
+func DeleteImage(docs Documents, image api.Image, actor string) error {
+	return docs.DeleteDocumentIf(ImageKind, image.ID, func(raw json.RawMessage) error {
+		var current api.Image
+		if err := json.Unmarshal(raw, &current); err != nil {
+			return err
+		}
+		if !SameImage(current, image) {
+			return ErrNotFound
+		}
+		return nil
+	}, "image.deleted", actor)
 }
+
+// SameImage tells an image from one of that name that was created after it was
+// deleted: both have the same ID.
+func SameImage(a, b api.Image) bool { return a.ID == b.ID && a.CreatedAt.Equal(b.CreatedAt) }
 
 func sameTime(a, b *time.Time) bool {
 	return a == b || (a != nil && b != nil && a.Equal(*b))

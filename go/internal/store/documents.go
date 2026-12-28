@@ -25,6 +25,9 @@ type Documents interface {
 	ListDocuments(kind string) []json.RawMessage
 	// DeleteDocument removes a document or returns ErrNotFound.
 	DeleteDocument(kind, id, action, actor string) error
+	// DeleteDocumentIf also asks still, with the current value and while the
+	// row is locked. When that returns an error, nothing is deleted.
+	DeleteDocumentIf(kind, id string, still func(current json.RawMessage) error, action, actor string) error
 }
 
 // DocumentUpdater permits only transactional read-modify-write operations.
@@ -205,10 +208,18 @@ func (s *Store) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, e
 }
 
 func (s *Store) DeleteDocument(kind, id, action, actor string) error {
+	return s.DeleteDocumentIf(kind, id, func(json.RawMessage) error { return nil }, action, actor)
+}
+
+func (s *Store) DeleteDocumentIf(kind, id string, still func(current json.RawMessage) error, action, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.data.Documents[kind][id]; !ok {
+	current, ok := s.data.Documents[kind][id]
+	if !ok {
 		return ErrNotFound
+	}
+	if err := still(slices.Clone(current.Payload)); err != nil {
+		return err
 	}
 	if kind == RAGBaseKind {
 		for _, d := range s.data.Documents[RAGSummaryKind] {
@@ -354,12 +365,33 @@ func (p *Postgres) updateDocumentTx(ctx context.Context, tx pgx.Tx, kind, resour
 }
 
 func (p *Postgres) DeleteDocument(kind, resourceID, action, actor string) error {
+	return p.deleteDocument(kind, resourceID, nil, action, actor)
+}
+
+func (p *Postgres) DeleteDocumentIf(kind, resourceID string, still func(current json.RawMessage) error, action, actor string) error {
+	return p.deleteDocument(kind, resourceID, still, action, actor)
+}
+
+func (p *Postgres) deleteDocument(kind, resourceID string, still func(current json.RawMessage) error, action, actor string) error {
 	ctx := context.Background()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if still != nil {
+		var current []byte
+		err = tx.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3 FOR UPDATE`, p.tenant, kind, resourceID).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err = still(current); err != nil {
+			return err
+		}
+	}
 	tag, err := tx.Exec(ctx, `DELETE FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3`, p.tenant, kind, resourceID)
 	if err != nil {
 		return err

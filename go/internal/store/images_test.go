@@ -47,11 +47,11 @@ func TestImageRecordKeepsItsIdentityAndHistory(t *testing.T) {
 func TestImageBeingDeletedTakesNoBuild(t *testing.T) {
 	repo := New()
 	image := savedImage(t, repo)
-	if err := BeginImageDelete(repo, "absent", "bob"); !errors.Is(err, ErrNotFound) {
+	if _, err := BeginImageDelete(repo, "absent", "bob"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete of nothing: %v", err)
 	}
 	for range 2 { // a second attempt goes on
-		if err := BeginImageDelete(repo, image.ID, "bob"); err != nil {
+		if _, err := BeginImageDelete(repo, image.ID, "bob"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -60,6 +60,24 @@ func TestImageBeingDeletedTakesNoBuild(t *testing.T) {
 	}
 	if current, err := GetImage(repo, image.ID); err != nil || !current.Deleting || len(current.Builds) != 0 {
 		t.Fatalf("image: %+v %v", current, err)
+	}
+}
+
+func TestDeleteImageLeavesANewOneOfThatNameAlone(t *testing.T) {
+	repo := New()
+	old := savedImage(t, repo)
+	if err := DeleteImage(repo, old, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	fresh := savedImage(t, repo)
+	if fresh.ID != old.ID {
+		t.Fatalf("one name, two IDs: %s %s", old.ID, fresh.ID)
+	}
+	if err := DeleteImage(repo, old, "bob"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete of the old one: %v", err)
+	}
+	if current, err := GetImage(repo, old.ID); err != nil || !SameImage(current, fresh) {
+		t.Fatalf("the new one: %+v %v", current, err)
 	}
 }
 
@@ -169,7 +187,7 @@ func TestImageChangesAreAuditedAndBookkeepingIsNot(t *testing.T) {
 			t.Fatalf("cancel: %+v %v", after, err)
 		}
 	}
-	if err := DeleteImage(repo, image.ID, "bob"); err != nil {
+	if err := DeleteImage(repo, image, "bob"); err != nil {
 		t.Fatal(err)
 	}
 	counts := map[string]int{}

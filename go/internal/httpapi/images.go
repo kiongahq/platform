@@ -555,8 +555,11 @@ func (s *Server) startImageBuild(w http.ResponseWriter, r *http.Request) {
 	}
 	// A delete marks the image, then lists its builds. When it listed them
 	// before this one existed, the mark or the missing record shows here, also
-	// when the answer to the creation was lost.
-	if current, err := store.GetImage(s.store, image.ID); errors.Is(err, store.ErrNotFound) || (err == nil && current.Deleting) {
+	// when the answer to the creation was lost. An image that was created again
+	// under this name has no record of this build.
+	current, err := store.GetImage(s.store, image.ID)
+	recorded := slices.ContainsFunc(current.Builds, func(item api.ImageBuild) bool { return item.ID == build.ID })
+	if errors.Is(err, store.ErrNotFound) || err == nil && (current.Deleting || !recorded) {
 		if cleanupErr := deleteWorkload(ctx, access.dynamic, imageBuildsGVR, access.namespace, build.ID); cleanupErr != nil {
 			log.Printf("remove KiongaImageBuild %q of a deleted image: %v", build.ID, cleanupErr)
 		}
@@ -700,13 +703,29 @@ func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request) {
 	}
 	// From here on the image takes no new build. When a later step fails, the
 	// record stays, and deleting it again goes on.
-	if err := store.BeginImageDelete(s.store, image.ID, actor(r)); err != nil && !errors.Is(err, store.ErrNotFound) {
+	image, err := store.BeginImageDelete(s.store, image.ID, actor(r))
+	if errors.Is(err, store.ErrNotFound) {
+		w.WriteHeader(http.StatusNoContent) // somebody else just deleted it
+		return
+	}
+	if err != nil {
 		writeMutation(w, struct{}{}, err, http.StatusNoContent)
 		return
 	}
 	live, err := liveImageBuilds(r.Context(), access, image.ID)
 	if err != nil {
 		writeImagesUnavailable(w, "Deleting the image", err)
+		return
+	}
+	// Somebody else can have finished this delete before the list was read. The
+	// builds on it can then belong to a new image of the same name.
+	current, err := store.GetImage(s.store, image.ID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !store.SameImage(current, image) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		writeMutation(w, struct{}{}, err, http.StatusNoContent)
 		return
 	}
 	for name := range live {
@@ -716,7 +735,7 @@ func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := store.DeleteImage(s.store, image.ID, actor(r)); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := store.DeleteImage(s.store, image, actor(r)); err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeMutation(w, struct{}{}, err, http.StatusNoContent)
 		return
 	}

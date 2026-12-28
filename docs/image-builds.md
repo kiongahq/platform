@@ -103,7 +103,8 @@ may see. Images already pushed stay in the registry; remove them there.
 
 Once a delete has begun, the image takes no new build (`409 image_deleting`). When
 Kubernetes does not answer halfway, the image stays with `deleting` set. Delete it
-again to finish.
+again to finish. An image that somebody creates under the same name meanwhile is
+another image: the older delete leaves it and its builds alone.
 
 Reading needs the `images` service and access to the project. Creating,
 building, cancelling and deleting also need the `images_write` permission, held
