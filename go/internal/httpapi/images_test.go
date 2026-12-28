@@ -355,7 +355,7 @@ func TestPrivateRepositoryTokenStaysInItsSecret(t *testing.T) {
 	}
 	// A token that cannot be read cannot be removed: no log then.
 	h.core.PrependReactor("get", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("timeout") })
-	if blind := h.do(t, http.MethodGet, path+"/builds/"+build+"/logs", ""); blind.Code != http.StatusBadGateway || strings.Contains(blind.Body.String(), "step 1") {
+	if blind := h.do(t, http.MethodGet, path+"/builds/"+build+"/logs?tail=50", ""); blind.Code != http.StatusBadGateway || strings.Contains(blind.Body.String(), "step 1") {
 		t.Fatalf("unredactable log: %d %s", blind.Code, blind.Body.String())
 	}
 }
@@ -413,6 +413,50 @@ func TestBuildLogIsWithheldWhenItsTokenIsNotKnown(t *testing.T) {
 		if strings.Contains(recorder.Body.String(), gitToken) || strings.Contains(body["lines"].(string), "step 1") != test.shown || strings.Contains(message, "withheld") == test.shown {
 			t.Errorf("%s: %s", name, recorder.Body.String())
 		}
+	}
+}
+
+// readFunc is a reader that does something else as well.
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
+
+// The build sees a new token as soon as the Secret has it, also while its log
+// is being read.
+func TestBuildLogIsWithheldWhenItsTokenChangesDuringTheRead(t *testing.T) {
+	const replacement = "tok-the-replacement-value"
+	secret := gitTokenSecret("github-read", true, gitToken)
+	secret.UID, secret.ResourceVersion = "one", "7"
+	h := newImageHarness(t, secret)
+	path := h.create(t, `{"project_id":"`+h.project+`","name":"private","source":{"git":"https://github.com/acme/x.git"},"git_secret_ref":"github-read"}`)
+	build := h.build(t, path)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "build-pod", Namespace: testNamespace, Labels: map[string]string{imageBuildLabel: build},
+		Annotations: map[string]string{kiongav1.GitSecretVersionAnnotation: kiongav1.GitSecretVersion(secret)}}}
+	if _, err := h.core.CoreV1().Pods(testNamespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	previous := openPodLog
+	t.Cleanup(func() { openPodLog = previous })
+	rotated := false
+	openPodLog = func(context.Context, *kubeAccess, string, *corev1.PodLogOptions) (io.ReadCloser, error) {
+		log := strings.NewReader("step 1\necho " + replacement + "\n")
+		return io.NopCloser(readFunc(func(p []byte) (int, error) {
+			if !rotated {
+				rotated = true
+				next := secret.DeepCopy()
+				next.ResourceVersion, next.Data["token"] = "8", []byte(replacement)
+				if _, err := h.core.CoreV1().Secrets(testNamespace).Update(context.Background(), next, metav1.UpdateOptions{}); err != nil {
+					t.Error(err)
+				}
+			}
+			return log.Read(p)
+		})), nil
+	}
+	recorder := h.do(t, http.MethodGet, path+"/builds/"+build+"/logs", "")
+	expectStatus(t, recorder, http.StatusOK, "log")
+	body := jsonBody(t, recorder)
+	if message, _ := body["message"].(string); !rotated || body["lines"] != "" || !strings.Contains(message, "withheld") || strings.Contains(recorder.Body.String(), replacement) {
+		t.Fatalf("rotated %v: %s", rotated, recorder.Body.String())
 	}
 }
 

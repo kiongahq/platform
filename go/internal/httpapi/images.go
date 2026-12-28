@@ -801,16 +801,6 @@ func (s *Server) imageBuildLogs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, answer)
 		return
 	}
-	secrets, known, err := imageBuildSecrets(r.Context(), access, build, &pods.Items[index])
-	if err != nil {
-		writeImagesUnavailable(w, "Reading the log", err)
-		return
-	}
-	if !known {
-		answer["message"] = "This log is withheld. The Secret with the Git credentials has changed or is gone since the build started, so its token cannot be found in the log and removed. Start a new build to see a log."
-		writeJSON(w, http.StatusOK, answer)
-		return
-	}
 	stream, err := openPodLog(r.Context(), access, pods.Items[index].Name, &corev1.PodLogOptions{Container: imageBuildContainer, TailLines: &tail})
 	if err != nil {
 		// Kubernetes answers 400 while the container has not started.
@@ -824,6 +814,18 @@ func (s *Server) imageBuildLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = stream.Close() }()
 	lines, problem := readLimited(stream, maxLogBytes)
+	// Only now: a Secret that still is the one checked for this pod was so for as
+	// long as the build could write what has been read.
+	secrets, known, err := imageBuildSecrets(r.Context(), access, build, &pods.Items[index])
+	if err != nil {
+		writeImagesUnavailable(w, "Reading the log", err)
+		return
+	}
+	if !known {
+		answer["message"] = "This log is withheld. The Secret with the Git credentials has changed or is gone since the build started, so its token cannot be found in the log and removed. Start a new build to see a log."
+		writeJSON(w, http.StatusOK, answer)
+		return
+	}
 	if problem != "" {
 		// The last line may end inside a token, which would not be found.
 		lines = lines[:strings.LastIndexByte(strings.TrimSuffix(lines, "\n"), '\n')+1]
