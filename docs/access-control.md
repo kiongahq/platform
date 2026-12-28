@@ -184,7 +184,9 @@ tell which steps succeeded, and they would run again. The gateway keeps what the
 functions of a run return, up to 1 MiB for one run, until every step has succeeded. A
 rerun continues with those outputs, and is refused when a step needs one that was not
 kept. A step whose function was deployed again since runs again, with every step after
-it, because the same name can now do other work.
+it, because the same name can now do other work. That also holds for a deployment that
+began and failed. The gateway records that one begins before it changes the function; if
+it cannot, it answers 503 and changes nothing.
 
 A schedule whose owner's access cannot be read starts nothing for that time. It never
 runs with the roles of the local administrator instead.

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -336,7 +337,7 @@ func (e *Executor) cancelled(ctx context.Context, job api.PipelineJob, attempt i
 // and CPUs busy after cancellation. It uses its own context because the
 // run's context is already cancelled. It removes only the Job of this attempt:
 // one with the UID that create found or, when create got no answer, one with
-// this attempt's labels. It reports false when it left a Job alone.
+// this attempt's labels. It reports whether it deleted one.
 func (e *Executor) deleteJob(spec *batchv1.Job) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -356,9 +357,8 @@ func (e *Executor) deleteJob(spec *batchv1.Job) bool {
 	err := jobs.Delete(ctx, spec.Name, metav1.DeleteOptions{PropagationPolicy: &background, Preconditions: &metav1.Preconditions{UID: &uid}})
 	if err != nil && !apierrors.IsNotFound(err) {
 		log.Printf("delete Job %s/%s: %v", spec.Namespace, spec.Name, err)
-		return false
 	}
-	return true
+	return err == nil
 }
 
 func intPtr(value int) *int { return &value }
@@ -420,7 +420,7 @@ func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.Pipeli
 			return "", fmt.Errorf("another Job has taken the name %s, so %w", workload, errOutcomeUnknown)
 		}
 		silentSince = time.Time{}
-		pods, _ := e.Client.CoreV1().Pods(created.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + created.Name})
+		pods := e.podsOf(ctx, created)
 		e.reportEvents(ctx, run, job, attempt, created, pods, seenEvents, reporter)
 		for _, condition := range current.Status.Conditions {
 			if condition.Status != corev1.ConditionTrue {
@@ -440,16 +440,23 @@ func (e *Executor) wait(ctx context.Context, run api.PipelineRun, job api.Pipeli
 	}
 }
 
+// podsOf returns the pods of exactly this Job. A pod of an earlier Job of the same
+// name can still be there and has the same label.
+func (e *Executor) podsOf(ctx context.Context, job *batchv1.Job) []corev1.Pod {
+	found, err := e.Client.CoreV1().Pods(job.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + job.Name})
+	if err != nil {
+		return nil // what there is to say about them can wait for the next time
+	}
+	return slices.DeleteFunc(found.Items, func(pod corev1.Pod) bool { return !metav1.IsControlledBy(&pod, job) })
+}
+
 // failureDetail explains a failed Job from its pod's container state.
-func failureDetail(pods *corev1.PodList, condition batchv1.JobCondition) (string, *int) {
+func failureDetail(pods []corev1.Pod, condition batchv1.JobCondition) (string, *int) {
 	message := fmt.Sprintf("Job failed: %s %s", condition.Reason, condition.Message)
 	if condition.Reason == "DeadlineExceeded" {
 		message = "Job exceeded its timeout (activeDeadlineSeconds) and was stopped"
 	}
-	if pods == nil {
-		return strings.TrimSpace(message), nil
-	}
-	for _, pod := range pods.Items {
+	for _, pod := range pods {
 		for _, status := range pod.Status.ContainerStatuses {
 			if terminated := status.State.Terminated; terminated != nil {
 				code := int(terminated.ExitCode)
@@ -467,21 +474,21 @@ func failureDetail(pods *corev1.PodList, condition batchv1.JobCondition) (string
 	return strings.TrimSpace(message), nil
 }
 
-func (e *Executor) reportEvents(ctx context.Context, run api.PipelineRun, job api.PipelineJob, attempt int, created *batchv1.Job, pods *corev1.PodList, seen map[string]bool, reporter Reporter) {
-	objects := []string{created.Name}
-	if pods != nil {
-		for _, pod := range pods.Items {
-			objects = append(objects, pod.Name)
-		}
+func (e *Executor) reportEvents(ctx context.Context, run api.PipelineRun, job api.PipelineJob, attempt int, created *batchv1.Job, pods []corev1.Pod, seen map[string]bool, reporter Reporter) {
+	objects := []metav1.ObjectMeta{created.ObjectMeta}
+	for _, pod := range pods {
+		objects = append(objects, pod.ObjectMeta)
 	}
-	for _, name := range objects {
+	for _, object := range objects {
+		name := object.Name
 		events, err := e.Client.CoreV1().Events(created.Namespace).List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.name=" + name})
 		if err != nil {
 			continue
 		}
 		for _, event := range events.Items {
 			key := string(event.UID) + fmt.Sprint(event.Count)
-			if seen[key] {
+			// Events outlive what they are about, so the name alone is not enough.
+			if seen[key] || event.InvolvedObject.UID != object.UID {
 				continue
 			}
 			seen[key] = true

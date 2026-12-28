@@ -89,12 +89,13 @@ func (c *cluster) finish(ctx context.Context) {
 				continue
 			}
 			ok, code, reason := c.outcome(job.Labels["kionga.dev/node"], job.Labels["kionga.dev/attempt"])
-			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-pod", Namespace: job.Namespace, Labels: map[string]string{"job-name": job.Name}},
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-pod", Namespace: job.Namespace, UID: "pod-of-" + job.UID, Labels: map[string]string{"job-name": job.Name},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&job, batchv1.SchemeGroupVersion.WithKind("Job"))}},
 				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "node", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason}}}}}}
 			_, _ = c.client.CoreV1().Pods(job.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 			if reason == "OOMKilled" {
 				_, _ = c.client.CoreV1().Events(job.Namespace).Create(ctx, &corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: pod.Name + ".oom", Namespace: job.Namespace, UID: "oom-" + "x"},
-					InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: pod.Name}, Type: corev1.EventTypeWarning, Reason: "OOMKilling", Message: "Memory cgroup out of memory", Count: 1}, metav1.CreateOptions{})
+					InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: pod.Name, UID: pod.UID}, Type: corev1.EventTypeWarning, Reason: "OOMKilling", Message: "Memory cgroup out of memory", Count: 1}, metav1.CreateOptions{})
 			}
 			condition := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
 			if !ok {
@@ -393,18 +394,82 @@ func TestOnlyTheJobOfThisAttemptIsWatchedAndRemoved(t *testing.T) {
 	})
 }
 
+// An earlier Job of the same name can leave a pod and events behind.
+func TestNothingIsSaidAboutAnotherJobOfTheSameName(t *testing.T) {
+	c := newCluster(func(string, string) (bool, int32, string) { return false, 3, "Error" })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	name, namespace := JobName("run-1", "charge", 1), "kionga-prj-1"
+	before := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: "before"}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "a-before", Namespace: namespace, UID: "pod-before", Labels: map[string]string{"job-name": name},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(before, batchv1.SchemeGroupVersion.WithKind("Job"))}},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "node", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 9, Reason: "Error"}}}}}}
+	if err := c.client.Tracker().Add(pod); err != nil {
+		t.Fatal(err)
+	}
+	c.client.PrependReactor("list", "events", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		about := strings.TrimPrefix(action.(kubetesting.ListAction).GetListRestrictions().Fields.String(), "involvedObject.name=")
+		var found corev1.EventList
+		for _, uid := range []types.UID{"job-1", "before", "pod-of-job-1", "pod-before"} {
+			found.Items = append(found.Items, corev1.Event{ObjectMeta: metav1.ObjectMeta{UID: "event-" + uid}, Type: corev1.EventTypeNormal, Reason: string(uid),
+				InvolvedObject: corev1.ObjectReference{Name: about, UID: uid}})
+		}
+		return true, &found, nil
+	})
+	go c.finish(ctx)
+	rec := &recorder{}
+	executorFor(c).Run(ctx, api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}, []api.PipelineJob{{Name: "charge", Kind: "container", Image: "img"}}, nil, rec, 1)
+	last := rec.steps[len(rec.steps)-1]
+	if last.Status != "failed" || last.ExitCode == nil || *last.ExitCode != 3 || !strings.Contains(last.Message, "code 3") {
+		t.Errorf("the failure: %+v", last)
+	}
+	said := []string{}
+	for _, event := range rec.events {
+		said = append(said, event.Message)
+	}
+	if want := []string{"job-1", "pod-of-job-1"}; !slices.Equal(said, want) {
+		t.Errorf("the events: %q, want %q", said, want)
+	}
+}
+
+// A cancelled step says that its Job was deleted only when that is so.
+func TestCancelDoesNotClaimToDeleteAJobThatIsGone(t *testing.T) {
+	for name, gone := range map[string]bool{"deleted": false, "gone already": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(nil)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c.client.PrependReactor("get", "jobs", func(kubetesting.Action) (bool, runtime.Object, error) {
+				cancel()
+				return false, nil, nil
+			})
+			if gone {
+				c.client.PrependReactor("delete", "jobs", func(action kubetesting.Action) (bool, runtime.Object, error) {
+					return true, nil, apierrors.NewNotFound(batchv1.Resource("jobs"), action.(kubetesting.DeleteAction).GetName())
+				})
+			}
+			rec := &recorder{}
+			executorFor(c).Run(ctx, api.PipelineRun{ID: "run-1", ProjectID: "prj-1"}, []api.PipelineJob{{Name: "charge", Kind: "container", Image: "img"}}, nil, rec, 1)
+			last := rec.steps[len(rec.steps)-1]
+			if last.Status != "skipped" || strings.Contains(last.Message, "was deleted") == gone || (last.WorkloadID == "") != gone {
+				t.Errorf("%+v", last)
+			}
+		})
+	}
+}
+
 func TestJobEventsKeepTheirDetailsInTheLog(t *testing.T) {
 	c := newCluster(func(string, string) (bool, int32, string) { return true, 0, "Completed" })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	c.client.PrependReactor("list", "events", func(action kubetesting.Action) (bool, runtime.Object, error) {
 		of := action.(kubetesting.ListAction).GetListRestrictions().Fields.String()
-		kind := "Job"
+		kind, uid := "Job", types.UID("job-1")
 		if strings.HasSuffix(of, "-pod") {
-			kind = "Pod"
+			kind, uid = "Pod", "pod-of-job-1"
 		}
-		event := func(uid, level, reason, message string) corev1.Event {
-			return corev1.Event{ObjectMeta: metav1.ObjectMeta{UID: types.UID(kind + uid)}, InvolvedObject: corev1.ObjectReference{Kind: kind}, Type: level, Reason: reason, Message: message}
+		event := func(id, level, reason, message string) corev1.Event {
+			return corev1.Event{ObjectMeta: metav1.ObjectMeta{UID: types.UID(kind + id)}, InvolvedObject: corev1.ObjectReference{Kind: kind, UID: uid}, Type: level, Reason: reason, Message: message}
 		}
 		return true, &corev1.EventList{Items: []corev1.Event{
 			event("1", corev1.EventTypeWarning, "FailedCreate", "serviceaccount secret-name not found"),

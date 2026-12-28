@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"time"
 
@@ -440,9 +441,40 @@ func (s *Server) redeployedSteps(previous api.PipelineRun, jobs []api.PipelineJo
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
-		redeployed[job.Name] = err != nil || !function.UpdatedAt.Equal(deployed)
+		if err != nil || !function.UpdatedAt.Equal(deployed) {
+			redeployed[job.Name] = true
+			continue
+		}
+		last, err := store.GetDoc[functionDeployment](s.store, functionDeploymentKind, job.Function)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		redeployed[job.Name] = last.Started.After(deployed)
 	}
 	return redeployed, nil
+}
+
+// functionDeployment says when the last deployment of a function began. The record
+// of the function changes only when all of it worked, and by then the function can
+// already do other work.
+type functionDeployment struct {
+	ProjectID string    `json:"project_id"`
+	Started   time.Time `json:"started"`
+}
+
+const functionDeploymentKind = "function_deployment"
+
+// beginDeployment must succeed before anything about a function changes. From then
+// on no rerun uses what the function returned before.
+func (s *Server) beginDeployment(w http.ResponseWriter, req api.DeployFunctionRequest) bool {
+	_, err := store.UpdateDoc(s.store, functionDeploymentKind, req.Name, func(functionDeployment, bool) (functionDeployment, error) {
+		// PostgreSQL keeps microseconds, and this must not be after the record that follows.
+		return functionDeployment{ProjectID: req.ProjectID, Started: time.Now().UTC().Truncate(time.Microsecond)}, nil
+	}, "", "system")
+	if err != nil {
+		writeUnavailable(w, "recording that a deployment begins", err)
+	}
+	return err == nil
 }
 
 // changedSteps tells for each of jobs whether it, or a step before it, is one of

@@ -487,6 +487,114 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 	lost("Nobody recorded which deployment of function extract the previous run used. Run the whole flow instead.")
 }
 
+// unrecorded loses the record of a deployment after the function was changed, or
+// the note before it.
+type unrecorded struct {
+	*store.Store
+	note, record bool
+}
+
+func (u *unrecorded) UpsertFunction(req api.DeployFunctionRequest, owner, actor string) (api.Function, error) {
+	if u.record {
+		return api.Function{}, store.ErrUnavailable
+	}
+	return u.Store.UpsertFunction(req, owner, actor)
+}
+
+func (u *unrecorded) UpdateDocument(kind, id string, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error) {
+	if u.note && kind == functionDeploymentKind {
+		return nil, store.ErrUnavailable
+	}
+	return u.Store.UpdateDocument(kind, id, fn, action, actor)
+}
+
+// A function can do other work as soon as its deployment has begun, also when
+// nobody could record that it ended.
+func TestRerunRepeatsAStepWhoseDeploymentWasNotRecorded(t *testing.T) {
+	for _, runtime := range []string{"faasd", "kubernetes"} {
+		t.Run(runtime, func(t *testing.T) {
+			var changes func() int // of the function where it runs
+			if runtime == "kubernetes" {
+				h := newKubeHarness(t)
+				changes = func() (count int) {
+					for _, action := range h.dynamic.Actions() {
+						if action.GetVerb() != "get" && action.GetVerb() != "list" {
+							count++
+						}
+					}
+					return count
+				}
+			} else {
+				var count atomic.Int32
+				engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet {
+						count.Add(1)
+					}
+					_, _ = w.Write([]byte("[]"))
+				}))
+				defer engine.Close()
+				t.Setenv("OPENFAAS_URL", engine.URL)
+				changes = func() int { return int(count.Load()) }
+			}
+			data := &unrecorded{Store: store.New()}
+			project, err := data.CreateProject(api.CreateProjectRequest{Name: "Alpha project"}, "admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler, server := New(data, nil), &Server{store: data}
+			deploy := func(want int) {
+				t.Helper()
+				if response := do(t, handler, "POST", "/api/v1/functions", `{"project_id":"`+project.ID+`","name":"extract","image":"registry.example/x:1"}`); response.Code != want {
+					t.Fatalf("%d %s", response.Code, response.Body)
+				}
+			}
+			jobs := []api.PipelineJob{{Name: "a", Kind: "function", Function: "extract"}}
+			previous := api.PipelineRun{Steps: []api.PipelineStep{{Name: "a", Status: "succeeded"}}}
+			again := func(deployed time.Time) bool {
+				t.Helper()
+				found, err := server.redeployedSteps(previous, jobs, nil, functionOutputs{Deployed: map[string]time.Time{"a": deployed}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return found["a"]
+			}
+
+			deploy(http.StatusAccepted)
+			first, err := data.Function("extract")
+			if err != nil || again(first.UpdatedAt) {
+				t.Fatalf("a step was repeated although nothing changed: %v", err)
+			}
+			before := changes()
+			data.note = true
+			deploy(http.StatusServiceUnavailable)
+			if changes() != before || again(first.UpdatedAt) {
+				t.Error("the function was changed without a note that it would be")
+			}
+			data.note, data.record = false, true
+			deploy(http.StatusServiceUnavailable)
+			if same, err := data.Function("extract"); err != nil || !same.UpdatedAt.Equal(first.UpdatedAt) || changes() == before {
+				t.Fatalf("the function should have changed, and its record not: %+v %v", same, err)
+			}
+			if !again(first.UpdatedAt) {
+				t.Error("the step was not repeated although its function changed")
+			}
+			data.record = false
+			deploy(http.StatusAccepted)
+			if last, err := data.Function("extract"); err != nil || again(last.UpdatedAt) || !again(first.UpdatedAt) {
+				t.Errorf("after a deployment that was recorded: %v", err)
+			}
+
+			if _, err := store.UpdateDoc(data.Store, functionDeploymentKind, "extract", func(any, bool) (any, error) { return "damaged", nil }, "", "system"); err != nil {
+				t.Fatal(err)
+			}
+			last, _ := data.Function("extract")
+			if _, err := server.redeployedSteps(previous, jobs, nil, functionOutputs{Deployed: map[string]time.Time{"a": last.UpdatedAt}}); !errors.Is(err, store.ErrUnavailable) {
+				t.Errorf("a damaged note: %v", err)
+			}
+		})
+	}
+}
+
 // A result may stand in for a step only when the step would do the same work again.
 func TestRerunReusesOnlyWorkThatIsStillTheSame(t *testing.T) {
 	f := newLostRecords(t)

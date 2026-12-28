@@ -1364,6 +1364,9 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 		limits["memory"], requests["memory"] = req.Memory, req.Memory
 	}
 	deployment := integrations.Function{Name: req.Name, Image: req.Image, EnvVars: req.EnvVars, Labels: req.Labels, Annotations: req.Annotations, Limits: limits, Requests: requests}
+	if !s.beginDeployment(w, req) {
+		return
+	}
 	if err := client.DeployFunction(r.Context(), deployment); err != nil {
 		writeError(w, http.StatusBadGateway, "deploy_failed", functionProviderMessage("deploy", err, false))
 		return

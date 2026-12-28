@@ -300,6 +300,9 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 		writeNameTaken(w, err, req.Name)
 		return
 	}
+	if !s.beginDeployment(w, req) {
+		return
+	}
 	object, err := applyWorkload(r.Context(), access.dynamic, functionsGVR, functionObject(req, access.namespace))
 	if errors.Is(err, errNameTaken) || apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
 		writeNameTaken(w, errNameTaken, req.Name)
