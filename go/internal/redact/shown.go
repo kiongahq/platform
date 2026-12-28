@@ -14,6 +14,11 @@ const (
 	hiddenRest = Mask + " and the rest of this argument"
 )
 
+// controls writes the characters that a pattern takes for a space and a shell for
+// a part of the word as signs that can be seen. A terminal would also use a
+// carriage return to write over the line. At the end of a line it changes nothing.
+var controls = strings.NewReplacer("\r\n", "\r\n", "\r", "\u240d", "\f", "\u240c", "\v", "\u240b")
+
 // Shown is String for somebody who decides about a command. It has two rules: it
 // shows no part of a secret, and it says so where it may hide more than one.
 //
@@ -24,7 +29,7 @@ func Shown(text string) string {
 	for _, value := range known() {
 		text = strings.ReplaceAll(text, value, Mask)
 	}
-	text, cut := cutPatterns(text)
+	text, cut := cutPatterns(controls.Replace(text))
 	var out strings.Builder
 	whole := &reading{text: text}
 	// The part that is hidden and not written yet.
@@ -55,7 +60,7 @@ func Shown(text string) string {
 			if kind != "" {
 				continue // cutPatterns has seen --api-key" already: the quote closes a longer text
 			}
-			if at[2] < 0 || !optionValue(name, nextWord(rest, false)) {
+			if at[2] < 0 || !optionValue(name, whole.nextWord(start, false)) {
 				continue // ordinary words, or an option without a value
 			}
 		}
@@ -134,8 +139,10 @@ var (
 )
 
 // brokenName is a secret name that goes on in the next line: --api-key\ and
-// then the value.
-var brokenName = regexp.MustCompile(`(?i)(?:` + secretNames + `|authorization|cookies?)[a-z0-9_.-]*\\\r?\n`)
+// then the value. A quote can also open at the end of a line, with nothing but
+// the name of an option behind it: "\ and then --api-key" and the value.
+var brokenName = regexp.MustCompile(`(?i)(?:` + secretNames + `|authorization|cookies?)[a-z0-9_.-]*\\\r?\n` +
+	`|"\\\r?\n--?[a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*"[ \t]*`)
 
 // cutPatterns ends the text before a login or a private key that has something
 // in it that a shell would act on, and behind a name that is broken in two.
@@ -184,6 +191,7 @@ func hiddenOption(text string) int {
 	if !strings.ContainsAny(text, `"'\<>`) { // neither a quote nor a redirection
 		return len(text)
 	}
+	whole := &reading{text: text}
 	for from := 0; ; {
 		at := optionWord.FindStringSubmatchIndex(text[from:])
 		if at == nil {
@@ -198,9 +206,8 @@ func hiddenOption(text string) int {
 		front, back := strings.TrimLeft(word, `$\"'`), strings.TrimRight(word, `\"'`)
 		quoted := strings.ContainsAny(strings.TrimRight(front, `\"'`), `\"'`) ||
 			strings.ContainsAny(word[len(back):], `"'`) && (front != word || len(word)-len(back) > 1)
-		next := nextWord(rest, between[0] == ',')
 		if strings.HasPrefix(name, "-") && Key(name) && !switchName.MatchString(name) && rest != "" && !masks.MatchString(rest) &&
-			(redirected || quoted && optionValue(name, next)) {
+			(redirected || quoted && optionValue(name, whole.nextWord(start, between[0] == ','))) {
 			return start
 		}
 		// What follows this word can be in front of the next one.
@@ -255,10 +262,43 @@ func (r *reading) end(v value) (end int, more, ok bool) {
 		return 0, false, false
 	}
 	if end == len(in.text) {
-		// "TOKEN=a"b goes on behind the quote.
-		return r.close, more && end > inner.start, stops.MatchString(r.text[r.close+1:])
+		more = more && end > inner.start
 	}
-	return in.from[end], more, true
+	end, ok = r.outside(end)
+	return end, more, ok
+}
+
+// outside returns where a word that ends in the open quote ends in the text
+// around it. It is not ok when the word goes on behind the quote: "TOKEN=a"b.
+func (r *reading) outside(end int) (int, bool) {
+	if !strings.ContainsAny(r.inside.text[end:], " \t\n;&|<>()") && !stops.MatchString(r.text[r.close+1:]) {
+		return 0, false
+	}
+	if end == len(r.inside.text) {
+		return r.close, true
+	}
+	return r.inside.from[end], true
+}
+
+// nextWord is nextWord at a position, with the quotes that the command there
+// gets. A word that goes on behind the quote around it comes back as a quote.
+func (r *reading) nextWord(at int, list bool) string {
+	word, _ := r.wordAt(at, list)
+	return word
+}
+
+func (r *reading) wordAt(at int, list bool) (word string, end int) {
+	if !r.read(at) || r.inside == nil {
+		word, length := nextWord(r.text[at:], list)
+		return word, at + length
+	}
+	inner, _ := slices.BinarySearch(r.inside.from, at)
+	word, end = r.inside.wordAt(inner, list)
+	end, ok := r.outside(end)
+	if !ok {
+		return `"`, at
+	}
+	return word, end
 }
 
 // read goes on to a position and reports whether the text up to there is clear.
@@ -346,6 +386,7 @@ func (r *reading) valueEnd(v value) (end int, more, ok bool) {
 	quote := text[at] == '"' || text[at] == '\''
 	if v.cookie && !v.field || v.line && !v.field && !quote {
 		line, after, _ := strings.Cut(text[at:], "\n")
+		line = strings.TrimSuffix(line, "\r")
 		// A value can go on in the next line when that starts with a space.
 		// It can also do so in quotes or in a command.
 		ok = !strings.ContainsAny(line, "'\"\\`(") && !strings.Contains(line, "${") && !strings.HasPrefix(after, " ") && !strings.HasPrefix(after, "\t")
@@ -363,51 +404,44 @@ func plainText(text string, header bool) bool {
 	return header && schemeOnly.MatchString(text) || !strings.ContainsAny(text, operators+" \t\r'\"{}[]$\\#") && !nextField.MatchString(text)
 }
 
-// nextStop returns where the space after a word is.
-func nextStop(text string) int {
-	if i := strings.IndexAny(text, " \t\r\n"); i >= 0 {
-		return i
-	}
-	return len(text)
-}
-
 // nextWord returns the word that an option is followed by, as a shell hands it
 // over: without its quotes, and with every part of --region" a". A backslash
 // stays in it. In a list such as ["--api-key", "a"] a word ends at its quote.
-// What cannot be read comes back as a quote, which is no option.
-func nextWord(text string, list bool) string {
+// What cannot be read comes back as a quote, which is no option. The length is
+// that of the word in the text.
+func nextWord(text string, list bool) (word string, length int) {
 	if open := opening.FindString(text); len(open) > 1 { // \"a\" has its quotes in it
-		return open
+		return open, 0
 	}
-	var word strings.Builder
+	var out strings.Builder
 	for at := 0; at < len(text); at++ {
 		switch c := text[at]; c {
-		case ' ', '\t', '\r', '\n':
-			return word.String()
+		case ' ', '\t', '\n':
+			return out.String(), at
 		case '\\':
-			word.WriteString(text[at:min(at+2, len(text))])
+			out.WriteString(text[at:min(at+2, len(text))])
 			at++
 		case '"', '\'':
 			close, _, ok := quotedPart(text, at)
 			if !ok {
-				return `"`
+				return `"`, 0
 			}
-			word.WriteString(text[at+1 : close])
+			out.WriteString(text[at+1 : close])
 			if behind := text[close+1:]; behind != "" && (strings.IndexByte(";&|<>)", behind[0]) >= 0 || list && strings.IndexByte(",]}", behind[0]) >= 0) {
-				return word.String()
+				return out.String(), close + 1
 			}
 			at = close
 		case ')':
 			// The bracket of (x --api-key --region) belongs to the subshell.
-			if behind := strings.TrimLeft(text[at:], ")"); behind == "" || strings.IndexByte(" \t\r\n;&|<>", behind[0]) >= 0 {
-				return word.String()
+			if behind := strings.TrimLeft(text[at:], ")"); behind == "" || strings.IndexByte(" \t\n;&|<>", behind[0]) >= 0 {
+				return out.String(), at
 			}
-			word.WriteByte(c)
+			out.WriteByte(c)
 		default:
-			word.WriteByte(c)
+			out.WriteByte(c)
 		}
 	}
-	return word.String()
+	return out.String(), len(text)
 }
 
 // spacedSign is a separator with a space before the sign, as in --api-key =a.
@@ -437,7 +471,7 @@ func word(text string, at int, field, hidden bool) (end int, more, ok bool) {
 	}()
 	for at < len(text) {
 		switch c := text[at]; {
-		case strings.IndexByte(" \t\r\n", c) >= 0:
+		case strings.IndexByte(" \t\n", c) >= 0:
 			return at, more, true
 		case c == '"' || c == '\'':
 			close, _, ok := quotedPart(text, at)

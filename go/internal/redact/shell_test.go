@@ -126,6 +126,39 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`set -- --api-key --region=(private`:            `set -- --api-key ` + more,
 		"set -- --api-key --region=`private":            "set -- --api-key " + more,
 
+		// A shell takes a carriage return for a part of the word, unless it ends a line.
+		"set -- --api-key alpha\rbeta deploy":         "set -- --api-key [REDACTED] deploy",
+		"set -- --api-key --region\rprivate deploy":   "set -- --api-key [REDACTED] deploy",
+		"docker run --env 'TOKEN=a'\rprivate next":    "docker run --env 'TOKEN=" + more,
+		"TOKEN=a\fprivate\vprivate deploy":            "TOKEN=[REDACTED] deploy",
+		"git clone https://me:first\rprivate@x.org a": "git clone https://[REDACTED]@x.org a",
+		"x --region eu\rdeploy":                       "x --region eu\u240ddeploy",
+		"x --region eu\fnext\vdeploy":                 "x --region eu\u240cnext\u240bdeploy",
+		"Cookie: abc\r\nHost: example.com":            "Cookie: [REDACTED]\r\nHost: example.com",
+		"x --region eu\r\nTOKEN=a deploy\r\nnext\r\n": "x --region eu\r\nTOKEN=[REDACTED] deploy\r\nnext\r\n",
+
+		// A quote that opens at the end of a line.
+		"x \"\\\n--api-key\" private next":   "x \"\\\n--api-key\" " + more,
+		"x \"\\\r\n--api-key\" private next": "x \"\\\r\n--api-key\" " + more,
+		"x \"\\\n--api-key\"":                "x \"\\\n--api-key\"",
+		"x \"\\\n--region\" eu next":         "x \"\\\n--region\" eu next",
+
+		// The quotes in the text of a command are its syntax, and a word can go on behind it.
+		`bash -c "set -- --api-key \"--region\" deploy"`:         `bash -c "set -- --api-key \"--region\" deploy"`,
+		`bash -c "set -- \"--api-key\" \"--region\" deploy"`:     `bash -c "set -- \"--api-key\" \"--region\" deploy"`,
+		`bash -c "bash -c \"x --api-key \\\"--region\\\" y\""`:   `bash -c "bash -c \"x --api-key \\\"--region\\\" y\""`,
+		`bash -c "set -- --api-key \"--region private\" deploy"`: `bash -c "set -- --api-key [REDACTED] deploy"`,
+		`bash -c 'set -- --api-key \"--region\" deploy'`:         `bash -c 'set -- --api-key ` + more,
+		`bash -c "set -- --api-key --reg"ion\ private`:           `bash -c "set -- --api-key ` + more,
+		`bash -c "set -- --api-key "private`:                     `bash -c "set -- --api-key ` + more,
+		`bash -c "x --api-key '--region=a;b'"\ private`:          `bash -c "x --api-key ` + more,
+		`bash -c "x --api-key '--region=a;b'" next`:              `bash -c "x --api-key '--region=a;b'" next`,
+		`bash -c "set -- --api-key --region" next`:               `bash -c "set -- --api-key --region" next`,
+		`bash -c "bash -c 'set -- --api-key --region'"\ private`: `bash -c "bash -c 'set -- --api-key ` + more,
+		`bash -c "bash -c 'TOKEN=a'"private`:                     `bash -c "bash -c 'TOKEN=` + more,
+		`bash -c "bash -c 'TOKEN=a deploy'"next`:                 `bash -c "bash -c 'TOKEN=[REDACTED] deploy'"next`,
+		`bash -c "bash -c 'TOKEN=a'" next`:                       `bash -c "bash -c 'TOKEN=[REDACTED]'" next`,
+
 		// There is more than one way to read these, or a command in the value.
 		"COOKIE=$(printf first\n)private deploy":         "COOKIE=" + more,
 		"COOKIE=${X:-first\n}private deploy":             "COOKIE=" + more,
@@ -188,8 +221,16 @@ func (c commands) secret(parts ...string) string {
 	return text
 }
 
+// behind is what follows a command in quotes. A secret at its end can go on there.
+func (c commands) behind(line string) string {
+	if strings.HasSuffix(line, "s") && c.IntN(4) == 0 {
+		return c.pick("s", `'s s'`, `\ s`)
+	}
+	return c.pick("", " D")
+}
+
 func (c commands) line(depth int) string {
-	bare := []string{"ss", "s,s", "s,", "'s',", `'ss'`, `'s s'`, `'s;s'`, `'s"s'`, `"ss"`, `"s s"`, `"s's"`, `'s',s`}
+	bare := []string{"ss", "s\rs", "s,s", "s,", "'s',", `'ss'`, `'s s'`, `'s;s'`, `'s"s'`, `"ss"`, `"s s"`, `"s's"`, `'s',s`}
 	hard := append([]string{`s\ s`, `s\;s`, `\'s`, `\"s`, `"s\"s"`, `"s\\"`, `s$(Dx s)s`, "s`Dx s`s", `"s$(Dx "s s")s"`, `${D:-s s}s`, `$'s\'s'`, "\\\ns", "$(Dx s\n)s", "${D:-s\n}s", `"s"}s`}, bare...)
 	var text strings.Builder
 	for i := range 1 + c.IntN(4) {
@@ -204,9 +245,11 @@ func (c commands) line(depth int) string {
 		case n < 9 || depth == 0:
 			text.WriteString(c.pick("Deploy", "Deploy x", `echo "it'D"`, `echo 'D "x'`, `echo \"D`, `echo \"; D; echo \"`, `echo "D \" x"`, `echo '{"D":1}'`, "echo D # it'D", `D=\'`, "D $X ${Y}", "echo $(D)", "echo 'D\\'"))
 		case n == 9:
-			text.WriteString("bash -c '" + strings.ReplaceAll(c.line(depth-1), "'", `'\''`) + "'" + c.pick("", " D"))
+			line := c.line(depth - 1)
+			text.WriteString("bash -c '" + strings.ReplaceAll(line, "'", `'\''`) + "'" + c.behind(line))
 		default:
-			text.WriteString(c.pick(`bash -c "`, `echo "`, `eval "`) + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(c.line(depth-1)) + `"` + c.pick("", " D"))
+			line := c.line(depth - 1)
+			text.WriteString(c.pick(`bash -c "`, `echo "`, `eval "`) + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(line) + `"` + c.behind(line))
 		}
 	}
 	return text.String()

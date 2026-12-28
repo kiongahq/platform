@@ -244,8 +244,11 @@ func maskAssignments(text string) string {
 	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
 		flag := strings.Trim(separator, " \t\r\n\f\v\\\"'") == "" // also "--key" value
-		if flag && (at[2] < 0 || !optionValue(name, nextWord(text[start:], false))) {
-			continue // ordinary words, or an option without a value
+		if flag {
+			next, _ := nextWord(text[start:], false)
+			if at[2] < 0 || !optionValue(name, next) {
+				continue // ordinary words, or an option without a value
+			}
 		}
 		assigned := strings.TrimSpace(separator) == "="
 		ends.countQuotes(text, at[0])
