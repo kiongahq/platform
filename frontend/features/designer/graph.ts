@@ -123,9 +123,8 @@ export function connectionIssue(
     return "That connection would create a cycle.";
   return "";
 }
-/** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that also names another node. */
-export function nodeLabels(nodes: GraphNode[]) {
-  const labels = new Map(nodes.map((node) => [node.id, trimmed(node.name || "") || node.id]));
+/** Makes every label the only one of its kind: the key follows a label that something else has as well, until none is left. */
+function distinct(labels: Map<string, string>) {
   const named = new Set<string>();
   for (let again = true; again; ) {
     again = false;
@@ -138,7 +137,21 @@ export function nodeLabels(nodes: GraphNode[]) {
         again = true;
       }
   }
+  return labels;
+}
+/** How a node is named where one of them is meant, as NodeLabels does in the gateway: its id follows a name that also names another node. */
+export function nodeLabels(nodes: GraphNode[]) {
+  const labels = distinct(new Map(nodes.map((node) => [node.id, trimmed(node.name || "") || node.id])));
   return (id: string) => labels.get(id) || id;
+}
+/** How a connection is named. Names can hold a port or the word between two of them, so whole labels are compared. */
+export function connectionLabels(edges: GraphEdge[], nodeName: (id: string) => string, between: string) {
+  const key = (edge: GraphEdge) => [edge.from, edge.from_port || "out", edge.to, ...(edge.to_port ? [edge.to_port] : [])].join(" ");
+  const labels = distinct(new Map(edges.map((edge) => {
+    const port = edge.from_port && edge.from_port !== "out" ? ` (${edge.from_port})` : "";
+    return [key(edge), `${nodeName(edge.from)}${port} ${between} ${nodeName(edge.to)}`];
+  })));
+  return (edge: GraphEdge) => labels.get(key(edge))!;
 }
 
 export function graphIssues(draft: GraphDraft) {

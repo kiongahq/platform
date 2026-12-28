@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AgentDesigner } from "../features/designer/AgentDesigner";
-import { blankGraph, exportGraph, graphIssues, graphPayload, importGraph, mostFileBytes, nodeLabels } from "../features/designer/graph";
+import { blankGraph, connectionLabels, exportGraph, graphIssues, graphPayload, importGraph, mostFileBytes, nodeLabels } from "../features/designer/graph";
 
 const originalFetch = globalThis.fetch, originalConfirm = window.confirm;
 afterEach(() => {
@@ -438,6 +438,26 @@ test("two nodes with one name are told apart where one of them is meant", async 
   fireEvent.click(view.getByRole("button", { name: "Remove connection Question to Search (s2)" }));
   await waitFor(() => assert.deepEqual(rows(), ["Question → Search (s1)"]));
   assert.equal(nodeLabels([{ id: "c" }] as any)("c"), "c");
+});
+
+test("no two connections get the same label", async () => {
+  const { view } = await designer(["p1"]);
+  const middle = [{ id: "c1", kind: "condition", name: "Route" }, { id: "p1", kind: "prompt", name: "Route (true)" }];
+  const joined = [{ from: "input", to: "c1" }, { from: "input", to: "p1" }, { from: "c1", to: "output", from_port: "true" }, { from: "p1", to: "output" }];
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file({ nodes: [nodes[0], ...middle, nodes[1]], edges: joined })] } });
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 4));
+  fireEvent.click(view.container.querySelector('[data-design-node="output"]')!);
+  const rows = () => [...view.container.querySelectorAll(".connection-row > span")].map((row) => row.textContent);
+  await waitFor(() => assert.deepEqual(rows(), ["Route (true) → Reply (c1 true output)", "Route (true) → Reply (p1 out output)"]));
+  fireEvent.click(view.getByRole("button", { name: "Remove connection Route (true) to Reply (p1 out output)" }));
+  await waitFor(() => assert.deepEqual(rows(), ["Route (true) → Reply"]));
+
+  const labels = (names: Record<string, string>, edges: any[]) => edges.map(connectionLabels(edges, (id) => names[id] || id, "to"));
+  assert.deepEqual(labels({}, [{ from: "a", to: "b", from_port: "out" }, { from: "a", to: "c", from_port: "false" }]), ["a to b", "a (false) to c"]);
+  // The word between two names can be part of one of them.
+  assert.deepEqual(labels({ a: "A", b: "B to C", c: "A to B", d: "C" }, [{ from: "a", to: "b" }, { from: "c", to: "d" }]),
+    ["A to B to C (a out b)", "A to B to C (c out d)"]);
+  assert.deepEqual(labels({}, [{ from: "a", to: "b", to_port: "x" }, { from: "a", to: "b", to_port: "y" }]), ["a to b (a out b x)", "a to b (a out b y)"]);
 });
 
 // The same table is in go/internal/agentgraph/labels_test.go.

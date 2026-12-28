@@ -21,6 +21,7 @@ import {
   importGraph,
   graphIssues,
   nodeLabels,
+  connectionLabels,
   graphPayload,
   exportGraph,
   mostFileBytes,
@@ -309,7 +310,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     return () => abort.abort();
   }, [identity.subject]);
   const chosenEdges = draft.edges.filter((edge, index) => selectedEdges.includes(edgeID(edge, index)));
-  const nodeName = nodeLabels(draft.nodes);
+  const nodeName = nodeLabels(draft.nodes),
+    shownEdge = connectionLabels(draft.edges, nodeName, "→"),
+    spokenEdge = connectionLabels(draft.edges, nodeName, "to");
   function disconnect(removed: GraphEdge[]) {
     update({ ...draft, edges: draft.edges.filter((edge) => !removed.includes(edge)) });
     setSelectedEdges([]);
@@ -1330,23 +1333,18 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                       (e) =>
                         e.from === selectedNode.id || e.to === selectedNode.id,
                     )
-                    .map((edge, i) => {
-                      const source = `${nodeName(edge.from)}${edge.from_port && edge.from_port !== "out" ? ` (${edge.from_port})` : ""}`;
-                      return (
+                    .map((edge, i) => (
                       <div className="connection-row" key={i}>
-                        <span>
-                          {source} → {nodeName(edge.to)}
-                        </span>
+                        <span>{shownEdge(edge)}</span>
                         <button
                           disabled={!writable}
-                          aria-label={`Remove connection ${source} to ${nodeName(edge.to)}`}
+                          aria-label={`Remove connection ${spokenEdge(edge)}`}
                           onClick={() => disconnect([edge])}
                         >
                           Remove
                         </button>
                       </div>
-                      );
-                    })}
+                    ))}
                   <button
                     disabled={
                       !writable ||
