@@ -375,8 +375,8 @@ func (s *Server) finishedSteps(previous api.PipelineRun, jobs []api.PipelineJob,
 		out[name] = step.output
 	}
 	for _, job := range jobs {
-		if _, done := finished[job.Name]; done {
-			continue
+		if _, done := finished[job.Name]; done || !execution.ConditionMet(job, parameters) {
+			continue // it needs no input
 		}
 		for _, name := range job.DependsOn {
 			if finished[name].unkept {

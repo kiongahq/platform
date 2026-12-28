@@ -486,6 +486,30 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	lost("Nobody recorded which deployment of function extract the previous run used. Run the whole flow instead.")
+
+	// A step that its condition skips reads no input either.
+	mu.Lock()
+	broken = true
+	mu.Unlock()
+	skipped := []api.PipelineJob{jobs[0], jobs[1], {Name: "c", Kind: "function", Function: "score"}}
+	skipped[1].When = &api.NodeCondition{Param: "day", Equals: "monday"}
+	if flow, err = f.repo.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: f.p1, Name: "three", Version: "1", ExecutionMode: "functions", Jobs: skipped, Overridable: &api.Overridable{Nodes: true}}, "eve"); err != nil {
+		t.Fatal(err)
+	}
+	previous, _ = run("")
+	server.keepOutput(previous, "a", strings.Repeat("x", maxFunctionOutputBytes), kept(previous.ID).Deployed["a"])
+	if outputs := kept(previous.ID); previous.Status != "failed" || len(outputs.Steps) != 0 || outputs.Deployed["a"].IsZero() {
+		t.Fatalf("the run with a skipped step: %+v, kept %+v", previous, outputs)
+	}
+	mu.Lock()
+	broken = false
+	mu.Unlock()
+	if result := server.preflight(f.person, request(previous.ID)); !result.Allowed {
+		t.Errorf("Check run with a skipped step: %s", failures(result))
+	}
+	if rerun, calls := run(previous.ID); rerun.Status != "succeeded" || len(calls["extract"]) != 0 || len(calls["score"]) != 1 {
+		t.Errorf("the rerun with a skipped step: %+v, calls %v", rerun, calls)
+	}
 }
 
 // unrecorded loses the record of a deployment after the function was changed, or
