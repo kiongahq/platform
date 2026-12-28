@@ -19,9 +19,9 @@ export type GraphEdge = {
 export type NodeActivity = Record<string, { status: string; port?: string }>;
 
 // An active destination alone does not tell us which branch was taken.
-export function activeEdge(edge: GraphEdge, activity: NodeActivity) {
+export function activeEdge(edge: GraphEdge, activity: NodeActivity, port = edge.from_port || "out") {
   return activity[edge.to]?.status === "running" &&
-    activity[edge.from]?.port === (edge.from_port || "out");
+    activity[edge.from]?.port === port;
 }
 
 export type GraphDraft = {
@@ -100,6 +100,8 @@ export function connectionIssue(
   from: string,
   to: string,
   port = "out",
+  /** The first output of the source, which a connection without a port uses. */
+  first = "out",
 ) {
   const source = draft.nodes.find((n) => n.id === from),
     target = draft.nodes.find((n) => n.id === to);
@@ -113,7 +115,7 @@ export function connectionIssue(
     return "Choose two different compatible ports.";
   if (
     draft.edges.some(
-      (e) => e.from === from && e.to === to && (e.from_port || "out") === port,
+      (e) => e.from === from && e.to === to && (e.from_port || first) === port,
     )
   )
     return "These ports are already connected.";
@@ -144,17 +146,17 @@ export function nodeLabels(nodes: GraphNode[]) {
   const labels = distinct(new Map(nodes.map((node) => [node.id, visible(node.name || "") ? trimmed(node.name!) : node.id])));
   return (id: string) => labels.get(id) || id;
 }
-/** How a connection is named. Names can hold a port or the word between two of them, so whole labels are compared. */
-export function connectionLabels(edges: GraphEdge[], nodeName: (id: string) => string, between: string) {
+/** How a connection is named. Names can hold a port or the word between two of them, so whole labels are compared. A connection from a file can leave out its ports: portOf names the output it uses, and every component's input is "in". */
+export function connectionLabels(edges: GraphEdge[], nodeName: (id: string) => string, between: string, portOf = (edge: GraphEdge) => edge.from_port || "out") {
   // A graph from a file can hold one connection twice, so a later one gets its place in the list.
   const keys = new Map<GraphEdge, string>(), used = new Set<string>();
   for (const [index, edge] of edges.entries()) {
-    const key = [edge.from, edge.from_port || "out", edge.to, ...(edge.to_port ? [edge.to_port] : [])].join(" ");
+    const key = [edge.from, portOf(edge), edge.to, ...(edge.to_port && edge.to_port !== "in" ? [edge.to_port] : [])].join(" ");
     keys.set(edge, used.has(key) ? `${key}, connection ${index + 1}` : key);
     used.add(key);
   }
   const labels = distinct(new Map(edges.map((edge) => {
-    const port = edge.from_port && edge.from_port !== "out" ? ` (${edge.from_port})` : "";
+    const port = portOf(edge) !== "out" ? ` (${portOf(edge)})` : "";
     return [keys.get(edge)!, `${nodeName(edge.from)}${port} ${between} ${nodeName(edge.to)}`];
   })));
   return (edge: GraphEdge) => labels.get(keys.get(edge)!)!;

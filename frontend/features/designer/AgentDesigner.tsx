@@ -202,7 +202,12 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         ? ["true", "false"]
         : node.kind === "output"
           ? []
-          : ["out"]);
+          : ["out"]),
+    // A connection from a file can leave out its port. The gateway then takes the first.
+    firstPort = (node?: GraphNode) => (node && ports(node)[0]) || "out",
+    portOf = (edge: GraphEdge) => edge.from_port || firstPort(draft.nodes.find((n) => n.id === edge.from)),
+    portsIssue = (graph: GraphDraft, from: string, to: string, port?: string) =>
+      connectionIssue(graph, from, to, port, firstPort(graph.nodes.find((n) => n.id === from)));
   // Nodes or connections are selected, never both.
   const setSelected = (ids: string[]) => {
     setSelectedNodes(ids);
@@ -311,8 +316,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }, [identity.subject]);
   const chosenEdges = draft.edges.filter((edge, index) => selectedEdges.includes(edgeID(edge, index)));
   const nodeName = nodeLabels(draft.nodes),
-    shownEdge = connectionLabels(draft.edges, nodeName, "→"),
-    spokenEdge = connectionLabels(draft.edges, nodeName, "to");
+    shownEdge = connectionLabels(draft.edges, nodeName, "→", portOf),
+    spokenEdge = connectionLabels(draft.edges, nodeName, "to", portOf);
   function disconnect(removed: GraphEdge[]) {
     update({ ...draft, edges: draft.edges.filter((edge) => !removed.includes(edge)) });
     setSelectedEdges([]);
@@ -392,7 +397,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }
   function connect(to: string, source = connecting) {
     if (!source) return;
-    const issue = connectionIssue(draft, source.id, to, source.port);
+    const issue = portsIssue(draft, source.id, to, source.port);
     if (issue) {
       setError(issue);
       return;
@@ -1059,7 +1064,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     connect(to, { id: from, port })
                   }
                   canConnect={(from, to, port) =>
-                    !connectionIssue(current.current, from, to, port)
+                    !portsIssue(current.current, from, to, port)
                   }
                   onContext={(event, id) => {
                     setSelected([id]);
@@ -1070,12 +1075,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     selected: chosenEdges.includes(edge),
                     from: edge.from,
                     to: edge.to,
-                    port: edge.from_port || "out",
-                    status: activeEdge(edge, nodeStatus) ? "running" : undefined,
-                    label:
-                      edge.from_port && edge.from_port !== "out"
-                        ? edge.from_port
-                        : undefined,
+                    port: portOf(edge),
+                    status: activeEdge(edge, nodeStatus, portOf(edge)) ? "running" : undefined,
+                    label: portOf(edge) !== "out" ? portOf(edge) : undefined,
                   }))}
                   nodes={draft.nodes.map((node) => ({
                     id: node.id,

@@ -452,6 +452,16 @@ test("no two connections get the same label", async () => {
   fireEvent.click(view.getByRole("button", { name: "Remove connection Route (true) to Reply (p1 out output)" }));
   await waitFor(() => assert.deepEqual(rows(), ["Route (true) → Reply"]));
 
+  // A connection from a file without a port uses the first output of its component.
+  const routes = [{ id: "a", kind: "condition", name: "Route (true)" }, { id: "b", kind: "condition", name: "Route" }];
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file({ nodes: [nodes[0], ...routes, nodes[1]], edges: [{ from: "input", to: "a" }, { from: "input", to: "b" }, { from: "a", to: "output" }, { from: "b", to: "output", from_port: "true" }, { from: "b", to: "output", to_port: "in" }] })] } });
+  await waitFor(() => assert.ok(view.container.querySelector('[data-design-node="b"]')));
+  fireEvent.click(view.container.querySelector('[data-design-node="output"]')!);
+  await waitFor(() => assert.deepEqual(rows(), ["Route (true) (true) → Reply", "Route (true) → Reply (b true output)", "Route (true) → Reply (b true output, connection 5)"]));
+  fireEvent.click(view.container.querySelector('[data-design-out="a"]')!); // the first of its outputs
+  fireEvent.click(view.container.querySelector('[data-design-in="output"]')!);
+  await waitFor(() => view.getByText("These ports are already connected."));
+
   // Two names that a page and a screen reader cannot tell apart.
   const alike = [{ id: "p1", kind: "prompt", name: "Route A" }, { id: "p2", kind: "prompt", name: "Route\ufeff  A" }];
   fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file({ nodes: [nodes[0], ...alike, nodes[1]], edges: ["p1", "p2"].flatMap((id) => [{ from: "input", to: id }, { from: id, to: "output" }]) })] } });
