@@ -263,7 +263,10 @@ export function exportGraph(draft: GraphDraft) {
   const { name, description, settings, output, schema_version } = draft;
   const { nodes, edges } = graphPayload(draft);
   const graph = { schema_version: schema_version || 2, name, description, nodes, edges, settings, output };
-  const issue = importIssue(JSON.parse(JSON.stringify(graph)));
+  // An import gives a missing name another one, so it would not come back as it was.
+  const unnamed = nodes.find((node) => !filled(node.name));
+  const issue = importIssue(JSON.parse(JSON.stringify(graph))) ||
+    (!filled(name) && "it has no name") || (unnamed && `the node ${unnamed.id} has no name`);
   if (issue) throw new Error(`This design cannot be exported: ${issue}. Change that, then export it.`);
   for (const space of [2, 0]) {
     const text = JSON.stringify(graph, null, space);
@@ -287,7 +290,7 @@ export function importGraph(text: string, project: string): GraphDraft {
   issue ||= importIssue(graph);
   if (issue) throw new Error(`This file cannot be imported: ${issue}. The open design is unchanged.`);
   // Wrapped, so that exactly the graph that was checked is opened.
-  const draft = fromGraph({ graph }, project, graph.name?.trim() ? graph.name : undefined);
+  const draft = fromGraph({ graph }, project, filled(graph.name) ? graph.name : undefined);
   return {
     ...draft,
     settings: graph.settings ? only(graph.settings, limits) : undefined,

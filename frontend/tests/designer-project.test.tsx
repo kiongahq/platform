@@ -411,3 +411,18 @@ test("a node name counts as empty exactly where the gateway says so", () => {
   for (const name of ["a", "\ufeff"]) assert.deepEqual(named(name), [], JSON.stringify(name));
   for (const name of ["", " \n", "\u0085", "\u00a0"]) assert.deepEqual(named(name), ["Give every node a name."], JSON.stringify(name));
 });
+
+test("a design without a name for itself or a node is not exported, because it would come back with another", () => {
+  const draft = { ...blankGraph("p1"), name: "Helper" };
+  const [first, ...others] = draft.nodes;
+  for (const blank of ["", "  ", "\u0085"]) {
+    assert.throws(() => exportGraph({ ...draft, name: blank }), /cannot be exported: it has no name\./);
+    assert.throws(() => exportGraph({ ...draft, nodes: [{ ...first, name: blank }, ...others] }),
+      new RegExp(`cannot be exported: the node ${first.id} has no name\\.`));
+  }
+  // The server accepts this name, so the file keeps it.
+  const name = "\ufeff";
+  const back = importGraph(exportGraph({ ...draft, name, nodes: [{ ...first, name }, ...others] }), "p1");
+  assert.deepEqual([back.name, back.nodes[0].name], [name, name]);
+  assert.equal(importGraph(JSON.stringify({ name: "\u0085", nodes: [] }), "p1").name, "Imported agent");
+});
