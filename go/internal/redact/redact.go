@@ -153,9 +153,9 @@ var (
 
 // assignment finds a secret name and what separates it from its value:
 // key=value, key: value, "key": "value", the same with escaped quotes, and
-// --key value.
+// --key value, also with the name in quotes.
 var (
-	assignment = regexp.MustCompile(`(?i)(--?)?\b([a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*|[a-z0-9_.-]*(authorization|cookies?))(\\*["']?\s*[=:]\s*|\s+)`)
+	assignment = regexp.MustCompile(`(?i)(--?)?\b([a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*|[a-z0-9_.-]*(authorization|cookies?))(\\*["']?\s*[=:]\s*|\\*["']?\s+)`)
 	literal    = regexp.MustCompile(`^\\*["']\s*:`)
 	opening    = regexp.MustCompile(`^\\*["']`)
 	// A header's value is a scheme and a credential, or one of these lists.
@@ -179,7 +179,7 @@ func maskAssignments(text string) string {
 	}
 	for _, at := range assignment.FindAllStringSubmatchIndex(text, -1) {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
-		flag := strings.TrimSpace(separator) == ""
+		flag := strings.Trim(separator, " \t\r\n\f\v\\\"'") == "" // also "--key" value
 		if flag && (at[2] < 0 || !optionValue(name, text[start:ends.word.next(text, start, wordEnd)])) {
 			continue // ordinary words, or an option without a value
 		}

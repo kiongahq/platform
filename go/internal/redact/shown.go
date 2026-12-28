@@ -45,7 +45,10 @@ func Shown(text string) string {
 			continue
 		}
 		kind := strings.TrimSpace(separator)
-		if kind == "" {
+		if strings.Trim(kind, `\"'`) == "" {
+			if kind != "" {
+				continue // cutPatterns has seen --api-key" already: the quote closes a longer text
+			}
 			if at[2] < 0 || !optionValue(name, rest[:nextStop(rest)]) {
 				continue // ordinary words, or an option without a value
 			}
@@ -130,7 +133,41 @@ func cutPatterns(text string) (string, bool) {
 	if at := brokenName.FindStringIndex(text); at != nil {
 		from = min(from, at[1])
 	}
-	return text[:from], from < len(text)
+	return text[:min(from, hiddenOption(text))], min(from, hiddenOption(text)) < len(text)
+}
+
+// optionWord is a word that can be the name of an option, and what follows it.
+var optionWord = regexp.MustCompile("(?i)(?:^|[\\s;&|()<>,=\\[{`])([\"'\\\\a-z0-9_.-]*-[\"'\\\\a-z0-9_.-]*)(\\s*,\\s*|\\s+|&?[<>])")
+
+// redirection is what a shell takes out of a command, with the word behind it.
+var redirection = regexp.MustCompile(`^(?:[0-9]*[<>]|&>|\{[A-Za-z_][A-Za-z0-9_]*\}[<>])`)
+
+// hiddenOption returns where the text behind the first secret option starts whose
+// value is not simply the next word: its name has quotes, as in "--api-key" x, or
+// a redirection stands between them, as in --api-key 2> /dev/null x.
+func hiddenOption(text string) int {
+	for from := 0; ; {
+		at := optionWord.FindStringSubmatchIndex(text[from:])
+		if at == nil {
+			return len(text)
+		}
+		word, between := text[from+at[2]:from+at[3]], text[from+at[4]:from+at[5]]
+		start := from + at[1]
+		name := strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(word)
+		rest := text[start:]
+		redirected := strings.ContainsAny(between, "<>") || redirection.MatchString(rest)
+		// A quote only in front opens a longer text, and one only behind closes it.
+		front, back := strings.TrimLeft(word, `\"'`), strings.TrimRight(word, `\"'`)
+		quoted := strings.ContainsAny(strings.TrimRight(front, `\"'`), `\"'`) ||
+			strings.ContainsAny(word[len(back):], `"'`) && (front != word || len(word)-len(back) > 1)
+		next := strings.Trim(rest[:nextStop(rest)], `\"',])}`)
+		if strings.HasPrefix(name, "-") && Key(name) && !switchName.MatchString(name) && rest != "" && !masks.MatchString(rest) &&
+			(redirected || quoted && optionValue(name, next)) {
+			return start
+		}
+		// What follows this word can be in front of the next one.
+		from += max(at[3], 1)
+	}
 }
 
 // value is a place where a secret starts.
@@ -318,9 +355,13 @@ func word(text string, at int, field, hidden bool) (end int, more, ok bool) {
 		case strings.IndexByte(",;&|<>)}]", c) >= 0:
 			behind := strings.TrimLeft(text[at:], ",;&|<>)}]")
 			run := text[at : len(text)-len(behind)]
-			// A comma or a bracket behind a quote is a part of the word in a shell.
-			if field || afterQuote && strings.IndexByte(",}]", c) < 0 || behind == "" || strings.IndexByte(" \t\r\n", behind[0]) >= 0 {
+			// A comma or a bracket is a part of the word in a shell, also at its end.
+			if field || afterQuote && strings.IndexByte(",}]", c) < 0 {
 				return at, more, true
+			}
+			if behind == "" || strings.IndexByte(" \t\r\n", behind[0]) >= 0 {
+				own := run[:len(run)-len(strings.TrimLeft(run, ",}]"))]
+				return at + len(own), more || strings.Trim(own, ",") != "", true
 			}
 			comma, more = true, more || strings.Trim(run, ",") != ""
 			at += len(run) - 1
