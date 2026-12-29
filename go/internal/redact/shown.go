@@ -35,8 +35,9 @@ var masked = strings.NewReplacer("\x01", hiddenMore, "\x02", hiddenRest, "\x03",
 // escaped quotes or a command in the middle of a value would break a rule.
 //
 // It knows a secret by its name: in an option, a header, and each way in which a
-// shell sets a variable. It cannot know that a program takes a secret without a
-// name, as in "login me private".
+// shell sets a variable to a text in the command. It cannot know that a program
+// takes a secret without a name, as in "login me private", or what one command
+// writes for another, as in "echo private | read TOKEN".
 func Shown(text string) string {
 	for _, value := range known() {
 		text = strings.ReplaceAll(text, value, Mask)
@@ -367,33 +368,65 @@ func unclearExpansion(text string) int {
 // secretWord is the name of a variable or a setting. An option starts with a dash.
 const secretWord = `["'\\]*((?:[\w./:][\w./:-]*?)?(?:` + secretNames + `|authorization|cookies?)[\w.-]*)` + subscripts + `["'\\]*`
 
-// settings matches a command that sets a secret variable without =, up to what it
-// can set it to: printf -v TOKEN %s a, set -x TOKEN a, git config x.token a, and
-// read TOKEN <<< a.
-var settings = regexp.MustCompile(`(?i)(?:\bprintf\s[^;&|\n]*?-v["'\\]*\s*|(?:\b(?:set|setx|setenv)|\bgit\s+config)\s(?:[^;&|\n]*?\s)??)` + secretWord + `[ \t]+[^\s;&|)]` +
-	`|\b(?:read|mapfile|readarray)\s(?:[^;&|\n]*?\s)??` + secretWord + `[^;&|\n]*?<<`)
+const (
+	// A quoted ; ends no command.
+	sameCommand = `(?:"[^"\n]*"|'[^'\n]*'|[^;&|\n])*?`
+	// commandStart is where a command can start, with words such as "gh secret". In
+	// the middle of a quoted text "set TOKEN before" is a sentence.
+	commandStart = `(?:^|[;&|(){}\n]|\s-[a-z]*c\s+\\*["'])\s*(?:[\w./:=@-]+[ \t]+)*?`
+)
 
-// setting returns where the text behind the first of these starts.
+var (
+	// settings matches a command that sets a secret variable without =, up to what
+	// it can set it to: printf -v TOKEN %s a, set -x TOKEN a, and git config x.token a.
+	settings = regexp.MustCompile(`(?i)(?:\bprintf\s` + sameCommand + `-v["'\\]*\s*|` + commandStart + `(?:set|setx|setenv|git\s+config)\s(?:` + sameCommand + `\s)??)` + secretWord + `[ \t]+[^\s;&|)]`)
+	// loops matches for TOKEN in a b; do.
+	loops = regexp.MustCompile(`(?i)\b(?:for|select)\s+` + secretWord + `\s+in\s()[\s\S]*?(?:\bdo\b|\{)`)
+	// readers matches read TOKEN, which gets the text behind <<. That can stand
+	// anywhere in the command.
+	readers = regexp.MustCompile(`(?i)\b(?:read|mapfile|readarray)\s(?:` + sameCommand + `\s)??` + secretWord)
+)
+
+// secret reports whether the text behind a name is one: not the 77 of max_tokens.
+func secret(name, rest string) bool {
+	word := rest[:len(rest)-len(strings.TrimLeft(rest, letters))]
+	return Key(name) && !(Plain(name, word) && ends.MatchString(rest[len(word):]))
+}
+
+// setting returns where the text starts that the first of these sets a variable to.
 func setting(text string) int {
-	small := strings.ToLower(text)
-	if !mayName(text) || !slices.ContainsFunc([]string{"printf", "set", "config", "read", "mapfile"}, func(word string) bool { return strings.Contains(small, word) }) {
-		return len(text) // the pattern is slow
+	small, from := strings.ToLower(text), len(text)
+	has := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(small, word) })
 	}
-	for _, at := range settings.FindAllStringSubmatchIndex(text, -1) {
-		if at[4] >= 0 {
-			if Key(text[at[4]:at[5]]) {
-				return at[1]
+	if !mayName(text) { // the patterns are slow
+		return from
+	}
+	if has("printf", "set", "config") {
+		for _, at := range settings.FindAllStringSubmatchIndex(text, -1) {
+			_, size := utf8.DecodeLastRuneInString(text[:at[1]])
+			if start := at[1] - size; secret(text[at[2]:at[3]], text[start:]) {
+				from = start
+				break
 			}
-			continue
-		}
-		_, size := utf8.DecodeLastRuneInString(text[:at[1]])
-		name, rest := text[at[2]:at[3]], text[at[1]-size:]
-		word := rest[:len(rest)-len(strings.TrimLeft(rest, letters))]
-		if Key(name) && !(Plain(name, word) && ends.MatchString(rest[len(word):])) {
-			return at[1] - size
 		}
 	}
-	return len(text)
+	if has("for", "select") {
+		for _, at := range loops.FindAllStringSubmatchIndex(text, -1) {
+			if secret(text[at[2]:at[3]], strings.TrimLeft(text[at[4]:], spaces)) {
+				from = min(from, at[4])
+				break
+			}
+		}
+	}
+	if input := strings.Index(text, "<<"); input >= 0 && has("read", "mapfile") {
+		for _, at := range readers.FindAllStringSubmatchIndex(text, -1) {
+			if Key(text[at[2]:at[3]]) {
+				return min(from, input+len("<<"))
+			}
+		}
+	}
+	return from
 }
 
 // optionWord is a word that can be the name of an option, and what follows it. A
