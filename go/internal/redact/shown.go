@@ -367,7 +367,7 @@ func unclearExpansion(text string) int {
 const (
 	// commandStart is where a command can start, with words such as "gh secret". In
 	// the middle of a quoted text "set TOKEN before" is a sentence.
-	commandStart = `(?:^|[;&|(){}\n` + "`" + `]|\s-[a-z]*c\s+\\*["'])\s*((?:(?:[\w./:=@<>-]|"[^"\n]*"|'[^'\n]*')+[ \t]+)*?)["'\\]*`
+	commandStart = `(?:^|[;&|(){}\n` + "`" + `]|\s-[a-z]*c\s+\\*["'])\s*((?:(?:[\w./:=@<>!$*?~^%+\[\]-]|"[^"\n]*"|'[^'\n]*')+[ \t]+)*?)["'\\]*`
 	// readStart is where read can start. "Please read the token" is a sentence.
 	readStart = `(?:^|[;&|(){}\n!` + "`" + `]|\s-[a-z]*c\s+\\*["']|\beval\s+\\*["']?|\b(?:if|elif|while|until|then|do|else|time|command|builtin|env|exec|coproc)\s(?:\s*-\S+\s)*)\s*["'\\]*`
 	// inBrackets is what stands in $( ), with two more levels.
@@ -378,9 +378,12 @@ const (
 )
 
 var (
-	setters  = regexp.MustCompile(`(?i)` + commandStart + `(?:` + quoted("set", "setx", "setenv") + `|git\s(?:[^;&|\n]*?\s)??` + quoted("config") + `)()[\s<>&]`)
-	printers = regexp.MustCompile(`(?i)\b` + quoted("printf") + `()[\s<>&]`)
-	readers  = regexp.MustCompile(`(?i)(?:(` + readStart + `)|\s["'\\]*)` + quoted("read", "mapfile", "readarray") + `()[\s<>&]`)
+	setters = regexp.MustCompile(`(?i)` + commandStart + quoted("set", "setx", "setenv") + `()[\s<>&]`)
+	gits    = regexp.MustCompile(`(?i)\b` + quoted("git") + `()[\s<>&]`)
+	// gitArgument matches an option of git with a word behind it.
+	gitArgument = regexp.MustCompile(`^(?:-[cC]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source))$`)
+	printers    = regexp.MustCompile(`(?i)\b` + quoted("printf") + `()[\s<>&]`)
+	readers     = regexp.MustCompile(`(?i)(?:(` + readStart + `)|\s["'\\]*)` + quoted("read", "mapfile", "readarray") + `()[\s<>&]`)
 	// loops matches for TOKEN in, and loopBody what stands behind a b.
 	loops    = regexp.MustCompile(`(?i)\b(?:for|select)\s+["'\\]*(\w+)` + subscripts + `["'\\]*\s+(?:#[^\n]*\n\s*)*in\s`)
 	loopBody = regexp.MustCompile(`\bdo\b|\{`)
@@ -469,46 +472,61 @@ func setting(text string) int {
 		return from
 	}
 	left := len(text) + 1000 // commands do not overlap, unless a text is made for it
-	// value looks for a name in the command at start, and for a word behind it.
-	value := func(start int, printf bool) {
-		behind, first := -1, true
+	// value looks for a name in the command at start, and for a word behind it. A
+	// git command needs the word config first, and printf the option -v.
+	value := func(start int, first string) {
+		behind, argument, printf := -1, false, first == "-v"
 		left -= commandWords(text[start:], func(name string, at, end int) bool {
-			if behind >= 0 {
+			switch {
+			case behind >= 0:
 				from = min(from, start+behind)
 				return false
-			}
-			if printf && first {
-				first = false
-				if name == "-v" {
-					return true
+			case argument || first != "" && name == first:
+				if !argument {
+					first = ""
 				}
-				if name, printf = strings.CutPrefix(name, "-v"); !printf {
+				argument = false
+				return true
+			case first == "config":
+				argument = gitArgument.MatchString(name)
+				return strings.HasPrefix(name, "-")
+			case first == "-v":
+				option := false
+				if name, option = strings.CutPrefix(name, "-v"); !option {
 					return false
 				}
+				first = ""
 			}
 			next := start + end
 			next += len(text[next:]) - len(strings.TrimLeft(text[next:], spaces))
 			if settingName.MatchString(name) && secret(name, text[next:]) {
 				behind = next - start
 			}
-			return behind >= 0 || !printf
+			return behind >= 0 || !printf // the other words of printf are its text
 		})
 		if left < 0 { // too long to read: everything may be a secret
 			from = min(from, start)
 		}
 	}
-	if has("set", "config") {
+	if has("config") {
+		for _, at := range gits.FindAllStringSubmatchIndex(text, -1) {
+			if at[2] < from {
+				value(at[2], "config")
+			}
+		}
+	}
+	if has("set") {
 		for _, at := range setters.FindAllStringSubmatchIndex(text, -1) {
 			// echo set TOKEN before a: a sentence without quotes.
 			if says := strings.Fields(strings.ToLower(text[at[2]:at[3]])); at[4] < from && !slices.Contains(says, "echo") && !slices.Contains(says, "printf") {
-				value(at[4], false)
+				value(at[4], "")
 			}
 		}
 	}
 	if has("printf") {
 		for _, at := range printers.FindAllStringSubmatchIndex(text, -1) {
 			if at[2] < from {
-				value(at[2], true)
+				value(at[2], "-v")
 			}
 		}
 	}
