@@ -11,15 +11,23 @@ import (
 // acceptsHTML reports whether an Accept header names HTML pages, as browsers do
 // when a person opens an address. A wildcard is no such request.
 func acceptsHTML(header http.Header) bool {
+	accepts, matched := false, -1
 	for _, item := range headerItems(strings.Join(header.Values("Accept"), ",")) {
 		kind, parameters, err := mime.ParseMediaType(item)
 		if err != nil || kind != "text/html" {
 			continue
 		}
-		quality, err := strconv.ParseFloat(parameters["q"], 64)
-		return parameters["q"] == "" || err == nil && quality > 0
+		weight := parameters["q"]
+		delete(parameters, "q")
+		// The page is HTML in UTF-8 and nothing more special. The entry that says
+		// most about it decides.
+		if charset, named := parameters["charset"]; len(parameters) > 1 || len(parameters) == 1 && !named || named && !strings.EqualFold(charset, "utf-8") || len(parameters) <= matched {
+			continue
+		}
+		quality, err := strconv.ParseFloat(weight, 64)
+		accepts, matched = weight == "" || err == nil && quality > 0, len(parameters)
 	}
-	return false
+	return accepts
 }
 
 // headerItems splits a header at its commas. One in a quoted value does not count.
