@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/k8sexec"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -432,7 +434,7 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 	mu.Lock()
 	broken = false
 	mu.Unlock()
-	if result := server.preflight(f.person, request(previous.ID)); !result.Allowed || !slices.Equal(result.ReusedNodes, []string{"a"}) {
+	if result := server.preflight(caller(server, f.person), request(previous.ID)); !result.Allowed || !slices.Equal(result.ReusedNodes, []string{"a"}) {
 		t.Errorf("Check run: %v %s", result.ReusedNodes, failures(result))
 	}
 	rerun, calls := run(previous.ID)
@@ -445,7 +447,7 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 
 	lost := func(want string) {
 		t.Helper()
-		result := server.preflight(f.person, request(previous.ID))
+		result := server.preflight(caller(server, f.person), request(previous.ID))
 		checks, _ := json.Marshal(result.Checks)
 		if result.Allowed || !strings.Contains(string(checks), want) || strings.Contains(string(checks), "json:") {
 			t.Errorf("Check run: %s", checks)
@@ -470,7 +472,7 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 	if _, err := f.repo.UpsertFunction(api.DeployFunctionRequest{ProjectID: f.p1, Name: "extract", Image: "registry.example/x:1"}, "eve", "eve"); err != nil {
 		t.Fatal(err)
 	}
-	result := server.preflight(f.person, request(previous.ID))
+	result := server.preflight(caller(server, f.person), request(previous.ID))
 	if checks, _ := json.Marshal(result.Checks); !result.Allowed || len(result.ReusedNodes) != 0 || !strings.Contains(string(checks), "Changed since that run, themselves or a step before them: a.") {
 		t.Errorf("Check run after a deployment: %v %s", result.ReusedNodes, checks)
 	}
@@ -504,7 +506,7 @@ func TestFunctionRerunContinuesWithTheOutputs(t *testing.T) {
 	mu.Lock()
 	broken = false
 	mu.Unlock()
-	if result := server.preflight(f.person, request(previous.ID)); !result.Allowed {
+	if result := server.preflight(caller(server, f.person), request(previous.ID)); !result.Allowed {
 		t.Errorf("Check run with a skipped step: %s", failures(result))
 	}
 	if rerun, calls := run(previous.ID); rerun.Status != "succeeded" || len(calls["extract"]) != 0 || len(calls["score"]) != 1 {
@@ -691,7 +693,7 @@ func TestRerunReusesOnlyWorkThatIsStillTheSame(t *testing.T) {
 			overrides := test.overrides
 			overrides.RerunFromRunID = previous.ID
 			submit := api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID, Parameters: test.parameters, Overrides: &overrides}
-			result := server.preflight(f.person, submit)
+			result := server.preflight(caller(server, f.person), submit)
 			checks, _ := json.Marshal(result.Checks)
 			if result.Allowed != (test.reused != nil) || !slices.Equal(result.ReusedNodes, test.reused) || !strings.Contains(string(checks), test.says) {
 				t.Errorf("Check run: %v %s", result.ReusedNodes, checks)
@@ -796,7 +798,7 @@ func TestRerunOfARerunUsesResultsThatBelongTogether(t *testing.T) {
 	all := map[string]any{"a": first.ID, "b": second.ID, "d": first.ID}
 	expect("the first rerun", server, second, all)
 	expect("the second rerun", server, third, all)
-	if result := server.preflight(f.person, api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID, Overrides: &api.RunOverrides{RerunFromRunID: third.ID}}); !result.Allowed || !slices.Equal(result.ReusedNodes, []string{"a", "b", "d"}) {
+	if result := server.preflight(caller(server, f.person), api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID, Overrides: &api.RunOverrides{RerunFromRunID: third.ID}}); !result.Allowed || !slices.Equal(result.ReusedNodes, []string{"a", "b", "d"}) {
 		t.Errorf("Check run: %v %s", result.ReusedNodes, failures(result))
 	}
 
@@ -903,5 +905,76 @@ func TestScheduleDoesNotBecomeAdministratorWhenItsOwnerCannotBeRead(t *testing.T
 	}
 	if _, err := ownerPrincipal(f.repo, "root"); err == nil || !strings.Contains(err.Error(), "suspended") {
 		t.Errorf("a suspended owner: %v", err)
+	}
+}
+
+// A rerun names an earlier run. Someone who may start the flow but not read its
+// runs gets the same answer for every run, also for one that does not exist.
+func TestRerunTellsNothingAboutARunThatTheCallerMayNotRead(t *testing.T) {
+	f := newLostRecords(t)
+	flow, err := f.repo.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: f.p1, Name: "weekly", Version: "1", Parameters: map[string]any{"day": "monday"},
+		Overridable: &api.Overridable{Nodes: true, Parameters: []string{"day"}},
+		Jobs:        []api.PipelineJob{{Name: "secret-step", Kind: "container", Image: "busybox"}, {Name: "last", Kind: "container", Image: "busybox", DependsOn: []string{"secret-step"}}}}, "eve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(definition string, steps ...string) string {
+		run, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: definition}, "eve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, status := range steps {
+			if run, err = f.repo.UpdateRunStep(run.ID, api.UpdateRunStepRequest{Step: flow.Jobs[i].Name, Status: status, Message: "{}"}, "system"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return run.ID
+	}
+	failed := run(flow.ID, "succeeded", "failed")
+	hidden := map[string]string{"failed": failed, "succeeded": run(flow.ID, "succeeded", "succeeded"), "another flow": f.failed.ID}
+	ask := func(path, previous, day string) (int, string) {
+		w := f.as("eve", []string{auth.RoleUser}, http.MethodPost, path, fmt.Sprintf(`{"project_id":%q,"definition_id":%q,"overrides":{"rerun_from_run_id":%q,"parameters":{"day":%q}}}`, f.p1, flow.ID, previous, day))
+		return w.Code, w.Body.String()
+	}
+	const check, start = "/api/v1/pipelines/preflight", "/api/v1/pipelines/submit"
+	if code, body := ask(check, failed, "monday"); code != http.StatusOK || !strings.Contains(body, `"reused_nodes":["secret-step"]`) {
+		t.Fatalf("a reader: %d %s", code, body)
+	}
+	if code, body := ask(check, failed, "tuesday"); code != http.StatusOK || !strings.Contains(body, "used other parameters") {
+		t.Fatalf("a reader with other parameters: %d %s", code, body)
+	}
+
+	statements := []policy.Statement{{Sid: "Hide", Effect: policy.Deny, Actions: []string{policy.PipelineRead}, Resources: []string{"*"}}}
+	if _, err := store.CreatePolicy(f.repo, policy.Policy{ID: "hide", Name: "Hide", Statements: statements}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Attach(f.repo, "hide", store.PrincipalUser, "eve", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.repo.Runs())
+	for path, want := range map[string]int{check: http.StatusOK, start: http.StatusUnprocessableEntity} {
+		for _, day := range []string{"monday", "tuesday"} {
+			code, missing := ask(path, "run-not-there", day)
+			if code != want || !strings.Contains(missing, "The previous run was not found in this project.") {
+				t.Fatalf("%s for a missing run: %d %s", path, code, missing)
+			}
+			for name, id := range hidden {
+				if code, body := ask(path, id, day); code != want || body != missing {
+					t.Errorf("%s, a run that is hidden (%s, %s): %d %s, want %s", path, name, day, code, body, missing)
+				}
+			}
+		}
+	}
+	if after := len(f.repo.Runs()); after != before {
+		t.Errorf("%d runs were started", after-before)
+	}
+
+	// A decision that could not be made is no answer about the run.
+	server := &Server{store: f.repo}
+	unsure := caller(server, f.person)
+	unsure.unavailable = true
+	result := server.preflight(unsure, api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID, Overrides: &api.RunOverrides{RerunFromRunID: failed}})
+	if result.Allowed || result.unavailable == nil || len(result.ReusedNodes) != 0 || !strings.Contains(failures(result), "could not check your access to the previous run. Try again.") {
+		t.Errorf("without a decision: %v %s", result.ReusedNodes, failures(result))
 	}
 }

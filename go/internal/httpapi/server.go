@@ -810,7 +810,7 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	// Without a project there is nothing to decide about.
 	if req.ProjectID == "" {
-		check := s.preflight(principal(r), req)
+		check := s.preflight(s.authorizerFor(r), req)
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "preflight_failed", "message": firstFailure(check), "details": check.Checks})
 		return
 	}
@@ -831,7 +831,7 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 		}
 		decidedBy = append(decidedBy, action+"="+decision.DecidedBy)
 	}
-	check := s.preflight(principal(r), req)
+	check := s.preflight(a, req)
 	if deny := a.deniedFunction(req.ProjectID, check.Nodes); deny != nil {
 		writeDenied(w, *deny)
 		return

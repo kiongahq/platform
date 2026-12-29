@@ -364,7 +364,7 @@ func unreachableService(address, host string, err error) string {
 	if errors.As(err, &wrapped) {
 		err = wrapped.Err // leaves out the request address
 	}
-	log.Printf("connection check: %s did not answer: %v", address, err)
+	log.Printf("connection check: %q did not answer: %q", address, err.Error())
 	reason := "Check the address and that the service is running."
 	var name *net.DNSError
 	var certificate *tls.CertificateVerificationError

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -43,6 +44,11 @@ func preflightFixture(t *testing.T, overridable *api.Overridable) (*Server, api.
 
 var admin = auth.Principal{Subject: "admin", Roles: []string{auth.RoleAdmin}}
 
+// caller is what a request of this person would decide with.
+func caller(s *Server, person auth.Principal) *authorizer {
+	return newAuthorizer(s.store, person, policy.Context{})
+}
+
 func failures(result PreflightResult) string {
 	var out []string
 	for _, check := range result.Checks {
@@ -55,17 +61,17 @@ func failures(result PreflightResult) string {
 
 func TestPreflightAppliesOnlyOverridableParameters(t *testing.T) {
 	s, definition := preflightFixture(t, &api.Overridable{Parameters: []string{"window", "dataset_version"}})
-	result := s.preflight(admin, api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
+	result := s.preflight(caller(s, admin), api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
 		Overrides: &api.RunOverrides{Parameters: map[string]any{"window": "weekly"}}})
 	if !result.Allowed || result.Parameters["window"] != "weekly" || result.Parameters["dataset_version"] != "v3" {
 		t.Fatalf("allowed override: %v %v", result.Parameters, failures(result))
 	}
-	result = s.preflight(admin, api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
+	result = s.preflight(caller(s, admin), api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
 		Overrides: &api.RunOverrides{Parameters: map[string]any{"seed": 1}}})
 	if result.Allowed || !strings.Contains(failures(result), `"seed" cannot be overridden`) {
 		t.Fatalf("locked parameter accepted: %s", failures(result))
 	}
-	result = s.preflight(admin, api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
+	result = s.preflight(caller(s, admin), api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
 		Overrides: &api.RunOverrides{Parameters: map[string]any{"undeclared": 1}}})
 	if result.Allowed {
 		t.Fatal("undeclared parameter accepted")
@@ -80,7 +86,7 @@ func TestPreflightAppliesOnlyOverridableParameters(t *testing.T) {
 func TestPreflightImageRules(t *testing.T) {
 	s, definition := preflightFixture(t, &api.Overridable{Image: true})
 	submit := func(image string) PreflightResult {
-		return s.preflight(admin, api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
+		return s.preflight(caller(s, admin), api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
 			Overrides: &api.RunOverrides{Nodes: map[string]api.NodeOverride{"train": {Image: image}}}})
 	}
 	if result := submit("registry.example/team/train:latest"); result.Allowed || !strings.Contains(failures(result), "pinned by digest") {
@@ -94,7 +100,7 @@ func TestPreflightImageRules(t *testing.T) {
 		t.Fatalf("unapproved registry accepted: %s", failures(result))
 	}
 	s2, d2 := preflightFixture(t, nil)
-	result := s2.preflight(admin, api.SubmitPipelineRequest{ProjectID: d2.ProjectID, DefinitionID: d2.ID,
+	result := s2.preflight(caller(s2, admin), api.SubmitPipelineRequest{ProjectID: d2.ProjectID, DefinitionID: d2.ID,
 		Overrides: &api.RunOverrides{Nodes: map[string]api.NodeOverride{"train": {Image: goodDigest, Resources: &api.JobResources{CPU: "2"}}}}})
 	if result.Allowed || !strings.Contains(failures(result), "does not allow image") || !strings.Contains(failures(result), "does not allow resource") {
 		t.Fatalf("locked node fields accepted: %s", failures(result))
@@ -108,12 +114,12 @@ func TestPreflightCapacityAndUnsupportedPriority(t *testing.T) {
 		t.Fatal(err)
 	}
 	alice := auth.Principal{Subject: "alice", Roles: []string{auth.RoleUser}, Services: []string{"pipelines"}, ProjectIDs: []string{definition.ProjectID}, Provisioned: true}
-	result := s.preflight(alice, api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
+	result := s.preflight(caller(s, alice), api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID,
 		Overrides: &api.RunOverrides{Nodes: map[string]api.NodeOverride{"train": {Resources: &api.JobResources{CPU: "16", Memory: "64Gi"}}}}})
 	if result.Allowed || !strings.Contains(failures(result), "capacity") {
 		t.Fatalf("over-quota override accepted: %s", failures(result))
 	}
-	result = s.preflight(admin, api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID, Overrides: &api.RunOverrides{Priority: "high"}})
+	result = s.preflight(caller(s, admin), api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID, Overrides: &api.RunOverrides{Priority: "high"}})
 	if result.Allowed {
 		t.Fatal("unsupported priority accepted")
 	}
@@ -127,7 +133,7 @@ func TestRerunFromFailureReusesSucceededNodes(t *testing.T) {
 	}
 	_, _ = s.store.UpdateRunStep(previous.ID, api.UpdateRunStepRequest{Step: "extract", Status: "succeeded", Message: "loading\n{\"rows\": 12}"}, "engine")
 	_, _ = s.store.UpdateRunStep(previous.ID, api.UpdateRunStepRequest{Step: "train", Status: "failed", Message: "oom"}, "engine")
-	result := s.preflight(admin, api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID, Overrides: &api.RunOverrides{RerunFromRunID: previous.ID}})
+	result := s.preflight(caller(s, admin), api.SubmitPipelineRequest{ProjectID: definition.ProjectID, DefinitionID: definition.ID, Overrides: &api.RunOverrides{RerunFromRunID: previous.ID}})
 	if !result.Allowed || len(result.ReusedNodes) != 1 || result.ReusedNodes[0] != "extract" {
 		t.Fatalf("rerun: %v %s", result.ReusedNodes, failures(result))
 	}
@@ -195,7 +201,7 @@ func TestSubmitEnforcesPreflightAndRecordsOverrides(t *testing.T) {
 func TestPreflightSaysTheBuiltInPipelineUsesSampleData(t *testing.T) {
 	s, definition := preflightFixture(t, nil)
 	warnings := func(req api.SubmitPipelineRequest) map[string]string {
-		result, out := s.preflight(admin, req), map[string]string{}
+		result, out := s.preflight(caller(s, admin), req), map[string]string{}
 		if !result.Allowed {
 			t.Fatalf("refused: %s", failures(result))
 		}
@@ -238,7 +244,7 @@ func TestPreflightTellsOnlyOperatorsHowToConnectAnEngine(t *testing.T) {
 	} {
 		for role, want := range map[string]string{auth.RoleAdmin: tc.operator, auth.RoleOperator: tc.operator, auth.RoleUser: tc.others, auth.RoleEngineer: tc.others} {
 			who := auth.Principal{Subject: "someone", Roles: []string{role}, Provisioned: true, Services: []string{"pipelines"}, ProjectIDs: []string{flow.ProjectID}}
-			result := s.preflight(who, api.SubmitPipelineRequest{ProjectID: flow.ProjectID, DefinitionID: tc.definition})
+			result := s.preflight(caller(s, who), api.SubmitPipelineRequest{ProjectID: flow.ProjectID, DefinitionID: tc.definition})
 			message := failures(result)
 			if result.Allowed || !strings.Contains(message, want) {
 				t.Errorf("%s for %s: %s", path, role, message)

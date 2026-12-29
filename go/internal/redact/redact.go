@@ -444,7 +444,7 @@ func (e *valueEnds) countQuotes(text string, to int) {
 // when a quote in it has no end. It is exact, but only outside quotes.
 func (e *valueEnds) shellWord(text string, start int) int {
 	if e.words == nil {
-		e.words = make([]int32, len(text)+1)
+		e.words = make([]int32, len(text))
 	}
 	var seen []int
 	at, end := start, 0

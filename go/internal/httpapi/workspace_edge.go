@@ -114,8 +114,8 @@ func (s *Server) workspaceEdge(w http.ResponseWriter, r *http.Request, kind, slu
 			http.Error(w, "Invalid handoff form", 400)
 			return
 		}
-		next := r.FormValue("next")
-		if !safeWorkspaceNext(next, kind) {
+		next, ok := workspaceNext(r.FormValue("next"), kind)
+		if !ok {
 			http.Error(w, "Invalid workspace destination", 400)
 			return
 		}
@@ -137,7 +137,7 @@ func (s *Server) workspaceEdge(w http.ResponseWriter, r *http.Request, kind, slu
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: edgeCookieName, Value: session, Path: "/", MaxAge: 1800, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
-		http.Redirect(w, r, next, http.StatusSeeOther) // #nosec G710 -- target is validated by safeWorkspaceNext or constant
+		http.Redirect(w, r, next, http.StatusSeeOther) // #nosec G710 -- workspaceNext builds a path of this workspace
 		return
 	}
 	if r.URL.Path == "/_kionga/logout" {
@@ -179,7 +179,7 @@ func (s *Server) workspaceEdge(w http.ResponseWriter, r *http.Request, kind, slu
 		return
 	}
 	if r.URL.Path == "/" {
-		http.Redirect(w, r, "/workspaces/"+kind+"/", http.StatusFound) // #nosec G710 -- target is validated by safeWorkspaceNext or constant
+		http.Redirect(w, r, "/workspaces/"+kind+"/", http.StatusFound) // #nosec G710 -- a fixed path of this workspace
 		return
 	}
 	if !strings.HasPrefix(r.URL.Path, "/workspaces/"+kind+"/") {
@@ -216,7 +216,14 @@ func edgeUnavailable(w http.ResponseWriter, err error) {
 	http.Error(w, "Your access could not be checked. Try again.", http.StatusServiceUnavailable)
 }
 
-func safeWorkspaceNext(next, kind string) bool {
+// workspaceNext returns the page of a workspace that next asks for. The answer
+// starts with the fixed path of that workspace, so it cannot lead elsewhere.
+func workspaceNext(next, kind string) (string, bool) {
+	root := "/workspaces/" + kind + "/"
+	page, ok := strings.CutPrefix(next, root)
 	u, err := url.Parse(next)
-	return err == nil && !u.IsAbs() && u.Host == "" && u.Fragment == "" && strings.HasPrefix(u.Path, "/workspaces/"+kind+"/") && !strings.HasPrefix(next, "//") && !strings.Contains(next, "\\") && !strings.Contains(u.Path, "..")
+	if !ok || err != nil || u.Fragment != "" || strings.Contains(next, "\\") || strings.Contains(u.Path, "..") {
+		return "", false
+	}
+	return root + page, true
 }

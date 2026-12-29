@@ -119,7 +119,8 @@ func missingEngine(principal auth.Principal, runtime string) string {
 
 // preflight evaluates a submission against the definition's overridable
 // fields, image rules, quotas and graph semantics. It never mutates state.
-func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineRequest) PreflightResult {
+func (s *Server) preflight(a *authorizer, req api.SubmitPipelineRequest) PreflightResult {
+	principal := a.principal
 	result := PreflightResult{Allowed: true, Parameters: map[string]any{}, PolicyDecision: "role-baseline:" + strings.Join(principal.Roles, ",")}
 	if req.ProjectID == "" {
 		result.add("project", "fail", "Choose a project.")
@@ -319,7 +320,11 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		switch {
 		case err != nil && !errors.Is(err, store.ErrNotFound):
 			result.unread("rerun from failure", "The platform could not read the previous run.", err)
-		case err != nil || previous.ProjectID != req.ProjectID:
+		case err == nil && previous.ProjectID == req.ProjectID && a.check(policy.PipelineRead, runResource(previous)).DecidedBy == decidedUnavailable:
+			result.unread("rerun from failure", "The platform could not check your access to the previous run.", errAccessUnread)
+		// A run that the caller may not read gets the answer of one that is not
+		// there, before anything about it is compared or reported.
+		case err != nil || previous.ProjectID != req.ProjectID || !a.allowed(policy.PipelineRead, runResource(previous)):
 			result.add("rerun from failure", "fail", "The previous run was not found in this project.")
 		case previous.DefinitionID != definition.ID:
 			result.add("rerun from failure", "fail", "The previous run used a different flow.")
@@ -415,6 +420,10 @@ func lockReason(locked bool, field string) string {
 	return "This flow does not allow " + field + " overrides."
 }
 
+// errAccessUnread stands for a decision that a failed read left open. The
+// failed read itself is in the log.
+var errAccessUnread = errors.New("the caller's access could not be read")
+
 func hasRegistryPrefix(image string, registries []string) bool {
 	for _, registry := range registries {
 		if strings.HasPrefix(image, strings.TrimSuffix(registry, "/")+"/") {
@@ -448,8 +457,8 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	result := s.preflight(principal(r), req)
 	a := s.authorizerFor(r)
+	result := s.preflight(a, req)
 	// The engine is not the business of somebody whom a policy keeps from this run.
 	refuse := func(name string, deny *policy.Decision) {
 		result.Checks = slices.DeleteFunc(result.Checks, func(check PreflightCheck) bool { return check.Name == "engine" })
