@@ -292,11 +292,12 @@ func (r *ImageBuildReconciler) stopped(ctx context.Context, job *batchv1.Job) (d
 	if digest := podDigest(pods); digest != "" {
 		return digest, true, nil
 	}
+	// Kubernetes can count a pod that was stopped as failed. Neither a suspended
+	// nor a failed Job creates another pod.
 	index := slices.IndexFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
-		return condition.Type == batchv1.JobSuspended && condition.Status == corev1.ConditionTrue
+		return condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobSuspended || condition.Type == batchv1.JobFailed)
 	})
 	switch {
-	case jobFinished(job, batchv1.JobFailed):
 	case index < 0:
 		return "", false, nil // the Job may still create a pod
 	case r.now().Sub(job.Status.Conditions[index].LastTransitionTime.Time) >= imageBuildStop:

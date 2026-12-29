@@ -761,6 +761,9 @@ func TestCancelEndsWithWhatThePodReports(t *testing.T) {
 		"no pod, not suspended yet":       {nil, nil, time.Hour, kiongav1.ImageBuildRunning, true},
 		"it still works":                  {[]batchv1.JobConditionType{batchv1.JobSuspended}, &running, imageBuildStop - time.Second, kiongav1.ImageBuildRunning, true},
 		"its node is gone":                {[]batchv1.JobConditionType{batchv1.JobSuspended}, &running, imageBuildStop, kiongav1.ImageBuildCancelled, false},
+		"failed, and its node is gone":    {[]batchv1.JobConditionType{batchv1.JobFailed}, &running, imageBuildStop, kiongav1.ImageBuildCancelled, false},
+		"both, and its node is gone":      {[]batchv1.JobConditionType{batchv1.JobFailed, batchv1.JobSuspended}, &running, imageBuildStop, kiongav1.ImageBuildCancelled, false},
+		"both, the pod still ends":        {[]batchv1.JobConditionType{batchv1.JobSuspended, batchv1.JobFailed}, &running, imageBuildStop - time.Second, kiongav1.ImageBuildRunning, true},
 	} {
 		c := testClient(testScheme(t), inlineBuild("pod-1", 0))
 		reconcileOnce(t, imageReconciler(c, 1), "pod-1")
