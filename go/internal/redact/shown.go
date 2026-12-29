@@ -369,11 +369,11 @@ func unclearExpansion(text string) int {
 const secretWord = `["'\\]*((?:[\w./:][\w./:-]*?)?(?:` + secretNames + `|authorization|cookies?)[\w.-]*)` + subscripts + `["'\\]*`
 
 const (
-	// A quoted ; ends no command.
-	sameCommand = `(?:"[^"\n]*"|'[^'\n]*'|[^;&|\n])*?`
+	// A quoted ; ends no command, and neither does \;.
+	sameCommand = `(?:"[^"\n]*"|'[^'\n]*'|\\[^\n]|[^;&|\n])*?`
 	// commandStart is where a command can start, with words such as "gh secret". In
 	// the middle of a quoted text "set TOKEN before" is a sentence.
-	commandStart = `(?:^|[;&|(){}\n]|\s-[a-z]*c\s+\\*["'])\s*(?:[\w./:=@-]+[ \t]+)*?`
+	commandStart = `(?:^|[;&|(){}\n]|\s-[a-z]*c\s+\\*["'])\s*((?:[\w./:=@-]+[ \t]+)*?)`
 )
 
 var (
@@ -381,10 +381,10 @@ var (
 	// it can set it to: printf -v TOKEN %s a, set -x TOKEN a, and git config x.token a.
 	settings = regexp.MustCompile(`(?i)(?:\bprintf\s` + sameCommand + `-v["'\\]*\s*|` + commandStart + `(?:set|setx|setenv|git\s+config)\s(?:` + sameCommand + `\s)??)` + secretWord + `[ \t]+[^\s;&|)]`)
 	// loops matches for TOKEN in a b; do.
-	loops = regexp.MustCompile(`(?i)\b(?:for|select)\s+` + secretWord + `\s+in\s()[\s\S]*?(?:\bdo\b|\{)`)
+	loops = regexp.MustCompile(`(?i)\b(?:for|select)\s+` + secretWord + `\s+(?:#[^\n]*\n\s*)*in\s()[\s\S]*?(?:\bdo\b|\{)`)
 	// readers matches read TOKEN, which gets the text behind <<. That can stand
-	// anywhere in the command.
-	readers = regexp.MustCompile(`(?i)\b(?:read|mapfile|readarray)\s(?:` + sameCommand + `\s)??` + secretWord)
+	// anywhere in the command, and anything can stand between read and the name.
+	readers = regexp.MustCompile(`(?i)(?:^|[;&|(){}\n!]|\s-[a-z]*c\s+\\*["']|\b(?:if|while|until|then|do|else|time|command|builtin)\s|=\S*\s|<<-?<?\s*(?:"[^"]*"|'[^']*'|\S)+\s)\s*(?:read|mapfile|readarray)\s(?:"[^"]*"|'[^']*'|[^\n])*?([\w.-]*(?:` + secretNames + `|authorization|cookies?)[\w.-]*)`)
 )
 
 // secret reports whether the text behind a name is one: not the 77 of max_tokens.
@@ -405,7 +405,11 @@ func setting(text string) int {
 	if has("printf", "set", "config") {
 		for _, at := range settings.FindAllStringSubmatchIndex(text, -1) {
 			_, size := utf8.DecodeLastRuneInString(text[:at[1]])
-			if start := at[1] - size; secret(text[at[2]:at[3]], text[start:]) {
+			// echo set TOKEN before a: a sentence without quotes.
+			if at[2] >= 0 && slices.ContainsFunc(strings.Fields(small[at[2]:at[3]]), func(word string) bool { return word == "echo" || word == "printf" }) {
+				continue
+			}
+			if start := at[1] - size; secret(text[at[4]:at[5]], text[start:]) {
 				from = start
 				break
 			}
