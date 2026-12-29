@@ -341,6 +341,14 @@ func (c *tracedStore) RunsContext(ctx context.Context) ([]api.PipelineRun, error
 	return c.Store.RunsContext(ctx)
 }
 
+func (c *tracedStore) FunctionsContext(ctx context.Context) ([]api.Function, error) {
+	c.reading("functions")
+	if err := c.failure("functions"); err != nil {
+		return nil, err
+	}
+	return c.Store.FunctionsContext(ctx)
+}
+
 func (c *tracedStore) AgentsContext(ctx context.Context) ([]api.Agent, error) {
 	c.reading("agents")
 	if err := c.failure("agents"); err != nil {

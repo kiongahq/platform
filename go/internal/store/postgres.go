@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -122,25 +123,26 @@ func (p *Postgres) Agents() []api.Agent           { return list[api.Agent](p, "a
 func (p *Postgres) Tools() []api.Tool             { return list[api.Tool](p, "tool") }
 func (p *Postgres) Connections() []api.Connection { return list[api.Connection](p, "connection") }
 func (p *Postgres) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
-	runs, err := listContext[api.PipelineRun](ctx, p, "pipeline_run")
-	return runs, unavailable(err)
+	return readAll[api.PipelineRun](ctx, p, "pipeline_run")
+}
+func (p *Postgres) FunctionsContext(ctx context.Context) ([]api.Function, error) {
+	return readAll[api.Function](ctx, p, "function")
 }
 func (p *Postgres) AgentsContext(ctx context.Context) ([]api.Agent, error) {
-	agents, err := listContext[api.Agent](ctx, p, "agent")
-	return agents, unavailable(err)
+	return readAll[api.Agent](ctx, p, "agent")
 }
 func (p *Postgres) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
-	return listContext[api.Connection](ctx, p, "connection")
+	return readList[api.Connection](ctx, p, "connection")
 }
 func (p *Postgres) UserAccess() ([]api.UserAccess, error) {
-	return readList[api.UserAccess](p, "user_access")
+	return readList[api.UserAccess](context.Background(), p, "user_access")
 }
 func (p *Postgres) AccessRequests() ([]api.AccessRequest, error) {
-	return readList[api.AccessRequest](p, "access_request")
+	return readList[api.AccessRequest](context.Background(), p, "access_request")
 }
 
 func (p *Postgres) APITokensFor(subject string) ([]api.APIToken, error) {
-	tokens, err := readList[api.APIToken](p, "api_token")
+	tokens, err := readList[api.APIToken](context.Background(), p, "api_token")
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +391,7 @@ func (p *Postgres) RevokeAPIToken(subject, tokenID string) error {
 }
 
 func (p *Postgres) ResolveAPIToken(secret string) (api.APIToken, error) {
-	tokens, err := readList[api.APIToken](p, "api_token")
+	tokens, err := readList[api.APIToken](context.Background(), p, "api_token")
 	if err != nil {
 		return api.APIToken{}, err
 	}
@@ -977,14 +979,9 @@ func (p *Postgres) writeTx(ctx context.Context, tx pgx.Tx, kind, resourceID stri
 	if err != nil {
 		return err
 	}
-	return p.recordTx(ctx, tx, kind, resourceID, payload, action, actor, metadata)
-}
-
-// recordTx audits a change to a resource and queues its events in tx.
-func (p *Postgres) recordTx(ctx context.Context, tx pgx.Tx, kind, resourceID string, payload []byte, action, actor string, metadata map[string]any) error {
 	event := api.AuditEvent{ID: id("evt"), Action: action, Resource: kind, ResourceID: resourceID, Actor: actorOrAnonymous(actor), Metadata: metadata, CreatedAt: time.Now().UTC()}
 	eventPayload, _ := json.Marshal(event)
-	_, err := tx.Exec(ctx, `INSERT INTO audit_events (tenant_id,id,action,resource,resource_id,actor,metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+	_, err = tx.Exec(ctx, `INSERT INTO audit_events (tenant_id,id,action,resource,resource_id,actor,metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 		p.tenant, event.ID, event.Action, event.Resource, event.ResourceID, event.Actor, event.Metadata, event.CreatedAt)
 	if err != nil {
 		return err
@@ -1053,7 +1050,7 @@ func (p *Postgres) MarkFailed(ctx context.Context, sequence int64, publishErr er
 // list returns the records of a kind for display. A failed read looks like an
 // empty list, so nothing that decides access may use it: see readList.
 func list[T any](p *Postgres, kind string) []T {
-	values, err := readList[T](p, kind)
+	values, err := readList[T](context.Background(), p, kind)
 	if err != nil {
 		return []T{}
 	}
@@ -1062,13 +1059,8 @@ func list[T any](p *Postgres, kind string) []T {
 
 // readList returns the records of a kind, or ErrUnavailable when they could not
 // all be read. A record that does not decode is left out.
-func readList[T any](p *Postgres, kind string) ([]T, error) {
-	return listContext[T](context.Background(), p, kind)
-}
-
-// listContext is readList bounded by ctx.
-func listContext[T any](ctx context.Context, p *Postgres, kind string) ([]T, error) {
-	raws, err := readJSON(ctx, p.pool, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
+func readList[T any](ctx context.Context, p *Postgres, kind string) ([]T, error) {
+	raws, err := p.readDocuments(ctx, p.pool, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -1077,6 +1069,26 @@ func listContext[T any](ctx context.Context, p *Postgres, kind string) ([]T, err
 		if value, err := decodeStoredValue[T](raw); err == nil {
 			result = append(result, value)
 		}
+	}
+	return result, nil
+}
+
+// readAll is readList for a count: a record that does not decode is an error that
+// names it, because nobody can tell whose it is.
+func readAll[T any](ctx context.Context, p *Postgres, kind string) ([]T, error) {
+	raws, err := p.readDocuments(ctx, p.pool, kind)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]T, 0, len(raws))
+	for _, raw := range raws {
+		value, err := decodeStoredValue[T](raw)
+		if err != nil {
+			var record struct{ ID, Name any }
+			_ = json.Unmarshal(raw, &record)
+			return nil, damaged(Document{Kind: kind, ID: fmt.Sprint(cmp.Or(record.ID, record.Name))}, err)
+		}
+		result = append(result, value)
 	}
 	return result, nil
 }

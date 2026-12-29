@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -83,12 +85,16 @@ type countedFor struct {
 }
 
 func newCountedFor(repository store.Repository, caller *authorizer) countedFor {
+	if caller.opensEveryProject() {
+		// Asking for each project could fail for one, and leave it out unsaid.
+		return countedFor{Repository: repository, opens: func(string) bool { return true }}
+	}
 	// With the tags that caller has read already, an answer about a hidden project
 	// would take one read less than one about a project that does not exist.
 	counting := *caller
 	counting.tags = map[string]map[string]string{}
 	known := map[string]bool{}
-	counted := countedFor{Repository: repository, opens: func(project string) bool {
+	return countedFor{Repository: repository, partly: true, opens: func(project string) bool {
 		opens, ok := known[project]
 		if !ok {
 			opens = counting.opensProject(project)
@@ -96,8 +102,6 @@ func newCountedFor(repository store.Repository, caller *authorizer) countedFor {
 		}
 		return opens
 	}}
-	counted.partly = !caller.opensEveryProject()
-	return counted
 }
 
 // opensEveryProject reports whether a is sure to open every project there will
@@ -117,6 +121,35 @@ func within[T any](items []T, opens func(string) bool, project func(T) string) [
 		}
 	}
 	return kept
+}
+
+// The reads that decide about a quota. Each leaves out the same projects as the
+// list for display below it, and says when it could not read them all.
+
+func (c countedFor) ProjectOwners(ctx context.Context) (map[string]string, error) {
+	owners, err := c.Repository.ProjectOwners(ctx)
+	kept := make(map[string]string, len(owners))
+	for id, owner := range owners {
+		if c.opens(id) {
+			kept[id] = owner
+		}
+	}
+	return kept, err
+}
+
+func (c countedFor) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
+	runs, err := c.Repository.RunsContext(ctx)
+	return within(runs, c.opens, func(item api.PipelineRun) string { return item.ProjectID }), err
+}
+
+func (c countedFor) FunctionsContext(ctx context.Context) ([]api.Function, error) {
+	functions, err := c.Repository.FunctionsContext(ctx)
+	return within(functions, c.opens, func(item api.Function) string { return item.ProjectID }), err
+}
+
+func (c countedFor) AgentsContext(ctx context.Context) ([]api.Agent, error) {
+	agents, err := c.Repository.AgentsContext(ctx)
+	return within(agents, c.opens, func(item api.Agent) string { return item.ProjectID }), err
 }
 
 func (c countedFor) Projects() []api.Project {
@@ -310,6 +343,12 @@ func (q accessQuestion) projectLimit() accessLimit {
 // quotaLimit is the answer of a quota that was counted on q.counted.
 func (q accessQuestion) quotaLimit(name string, err error) accessLimit {
 	limit := accessLimit{Name: name, Passed: err == nil, Reason: "Within the quota."}
+	if errors.Is(err, store.ErrUnavailable) {
+		// The route refuses such a request too, and asks to try again.
+		log.Printf("simulator: counting for %q failed: %q", name, err.Error())
+		limit.Reason = "What this person uses could not be read, so the quota was not checked. Try again."
+		return limit
+	}
 	if err != nil {
 		limit.Reason = "Quota: " + err.Error() + "."
 	}
@@ -543,7 +582,7 @@ func (q accessQuestion) routes() []accessRoute {
 	case policy.LogsRead:
 		return []accessRoute{
 			q.route("Run details", get, "/api/v1/pipelines/runs/{id}", q.also(policy.PipelineRead)...),
-			q.route("Log search", get, "/api/v1/logs", project),
+			q.route("Log search", get, "/api/v1/logs", with(q.also(policy.PipelineRead), project)...),
 		}
 	case policy.ModelRead:
 		return []accessRoute{q.route("Models", get, "/api/v1/models", project)}

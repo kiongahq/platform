@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -127,6 +128,13 @@ func (s *lookupStore) ReadDocuments(kind string) ([]json.RawMessage, error) {
 	return s.Repository.ReadDocuments(kind)
 }
 
+func (s *lookupStore) ReadDocumentsTogether(kinds ...string) ([]store.Document, error) {
+	if err := cmp.Or(s.listErr, s.documentsErr); err != nil {
+		return nil, err
+	}
+	return s.Repository.ReadDocumentsTogether(kinds...)
+}
+
 var errLookup = errors.New("connection refused")
 
 func newLookupFixture(t *testing.T) (tokenFixture, *lookupStore) {
@@ -240,7 +248,7 @@ func TestScheduleOwnerProfileUnreadable(t *testing.T) {
 	data := store.New()
 	definition := scheduledDefinition(t, data, "admin")
 	s := &Server{store: &lookupStore{Repository: data, err: errLookup}}
-	if _, err := s.submitScheduledRun(context.Background(), definition, time.Now()); err == nil || !strings.Contains(err.Error(), "could not read the access profile") {
+	if _, err := s.submitScheduledRun(context.Background(), definition, time.Now()); err == nil || !strings.Contains(err.Error(), "the access of schedule owner") {
 		t.Fatalf("schedule ran with an unreadable owner profile: %v", err)
 	}
 }

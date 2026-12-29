@@ -113,6 +113,10 @@ exists. An administrator or operator without attached policies gets the full
 count without that note, and so does the person when they really ask for
 capacity: the routes always count everything.
 
+When the records that a quota counts cannot be read, the limit is not passed and
+its reason asks to try again. The route answers `503 unavailable` then, not
+`403 quota_exceeded`, and creates nothing.
+
 A resource is read as the routes read it. `kionga:user/%20ada%20` and
 `kionga:user/%61da` are both `kionga:user/ada`, and `decision` names that one.
 

@@ -264,6 +264,10 @@ func (s *Store) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
 	return s.Runs(), unavailable(ctx.Err())
 }
 
+func (s *Store) FunctionsContext(ctx context.Context) ([]api.Function, error) {
+	return s.Functions(), unavailable(ctx.Err())
+}
+
 func (s *Store) AgentsContext(ctx context.Context) ([]api.Agent, error) {
 	return s.Agents(), unavailable(ctx.Err())
 }

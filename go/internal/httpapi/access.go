@@ -243,13 +243,21 @@ func enforceProjectQuota(repository store.Repository, value auth.Principal) erro
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
-	if err != nil || access.Compute.MaxProjects == 0 {
-		return errors.New("no project capacity has been provisioned")
+	const none = "no project capacity has been provisioned"
+	access, err := grantOf(repository, value.Subject, none)
+	if err != nil {
+		return err
+	}
+	if access.Compute.MaxProjects == 0 {
+		return errors.New(none)
+	}
+	owners, err := repository.ProjectOwners(context.Background())
+	if err != nil {
+		return err
 	}
 	owned := 0
-	for _, project := range repository.Projects() {
-		if project.OwnerSubject == value.Subject {
+	for _, owner := range owners {
+		if owner == value.Subject {
 			owned++
 		}
 	}
@@ -647,8 +655,12 @@ func enforceFunctionQuota(repository store.Repository, value auth.Principal) err
 	if access.Compute.MaxFunctions == 0 {
 		return errors.New(none)
 	}
+	functions, err := repository.FunctionsContext(context.Background())
+	if err != nil {
+		return err
+	}
 	count := 0
-	for _, function := range repository.Functions() {
+	for _, function := range functions {
 		if function.OwnerSubject == value.Subject {
 			count++
 		}

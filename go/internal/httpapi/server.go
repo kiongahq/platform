@@ -648,7 +648,7 @@ func (s *Server) upsertPipelineDefinition(w http.ResponseWriter, r *http.Request
 
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	if err := enforceProjectQuota(s.store, principal(r)); err != nil {
-		writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
+		writeOverGrant(w, "quota_exceeded", err)
 		return
 	}
 	var req api.CreateProjectRequest

@@ -50,7 +50,7 @@ type Repository interface {
 	Project(string) (api.Project, error)
 	SetProjectRepository(string, api.SetProjectRepositoryRequest, string) (api.Project, error)
 	Runs() []api.PipelineRun
-	// RunsContext is Runs, but returns ErrUnavailable when they cannot be read.
+	// RunsContext is Runs, but returns ErrUnavailable when they cannot all be read.
 	// Use it when a missing run would allow something.
 	RunsContext(context.Context) ([]api.PipelineRun, error)
 	PipelineDefinitions() []api.PipelineDefinition
@@ -58,6 +58,8 @@ type Repository interface {
 	UpsertPipelineDefinition(string, api.UpsertPipelineDefinitionRequest, string) (api.PipelineDefinition, error)
 	SetPipelineTriggerState(string, int, TriggerState) (api.PipelineDefinition, error)
 	Functions() []api.Function
+	// FunctionsContext is Functions, but returns ErrUnavailable like RunsContext.
+	FunctionsContext(context.Context) ([]api.Function, error)
 	// Function returns one function, ErrNotFound, or the read error, so a
 	// caller deciding access never mistakes a failed read for "none".
 	Function(string) (api.Function, error)

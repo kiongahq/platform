@@ -376,7 +376,13 @@ func (p *Postgres) ListDocuments(kind string) []json.RawMessage {
 func (p *Postgres) AllDocuments(kind string) ([]json.RawMessage, error) { return p.ReadDocuments(kind) }
 
 func (p *Postgres) ReadDocuments(kind string) ([]json.RawMessage, error) {
-	return readJSON(context.Background(), p.pool, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
+	return p.readDocuments(context.Background(), p.pool, kind)
+}
+
+func (p *Postgres) readDocuments(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, kind string) ([]json.RawMessage, error) {
+	return readJSON(ctx, db, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 ORDER BY created_at DESC`, p.tenant, kind)
 }
 
 // ReadDocumentsTogether is one statement, because PostgreSQL gives each
