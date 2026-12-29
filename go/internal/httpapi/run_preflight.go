@@ -300,14 +300,19 @@ func (s *Server) preflight(a *authorizer, req api.SubmitPipelineRequest) Preflig
 	}
 	effective := ApplyNodeOverrides(definition.Jobs, &overrides)
 	if overrides.RerunFromRunID != "" {
-		previous, err := s.store.Run(overrides.RerunFromRunID)
+		// Access is decided for the flow and before the run is read, so that no
+		// answer depends on whether a run that the caller may not read exists.
+		access := a.check(policy.PipelineRead, definitionResource(definition))
+		previous, err := api.PipelineRun{}, error(store.ErrNotFound)
+		if access.Allowed {
+			previous, err = s.store.Run(overrides.RerunFromRunID)
+		}
 		switch {
+		case access.DecidedBy == decidedUnavailable:
+			result.unread("rerun from failure", "The platform could not check your access to the previous run.", errAccessUnread)
 		case err != nil && !errors.Is(err, store.ErrNotFound):
 			result.unread("rerun from failure", "The platform could not read the previous run.", err)
-		case err == nil && previous.ProjectID == req.ProjectID && a.check(policy.PipelineRead, runResource(previous)).DecidedBy == decidedUnavailable:
-			result.unread("rerun from failure", "The platform could not check your access to the previous run.", errAccessUnread)
-		// A run that the caller may not read gets the answer of one that is not
-		// there, before anything about it is compared or reported.
+		// The run can be of another flow, which the caller may not read.
 		case err != nil || previous.ProjectID != req.ProjectID || !a.allowed(policy.PipelineRead, runResource(previous)):
 			result.add("rerun from failure", "fail", "The previous run was not found in this project.")
 		case previous.DefinitionID != definition.ID:

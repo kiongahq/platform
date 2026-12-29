@@ -944,13 +944,25 @@ func TestRerunTellsNothingAboutARunThatTheCallerMayNotRead(t *testing.T) {
 		t.Fatalf("a reader with other parameters: %d %s", code, body)
 	}
 
-	statements := []policy.Statement{{Sid: "Hide", Effect: policy.Deny, Actions: []string{policy.PipelineRead}, Resources: []string{"*"}}}
-	if _, err := store.CreatePolicy(f.repo, policy.Policy{ID: "hide", Name: "Hide", Statements: statements}, "admin"); err != nil {
-		t.Fatal(err)
+	hide := func(id, resource string) {
+		statements := []policy.Statement{{Sid: "Hide", Effect: policy.Deny, Actions: []string{policy.PipelineRead}, Resources: []string{resource}}}
+		if _, err := store.CreatePolicy(f.repo, policy.Policy{ID: id, Name: id, Statements: statements}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Attach(f.repo, id, store.PrincipalUser, "eve", "admin"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := store.Attach(f.repo, "hide", store.PrincipalUser, "eve", "admin"); err != nil {
-		t.Fatal(err)
+	// This flow can be read, the flow of the run that is named cannot.
+	if _, body := ask(check, f.failed.ID, "monday"); !strings.Contains(body, "used a different flow") {
+		t.Fatalf("a reader of both flows: %s", body)
 	}
+	hide("hide-other", policy.PipelineResource(f.p1, f.flow.ID))
+	_, other := ask(check, f.failed.ID, "monday")
+	if _, missing := ask(check, "run-not-there", "monday"); other != missing || !strings.Contains(missing, "was not found in this project") {
+		t.Errorf("a run of a hidden flow: %s, want %s", other, missing)
+	}
+	hide("hide-all", "*")
 	before := len(f.repo.Runs())
 	for path, want := range map[string]int{check: http.StatusOK, start: http.StatusUnprocessableEntity} {
 		for _, day := range []string{"monday", "tuesday"} {
@@ -969,12 +981,22 @@ func TestRerunTellsNothingAboutARunThatTheCallerMayNotRead(t *testing.T) {
 		t.Errorf("%d runs were started", after-before)
 	}
 
+	// The hidden run is not even read: one whose record is damaged is missing too.
+	traced := &tracedStore{Store: f.repo}
+	traced.fail(0, "run")
+	damaged := &Server{store: traced}
+	if result := damaged.preflight(caller(damaged, f.person), api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID, Overrides: &api.RunOverrides{RerunFromRunID: failed}}); failures(result) != "rerun from failure: The previous run was not found in this project." {
+		t.Errorf("a damaged run that is hidden: %s", failures(result))
+	}
+
 	// A decision that could not be made is no answer about the run.
 	server := &Server{store: f.repo}
-	unsure := caller(server, f.person)
-	unsure.unavailable = true
-	result := server.preflight(unsure, api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID, Overrides: &api.RunOverrides{RerunFromRunID: failed}})
-	if result.Allowed || result.unavailable == nil || len(result.ReusedNodes) != 0 || !strings.Contains(failures(result), "could not check your access to the previous run. Try again.") {
-		t.Errorf("without a decision: %v %s", result.ReusedNodes, failures(result))
+	for _, id := range []string{failed, "run-not-there"} {
+		unsure := caller(server, f.person)
+		unsure.unavailable = true
+		result := server.preflight(unsure, api.SubmitPipelineRequest{ProjectID: f.p1, DefinitionID: flow.ID, Overrides: &api.RunOverrides{RerunFromRunID: id}})
+		if result.Allowed || result.unavailable == nil || len(result.ReusedNodes) != 0 || failures(result) != "rerun from failure: The platform could not check your access to the previous run. Try again." {
+			t.Errorf("%s without a decision: %v %s", id, result.ReusedNodes, failures(result))
+		}
 	}
 }

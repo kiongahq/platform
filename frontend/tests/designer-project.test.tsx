@@ -181,7 +181,8 @@ test("an import that takes long asks before it replaces what was done meanwhile"
   fireEvent.change(project(), { target: { value: "p1" } });
   await finish();
   assert.equal(questions, 2);
-  assert.equal(view.container.querySelectorAll(".design-node").length, 2);
+  // The canvas draws its nodes in a later render.
+  await waitFor(() => assert.equal(view.container.querySelectorAll(".design-node").length, 2));
   assert.equal(project().value, "p1", "the import went to the project chosen before");
   // A file that is read after the person left changes no address.
   finish = choose();
