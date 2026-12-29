@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // These masks are for somebody who decides about a command. They say that more
@@ -32,6 +33,10 @@ var masked = strings.NewReplacer("\x01", hiddenMore, "\x02", hiddenRest, "\x03",
 // A secret is hidden alone only when the text up to its end can be read in one
 // way. Everything else goes from the secret to the end of the text: a guess about
 // escaped quotes or a command in the middle of a value would break a rule.
+//
+// It knows a secret by its name: in an option, a header, and each way in which a
+// shell sets a variable. It cannot know that a program takes a secret without a
+// name, as in "login me private".
 func Shown(text string) string {
 	for _, value := range known() {
 		text = strings.ReplaceAll(text, value, Mask)
@@ -60,6 +65,9 @@ func Shown(text string) string {
 		separator = separator[strings.LastIndexAny(separator, "]\x03")+1:] // TOKEN[0]= is read as TOKEN=
 		rest := text[start:]
 		word := rest[:len(rest)-len(strings.TrimLeft(rest, letters))]
+		if substring(text, at) {
+			continue
+		}
 		sign, alone := ownSign(at[2] >= 0, separator)
 		if sign == 0 && rest == "" || Plain(name, word) && ends.MatchString(rest[len(word):]) {
 			continue
@@ -203,7 +211,7 @@ func brokenOption(text string) int {
 		}
 		return at
 	}
-	from = min(from, origin(hiddenOption(joined)), origin(unclearSubscript(joined)), origin(unclearExpansion(joined)))
+	from = min(from, origin(hiddenOption(joined)), origin(unclearSubscript(joined)), origin(unclearExpansion(joined)), origin(setting(joined)))
 	if !mayName(joined) {
 		return from
 	}
@@ -286,7 +294,7 @@ func cutPatterns(text string) (string, bool) {
 			break
 		}
 	}
-	from = min(from, hiddenOption(text), brokenOption(text), unclearSubscript(text), unclearExpansion(text))
+	from = min(from, hiddenOption(text), brokenOption(text), unclearSubscript(text), unclearExpansion(text), setting(text))
 	return text[:from], from < len(text)
 }
 
@@ -325,7 +333,7 @@ func unclearSubscript(text string) int {
 var (
 	// arithmetic matches the start of what a shell calculates. A value in it can
 	// change another variable.
-	arithmetic = regexp.MustCompile(`\((?:\\\r?\n)*\(|\blet\s|\s-[A-Za-z]*i[A-Za-z]*\s|[\w$]\[|\$\{\w+:`)
+	arithmetic = regexp.MustCompile(`\[\[|\((?:\\\r?\n)*\(|\blet\s|\s-[A-Za-z]*i[A-Za-z]*\s|[\w$]\[|\$\{\w+:`)
 	// number matches a value that changes nothing.
 	number = regexp.MustCompile(`^(?:|[\w\x03]+["']*|"[\w \x03]*"|'[\w \x03]*')(?:$|[\s)\]};&|])`)
 	// expanded matches the start of ${TOKEN}, up to the end of a secret name.
@@ -347,10 +355,42 @@ func unclearExpansion(text string) int {
 		start := at[1] + len(subscript)
 		switch rest := text[start:]; {
 		case rest == "":
-		case removal.MatchString(rest):
+		case removal.MatchString(rest), offset.MatchString(rest):
 		case strings.IndexByte("-=+?:/", rest[0]) >= 0,
 			rest[0] == '[' && readSubscript.FindString(rest) == "" && operated.MatchString(rest):
 			return start
+		}
+	}
+	return len(text)
+}
+
+// secretWord is the name of a variable or a setting. An option starts with a dash.
+const secretWord = `["'\\]*((?:[\w./:][\w./:-]*?)?(?:` + secretNames + `|authorization|cookies?)[\w.-]*)` + subscripts + `["'\\]*`
+
+// settings matches a command that sets a secret variable without =, up to what it
+// can set it to: printf -v TOKEN %s a, set -x TOKEN a, git config x.token a, and
+// read TOKEN <<< a.
+var settings = regexp.MustCompile(`(?i)(?:\bprintf\s[^;&|\n]*?-v["'\\]*\s*|(?:\b(?:set|setx|setenv)|\bgit\s+config)\s(?:[^;&|\n]*?\s)??)` + secretWord + `[ \t]+[^\s;&|)]` +
+	`|\b(?:read|mapfile|readarray)\s(?:[^;&|\n]*?\s)??` + secretWord + `[^;&|\n]*?<<`)
+
+// setting returns where the text behind the first of these starts.
+func setting(text string) int {
+	small := strings.ToLower(text)
+	if !mayName(text) || !slices.ContainsFunc([]string{"printf", "set", "config", "read", "mapfile"}, func(word string) bool { return strings.Contains(small, word) }) {
+		return len(text) // the pattern is slow
+	}
+	for _, at := range settings.FindAllStringSubmatchIndex(text, -1) {
+		if at[4] >= 0 {
+			if Key(text[at[4]:at[5]]) {
+				return at[1]
+			}
+			continue
+		}
+		_, size := utf8.DecodeLastRuneInString(text[:at[1]])
+		name, rest := text[at[2]:at[3]], text[at[1]-size:]
+		word := rest[:len(rest)-len(strings.TrimLeft(rest, letters))]
+		if Key(name) && !(Plain(name, word) && ends.MatchString(rest[len(word):])) {
+			return at[1] - size
 		}
 	}
 	return len(text)

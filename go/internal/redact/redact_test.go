@@ -107,6 +107,7 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 		"x ${TOKEN-private} next":                              "x ${TOKEN-[REDACTED]} next",
 		"x ${TOKEN[0]:=a${X}b} next":                           "x ${TOKEN[0]:=[REDACTED]} next",
 		"x ${TOKEN} ${#TOKEN} ${TOKEN%%.*} ${TOKENS[@]} next":  "x ${TOKEN} ${#TOKEN} ${TOKEN%%.*} ${TOKENS[@]} next",
+		"x ${TOKEN:0:4} ${#TOKEN} y":                           "x ${TOKEN:0:4} ${#TOKEN} y",
 		"COOKIE[0]+=abc deploy production --force":             "COOKIE[0]+=[REDACTED] deploy production --force",
 		"COOKIE=abc deploy production --force":                 "COOKIE=[REDACTED] deploy production --force",
 		"cookie=a=b; session=private; deploy":                  "cookie=[REDACTED]; deploy",
@@ -139,6 +140,15 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 	} {
 		if got := With(text, nil); got != want {
 			t.Errorf("%q became %q, want %q", text, got, want)
+		}
+	}
+}
+
+// Only a shell variable has a part that is read: ${TOKEN:12}.
+func TestANumberBehindANameIsHidden(t *testing.T) {
+	for _, text := range []string{"x {token:1234} y", "token:1234}"} {
+		if log, shown := With(text, nil), Shown(text); strings.Contains(log+shown, "1234") {
+			t.Errorf("%q became %q and %q", text, log, shown)
 		}
 	}
 }

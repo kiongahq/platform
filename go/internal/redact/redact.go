@@ -208,6 +208,16 @@ func mayAttachHeader(text string) bool {
 	return strings.HasPrefix(text, "-H") || strings.HasPrefix(name, "--") && strings.HasSuffix(name, "header")
 }
 
+// offset matches the part of a variable that is read: ${TOKEN:0:4}.
+var offset = regexp.MustCompile(`^:(?:[0-9]+| +-?[0-9]+)(?::[ -]*[0-9]+)?\}`)
+
+// substring reports whether a match of assignment is a variable of which a shell
+// reads a part.
+func substring(text string, at []int) bool {
+	before := strings.TrimRight(text[:at[0]], "!#")
+	return strings.HasSuffix(before, "${") && offset.MatchString(text[at[8]:])
+}
+
 // inlineName returns the name that text starts with, when =, += or a colon with
 // any space follows it, and what follows: also NAME[0]=, with up to 64 characters
 // in the brackets. An argument can have very many names, so this is no pattern.
@@ -303,6 +313,9 @@ func maskAssignments(text string) string {
 			if at[2] < 0 || !optionValue(name, next) {
 				continue // ordinary words, or an option without a value
 			}
+		}
+		if substring(text, at) {
+			continue
 		}
 		assigned := strings.TrimPrefix(strings.TrimSpace(separator[strings.LastIndexByte(separator, ']')+1:]), "+") == "="
 		ends.countQuotes(text, at[0])
