@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -43,8 +42,6 @@ type faultyStore struct {
 	broken atomic.Pointer[func(kind, id string) bool]
 	before atomic.Pointer[func(ctx context.Context, action, id string)] // called before every write
 }
-
-var errStoreDown = errors.New("the database is unavailable")
 
 func (s *faultyStore) fail(broken func(kind, id string) bool) { s.broken.Store(&broken) }
 

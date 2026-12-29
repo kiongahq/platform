@@ -179,7 +179,7 @@ type tracedStore struct {
 	raw     bool // failures are the database's own, without ErrUnavailable
 }
 
-var errRunStoreDown = errors.New("connection to db-7.internal lost")
+var errStoreDown = errors.New("connection to db-7.internal lost")
 
 func (c *tracedStore) fail(partial int, what ...string) {
 	c.mu.Lock()
@@ -197,7 +197,7 @@ func (c *tracedStore) failure(what string) error {
 		return errStoreDown
 	}
 	if c.failing[what] {
-		return fmt.Errorf("%w: %w", store.ErrUnavailable, errRunStoreDown)
+		return fmt.Errorf("%w: %w", store.ErrUnavailable, errStoreDown)
 	}
 	return nil
 }
