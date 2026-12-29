@@ -303,9 +303,7 @@ func (r *ImageBuildReconciler) stopped(ctx context.Context, build *kiongav1.Kion
 	}
 	// Until its controller has seen that it is suspended, a Job can create a pod.
 	// Kubernetes can count a pod that was stopped as failed.
-	settled := slices.ContainsFunc([]batchv1.JobConditionType{batchv1.JobSuspended, batchv1.JobFailureTarget, batchv1.JobFailed}, func(kind batchv1.JobConditionType) bool {
-		return jobFinished(job, kind)
-	})
+	settled := jobFinished(job, batchv1.JobSuspended) || jobFailure(job) != nil
 	return "", settled && !slices.ContainsFunc(pods, func(pod corev1.Pod) bool {
 		return pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed
 	}), nil
@@ -355,7 +353,7 @@ func (r *ImageBuildReconciler) follow(ctx context.Context, build *kiongav1.Kiong
 			return ctrl.Result{RequeueAfter: imageBuildPoll}, nil
 		}
 		return ctrl.Result{}, invalid("NoDigest", "the build finished without reporting an image digest; start a new build")
-	case jobFinished(job, batchv1.JobFailed) && !stopping:
+	case jobFailure(job) != nil && !stopping:
 		reason, message, err := r.failure(ctx, job)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -400,7 +398,8 @@ func (r *ImageBuildReconciler) follow(ctx context.Context, build *kiongav1.Kiong
 
 // ahead counts the image builds that hold or are owed a slot before this one:
 // every unfinished build Job, and every older build still waiting. A build that
-// Kubernetes refuses to start holds nobody up. Jobs are read live and one worker reconciles, so two builds never take one slot.
+// Kubernetes refuses to start holds nobody up. Jobs are read live and one worker
+// reconciles, so two builds never take one slot.
 func (r *ImageBuildReconciler) ahead(ctx context.Context, build *kiongav1.KiongaImageBuild) (int, error) {
 	var jobs batchv1.JobList
 	if err := r.Live.List(ctx, &jobs, client.InNamespace(build.Namespace), client.HasLabels{ImageBuildLabel}); err != nil {
@@ -408,7 +407,13 @@ func (r *ImageBuildReconciler) ahead(ctx context.Context, build *kiongav1.Kionga
 	}
 	busy := map[string]bool{}
 	for i := range jobs.Items {
-		if job := &jobs.Items[i]; !jobFinished(job, batchv1.JobComplete) && !jobFinished(job, batchv1.JobFailed) {
+		job := &jobs.Items[i]
+		if jobFinished(job, batchv1.JobComplete) || jobFinished(job, batchv1.JobFailed) {
+			continue
+		}
+		// The pod of a build that failed still ends. One on a node that is gone never
+		// does, and would hold the slot for good.
+		if failure := jobFailure(job); failure == nil || r.now().Sub(failure.LastTransitionTime.Time) < imageBuildStop {
 			busy[job.Labels[ImageBuildLabel]] = true
 		}
 	}
@@ -686,10 +691,8 @@ func buildPods(ctx context.Context, reader client.Reader, job *batchv1.Job) ([]c
 
 // failure says in words why a build Job failed.
 func (r *ImageBuildReconciler) failure(ctx context.Context, job *batchv1.Job) (string, string, error) {
-	for _, condition := range job.Status.Conditions {
-		if condition.Type == batchv1.JobFailed && condition.Reason == batchv1.JobReasonDeadlineExceeded {
-			return "BuildTimedOut", "the build was stopped: it took longer than an hour", nil
-		}
+	if condition := jobFailure(job); condition != nil && condition.Reason == batchv1.JobReasonDeadlineExceeded {
+		return "BuildTimedOut", "the build was stopped: it took longer than an hour", nil
 	}
 	pods, err := buildPods(ctx, r.Live, job)
 	if err != nil {

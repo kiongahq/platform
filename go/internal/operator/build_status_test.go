@@ -75,6 +75,27 @@ func servingSourceApplication(t *testing.T) (client.Client, *WorkloadReconciler,
 	return c, reconciler, source
 }
 
+// Kubernetes says that a Job fails before its pod has stopped, and on a node that
+// is gone nothing else follows.
+func TestApplicationImageBuildOnALostNodeFails(t *testing.T) {
+	source := &kiongav1.SourceSpec{Git: "https://github.com/acme/billing.git", Ref: "main"}
+	c := testClient(testScheme(t), application("billing", kiongav1.WorkloadSpec{Source: source, Visibility: kiongav1.VisibilityInternal}))
+	reconciler := applicationReconciler(c, false)
+	reconcileOnce(t, reconciler, "billing")
+	var job batchv1.Job
+	get(t, c, BuildJobName("billing", SourceHash(source, "")), &job)
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Message: "Job was active longer than specified deadline"}}
+	if err := c.Status().Update(context.Background(), &job); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, reconciler, "billing")
+	var stored kiongav1.KiongaApplication
+	get(t, c, "billing", &stored)
+	if build := stored.Status.LastBuild; build.Phase != "Failed" || build.Message != "the build failed: Job was active longer than specified deadline" || stored.Status.Phase != "Failed" {
+		t.Fatalf("status: %#v, build %#v", stored.Status, build)
+	}
+}
+
 func podTemplate(t *testing.T, c client.Client) corev1.PodTemplateSpec {
 	t.Helper()
 	var deployment appsv1.Deployment

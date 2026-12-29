@@ -141,14 +141,12 @@ func (r *WorkloadReconciler) resolveImage(ctx context.Context, object client.Obj
 		build.Image = BuildRepository(r.Config.Build.Registry, object.GetNamespace(), object.GetName()) + "@" + digest
 		r.setBuildCondition(object, status, metav1.ConditionTrue, "Built", "built "+build.Image)
 		return build.Image, nil
-	case jobFinished(&job, batchv1.JobFailed):
+	case jobFailure(&job) != nil:
 		now := r.now()
 		build.CompletedAt = &now
 		build.Phase, build.Message = "Failed", "the build failed; see the logs of Job "+name
-		for _, condition := range job.Status.Conditions {
-			if condition.Type == batchv1.JobFailed && condition.Message != "" {
-				build.Message = "the build failed: " + condition.Message
-			}
+		if reason := jobFailure(&job).Message; reason != "" {
+			build.Message = "the build failed: " + reason
 		}
 		r.setBuildCondition(object, status, metav1.ConditionFalse, "BuildFailed", build.Message)
 		return current, nil
@@ -187,6 +185,18 @@ func unbuiltSource(spec *kiongav1.WorkloadSpec, status *kiongav1.WorkloadStatus,
 
 func (r *WorkloadReconciler) setBuildCondition(object client.Object, status *kiongav1.WorkloadStatus, value metav1.ConditionStatus, reason, message string) {
 	apimeta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: ConditionBuild, Status: value, Reason: reason, Message: message, ObservedGeneration: object.GetGeneration()})
+}
+
+// jobFailure returns the condition that says why a Job failed, or nil. From
+// Kubernetes 1.31 on FailureTarget says it first. Failed follows once the pod
+// has stopped, which a node that is gone never reports.
+func jobFailure(job *batchv1.Job) *batchv1.JobCondition {
+	for i, condition := range job.Status.Conditions {
+		if (condition.Type == batchv1.JobFailed || condition.Type == batchv1.JobFailureTarget) && condition.Status == corev1.ConditionTrue {
+			return &job.Status.Conditions[i]
+		}
+	}
+	return nil
 }
 
 func jobFinished(job *batchv1.Job, kind batchv1.JobConditionType) bool {

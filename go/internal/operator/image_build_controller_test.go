@@ -479,6 +479,53 @@ func TestImageBuildsWaitForASlotOldestFirst(t *testing.T) {
 	imageJob(t, limit.Client, "solo")
 }
 
+// A node that is gone never says that a pod has stopped, so Kubernetes says that
+// the Job fails and never that it has. The build ends, and its slot is free once
+// the pod had time to stop.
+func TestImageBuildOnALostNodeEndsAndFreesItsSlot(t *testing.T) {
+	c := testClient(testScheme(t), inlineBuild("lost-1", 1), inlineBuild("next-1", 2))
+	now := imageBuildEpoch.Add(time.Hour)
+	reconciler := imageReconciler(c, 1)
+	reconciler.Now = func() time.Time { return now }
+	reconcileOnce(t, reconciler, "lost-1")
+	addBuildPod(t, c, "lost-1", corev1.PodStatus{Phase: corev1.PodRunning})
+	job := imageJob(t, c, "lost-1")
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonDeadlineExceeded, LastTransitionTime: metav1.NewTime(now)}}
+	if err := c.Status().Update(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, reconciler, "lost-1")
+	if status := storedBuild(t, c, "lost-1").Status; status.Phase != kiongav1.ImageBuildFailed || condition(status.Conditions, ConditionBuild).Reason != "BuildTimedOut" {
+		t.Fatalf("status: %+v", status)
+	}
+	next := func() string {
+		reconcileOnce(t, reconciler, "next-1")
+		return storedBuild(t, c, "next-1").Status.Phase
+	}
+	now = now.Add(imageBuildStop - time.Second)
+	if phase := next(); phase != kiongav1.ImageBuildPending {
+		t.Fatalf("the pod can still work: %s", phase)
+	}
+	now = now.Add(time.Second)
+	if phase := next(); phase != kiongav1.ImageBuildRunning {
+		t.Fatalf("the slot is free: %s", phase)
+	}
+}
+
+// Once the Job has failed, its pod has stopped, and nothing holds the slot.
+func TestFailedImageBuildFreesItsSlotAtOnce(t *testing.T) {
+	c := testClient(testScheme(t), inlineBuild("failed-1", 1), inlineBuild("next-1", 2))
+	reconciler := imageReconciler(c, 1)
+	reconciler.Now = func() time.Time { return imageBuildEpoch.Add(time.Hour) }
+	reconcileOnce(t, reconciler, "failed-1")
+	setJob(t, c, "failed-1", batchv1.JobFailureTarget, batchv1.JobFailed)
+	reconcileOnce(t, reconciler, "failed-1")
+	reconcileOnce(t, reconciler, "next-1")
+	if phase := storedBuild(t, c, "next-1").Status.Phase; phase != kiongav1.ImageBuildRunning {
+		t.Fatalf("the slot is free: %s", phase)
+	}
+}
+
 // The start is written down before the Job exists. When it cannot be written,
 // nothing runs.
 func TestImageBuildRecordsItsStartBeforeTheJob(t *testing.T) {
