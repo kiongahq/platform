@@ -85,7 +85,8 @@ func Shown(text string) string {
 			line:   kind != "" && kind != separator || strings.HasSuffix(kind, ":"),
 			header: strings.HasSuffix(kind, ":"),
 			// TOKEN= deploy runs deploy.
-			more: dashed || alone || strings.Contains(separator, "\n") || strings.HasSuffix(kind, "=") && separator != kind && strings.IndexByte("=+", separator[0]) >= 0,
+			more: dashed || alone || strings.Contains(separator, "\n") || strings.HasSuffix(kind, "=") && separator != kind && strings.IndexByte("=+", separator[0]) >= 0 ||
+				at[2] < 0 && strings.HasSuffix(kind, "=") && strings.HasPrefix(rest, "="), // a comparison: token[0]==0
 		}
 		if alone && rest != "" {
 			v.start = at[1]
@@ -200,7 +201,7 @@ func brokenOption(text string) int {
 		}
 		return at
 	}
-	from = min(from, origin(hiddenOption(joined)), origin(unclearSubscript(joined)))
+	from = min(from, origin(hiddenOption(joined)), origin(unclearSubscript(joined)), origin(unclearExpansion(joined)))
 	if !mayName(joined) {
 		return from
 	}
@@ -283,7 +284,7 @@ func cutPatterns(text string) (string, bool) {
 			break
 		}
 	}
-	from = min(from, hiddenOption(text), brokenOption(text), unclearSubscript(text))
+	from = min(from, hiddenOption(text), brokenOption(text), unclearSubscript(text), unclearExpansion(text))
 	return text[:from], from < len(text)
 }
 
@@ -309,7 +310,37 @@ func unclearSubscript(text string) int {
 		from += at[1] - 1
 		from += len(clearSubscripts.FindString(text[from:]))
 		if from < end && text[from] == '[' {
-			return from
+			read := readSubscript.FindString(text[from:])
+			if read == "" {
+				return from
+			}
+			from += len(read)
+		}
+	}
+	return len(text)
+}
+
+var (
+	// expanded matches the start of ${TOKEN}, up to the end of a secret name.
+	expanded = regexp.MustCompile(`\$\{[!#]?(?i:\w*(?:` + secretNames + `|authorization|cookies?)\w*)`)
+	// readSubscript matches a subscript that is only read: [$((i+1))]}.
+	readSubscript = regexp.MustCompile("^\\[(?:[^\\[\\]{}()\"'\\\\`]|\\$?\\(\\([^\\[\\]{}()\"'\\\\`]*\\)\\))*\\]\\}")
+	// operated matches the end of a subscript with an operator behind it.
+	operated = regexp.MustCompile(`\][-=+?/:]`)
+)
+
+// unclearExpansion returns where the text starts that a shell uses in place of
+// the first secret variable, as in ${TOKEN-a}, ${TOKEN[0]:=a} and ${TOKEN/x/a}.
+// ${TOKEN:-a} and ${TOKEN=a} are found as a name and its value.
+func unclearExpansion(text string) int {
+	for _, at := range expanded.FindAllStringIndex(text, -1) {
+		subscript := clearSubscripts.FindString(text[at[1]:])
+		start := at[1] + len(subscript)
+		switch rest := text[start:]; {
+		case rest == "":
+		case strings.IndexByte("-+?/", rest[0]) >= 0, rest[0] == ':' && subscript != "",
+			rest[0] == '[' && readSubscript.FindString(rest) == "" && operated.MatchString(rest):
+			return start
 		}
 	}
 	return len(text)

@@ -104,6 +104,9 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 		// Known: this looks like "token <credential>".
 		"deploy --use-token production-europe":                 "deploy --use-token [REDACTED]",
 		"password=abc,user=bob, city=Nairobi":                  "password=[REDACTED],user=bob, city=Nairobi",
+		"x ${TOKEN-private} next":                              "x ${TOKEN-[REDACTED]} next",
+		"x ${TOKEN[0]:=a${X}b} next":                           "x ${TOKEN[0]:=[REDACTED]} next",
+		"x ${TOKEN} ${#TOKEN} ${TOKEN%%.*} ${TOKENS[@]} next":  "x ${TOKEN} ${#TOKEN} ${TOKEN%%.*} ${TOKENS[@]} next",
 		"COOKIE[0]+=abc deploy production --force":             "COOKIE[0]+=[REDACTED] deploy production --force",
 		"COOKIE=abc deploy production --force":                 "COOKIE=[REDACTED] deploy production --force",
 		"cookie=a=b; session=private; deploy":                  "cookie=[REDACTED]; deploy",
@@ -180,7 +183,7 @@ func TestRedactionIsStableAndFast(t *testing.T) {
 			t.Errorf("%.20q and more: %v, other text %v", text, spent, usual)
 		}
 	}
-	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "cookie=a;", "cookie=a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `, `password='x'`, `password="x"`, `token=x'y'`, `token=x\ `, `token=x\`, `token='x'"y"`, `cookie=a;b+c=d`, `token="x"}`, `token=\'`, `token="\`, `'token=x'y`} {
+	for _, part := range []string{`password='`, `password='\'`, `password="\"`, `token=\"`, `password=\\"`, "authorization: ", "cookie: a ", "cookie=a;", "cookie=a ", "--password ", "a.", `\`, "basic ", `"token":"x",`, "password=x ", "password=", "authorization=", "max_tokens=1 ", "--password -x ", "'authorization: ", "x_tokens=1}}}}}}", `password='x" `, `password='x'`, `password="x"`, `token=x'y'`, `token=x\ `, `token=x\`, `token='x'"y"`, `cookie=a;b+c=d`, `token="x"}`, `token=\'`, `token="\`, `'token=x'y`, `${TOKEN-`, `${TOKEN-a}`, `${TOKEN[0]`, `${TOKEN/`} {
 		text := strings.Repeat(part, 200_000/len(part))
 		began := time.Now()
 		once := With(text, nil)

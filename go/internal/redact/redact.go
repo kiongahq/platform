@@ -273,6 +273,11 @@ var (
 	list = regexp.MustCompile(`(?i)^(?:digest|hawk|oauth|aws4-[a-z0-9-]+)\s`)
 )
 
+// expansion finds the text that a shell uses in place of a variable, as in
+// ${TOKEN-a}, ${TOKEN[0]:=a} and ${TOKEN/x/a}. Where = or : is directly behind
+// the name, assignment has found it already.
+var expansion = regexp.MustCompile(`(\$\{[!#]?(?i:\w*(?:` + secretNames + `|authorization|cookies?)\w*)(?:[-+?]|(?:\[[^\]\n]*\])+(?::?[-+?]|:=)|(?:\[[^\]\n]*\])*/+[^/}\n]*/))(?:\$\{[^}\n]*\}|[^}\n])+`)
+
 // maskAssignments masks the values in key=value and key: value pairs whose key
 // names a secret, and keeps the key so that logs stay readable. Values are
 // found one by one, because a quoted value has no single end: \' ends a string
@@ -700,7 +705,7 @@ func With(text string, secrets []string) string {
 			text = strings.ReplaceAll(text, value, Mask)
 		}
 	}
-	return maskAssignments(maskPatterns(text, false))
+	return expansion.ReplaceAllString(maskAssignments(maskPatterns(text, false)), "${1}"+Mask)
 }
 
 // maskPatterns masks what looks like a credential. In "token deploy-to-production"

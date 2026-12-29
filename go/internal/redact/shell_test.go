@@ -244,39 +244,44 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`x --api-key '--http2 b' y`:         `x --api-key [REDACTED] [more is hidden here] y`,
 		`x --api-key -I/usr/include -Wall`:  `x --api-key ` + more + ` -Wall`,
 		// Other ways to set a name.
-		`TOKEN+=private deploy`:                      `TOKEN+=[REDACTED] deploy`,
-		`TOKEN+= deploy`:                             `TOKEN+= ` + more,
-		`TOKEN[0]=private deploy`:                    `TOKEN[0]=[REDACTED] deploy`,
-		`TOKEN[a]+="a b" deploy`:                     `TOKEN[a]+=[REDACTED] deploy`,
-		"a=(0); TOKEN[a[0]+1]=private":               "a=(0); TOKEN" + more,
-		"TOKEN[$(x --api-key private)]=public":       "TOKEN" + more,
-		"TOKEN[`x --api-key private`]=public":        "TOKEN" + more,
-		`TOKEN["]"]=private`:                         `TOKEN` + more,
-		`TOKEN[0][$(x)]=private`:                     `TOKEN[0]` + more,
-		"TOKEN[0]\\\n=private deploy":                "TOKEN[0]\\\n=" + more,
-		"TOKEN[REDACTED]=private deploy":             "TOKEN[REDACTED]=[REDACTED] deploy",
-		"TOKEN[REDACTED]+\\\n=private x":             "TOKEN[REDACTED]+\\\n=" + more,
-		"TOKEN[$(x --api-key private)][REDACTED]=1":  "TOKEN" + more,
-		"TOKEN[0][REDACTED][$(x)]=private":           "TOKEN[0][REDACTED]" + more,
-		"test token[REDACTED] == production":         "test token[REDACTED] =" + more,
-		"TOKEN[REDACTED][$(x)]=private":              "TOKEN[REDACTED]" + more,
-		"TOKEN[REDACTED][0]=private deploy":          "TOKEN[REDACTED][0]=[REDACTED] deploy",
-		"TOKEN+\\\n=private deploy":                  "TOKEN+\\\n=" + more,
-		"bash -c 'TOKEN[\"1\"]\\\n=private' x":       "bash -c 'TOKEN[\"1\"]\\\n=" + more,
-		"TOKEN=private \\\n  deploy":                 "TOKEN=[REDACTED] \\\n  deploy",
-		"TOK\\\nEN[$(x y)]=private":                  "TOK\\\nEN" + more,
-		`TOKEN["$i"]=private deploy`:                 `TOKEN["$i"]=[REDACTED] deploy`,
-		`echo ${TOKENS[$(x y)]} next`:                `echo ${TOKENS[$(x y)]} next`,
-		`test token[0] == production`:                `test token[0] =` + more,
-		`test token == production`:                   `test token =` + more,
-		`TOKEN[ 0 ]=private deploy`:                  `TOKEN[ 0 ]=[REDACTED] deploy`,
-		`TOKEN[a[0]]=private deploy`:                 `TOKEN` + more,
-		`node -e 'x["TOKEN"]["a b"]="c"; run()'`:     `node -e 'x["TOKEN"]` + more,
-		"TOKEN[0\n]=private deploy":                  "TOKEN[0\n]=[REDACTED] deploy",
-		"token [see\n]=deploy":                       "token [see\n]=deploy",
-		`x --api-key +=private y`:                    `x --api-key ` + more,
-		`python -c 'os.environ["TOKEN"]="a"; run()'`: `python -c 'os.environ["TOKEN"]=[REDACTED]; run()'`,
-		"[token]: refreshed the list":                "[token]: refreshed the list",
+		`TOKEN+=private deploy`:                         `TOKEN+=[REDACTED] deploy`,
+		`TOKEN+= deploy`:                                `TOKEN+= ` + more,
+		`TOKEN[0]=private deploy`:                       `TOKEN[0]=[REDACTED] deploy`,
+		`TOKEN[a]+="a b" deploy`:                        `TOKEN[a]+=[REDACTED] deploy`,
+		"a=(0); TOKEN[a[0]+1]=private":                  "a=(0); TOKEN" + more,
+		"TOKEN[$(x --api-key private)]=public":          "TOKEN" + more,
+		"TOKEN[`x --api-key private`]=public":           "TOKEN" + more,
+		`TOKEN["]"]=private`:                            `TOKEN` + more,
+		`TOKEN[0][$(x)]=private`:                        `TOKEN[0]` + more,
+		"TOKEN[0]\\\n=private deploy":                   "TOKEN[0]\\\n=" + more,
+		"TOKEN[REDACTED]=private deploy":                "TOKEN[REDACTED]=[REDACTED] deploy",
+		"TOKEN[REDACTED]+\\\n=private x":                "TOKEN[REDACTED]+\\\n=" + more,
+		"TOKEN[$(x --api-key private)][REDACTED]=1":     "TOKEN" + more,
+		"TOKEN[0][REDACTED][$(x)]=private":              "TOKEN[0][REDACTED]" + more,
+		"test token[REDACTED] == production":            "test token[REDACTED] =" + more,
+		"TOKEN[REDACTED][$(x)]=private":                 "TOKEN[REDACTED]" + more,
+		"TOKEN[REDACTED][0]=private deploy":             "TOKEN[REDACTED][0]=[REDACTED] deploy",
+		"TOKEN+\\\n=private deploy":                     "TOKEN+\\\n=" + more,
+		"bash -c 'TOKEN[\"1\"]\\\n=private' x":          "bash -c 'TOKEN[\"1\"]\\\n=" + more,
+		"TOKEN=private \\\n  deploy":                    "TOKEN=[REDACTED] \\\n  deploy",
+		"TOK\\\nEN[$(x y)]=private":                     "TOK\\\nEN" + more,
+		`TOKEN["$i"]=private deploy`:                    `TOKEN["$i"]=[REDACTED] deploy`,
+		`echo ${TOKENS[$(x y)]} next`:                   `echo ${TOKENS[$(x y)]} next`,
+		`(( token[0]==0 )) && echo m`:                   `(( token[0]=` + more + ` )) && echo m`,
+		`echo "${token[$((0))]}"; flags[0]=verbose`:     `echo "${token[$((0))]}"; flags[0]=verbose`,
+		`echo ${TOKENS[@]} ${#TOKEN} ${TOKEN%%.*} next`: `echo ${TOKENS[@]} ${#TOKEN} ${TOKEN%%.*} next`,
+		`x ${TOKEN-private} next`:                       `x ${TOKEN` + more,
+		`x --api-key==private deploy`:                   `x --api-key=[REDACTED] deploy`,
+		`test token[0] == production`:                   `test token[0] =` + more,
+		`test token == production`:                      `test token =` + more,
+		`TOKEN[ 0 ]=private deploy`:                     `TOKEN[ 0 ]=[REDACTED] deploy`,
+		`TOKEN[a[0]]=private deploy`:                    `TOKEN` + more,
+		`node -e 'x["TOKEN"]["a b"]="c"; run()'`:        `node -e 'x["TOKEN"]` + more,
+		"TOKEN[0\n]=private deploy":                     "TOKEN[0\n]=[REDACTED] deploy",
+		"token [see\n]=deploy":                          "token [see\n]=deploy",
+		`x --api-key +=private y`:                       `x --api-key ` + more,
+		`python -c 'os.environ["TOKEN"]="a"; run()'`:    `python -c 'os.environ["TOKEN"]=[REDACTED]; run()'`,
+		"[token]: refreshed the list":                   "[token]: refreshed the list",
 		// What only looks like a token.
 		`gh auth login --with-token --git-protocol=https`: `gh auth login --with-token --git-protocol=https`,
 		`x --with-token -Dname=abcdefghijklm y`:           `x --with-token ` + more + ` y`,
@@ -529,6 +534,32 @@ func TestStringKeepsASignThatStandsAlone(t *testing.T) {
 	} {
 		if got := String(text); got != want {
 			t.Errorf("%q became %q, want %q", text, got, want)
+		}
+	}
+}
+
+// A shell can use another text in place of a variable, or set the variable to it.
+// Neither a command nor a log shows that text.
+func TestTheDefaultOfASecretIsHidden(t *testing.T) {
+	for _, name := range []string{"TOKEN", "my_api_key", "Password"} {
+		for _, subscript := range []string{"", "[0]", "[a[0]+1]", "[$((i+1))]", "[$(x)]", Mask} {
+			for _, operator := range []string{"-", ":-", "=", ":=", "+", ":+", "?", ":?", "/a/", "//a/"} {
+				one := "${" + name + subscript + operator + "private}"
+				for _, text := range []string{`: "` + one + `"`, "x " + one + " next", "bash -c 'x " + one + "'", "x a" + one + "b"} {
+					if got := Shown(text); strings.Contains(got, "private") || !strings.Contains(got, hiddenMore) {
+						t.Errorf("Shown(%q) = %q", text, got)
+					}
+					got := With(text, nil)
+					if strings.Contains(got, "private") || With(got, nil) != got {
+						t.Errorf("With(%q) = %q", text, got)
+					}
+				}
+				for _, text := range []string{"x $\\\n" + one[1:], "x ${" + name + subscript + "\\\n" + operator + "private}"} {
+					if got := Shown(text); strings.Contains(got, "private") || !strings.Contains(got, hiddenMore) {
+						t.Errorf("Shown(%q) = %q", text, got)
+					}
+				}
+			}
 		}
 	}
 }
