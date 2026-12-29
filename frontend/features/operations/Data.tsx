@@ -3,9 +3,12 @@ import { Icon } from "@/components/ui/Icon";
 import { storageHref } from "@/components/ui/StoragePath";
 import type { MouseEvent } from "react";
 import { CodeBlock } from "@/components/ui/CodeBlock";
+import { Revision } from "@/components/ui/Revision";
+import { valueLabel } from "@/lib/labels";
+import { duration } from "@/lib/measures";
 import { useEffect, useState } from "react";
-import { request } from "@/lib/api";
 import {
+  can,
   date,
   Detail,
   encode,
@@ -13,6 +16,7 @@ import {
   has,
   items,
   Modal,
+  NotConfiguredPanel,
   State,
   Status,
   Table,
@@ -25,8 +29,7 @@ export function Features() {
   const views = useResource("/api/v1/features/views"),
     stores = useResource("/api/v1/features/stores");
   const [search, setSearch] = useState(""),
-    [selected, setSelected] = useState<RecordData | null>(null),
-    [history, setHistory] = useState<RecordData>({});
+    [selected, setSelected] = useState<RecordData | null>(null);
   useEffect(() => {
     const read = () =>
       setSearch(new URLSearchParams(location.search).get("q") || "");
@@ -34,24 +37,6 @@ export function Features() {
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, []);
-  async function open(view: RecordData) {
-    setSelected(view);
-    setHistory({});
-    const [versions, lineage] = await Promise.allSettled([
-      request(`/api/v1/features/${encode(view.name)}/versions`),
-      request(`/api/v1/features/${encode(view.name)}/lineage`),
-    ]);
-    setHistory({
-      versions:
-        versions.status === "fulfilled"
-          ? versions.value
-          : { error: versions.reason.message },
-      lineage:
-        lineage.status === "fulfilled"
-          ? lineage.value
-          : { error: lineage.reason.message },
-    });
-  }
   return (
     <>
       <label className="field">
@@ -121,7 +106,7 @@ export function Features() {
               },
             ]}
             actions={(row) => (
-              <button onClick={() => void open(row)}>Schema and lineage</button>
+              <button onClick={() => setSelected(row)}>Schema and lineage</button>
             )}
           />
         </State>
@@ -176,12 +161,23 @@ export function Features() {
               { key: "type", label: "Type" },
             ]}
           />
-          <h3>Versions</h3>
-          <Detail value={history.versions || "Loading…"} />
-          <h3>Lineage</h3>
-          <Detail value={history.lineage || "Loading…"} />
+          <FeatureHistory key={selected.name} name={selected.name} />
         </Modal>
       )}
+    </>
+  );
+}
+function FeatureHistory({ name }: { name: string }) {
+  const versions = useResource(`/api/v1/features/${encode(name)}/versions`),
+    lineage = useResource(`/api/v1/features/${encode(name)}/lineage`);
+  const shown = ({ data, error }: { data?: unknown; error: string }) =>
+    error ? { error } : (data ?? "Loading…");
+  return (
+    <>
+      <h3>Versions</h3>
+      <Detail value={shown(versions)} />
+      <h3>Lineage</h3>
+      <Detail value={shown(lineage)} />
     </>
   );
 }
@@ -245,7 +241,9 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
   const segments = prefix.split("/").filter(Boolean);
   return (
     <>
-      <section className="panel storage-browser">
+      {query.notConfigured ? (
+        <NotConfiguredPanel title="Object storage is not set up" value={query.notConfigured} identity={identity} />
+      ) : <section className="panel storage-browser">
         <header className="page-header">
           <h2>
             <Icon name="bucket" />
@@ -352,7 +350,7 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
             </>
           )}
         </State>
-      </section>
+      </section>}
       {has(identity, "models") && (
         <section className="panel">
           <h2>Model endpoints</h2>
@@ -366,7 +364,7 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
               columns={[
                 { key: "name", label: "Model" },
                 { key: "endpoint_url", label: "Endpoint" },
-                { key: "deployment_status", label: "Status" },
+                { key: "deployment_status", label: "Status", render: (row) => <Status value={row.deployment_status} /> },
               ]}
               actions={(row) => (
                 <button onClick={() => onNavigate("models", row.id)}>
@@ -404,10 +402,13 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
           <State {...preview} retry={preview.reload}>
             {preview.data && (
               <>
-                <p>
-                  {preview.data.content_type} · {preview.data.size} bytes{" "}
-                  {preview.data.truncated ? "· Preview truncated" : ""}
-                </p>
+                <Facts
+                  value={{
+                    content_type: preview.data.content_type,
+                    size: `${preview.data.size} bytes`,
+                    preview: preview.data.truncated ? "Truncated" : "Whole file",
+                  }}
+                />
                 <CodeBlock
                   filename={objectKey}
                   language={
@@ -442,10 +443,13 @@ export function Catalog() {
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, []);
+  const described = items(query.data).some(
+    (row) => Object.keys(row.metadata || {}).length > 0,
+  );
   return (
     <>
-      <div className="tabs" aria-label="Catalog kind">
-        {["", "model", "feature", "agent", "tool", "prompt"].map((value) => (
+      <div className="tabs" role="group" aria-label="Catalog kind">
+        {["", "model", "dataset", "feature", "agent", "tool", "prompt"].map((value) => (
           <button
             key={value}
             aria-pressed={kind === value}
@@ -458,7 +462,7 @@ export function Catalog() {
               historyReplace(url);
             }}
           >
-            {value || "All kinds"}
+            {value ? valueLabel(value) : "All kinds"}
           </button>
         ))}
       </div>
@@ -467,17 +471,21 @@ export function Catalog() {
           rows={items(query.data)}
           columns={[
             { key: "name", label: "Name" },
-            { key: "kind", label: "Kind" },
-            { key: "version", label: "Version" },
+            { key: "kind", label: "Kind", render: (row) => valueLabel(row.kind) },
+            {
+              key: "version",
+              label: "Version",
+              render: (row) => <Revision value={row.version} />,
+            },
             {
               key: "status",
               label: "Status",
               render: (row) => <Status value={row.status} />,
             },
-            {
+            ...(described ? [{
               key: "metadata",
               label: "Metadata",
-              render: (row) =>
+              render: (row: RecordData) =>
                 Array.isArray(row.metadata) ? (
                   row.metadata.join(", ")
                 ) : (
@@ -494,7 +502,7 @@ export function Catalog() {
                       ))}
                   </span>
                 ),
-            },
+            }] : []),
           ]}
           actions={(row) => (
             <button onClick={() => setSelected(row)}>Details</button>
@@ -509,8 +517,22 @@ export function Catalog() {
     </>
   );
 }
-export function Realtime() {
-  const query = useResource("/api/v1/realtime");
+export function Realtime({ identity, onNavigate }: OperationsProps) {
+  const query = useResource("/api/v1/realtime"),
+    readiness = useResource(
+      has(identity, "overview") ? "/api/v1/onboarding/readiness" : null,
+    ),
+    workspaces = useResource("/api/v1/workspaces");
+  // A failed request keeps the last answer, which no longer says anything.
+  const kafka = readiness.error
+      ? undefined
+      : items(readiness.data).find((item) => item.key === "events")?.status,
+    tools = items(workspaces.data).filter((item) =>
+      ["workbench", "ide"].includes(item.id),
+    ),
+    terminal = !workspaces.error && tools.some((item) => item.available),
+    blocked = kafka !== "ready" || !terminal,
+    manage = can(identity, "connections_write");
   return (
     <State {...query} retry={query.reload}>
       <div className="stack">
@@ -540,7 +562,7 @@ export function Realtime() {
                 <Facts
                   value={{
                     events: stats.events,
-                    avg_latency_ms: stats.avg_latency_ms,
+                    average_latency: duration(stats.avg_latency_ms),
                     ...(demo.key === "fraud" ? { flagged: stats.flagged } : {}),
                     updated: date(stats.updated_at),
                   }}
@@ -548,30 +570,72 @@ export function Realtime() {
               ) : (
                 <p className="empty-state">No events processed yet.</p>
               )}
-              <p>
-                Produce demo events from a workspace terminal using the
-                platform’s Kafka event producer.
-              </p>
             </section>
           );
         })}
         <section className="panel">
           <h2>Produce demo events</h2>
-          <p>Run these commands in a JupyterLab or IDE terminal.</p>
-          <CodeBlock>
-            {
-              "python -m realtime.produce --demo fraud --count 5\npython -m realtime.produce --demo callcenter --count 2\npython -m realtime.produce --demo recommendations --count 2"
-            }
-          </CodeBlock>
-          <button
-            onClick={() =>
-              void navigator.clipboard.writeText(
-                "python -m realtime.produce --demo fraud --count 5",
-              )
-            }
-          >
-            Copy fraud command
-          </button>
+          <dl className="facts">
+            <div>
+              <dt>Kafka</dt>
+              <dd>
+                {kafka ? (
+                  <Status value={kafka} />
+                ) : has(identity, "overview") ? (
+                  readiness.error || (readiness.loading ? "Checking…" : "Unknown")
+                ) : (
+                  "Its state is not shown to your account."
+                )}
+              </dd>
+            </div>
+            {workspaces.error && (
+              <div>
+                <dt>Terminals</dt>
+                <dd>{workspaces.error}</dd>
+              </div>
+            )}
+            {!workspaces.error && tools.map((tool) => (
+              <div key={tool.id}>
+                <dt>{tool.name}</dt>
+                <dd>{tool.available ? <Status value="available" /> : tool.message || "Not available"}</dd>
+              </div>
+            ))}
+          </dl>
+          {readiness.loading || workspaces.loading ? null : blocked ? (
+            <>
+              <p>
+                The demos need Kafka and a JupyterLab or IDE terminal. The
+                commands appear here when both are ready.
+              </p>
+              {manage ? (
+                <button onClick={() => onNavigate("platform")}>Set up connections</button>
+              ) : (
+                <p>Ask an administrator for what is missing.</p>
+              )}
+            </>
+          ) : (
+            <>
+              <p>
+                Run these commands in a JupyterLab or IDE terminal. Results
+                appear above when the real-time processor is running. Kionga
+                does not check the processor.
+              </p>
+              <CodeBlock>
+                {
+                  "python -m realtime.produce --demo fraud --count 5\npython -m realtime.produce --demo callcenter --count 2\npython -m realtime.produce --demo recommendations --count 2"
+                }
+              </CodeBlock>
+              <button
+                onClick={() =>
+                  void navigator.clipboard.writeText(
+                    "python -m realtime.produce --demo fraud --count 5",
+                  )
+                }
+              >
+                Copy fraud command
+              </button>
+            </>
+          )}
         </section>
       </div>
     </State>

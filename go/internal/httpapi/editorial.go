@@ -245,6 +245,8 @@ func (e *editorialAPI) writeErr(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "validation_error", err.Error())
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "not found")
+	case errors.Is(err, store.ErrUnavailable):
+		writeUnavailable(w, "reading editorial records", err)
 	default:
 		log.Printf("editorial: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal", "The editorial service could not complete this request.")

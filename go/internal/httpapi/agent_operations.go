@@ -43,6 +43,10 @@ type opsEvent struct {
 
 func pointer(value int64) *int64 { return &value }
 
+// totalCost takes the noise of adding numbers out of a sum in US dollars. It keeps
+// small costs: 0 means that nothing was priced.
+func totalCost(sum float64) float64 { return math.Round(sum*1e12) / 1e12 }
+
 func percentiles(durations []int64) (p50, p95, p99 *int64) {
 	if len(durations) == 0 {
 		return nil, nil, nil
@@ -109,10 +113,10 @@ func (s *Server) agentOperations(w http.ResponseWriter, r *http.Request) {
 	}
 	for index := range buckets {
 		buckets[index].P50MS, buckets[index].P95MS, buckets[index].P99MS = percentiles(durations[index])
-		buckets[index].CostUSD = math.Round(buckets[index].CostUSD*1e6) / 1e6
+		buckets[index].CostUSD = totalCost(buckets[index].CostUSD)
 	}
 	totals.P50MS, totals.P95MS, totals.P99MS = percentiles(all)
-	totals.CostUSD = math.Round(totals.CostUSD*1e6) / 1e6
+	totals.CostUSD = totalCost(totals.CostUSD)
 	var successRate any
 	if totals.Requests > 0 {
 		successRate = float64(totals.Requests-totals.Errors) / float64(totals.Requests)

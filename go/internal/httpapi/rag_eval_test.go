@@ -25,7 +25,7 @@ func TestRAGQuoteEval(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := ragGenerate(t.Context(), system, user, 0, 512, []string{evidence[0].Text, evidence[1].Text})
+		got, err := ragAnswer(t.Context(), system, user, 0, 512, []string{evidence[0].Text, evidence[1].Text})
 		if err != nil || !strings.Contains(got, item.answer) || !strings.HasSuffix(got, item.cite) || (item.answer == "" && got != "") {
 			t.Errorf("quote selection case %d failed", i+1)
 		}

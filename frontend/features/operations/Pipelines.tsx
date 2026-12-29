@@ -3,8 +3,10 @@ import { CodeBlock } from "@/components/ui/CodeBlock";
 import { DownloadButton } from "@/components/ui/DownloadButton";
 import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
-import { useEffect, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
+import { FormLock, useHeldFocus, usePlacedFeedback } from "@/features/shared/View";
+import { useOnScreen } from "@/lib/lateFailure";
 import { Logs } from "./Logs";
 import { ExecutionGraph } from "./ExecutionGraph";
 import {
@@ -16,6 +18,7 @@ import {
   Facts,
   items,
   Modal,
+  projectNames,
   scoped,
   State,
   Status,
@@ -31,12 +34,33 @@ const triggerLabels: Record<string, string> = {
   api: "API",
   event: "Event",
   retry: "Retry",
+  sample: "Sample record",
 };
+/** The example a new installation starts with. No engine executed it. */
+export const isSampleRun = (run?: RecordData | null) => run?.trigger === "sample";
+/** A run's steps. Those of the example carry no result, because none ran. */
+export const runSteps = (run: RecordData): RecordData[] =>
+  (run.steps || []).map((step: RecordData) =>
+    isSampleRun(run)
+      ? { ...step, status: "sample", progress: null, started_at: null, ended_at: null }
+      : step,
+  );
 /** How a run started. Runs recorded before triggers existed show "Unknown". */
 export function triggerLabel(value: unknown): string {
   const key = typeof value === "string" ? value.trim() : "";
   return key ? (triggerLabels[key] ?? key) : "Unknown";
 }
+/** When a step started or ended, or why there is no such time yet. */
+export function stepTime(step: RecordData, key: "started_at" | "ended_at"): string {
+  if (date(step[key]) !== "Not recorded") return date(step[key]);
+  const status = step.status || "pending";
+  if (["pending", "queued"].includes(status)) return key === "started_at" ? "Not started yet" : "—";
+  return status === "running" && key === "ended_at" ? "Not ended yet" : "Not recorded";
+}
+/** What carries out the jobs, named as in the pipeline editor. */
+const engineLabel = (mode?: string) =>
+  ({ prefect: "Containers / pipeline runner", functions: "Functions / OpenFaaS" })[mode || "prefect"] ??
+  mode;
 /**
  * Who started a run. The gateway's owner_label wins when present: it resolves
  * the owner to an email only for callers allowed to see it (administrators,
@@ -61,6 +85,26 @@ export function ownerLabel(
     (email !== "" && email.toLowerCase() === owner.toLowerCase());
   return mine && email ? email : owner;
 }
+const unfinished = (run?: RecordData) =>
+  ["queued", "running"].includes(run?.status);
+/** Refusals and missing runs are final; anything else may pass. */
+const passing = (status?: number) => !status || status === 429 || status >= 500;
+/** How long a run may wait for its first step before the page says why. */
+const SLOW_START_MS = 60_000;
+/** What to tell someone whose run is queued and has not started for a while. */
+export function slowStart(run: RecordData, now = Date.now()): string {
+  const waited = now - new Date(run.created_at).getTime();
+  if (run.status !== "queued" || !(waited >= SLOW_START_MS)) return "";
+  const minutes = Math.floor(waited / 60_000);
+  const time =
+    minutes >= 120
+      ? `${Math.floor(minutes / 60)} hours`
+      : `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  const since = `No step has started in ${time}.`;
+  return run.engine_run_id
+    ? `${since} The pipeline engine has this run, but the pipeline runner has not reported a step. Check that the runner is running and can sign in to the gateway (KIONGA_TOKEN), or cancel the run.`
+    : `${since} The run may be waiting for free capacity. Check the pipeline engine, or cancel the run.`;
+}
 export function Pipelines({
   identity,
   project,
@@ -70,6 +114,7 @@ export function Pipelines({
   const runs = useResource("/api/v1/pipelines/runs"),
     definitions = useResource("/api/v1/pipelines/definitions"),
     projects = useResource("/api/v1/project-options");
+  const projectName = projectNames(projects.data);
   const [runConfig, setRunConfig] = useState<RecordData | null>(null),
     [definition, setDefinition] = useState<RecordData | null>(null),
     [revision, setRevision] = useState<unknown>(),
@@ -85,11 +130,26 @@ export function Pipelines({
   useEffect(() => {
     setStep("");
   }, [resource]);
+  // The last known state stays on screen while it refreshes, but never for
+  // another run or after access to this one was refused.
+  const shown =
+    run.data?.id === resource && (!run.error || passing(run.status))
+      ? run.data
+      : undefined;
+  // One failed refresh must not end the refreshing, so this follows every
+  // completed request, not only the ones that brought new data.
   useEffect(() => {
-    if (!run.data || !["running", "queued"].includes(run.data.status)) return;
-    const timer = setTimeout(run.reload, 2000);
+    if (run.loading || !shown || !unfinished(shown)) return;
+    const timer = setTimeout(run.reload, run.error ? 5000 : 2000);
     return () => clearTimeout(timer);
-  }, [run.data]);
+  }, [run.loading, run.answers, shown]);
+  const listed =
+    !runs.error || passing(runs.status) ? runs.data : undefined;
+  useEffect(() => {
+    if (runs.loading || !items(listed).some(unfinished)) return;
+    const timer = setTimeout(runs.reload, 10000);
+    return () => clearTimeout(timer);
+  }, [runs.loading, runs.answers, listed]);
   const activeDefinition = items(definitions.data).find(
     (item) => item.id === run.data?.definition_id,
   );
@@ -107,16 +167,30 @@ export function Pipelines({
       definition_id: run.data.definition_id,
       project_id: run.data.project_id,
       rerun_from: run.data.id,
+      parameters: run.data.parameters,
       selected_nodes: [...descendants],
     });
     onNavigate("pipelines", "");
   }
+  // The run or flow whose dialog is open. Its messages go when it closes.
+  const subject = `${resource}|${definition?.id || ""}`;
   const action = useAction(() => {
     runs.reload();
     definitions.reload();
     revisions.reload();
     run.reload();
-  });
+  }, subject);
+  const read = (path: string, place: string) =>
+    void action.read(
+      () => request(`/api/v1/pipelines/definitions/${path}`),
+      place,
+      setRevision,
+    );
+  // The document below a flow is a part of that flow, so both close together.
+  function closeDefinition() {
+    setDefinition(null);
+    setRevision(undefined);
+  }
   return (
     <>
       {action.feedback}
@@ -148,7 +222,11 @@ export function Pipelines({
             rows={scoped(items(definitions.data), project)}
             columns={[
               { key: "name", label: "Flow" },
-              { key: "execution_mode", label: "Execution" },
+              {
+                key: "execution_mode",
+                label: "Execution",
+                render: (row) => engineLabel(row.execution_mode),
+              },
               { key: "version", label: "Version" },
               {
                 key: "jobs",
@@ -167,7 +245,7 @@ export function Pipelines({
                       <p key={index}>
                         {trigger.paused ? "Paused" : "Active"}{" "}
                         <code>{trigger.cron}</code> {trigger.timezone || "UTC"}
-                        <small>Next {date(trigger.next_run_at)}</small>
+                        <small>{trigger.paused ? "No runs while paused" : `Next ${date(trigger.next_run_at)}`}</small>
                       </p>
                     )),
               },
@@ -199,12 +277,20 @@ export function Pipelines({
       </section>
       <section className="panel">
         <h2>Run history</h2>
-        <State {...runs} retry={runs.reload}>
+        <State
+          loading={runs.loading && !listed}
+          error={listed ? "" : runs.error}
+          retry={runs.reload}
+        >
           <Table
-            rows={scoped(items(runs.data), project)}
+            rows={scoped(items(listed), project)}
             columns={[
-              { key: "name", label: "Run" },
-              { key: "project_id", label: "Project" },
+              { key: "name", label: "Run", render: (row) => <span className="run-name">{row.name}</span> },
+              {
+                key: "project_id",
+                label: "Project",
+                render: (row) => projectName(row.project_id) || "—",
+              },
               {
                 key: "trigger",
                 label: "Trigger",
@@ -213,12 +299,13 @@ export function Pipelines({
               {
                 key: "status",
                 label: "Status",
-                render: (row) => <Status value={row.status} />,
+                render: (row) =>
+                  isSampleRun(row) ? "Sample" : <Status value={row.status} />,
               },
               {
                 key: "progress",
                 label: "Progress",
-                render: (row) => (
+                render: (row) => isSampleRun(row) ? "" : (
                   <>
                     <progress
                       max={100}
@@ -245,37 +332,70 @@ export function Pipelines({
       </section>
       {resource && (
         <Modal
-          title={run.data?.name || "Pipeline run"}
+          title={shown?.name || "Pipeline run"}
           onClose={() => onNavigate("pipelines", "")}
         >
-          <State {...run} retry={run.reload}>
-            {run.data && (
+          <State
+            loading={run.loading && !shown}
+            error={shown ? "" : run.error}
+            retry={run.reload}
+          >
+            {shown && (
               <>
-                <Status value={run.data.status} />
+                {isSampleRun(shown) && (
+                  <p role="note">
+                    This is a sample record that shows what a run looks like.
+                    Nothing was executed and no model was trained.
+                  </p>
+                )}
+                {run.error && (
+                  <p role="status" className="feedback">
+                    Could not refresh this run: {run.error} Showing its last
+                    known state.
+                  </p>
+                )}
+                {slowStart(shown) && (
+                  <p role="status" className="feedback">
+                    {slowStart(shown)}
+                  </p>
+                )}
+                {shown.end_reason && (
+                  <p
+                    className={
+                      shown.status === "failed" ? "feedback error" : "feedback"
+                    }
+                  >
+                    {shown.end_reason}
+                  </p>
+                )}
                 <Facts
                   value={{
-                    run_id: run.data.id,
-                    project: run.data.project_id,
+                    status: isSampleRun(shown) ? undefined : shown.status,
+                    run_id: shown.id,
+                    project: projectName(shown.project_id),
                     owner: ownerLabel(
-                      run.data.owner_subject,
+                      shown.owner_subject,
                       identity,
-                      run.data.owner_label,
+                      shown.owner_label,
                     ),
-                    trigger: triggerLabel(run.data.trigger),
-                    engine_run_id: run.data.engine_run_id,
-                    execution_mode: run.data.execution_mode,
-                    progress: run.data.progress,
-                    provenance: run.data.provenance,
+                    trigger: triggerLabel(shown.trigger),
+                    engine_run_id: shown.engine_run_id,
+                    execution: engineLabel(shown.execution_mode),
+                    progress: isSampleRun(shown) ? undefined : shown.progress,
+                    ended: unfinished(shown)
+                      ? "Not ended yet"
+                      : date(shown.ended_at),
+                    provenance: shown.provenance,
                   }}
                 />
                 <h3>Execution graph</h3>
                 <ExecutionGraph
-                  jobs={run.data.steps || []}
+                  jobs={runSteps(shown)}
                   selected={step}
                   onSelect={setStep}
                 />
                 <Table
-                  rows={run.data.steps || []}
+                  rows={runSteps(shown)}
                   columns={[
                     { key: "name", label: "Node" },
                     {
@@ -288,12 +408,12 @@ export function Pipelines({
                     {
                       key: "started_at",
                       label: "Started",
-                      render: (row) => date(row.started_at),
+                      render: (row) => stepTime(row, "started_at"),
                     },
                     {
                       key: "ended_at",
                       label: "Ended",
-                      render: (row) => date(row.ended_at),
+                      render: (row) => stepTime(row, "ended_at"),
                     },
                   ]}
                   actions={(row) => (
@@ -315,14 +435,14 @@ export function Pipelines({
                     </header>
                     <Facts
                       value={
-                        (run.data.steps || []).find(
+                        runSteps(shown).find(
                           (item: RecordData) => item.name === step,
                         ) || {}
                       }
                     />
                     {can(identity, "pipelines_write") &&
-                      run.data.definition_id &&
-                      ["failed", "cancelled"].includes(run.data.status) && (
+                      shown.definition_id &&
+                      ["failed", "cancelled"].includes(shown.status) && (
                         <div className="stack">
                           <p>
                             Resume with recorded successful outputs from this
@@ -337,7 +457,7 @@ export function Pipelines({
                             }
                             onClick={resumeFromNode}
                           >
-                            {(run.data.steps || []).find(
+                            {(shown.steps || []).find(
                               (item: RecordData) => item.name === step,
                             )?.status === "succeeded"
                               ? "Resume after"
@@ -355,9 +475,10 @@ export function Pipelines({
                       )}
                     <h4>Node logs</h4>
                     <Logs
-                      project={run.data.project_id}
-                      run={run.data.id}
+                      project={shown.project_id}
+                      run={shown.id}
                       node={step}
+                      refresh={shown}
                     />
                   </section>
                 ) : (
@@ -366,15 +487,20 @@ export function Pipelines({
                     <p>
                       Select a graph node for its details and filtered logs.
                     </p>
-                    <Logs project={run.data.project_id} run={run.data.id} />
+                    <Logs
+                      project={shown.project_id}
+                      run={shown.id}
+                      refresh={shown}
+                    />
                   </section>
                 )}
                 <div className="button-row">
                   {can(identity, "pipelines_write") && (
                     <>
-                      {["queued", "running"].includes(run.data.status) && (
+                      {["queued", "running"].includes(shown.status) && (
                         <button
                           className="danger"
+                          disabled={action.busy}
                           onClick={() => {
                             if (
                               window.confirm(
@@ -389,6 +515,7 @@ export function Pipelines({
                                       { method: "POST", body: {} },
                                     ),
                                   "Cancellation requested.",
+                                  "run",
                                 )
                                 .catch(() => {});
                           }}
@@ -396,30 +523,36 @@ export function Pipelines({
                           Cancel run
                         </button>
                       )}
-                      <button
-                        onClick={() =>
-                          void action
-                            .run(
-                              () =>
-                                request(
-                                  `/api/v1/pipelines/runs/${encode(resource)}/retry`,
-                                  { method: "POST", body: {} },
-                                ),
-                              "Retry submitted.",
-                            )
-                            .catch(() => {})
-                        }
-                      >
-                        Retry whole run
-                      </button>
-                      {["failed", "cancelled"].includes(run.data.status) &&
-                        run.data.definition_id && (
+                      {/* Another try next to a run that still waits or works would do the work twice. */}
+                      {!["queued", "running"].includes(shown.status) && (
+                        <button
+                          disabled={action.busy}
+                          onClick={() =>
+                            void action
+                              .run(
+                                () =>
+                                  request(
+                                    `/api/v1/pipelines/runs/${encode(resource)}/retry`,
+                                    { method: "POST", body: {} },
+                                  ),
+                                "Retry submitted.",
+                                "run",
+                              )
+                              .catch(() => {})
+                          }
+                        >
+                          Retry whole run
+                        </button>
+                      )}
+                      {["failed", "cancelled"].includes(shown.status) &&
+                        shown.definition_id && (
                           <button
                             onClick={() => {
                               setRunConfig({
-                                definition_id: run.data!.definition_id,
-                                project_id: run.data!.project_id,
-                                rerun_from: run.data!.id,
+                                definition_id: shown.definition_id,
+                                project_id: shown.project_id,
+                                rerun_from: shown.id,
+                                parameters: shown.parameters,
                               });
                               onNavigate("pipelines", "");
                             }}
@@ -430,6 +563,7 @@ export function Pipelines({
                     </>
                   )}
                 </div>
+                {action.feedbackAt("run")}
               </>
             )}
           </State>
@@ -438,27 +572,29 @@ export function Pipelines({
       {definition && (
         <Modal
           title={definition.name}
-          onClose={() => {
-            setDefinition(null);
-            setRevision(undefined);
-          }}
+          onClose={closeDefinition}
         >
           <Facts
             value={{
               id: definition.id,
-              project_id: definition.project_id,
+              project: projectName(definition.project_id),
               version: definition.version,
-              execution_mode: definition.execution_mode,
+              execution: engineLabel(definition.execution_mode),
             }}
           />
           <h3>Jobs</h3>
           <ExecutionGraph
             jobs={definition.jobs || []}
+            // Read like the other documents, so an answer that was asked for before
+            // this choice does not replace it.
             onSelect={(name) =>
-              setRevision(
-                (definition.jobs || []).find(
-                  (job: RecordData) => job.name === name,
-                ),
+              void action.read(
+                async () =>
+                  (definition.jobs || []).find(
+                    (job: RecordData) => job.name === name,
+                  ),
+                "job",
+                setRevision,
               )
             }
           />
@@ -479,13 +615,18 @@ export function Pipelines({
           {(definition.triggers || []).map(
             (trigger: RecordData, index: number) =>
               trigger.type === "schedule" && (
-                <div className="toolbar" key={index}>
-                  <code>{trigger.cron}</code>
-                  <span>{trigger.timezone || "UTC"}</span>
-                  <Status value={trigger.paused ? "paused" : "active"} />
-                  <span>Next {date(trigger.next_run_at)}</span>
+                <Fragment key={index}>
+                <Facts
+                  value={{
+                    schedule: <code>{trigger.cron}</code>,
+                    time_zone: trigger.timezone || "UTC",
+                    status: trigger.paused ? "paused" : "active",
+                    next_run: trigger.paused ? "None while paused" : date(trigger.next_run_at),
+                  }}
+                />
+                <div className="button-row">
                   <button
-                    disabled={!can(identity, "pipelines_write")}
+                    disabled={!can(identity, "pipelines_write") || action.busy}
                     onClick={() =>
                       void action
                         .run(
@@ -495,20 +636,24 @@ export function Pipelines({
                               { method: "POST", body: {} },
                             ),
                           "Schedule updated.",
+                          `schedule:${index}`,
+                          setDefinition,
                         )
-                        .then((value) => setDefinition(value))
                         .catch(() => {})
                     }
                   >
                     {trigger.paused ? "Resume" : "Pause"}
                   </button>
                 </div>
+                {action.feedbackAt(`schedule:${index}`)}
+                </Fragment>
               ),
           )}
           <h3>Revision history</h3>
           <State {...revisions} retry={revisions.reload}>
             <Table
               rows={items(revisions.data)}
+              note={({ revision }) => action.feedbackAt(`revision:${revision}`)}
               columns={[
                 { key: "revision", label: "Revision" },
                 { key: "message", label: "Message" },
@@ -522,16 +667,18 @@ export function Pipelines({
               actions={(row) => (
                 <>
                   <button
+                    disabled={action.busy}
                     onClick={() =>
-                      void request(
-                        `/api/v1/pipelines/definitions/${encode(definition.id)}/revisions/${row.revision}`,
-                      ).then(setRevision)
+                      read(
+                        `${encode(definition.id)}/revisions/${row.revision}`,
+                        `revision:${row.revision}`,
+                      )
                     }
                   >
                     View revision
                   </button>
                   <button
-                    disabled={!can(identity, "pipelines_write")}
+                    disabled={!can(identity, "pipelines_write") || action.busy}
                     onClick={() => {
                       if (
                         window.confirm(
@@ -546,11 +693,9 @@ export function Pipelines({
                                 { method: "POST", body: {} },
                               ),
                             "Revision restored.",
+                            `revision:${row.revision}`,
+                            closeDefinition,
                           )
-                          .then(() => {
-                            revisions.reload();
-                            setDefinition(null);
-                          })
                           .catch(() => {});
                     }}
                   >
@@ -584,14 +729,11 @@ export function Pipelines({
             </>
           )}
           <button
-            onClick={() =>
-              void request(
-                `/api/v1/pipelines/definitions/${encode(definition.id)}/yaml`,
-              ).then(setRevision)
-            }
+            onClick={() => read(`${encode(definition.id)}/yaml`, "yaml")}
           >
             View YAML
           </button>
+          {action.feedbackAt("yaml")}
         </Modal>
       )}
       {runConfig && (
@@ -600,9 +742,9 @@ export function Pipelines({
           definitions={items(definitions.data)}
           projects={items(projects.data)}
           onClose={() => setRunConfig(null)}
+          onSubmitted={runs.reload}
           onSaved={(id) => {
             setRunConfig(null);
-            runs.reload();
             onNavigate("pipelines", id);
           }}
         />
@@ -616,34 +758,71 @@ function RunConfiguration({
   definitions,
   projects,
   onClose,
+  onSubmitted,
   onSaved,
 }: {
   initial: RecordData;
   definitions: RecordData[];
   projects: RecordData[];
   onClose: () => void;
+  onSubmitted: () => void;
+  /** Opens the new run. It is not called once the person has left the dialog. */
   onSaved: (id: string) => void;
 }) {
   const [values, setValues] = useState({
       project_id: initial.project_id || "",
       name: "",
       definition_id: initial.definition_id || "",
-      parameters: "{}",
+      parameters: JSON.stringify(initial.parameters || {}),
       overrides: "{}",
     }),
     [checked, setChecked] = useState<RecordData | null>(null),
     [checkedKey, setCheckedKey] = useState(""),
-    [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const definition = definitions.find(
     (item) => item.id === values.definition_id,
   );
+  // What the flow does not allow to change is said once, not field by field.
+  const allowed = definition?.overridable || {},
+    names = Object.keys(definition?.parameters || {}),
+    fixedParameters =
+      names.length > 0 && !names.some((name) => allowed.parameters?.includes(name)),
+    fixedNodes =
+      !allowed.nodes && !allowed.resources && !allowed.retries && !allowed.timeout &&
+      !(allowed.image && definition?.jobs?.some((job: RecordData) => job.kind === "container")),
+    fixedFields = [
+      !allowed.image && "the image",
+      !allowed.resources && "CPU and memory",
+      !allowed.retries && "the retries",
+      !allowed.timeout && "the timeout",
+    ].filter(Boolean),
+    /** Whether one run can change anything of this node. */
+    changeable = (job: RecordData) =>
+      allowed.nodes || allowed.resources || allowed.retries || allowed.timeout ||
+      (allowed.image && job.kind === "container");
   const [parameters, setParameters] = useState<RecordData>({}),
     [nodes, setNodes] = useState<RecordData>({}),
     [selected, setSelected] = useState<string[]>([]),
     [parallelism, setParallelism] = useState("");
   useEffect(() => {
-    setParameters({});
+    // Results are reused only with the parameters that they were made with.
+    const earlier = Object.entries(
+      (definition?.id === initial.definition_id && initial.parameters) || {},
+    ).filter(
+      ([name, value]) =>
+        definition?.overridable?.parameters?.includes(name) &&
+        JSON.stringify(value) !== JSON.stringify(definition.parameters?.[name]),
+    );
+    setParameters(
+      Object.fromEntries(
+        earlier.map(([name, value]) => [
+          name,
+          typeof value === "string" && value.trim() && loose(value) === value
+            ? value
+            : JSON.stringify(value),
+        ]),
+      ),
+    );
     setNodes({});
     setSelected(
       initial.selected_nodes ||
@@ -667,7 +846,9 @@ function RunConfiguration({
       name: values.name.trim(),
     };
     if (values.definition_id) data.definition_id = values.definition_id;
-    if (!definition || !Object.keys(definition.parameters || {}).length)
+    // The built-in pipeline discards parameters and refuses overrides.
+    if (!values.definition_id) return data;
+    if (!Object.keys(definition?.parameters || {}).length)
       data.parameters = JSON.parse(values.parameters || "{}");
     const overrides: RecordData = { ...JSON.parse(values.overrides || "{}") };
     if (Object.keys(parameters).length)
@@ -718,9 +899,12 @@ function RunConfiguration({
     setCheckedKey(result.allowed ? JSON.stringify(payload) : "");
     return result;
   }
+  useHeldFocus(busy);
+  const notes = usePlacedFeedback(),
+    onScreen = useOnScreen();
   async function submit(event: FormEvent) {
     event.preventDefault();
-    setError("");
+    notes.clear();
     setBusy(true);
     try {
       const payload = body();
@@ -732,9 +916,10 @@ function RunConfiguration({
         method: "POST",
         body: payload,
       });
-      onSaved(run.id);
-    } catch (error) {
-      setError((error as Error).message);
+      onSubmitted();
+      if (onScreen.current) onSaved(run.id);
+    } catch (failure) {
+      notes.fail("", failure);
     } finally {
       setBusy(false);
     }
@@ -745,7 +930,8 @@ function RunConfiguration({
   };
   return (
     <Modal title="Run pipeline" onClose={onClose}>
-      <form className="stack" onSubmit={submit} onChange={changed}>
+      <form className="stack" onSubmit={submit} onChange={changed} aria-busy={busy}>
+        <FormLock busy={busy}>
         <div className="form-grid">
           <label>
             Project
@@ -779,11 +965,12 @@ function RunConfiguration({
             Flow definition
             <Select
               value={values.definition_id}
+              disabled={!!initial.rerun_from}
               onChange={(event) =>
                 setValues({ ...values, definition_id: event.target.value })
               }
             >
-              <option value="">Built-in training pipeline</option>
+              <option value="">Built-in training pipeline (sample data)</option>
               {definitions.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name} v{item.version}
@@ -795,10 +982,27 @@ function RunConfiguration({
         {initial.rerun_from && (
           <p>
             Reuse succeeded nodes from {initial.rerun_from}; run failed and
-            downstream nodes again.
+            downstream nodes again. A rerun keeps its flow.
           </p>
         )}
-        {definition && Object.keys(definition.parameters || {}).length ? (
+        {!values.definition_id ? (
+          <p role="note">
+            This pipeline trains on sample data that it generates. It does not
+            read your project datasets and has no settings. To train on your own
+            data, close this dialog and select Define flow.
+          </p>
+        ) : fixedParameters ? (
+          <section>
+            <h3>Parameters</h3>
+            <p>
+              This flow runs with its own parameters:{" "}
+              {Object.entries(definition!.parameters)
+                .map(([name, value]) => `${name} = ${JSON.stringify(value)}`)
+                .join(", ")}
+              . They cannot be changed for one run.
+            </p>
+          </section>
+        ) : definition && Object.keys(definition.parameters || {}).length ? (
           <section>
             <h3>Parameters</h3>
             {Object.entries(definition.parameters).map(([name, value]) => (
@@ -835,7 +1039,15 @@ function RunConfiguration({
         {definition && (
           <section>
             <h3>Node overrides</h3>
-            {(definition.jobs || []).map((job: RecordData) => (
+            {fixedNodes && (
+              <p>This flow does not allow changes to its nodes for one run.</p>
+            )}
+            {!fixedNodes && fixedFields.length > 0 && (
+              <p>
+                For its nodes this flow sets: {fixedFields.join(", ")}. That cannot be changed for one run.
+              </p>
+            )}
+            {(definition.jobs || []).filter(changeable).map((job: RecordData) => (
               <fieldset key={job.name}>
                 <legend>{job.name}</legend>
                 {definition.overridable?.nodes && (
@@ -851,7 +1063,7 @@ function RunConfiguration({
                         )
                       }
                     />
-                    Run node
+                    Run {job.name}
                   </label>
                 )}
                 <div className="form-grid">
@@ -869,11 +1081,10 @@ function RunConfiguration({
                       "Timeout seconds",
                       definition.overridable?.timeout,
                     ],
-                  ].map(([field, label, allowed]) => (
+                  ].filter(([, , allowed]) => allowed).map(([field, label]) => (
                     <label key={String(field)}>
                       {String(label)}
                       <input
-                        disabled={!allowed}
                         value={nodes[job.name]?.[String(field)] || ""}
                         placeholder={String(
                           job[String(field)] ||
@@ -890,7 +1101,6 @@ function RunConfiguration({
                           })
                         }
                       />
-                      {!allowed && <small>Not overridable.</small>}
                     </label>
                   ))}
                 </div>
@@ -909,7 +1119,7 @@ function RunConfiguration({
             )}
           </section>
         )}
-        <details>
+        {values.definition_id && !(definition && fixedNodes && !allowed.parallelism && !allowed.parameters?.length) && <details>
           <summary>Additional permitted overrides</summary>
           <div className="field">
             <span className="field-caption">Overrides JSON</span>
@@ -927,12 +1137,9 @@ function RunConfiguration({
             The server enforces override permissions during preflight and
             submission.
           </p>
-        </details>
-        {error && (
-          <p className="feedback error" role="alert">
-            {error}
-          </p>
-        )}
+        </details>}
+        </FormLock>
+        {notes.at("")}
         {checked && (
           <>
             <ul>
@@ -985,10 +1192,13 @@ function RunConfiguration({
             type="button"
             disabled={busy}
             onClick={() => {
-              setError("");
+              notes.clear();
               setBusy(true);
               void check()
-                .catch((error) => setError(error.message))
+                .catch((failure) => {
+                  // A check changes nothing, so it is silent once the dialog is closed.
+                  if (onScreen.current) notes.fail("", failure);
+                })
                 .finally(() => setBusy(false));
             }}
           >

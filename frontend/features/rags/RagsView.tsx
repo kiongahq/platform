@@ -1,13 +1,16 @@
 "use client";
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { request, errorMessage } from "@/lib/api";
-import { DataState, Feedback, type ViewProps } from "@/features/shared/View";
+import { useOnScreen } from "@/lib/lateFailure";
+import { DataState, Feedback, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import { ProjectField } from "@/features/teams/shared";
 import { Icon } from "@/components/ui/Icon";
+import { Select } from "@/components/ui/Select";
+import { statusText } from "@/lib/labels";
 import { SourcePanel } from "./SourcePanel";
-import type { Base, Config, Library, Rag, Settings, Result } from "./types";
+import { chunkCount, type Base, type Config, type Library, type Rag, type Settings, type Result } from "./types";
 
 const path = "/api/v1/rags";
 const route = (id: string) => path + "/" + encodeURIComponent(id);
@@ -63,10 +66,10 @@ function LibraryView({project, identity, resource, projectOptions}: ViewProps) {
     {active && !loading && !available && <p role="alert">This RAG is unavailable in the selected project. Check the link and your access.</p>}
     {!items.length && <div className="empty-state">
       <h2>Start with a knowledge base</h2>
-      <p>{writable ? "Create a local base, add a text or Markdown source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
+      <p>{writable ? "Create a local base, add a text, Markdown, CSV or Word source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
     </div>}
-    {items.map(r => <section key={r.id} className="panel toolbar">
-      <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {r.chunks} local {r.chunks === 1 ? "chunk" : "chunks"} · {r.status}</p></div>
+    {items.map(r => <section key={r.id} className="panel toolbar rag-card">
+      <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {chunkCount(r.chunks, "local ")} · {statusText(r.status)}</p></div>
       <button aria-label={"Open " + r.name} onClick={() => open(r.id)}>Open</button>
     </section>)}
   </div>;
@@ -79,10 +82,15 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
   const [draft, setDraft] = useState<Config>();
   const [baseName, setBaseName] = useState("");
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [busyAt, setBusyAt] = useState("");
+  // One message per part of the page, shown beside the action it is about.
+  const notes = usePlacedFeedback();
+  // Once this editor is gone, the address belongs to another page.
+  const onScreen = useOnScreen();
   const [question, ask] = useState("");
   const [result, show] = useState<Result>();
   const [uploading, setUploading] = useState(false);
+  // Where the last action was started: the test panel is far below the top of the page.
   const dirty = !!draft || !!baseName || uploading;
   useUnsaved(dirty);
   const config: Config = draft ?? (saved ? {
@@ -93,33 +101,40 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
   const bases = (library.bases || []).filter(b => b.project_id === config.project_id);
   const local = bases.filter(b => ids.includes(b.id) && b.backend === "local");
   const settings = config.settings;
-  const change = (patch: Partial<Config>) => { setDraft({...config, ...patch}); show(undefined); };
+  const change = (patch: Partial<Config>) => { notes.clear("editor"); setDraft({...config, ...patch}); show(undefined); };
   const tune = (patch: Partial<Settings>) => change({settings: {...settings, ...patch}});
   const locked = !!busy || refreshing;
+  useHeldFocus(locked);
   const unavailable = settings.mode === "model" && !library.model_available;
   const changed = draft && saved && saved.revision !== draft.revision;
-  async function run(label: string, op: () => Promise<void>, refresh = true) {
+  const note = (place: string) => busy && busyAt === place
+    ? <><Feedback message={busy}/><progress aria-label={busy}/></> : notes.at(place);
+  async function run(place: string, label: string, op: () => Promise<void>, refresh = true) {
     if (locked) return;
-    setBusy(label); setError(""); show(undefined);
-    try { await op(); }
-    catch (e) { setError(errorMessage(e)); }
+    setBusy(label); setBusyAt(place); notes.clear(place); show(undefined);
+    try {
+      await op();
+      // New settings or sources can change what happened to the last question.
+      if (!place.startsWith("base")) notes.clear("question");
+    }
+    catch (e) { notes.fail(place, errorMessage(e)); }
     finally { setBusy(""); if (refresh) reload(); }
   }
   function save() {
     if (!config.project_id || !config.name.trim() || !ids.length) {
-      setError("Select a project, enter a name and choose at least one knowledge base."); return;
+      notes.fail("editor", "Select a project, enter a name and choose at least one knowledge base."); return;
     }
-    void run("Saving and indexing…", async () => {
+    void run("editor", "Saving and indexing…", async () => {
       const data = await request<Rag>(saved ? route(saved.id) : path, {
         method: saved ? "PUT" : "POST",
         body: {...config, settings: {...settings, blocked_terms: terms(settings)}},
       });
-      setDraft(undefined); open(data.id);
+      setDraft(undefined); if (onScreen.current) open(data.id);
     });
   }
   function test(kind: "preview" | "query") {
     if (!saved) return;
-    void run(kind === "preview" ? "Rendering preview…" : "Retrieving evidence…", async () => {
+    void run("question", kind === "preview" ? "Rendering preview…" : "Retrieving evidence…", async () => {
       const response = await request<Result>(route(saved.id) + "/" + kind, {method: "POST", body: {
         question, ...(kind === "preview" && {settings: {...settings, blocked_terms: terms(settings)}}),
       }});
@@ -130,11 +145,9 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
     <div className="toolbar">
       <button disabled={!!busy} onClick={() => { if (!dirty || window.confirm("Discard unsaved changes?")) open(""); }}>All RAGs</button>
       <h2>{saved?.name || "New RAG"}</h2>
-      {saved && <span className="team-muted">Revision {saved.revision} · {saved.status} · {saved.chunks} local chunks</span>}
+      {saved && <span className="team-muted">Revision {saved.revision} · {statusText(saved.status)} · {chunkCount(saved.chunks, "local ")}</span>}
     </div>
     {!writable && <p>Read-only access</p>}
-    <Feedback error={error || (changed ? "The saved revision changed. Discard edits and review the latest settings." : "")} message={busy}/>
-    {busy && <progress aria-label={busy}/>}
     <div className="rag-layout">
       <div className="resource-detail">
         <fieldset disabled={locked || !writable || uploading} className="panel action-form">
@@ -146,7 +159,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
             <label className="field">RAG name<input required maxLength={80} value={config.name} onChange={e => change({name: e.target.value})}/></label>
           </div>
           <p className="team-muted">Choose up to eight bases. Local sources belong only to this RAG. External bases search pre-indexed content with configured embeddings.</p>
-          {bases.map(b => <div key={b.id} className="toolbar">
+          {bases.map(b => <Fragment key={b.id}><div className="rag-base">
             <label className="rag-option"><input type="checkbox" checked={ids.includes(b.id)}
               disabled={ids.includes(b.id) ? saved?.sources?.some(s => s.knowledge_base_id === b.id) : ids.length >= 8 || (b.backend !== "local" && !library.embedding_available)}
               onChange={e => change({knowledge_base_ids: e.target.checked ? [...ids, b.id] : ids.filter(id => id !== b.id)})}/>
@@ -154,48 +167,59 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
             </label>
             {b.backend === "local" && !ids.includes(b.id) && !saved?.knowledge_base_ids.includes(b.id) &&
               <button onClick={() => {
-                if (window.confirm("Delete the unused local base “" + b.name + "” from this project?")) void run("Deleting base…", async () => {
+                if (window.confirm("Delete the unused local base “" + b.name + "” from this project?")) void run("base:" + b.id, "Deleting base…", async () => {
                   await request(path + "/bases/" + encodeURIComponent(b.id), {method: "DELETE"});
                 });
               }}>Delete base</button>}
-          </div>)}
+          </div>{note("base:" + b.id)}</Fragment>)}
           {saved?.sources?.length ? <small>Remove a base’s sources before deselecting it.</small> : null}
           {writable && <div className="rag-inline">
-            <label className="field">New local base<input placeholder="e.g. Team handbook" maxLength={80} value={baseName} onChange={e => setBaseName(e.target.value)}/></label>
-            <button disabled={!config.project_id || !baseName.trim() || ids.length >= 8} onClick={() => void run("Creating base…", async () => {
+            <label className="field">New local base<input placeholder="e.g. Team handbook" maxLength={80} value={baseName} onChange={e => { notes.clear("base"); setBaseName(e.target.value); }}/></label>
+            <button disabled={!config.project_id || !baseName.trim() || ids.length >= 8} onClick={() => void run("base", "Creating base…", async () => {
               const b = await request<Base>(path + "/bases", {method: "POST", body: {name: baseName, project_id: config.project_id}});
               change({knowledge_base_ids: [...ids, b.id]}); setBaseName("");
             })}>Create &amp; select</button>
           </div>}
+          {note("base")}
         </fieldset>
         <SettingsPanel settings={settings} tune={tune} disabled={locked || !writable || uploading} model={library.model_available} defaults={library.defaults}/>
         {writable && <div className="button-row">
           <button className="primary" disabled={locked || uploading || !!changed || !!baseName || (!!saved && !draft)} onClick={save}>{saved ? "Save & reindex" : "Create RAG"}</button>
-          {(draft || baseName) && <button disabled={locked} onClick={() => {setDraft(undefined); setBaseName(""); show(undefined); setError("");}}>Discard edits</button>}
+          {(draft || baseName) && <button disabled={locked} onClick={() => {setDraft(undefined); setBaseName(""); show(undefined); notes.clear("editor", "base");}}>Discard edits</button>}
         </div>}
+        {changed && <Feedback error="The saved revision changed. Discard edits and review the latest settings."/>}
+        {note("editor")}
       </div>
       <div className="resource-detail">
         {saved ? <>
           <SourcePanel saved={saved} local={local} locked={locked || !!draft || !!baseName} writable={writable}
-            setUploading={setUploading} run={run} url={route(saved.id)}/>
+            setUploading={setUploading} run={run} note={note} clear={notes.clear} url={route(saved.id)}/>
           <section className="panel action-form">
             <h3>Test retrieval</h3>
             {writable && <>
               <label className="field">Question<textarea rows={3} maxLength={4000} value={question} disabled={locked}
-                onChange={e => { ask(e.target.value); show(undefined); }}/></label>
+                onChange={e => { ask(e.target.value); show(undefined); notes.clear("question"); }}/></label>
               <div className="button-row">
                 <button disabled={locked || uploading || !!changed || !question.trim()} onClick={() => test("preview")}>Preview prompts</button>
                 <button className="primary" disabled={locked || dirty || unavailable || !question.trim() || !["ready","configured"].includes(saved.status)} onClick={() => test("query")}>Ask RAG</button>
               </div>
+              {note("question")}
               <p className="team-muted">{dirty ? "Save changes before querying. Preview uses draft settings and saved evidence." : "Preview renders both roles without calling a generation model."}</p>
-              {result && <Answer result={result} bases={bases}/>}
+              {result && <Answer result={result} bases={bases} mode={settings.mode}/>}
             </>}
           </section>
-          {writable && <button className="danger" disabled={locked || dirty} onClick={() => {
-            if (window.confirm("Delete this RAG, its uploaded sources and local index? Shared bases and external data remain.")) void run("Deleting RAG…", async () => {
-              await request(route(saved.id), {method: "DELETE"}); open("");
-            });
-          }}>Delete RAG</button>}
+          {writable && <section className="panel" aria-label="Delete this RAG">
+            <h3>Delete this RAG</h3>
+            <p className="team-muted">Removes its settings, uploaded sources and local index. Shared bases and external data remain.</p>
+            <div className="button-row">
+              <button className="danger" disabled={locked || dirty} onClick={() => {
+                if (window.confirm("Delete this RAG, its uploaded sources and local index? Shared bases and external data remain.")) void run("delete", "Deleting RAG…", async () => {
+                  await request(route(saved.id), {method: "DELETE"}); if (onScreen.current) open("");
+                });
+              }}>Delete RAG</button>
+            </div>
+            {note("delete")}
+          </section>}
         </> : <section className="panel action-form">
           <h3>From source to answer</h3>
           <ol><li>Name your RAG and select or create a base.</li><li>Save it, then add a local source or use an existing external index.</li><li>Preview the prompt and ask a question to inspect the cited passages.</li></ol>
@@ -221,10 +245,10 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
       {numeric("min_score", "Minimum score (0–1)", 0, 1, 0.01)}
     </div>
     <label className="field">Answer mode
-      <select value={s.mode} onChange={e => tune({mode: e.target.value as Settings["mode"]})}>
+      <Select value={s.mode} onChange={e => tune({mode: e.target.value as Settings["mode"]})}>
         <option value="extractive">Extractive · local</option>
         <option disabled={!model} value="model">Model · {model ? "configured" : "unavailable"}</option>
-      </select>
+      </Select>
     </label>
     {s.mode === "model" ? <>
       <p className="team-muted">{model ? "Prompts and retrieved passages go to the configured generation provider. Verify answers against the cited sources." : "Generation unavailable. Ask an operator to enable KIONGA_RAG_MODEL_ENABLED and configure the gateway model, or choose Extractive."}</p>
@@ -245,32 +269,29 @@ function SettingsPanel({settings: s, tune, disabled, model, defaults}: {
   </fieldset>;
 }
 
-function Answer({result, bases}: {result: Result; bases: Base[]}) {
-  const prefix = useId();
-  const quotes = new Map<number,string>();
-  for (const part of result.answer?.split(/\n\n(?=[^\n])/g) || []) {
-    const match = part.match(/^([\s\S]+) \[(\d+)\]$/);
-    if (match) quotes.set(Number(match[2]), match[1]);
+function Answer({result, bases, mode}: {result: Result; bases: Base[]; mode: Settings["mode"]}) {
+  function highlight(text: string, quote?: {start: number; end: number}) {
+    if (!quote) return text;
+    const letters = Array.from(text);
+    const part = (start: number, end?: number) => letters.slice(start, end).join("");
+    return <>{part(0, quote.start)}<mark>{part(quote.start, quote.end)}</mark>{part(quote.end)}</>;
   }
-  function highlight(text:string, n:number) {
-    const quote = quotes.get(n);
-    if (!quote || !text.includes(quote)) return text;
-    const start = text.indexOf(quote);
-    return <>{text.slice(0,start)}<mark>{quote}</mark>{text.slice(start+quote.length)}</>;
-  }
+  // The gateway returns the passages that passed the minimum score even when
+  // the model finds no answer in them.
+  const passages = result.citations || [];
+  const unanswered = result.status === "no_evidence";
   return <div className="action-form" aria-live="polite">
-    {result.status === "no_evidence" && <p>No matching evidence. Try a different question or check your sources and minimum score.</p>}
+    {unanswered && <p>{passages.length ? "The sources found do not answer this question. Try a different question or add a source that covers it."
+      : "No passage reached the minimum score. Try a different question or check your sources and minimum score."}</p>}
     {result.system && <div><h4>System</h4><pre>{result.system}</pre></div>}
     {result.user && <div><h4>User</h4><pre>{result.user}</pre></div>}
-    {result.answer && <div><h4>Answer</h4><p className="rag-answer">{result.answer}</p></div>}
-    {result.citations?.map((c,i) => quotes.has(i+1) && <button key={i} type="button" aria-controls={prefix+i} onClick={() => {
-      const target = document.getElementById(prefix+i) as HTMLDetailsElement | null;
-      if (target) { target.open = true; target.querySelector("summary")?.focus(); }
-    }}>Show evidence [{i+1}]</button>)}
-    {result.citations?.map((c, i) => <details id={prefix+i} key={i}>
+    {result.answer && <div><h4>Answer</h4><p className="rag-answer">{result.answer}</p>
+      <p className="team-muted">{mode === "model" ? "The answer is one quote from one passage. Ask each part of a longer question on its own." : "The answer quotes the closest sentence or line of each passage, or the whole passage when none is closer. Check that it covers every part of your question."}</p></div>}
+    {!!passages.length && <h4>{unanswered ? "Closest passages" : result.status === "preview" ? "Passages in the prompt" : "Evidence"}</h4>}
+    {passages.map((c, i) => <details key={i}>
       <summary>[{i + 1}] {c.source_name || c.source_id} · {c.score.toFixed(3)}</summary>
       <p className="team-muted">{bases.find(b => b.id === c.knowledge_base_id)?.name || c.knowledge_base_id} · {c.source_id}{c.revision ? " · revision " + c.revision + " · chunk " + c.chunk : " · external point"}</p>
-      <blockquote>{highlight(c.text,i+1)}</blockquote>
+      <blockquote>{highlight(c.text, c.quote)}</blockquote>
     </details>)}
   </div>;
 }

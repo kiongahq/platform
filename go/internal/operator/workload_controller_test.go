@@ -444,7 +444,7 @@ func TestSourceBuildRunsJobThenRollsToDigest(t *testing.T) {
 	if err := c.Status().Update(context.Background(), &job); err != nil {
 		t.Fatal(err)
 	}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: jobName + "-x", Namespace: testNamespace, Labels: map[string]string{"job-name": jobName}}}
+	pod := jobPod(&job)
 	if err := c.Create(context.Background(), pod); err != nil {
 		t.Fatal(err)
 	}

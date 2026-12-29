@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -277,6 +278,159 @@ func TestAgentCapacityAggregatesExistingOwnedAgents(t *testing.T) {
 	}
 	if err := enforceAgentResources(repository, value, request); err == nil || !strings.Contains(err.Error(), "reserves 2 maximum replicas") {
 		t.Fatalf("existing owned agent capacity must be included, got %v", err)
+	}
+}
+
+// What somebody already uses in a project they own must not be forgotten when
+// the owners cannot be read after the request was allowed.
+func TestGrantIsNotCountedWithoutOwners(t *testing.T) {
+	f := newIAMFixture(t)
+	owned, err := f.repo.CreateProject(api.CreateProjectRequest{Name: "Owned", OwnerSubject: "eve"}, "eve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.UpsertUserAccess("eve", api.UpsertUserAccessRequest{
+		Email: "eve@example.com", Role: "user", Services: []string{"projects", "pipelines", "agents"}, ProjectIDs: []string{f.p1},
+		Compute: api.ComputeGrant{VCPUs: 1, MemoryGB: 1, MaxVMs: 1, MaxRuns: 1},
+	}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: owned.ID, Name: "running"}, "eve"); err != nil {
+		t.Fatal(err)
+	}
+	deploy := func(project, name string) api.DeployAgentRequest {
+		request := api.DeployAgentRequest{
+			ProjectID: project, Name: name, Version: "1", Image: "agent:1", GraphModule: "agent:graph",
+			Autoscaling: api.AgentAutoscaling{MinReplicas: 1, MaxReplicas: 1}, Resources: api.AgentResources{CPU: "500m", Memory: "512Mi"},
+		}
+		if err := store.NormalizeAgentRequest(&request); err != nil {
+			t.Fatal(err)
+		}
+		return request
+	}
+	// An agent of an earlier release has no owner.
+	if _, err := f.repo.DeployAgent(deploy(owned.ID, "legacy"), "eve"); err != nil {
+		t.Fatal(err)
+	}
+	eve := auth.Principal{Subject: "eve", Roles: []string{auth.RoleUser}, Services: []string{"projects", "pipelines", "agents"}, ProjectIDs: []string{f.p1}, Provisioned: true}
+	traced := &tracedStore{Store: f.repo}
+	server := &Server{store: traced}
+	checks := map[string]func() error{
+		"runs":   func() error { return server.enforceRunQuota(eve) },
+		"agents": func() error { return enforceAgentResources(traced, eve, deploy(f.p1, "second")) },
+	}
+	for name, check := range checks {
+		if err := check(); err == nil || errors.Is(err, store.ErrUnavailable) {
+			t.Errorf("%s: %v; want a full grant", name, err)
+		}
+	}
+	for _, lost := range []string{"owners", "access", "runs", "agents"} {
+		for name, check := range checks {
+			if (lost == "runs" || lost == "agents") && lost != name {
+				continue
+			}
+			traced.fail(0, lost)
+			err := check()
+			if !errors.Is(err, store.ErrUnavailable) {
+				t.Errorf("%s without %s: %v; want ErrUnavailable", name, lost, err)
+				continue
+			}
+			response := httptest.NewRecorder()
+			if writeOverGrant(response, "quota_exceeded", err); response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "db-7") {
+				t.Errorf("%s without %s: %d %s", name, lost, response.Code, response.Body)
+			}
+		}
+	}
+}
+
+// Every read that decides about a new run can fail on its own, also after the
+// request was allowed. That is no answer about the caller's rights: nothing
+// starts, and the caller is told to try again.
+func TestRunIsNotRefusedForGoodWhenAReadFails(t *testing.T) {
+	f := newIAMFixture(t)
+	owned, err := f.repo.CreateProject(api.CreateProjectRequest{Name: "Owned", OwnerSubject: "eve"}, "eve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flow, err := f.repo.UpsertPipelineDefinition("", api.UpsertPipelineDefinitionRequest{ProjectID: owned.ID, Name: "flow", Version: "1", ExecutionMode: "prefect",
+		Jobs: []api.PipelineJob{{Name: "a", Kind: "container", Image: "busybox"}}}, "eve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.UpsertUserAccess("eve", api.UpsertUserAccessRequest{
+		Email: "eve@example.com", Role: "user", Services: []string{"projects", "pipelines"}, ProjectIDs: []string{f.p1},
+		Compute: api.ComputeGrant{VCPUs: 1, MemoryGB: 1, MaxVMs: 1, MaxRuns: 1},
+	}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: owned.ID, Name: "running"}, "eve"); err != nil {
+		t.Fatal(err)
+	}
+	eve := auth.Principal{Subject: "eve", Roles: []string{auth.RoleUser}, Services: []string{"projects", "pipelines"}, ProjectIDs: []string{f.p1}, Provisioned: true}
+	send := func(path string, handler http.HandlerFunc, request api.SubmitPipelineRequest) (int, string) {
+		body, _ := json.Marshal(request)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/pipelines/"+path, strings.NewReader(string(body)))
+		r.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		handler(response, r.WithContext(auth.WithPrincipal(r.Context(), eve)))
+		return response.Code, response.Body.String()
+	}
+	before := len(f.repo.Runs())
+	for name, request := range map[string]api.SubmitPipelineRequest{
+		"assigned project": {ProjectID: f.p1, Name: "next"},
+		"own project":      {ProjectID: owned.ID, Name: "next"},
+		"flow":             {ProjectID: owned.ID, DefinitionID: flow.ID, Name: "next"},
+	} {
+		for _, lost := range []string{"owners", "access", "runs", "definition"} {
+			// The read fails from its nth time on, until the request has fewer.
+			for nth := 1; ; nth++ {
+				traced := &tracedStore{Store: f.repo}
+				server, count := &Server{store: traced}, 0
+				traced.before = func(call string) {
+					if call == "read:"+lost {
+						if count++; count == nth {
+							traced.fail(0, lost)
+						}
+					}
+				}
+				status, body := send("submit", server.submitPipeline, request)
+				if count < nth {
+					if status != http.StatusForbidden || !strings.Contains(body, "quota reached") {
+						t.Fatalf("%s with every record: %d %s", name, status, body)
+					}
+					if nth == 1 && (lost != "definition" || name == "flow") {
+						t.Fatalf("%s never reads %s", name, lost)
+					}
+					break
+				}
+				if status != http.StatusServiceUnavailable || strings.Contains(body, "db-7") || !strings.Contains(body, "Try again") {
+					t.Errorf("%s, read %d of %s failed: %d %s", name, nth, lost, status, body)
+				}
+			}
+		}
+	}
+	if runs := len(f.repo.Runs()); runs != before {
+		t.Fatalf("%d runs started", runs-before)
+	}
+	// The check before a run answers with the same reason, not with an error.
+	for lost, check := range map[string]string{"owners": "project access", "runs": "concurrent runs", "access": "capacity", "definition": "definition"} {
+		traced := &tracedStore{Store: f.repo}
+		server := &Server{store: traced}
+		traced.fail(0, lost)
+		status, body := send("preflight", server.preflightRun, api.SubmitPipelineRequest{ProjectID: owned.ID, DefinitionID: flow.ID, Name: "next"})
+		var result PreflightResult
+		if err := json.Unmarshal([]byte(body), &result); err != nil || status != http.StatusOK || result.Allowed || strings.Contains(body, "db-7") {
+			t.Fatalf("check without %s: %d %s", lost, status, body)
+		}
+		found := false
+		for _, item := range result.Checks {
+			if item.Name == check {
+				found = item.Status == "fail" && strings.HasSuffix(item.Message, "Try again.")
+			}
+		}
+		if !found {
+			t.Errorf("check without %s: %+v", lost, result.Checks)
+		}
 	}
 }
 

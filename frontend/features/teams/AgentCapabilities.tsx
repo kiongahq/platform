@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ShortId } from "./shared";
 import type { AgentDefinition, ToolGrant } from "./types";
 
 // Keep aligned with ToolsFor. These describe requested grants. Runtime
@@ -17,25 +18,44 @@ const approval: Partial<Record<ToolGrant["kind"], string>> = {
   git: "Git pushes",
 };
 
+const resources: Record<ToolGrant["kind"], [string, string]> = {
+  knowledge: ["knowledge base", "knowledge bases"],
+  dataset: ["dataset", "datasets"],
+  sandbox: ["code workspace", "code workspace"],
+  git: ["repository", "repositories"],
+  connection: ["API connection", "API connections"],
+  tool: ["registered tool", "registered tools"],
+};
+/** What a test question leaves out, for example "knowledge base and 2 datasets". Empty without grants. */
+export function untested(tools: ToolGrant[]) {
+  const names = (Object.keys(resources) as ToolGrant["kind"][]).flatMap(kind => {
+    const count = tools.filter(tool => tool.kind === kind).length;
+    return count ? [count === 1 || kind === "sandbox" ? resources[kind][0] : count + " " + resources[kind][1]] : [];
+  });
+  return names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names.at(-1) : names.join("");
+}
+
 export function AuthoritySummary({ tools, names = {} }: { tools: ToolGrant[]; names?: Record<string, string> }) {
   const kinds = new Set(tools.map(tool => tool.kind));
   const all = Object.keys(abilities) as ToolGrant["kind"][];
   const requested = all.filter(kind => kinds.has(kind));
+  const omitted = all.filter(kind => !kinds.has(kind)).map(kind => abilities[kind][0].toLowerCase() + abilities[kind].slice(1));
+  const label = (kind: string, ref: string) => {
+    const name = kind === "tool" ? ref : names[kind + ":" + ref];
+    return name ? <span title={ref}>{name}</span> : <ShortId id={ref} />;
+  };
+  const chosen = tools.flatMap(tool => "ref" in tool ? [tool] : []);
   const ask = requested.flatMap(kind => approval[kind] ? [approval[kind]] : []);
   return (
     <section className="field-wide team-tool-group" aria-label="Requested access" aria-live="polite">
       <strong>Requested access</strong>
       <p>{requested.length ? requested.map(kind => abilities[kind]).join(" · ") : "Only text supplied by the team."}</p>
-      {tools.some(tool => "ref" in tool) && <p>Selected resources include {tools.flatMap(tool => {
-        if (!("ref" in tool)) return [];
-        const label = names[tool.kind + ":" + tool.ref];
-        return [label && label !== tool.ref ? label + " (" + tool.ref + ")" : tool.ref];
-      }).join(", ")}.</p>}
+      {chosen.length > 0 && <p>Selected: {chosen.map((tool, index) => <span key={tool.kind + tool.ref}>{index > 0 && ", "}{label(tool.kind, tool.ref)}</span>)}.</p>}
       {tools.map((tool, index) => tool.kind === "git" &&
-        <p key={index}>Repository {tool.repository || "not set"} · Connection {tool.connection || "none"}</p>)}
+        <p key={index}>Repository {tool.repository || "not set"} · Connection {tool.connection ? label("connection", tool.connection) : "none"}</p>)}
       {ask.length > 0 ? <p>A person must give approval for {ask.join(", ")}. The run must also allow side effects.</p>
         : <p>No external actions requested.</p>}
-      {requested.length < all.length && <p className="team-muted">Excluded capabilities include {all.filter(kind => !kinds.has(kind)).map(kind => abilities[kind]).join(" · ")}</p>}
+      {requested.length < all.length && <p className="team-muted">Not requested: {omitted.join(", ")}.</p>}
       <small>Project access is checked again when a tool runs. Selecting a workspace alone grants no tools.</small>
     </section>
   );

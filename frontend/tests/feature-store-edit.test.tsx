@@ -176,7 +176,7 @@ for (const identity of [admin, operator])
       secret_ref: "env:KIONGA_FEATURE_SECRET_FEAST",
       allowed_projects: ["p1", "p2"],
     });
-    await waitFor(() => assert.ok(view.getByText("Registry reachable.")));
+    await waitFor(() => assert.ok(view.getByText("feast-eu: Registry reachable.")));
     assert.equal(view.queryByRole("dialog", { name: "Edit feature store", hidden: true }), null);
   });
 

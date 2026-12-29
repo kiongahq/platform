@@ -7,6 +7,7 @@ import (
 
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 // IAM checks group, policy, revision and attachment persistence on any
@@ -26,7 +27,7 @@ func IAM(t *testing.T, repo store.Repository) {
 	if _, err := store.SaveGroup(repo, store.Group{ID: "missing", Name: "x"}, false, "admin"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("update missing group: %v", err)
 	}
-	if got := store.GroupsFor(repo, "bob"); len(got) != 1 || got[0] != "ml-team" {
+	if got, _, err := store.AttachedBindings(repo, "bob"); err != nil || len(got) != 1 || got[0] != "ml-team" {
 		t.Fatalf("membership: %v", got)
 	}
 
@@ -77,12 +78,20 @@ func IAM(t *testing.T, repo store.Repository) {
 	if _, err := store.Attach(repo, "read-p1", "robot", "x", "admin"); err == nil {
 		t.Fatal("unknown principal type must fail")
 	}
-	groups, bindings := store.AttachedBindings(repo, "alice")
-	if len(groups) != 1 || len(bindings) != 1 || bindings[0].Source != "group:ml-team" || bindings[0].Policy.Version != 9 {
+	groups, bindings, err := store.AttachedBindings(repo, "alice")
+	if err != nil || len(groups) != 1 || len(bindings) != 1 || bindings[0].Source != "group:ml-team" || bindings[0].Policy.Version != 9 {
 		t.Fatalf("bindings: %v %+v", groups, bindings)
 	}
-	if _, bindings := store.AttachedBindings(repo, "carol"); len(bindings) != 0 {
+	if _, bindings, err := store.AttachedBindings(repo, "carol"); err != nil || len(bindings) != 0 {
 		t.Fatalf("non-member must have no bindings: %+v", bindings)
+	}
+	project, err := repo.CreateProject(api.CreateProjectRequest{Name: "Owned by alice", Template: "none", OwnerSubject: "alice"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, err := repo.ProjectOwners(t.Context())
+	if err != nil || owners[project.ID] != "alice" || len(owners) != len(repo.Projects()) {
+		t.Fatalf("owners: %v %v", owners, err)
 	}
 	if err := store.DeletePolicy(repo, "read-p1", "admin"); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("deleting an attached policy must conflict: %v", err)

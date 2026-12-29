@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -72,17 +73,6 @@ func Groups(docs Documents) []Group {
 	return groups
 }
 
-// GroupsFor returns the IDs of the groups subject belongs to.
-func GroupsFor(docs Documents, subject string) []string {
-	out := []string{}
-	for _, group := range Groups(docs) {
-		if slices.Contains(group.Members, subject) {
-			out = append(out, group.ID)
-		}
-	}
-	return out
-}
-
 // SaveGroup creates (create=true) or replaces a group's name, description
 // and members. Creating an existing ID is ErrConflict; updating a missing
 // one is ErrNotFound.
@@ -110,7 +100,11 @@ func SaveGroup(docs Documents, group Group, create bool, actor string) (Group, e
 
 // DeleteGroup removes a group that has no policy attachments.
 func DeleteGroup(docs Documents, id, actor string) error {
-	if n := len(AttachmentsFor(docs, PrincipalGroup, id)); n > 0 {
+	attachments, err := AttachmentsFor(docs, PrincipalGroup, id)
+	if err != nil {
+		return err
+	}
+	if n := len(attachments); n > 0 {
 		return fmt.Errorf("%w: group %s has %d policy attachments; detach them first", ErrConflict, id, n)
 	}
 	return docs.DeleteDocument(GroupKind, id, "iam.group.deleted", actor)
@@ -168,7 +162,11 @@ func UpdatePolicy(docs Documents, id string, p policy.Policy, expectedVersion in
 // DeletePolicy removes a policy that is not attached anywhere. Its
 // revisions are kept as history.
 func DeletePolicy(docs Documents, id, actor string) error {
-	if n := len(AttachmentsForPolicy(docs, id)); n > 0 {
+	attachments, err := AttachmentsForPolicy(docs, id)
+	if err != nil {
+		return err
+	}
+	if n := len(attachments); n > 0 {
 		return fmt.Errorf("%w: policy %s is attached to %d principals; detach it first", ErrConflict, id, n)
 	}
 	return docs.DeleteDocument(PolicyKind, id, "iam.policy.deleted", actor)
@@ -214,26 +212,28 @@ func Attachments(docs Documents) []PolicyAttachment {
 	return items
 }
 
-// AttachmentsFor lists the attachments of one principal.
-func AttachmentsFor(docs Documents, principalType, principalID string) []PolicyAttachment {
-	out := []PolicyAttachment{}
-	for _, item := range Attachments(docs) {
-		if item.PrincipalType == principalType && item.PrincipalID == principalID {
-			out = append(out, item)
-		}
+// readAttachments is Attachments for a caller that decides on the result: a
+// failed read is an error, not "nothing attached".
+func readAttachments(docs Documents, keep func(PolicyAttachment) bool) ([]PolicyAttachment, error) {
+	items, err := ReadDocs[PolicyAttachment](docs, PolicyAttachmentKind)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	items = slices.DeleteFunc(items, func(item PolicyAttachment) bool { return !keep(item) })
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	return items, nil
+}
+
+// AttachmentsFor lists the attachments of one principal.
+func AttachmentsFor(docs Documents, principalType, principalID string) ([]PolicyAttachment, error) {
+	return readAttachments(docs, func(item PolicyAttachment) bool {
+		return item.PrincipalType == principalType && item.PrincipalID == principalID
+	})
 }
 
 // AttachmentsForPolicy lists where one policy is attached.
-func AttachmentsForPolicy(docs Documents, policyID string) []PolicyAttachment {
-	out := []PolicyAttachment{}
-	for _, item := range Attachments(docs) {
-		if item.PolicyID == policyID {
-			out = append(out, item)
-		}
-	}
-	return out
+func AttachmentsForPolicy(docs Documents, policyID string) ([]PolicyAttachment, error) {
+	return readAttachments(docs, func(item PolicyAttachment) bool { return item.PolicyID == policyID })
 }
 
 // Attach binds a policy to a principal. Attaching the same pair twice is
@@ -261,25 +261,82 @@ func Detach(docs Documents, id, actor string) error {
 
 // AttachedBindings returns the subject's groups and every policy attached
 // to the subject directly or through those groups. Attachments to deleted
-// policies are skipped.
-func AttachedBindings(docs Documents, subject string) ([]string, []policy.Binding) {
-	groups := GroupsFor(docs, subject)
-	bindings := []policy.Binding{}
-	for _, attachment := range Attachments(docs) {
-		var source string
-		switch {
-		case attachment.PrincipalType == PrincipalUser && attachment.PrincipalID == subject:
-			source = "user:" + subject
-		case attachment.PrincipalType == PrincipalGroup && slices.Contains(groups, attachment.PrincipalID):
-			source = "group:" + attachment.PrincipalID
-		default:
-			continue
-		}
-		p, err := GetDoc[policy.Policy](docs, PolicyKind, attachment.PolicyID)
-		if err != nil {
-			continue
-		}
-		bindings = append(bindings, policy.Binding{Policy: p, Source: source})
+// policies are skipped. An error means a policy may be missing from the
+// result, and it may be one that denies: the caller must not allow anything.
+//
+// Everything is read at one moment. A denial that moves from a person to a group
+// is therefore always found, in one place or the other.
+func AttachedBindings(docs Documents, subject string) ([]string, []policy.Binding, error) {
+	stored, err := docs.ReadDocumentsTogether(GroupKind, PolicyAttachmentKind, PolicyKind)
+	if err != nil {
+		return []string{}, nil, err
 	}
-	return groups, bindings
+	groups, attachments, policies := []string{}, []PolicyAttachment{}, map[string]json.RawMessage{}
+	for _, doc := range stored {
+		switch doc.Kind {
+		case GroupKind:
+			// Only what the decision needs is decoded, so damage elsewhere in the
+			// record costs nobody their access.
+			var group struct {
+				Members []string `json:"members"`
+			}
+			err := json.Unmarshal(doc.Payload, &group)
+			// A group without members has an empty list, and nobody has no name.
+			if err == nil && (group.Members == nil || slices.Contains(group.Members, "")) {
+				err = errors.New("it does not say who its members are")
+			}
+			if err != nil {
+				return []string{}, nil, damaged(doc, err)
+			}
+			if slices.Contains(group.Members, subject) {
+				groups = append(groups, doc.ID)
+			}
+		case PolicyAttachmentKind:
+			var item struct {
+				PolicyID      string `json:"policy_id"`
+				PrincipalType string `json:"principal_type"`
+				PrincipalID   string `json:"principal_id"`
+			}
+			err := json.Unmarshal(doc.Payload, &item)
+			if err == nil && (item.PolicyID == "" || item.PrincipalID == "" || (item.PrincipalType != PrincipalUser && item.PrincipalType != PrincipalGroup)) {
+				err = errors.New("it does not say what is attached to whom")
+			}
+			if err != nil {
+				return []string{}, nil, damaged(doc, err)
+			}
+			attachments = append(attachments, PolicyAttachment{ID: doc.ID, PolicyID: item.PolicyID, PrincipalType: item.PrincipalType, PrincipalID: item.PrincipalID})
+		case PolicyKind:
+			policies[doc.ID] = doc.Payload
+		}
+	}
+	sort.Strings(groups)
+	sort.Slice(attachments, func(i, j int) bool { return attachments[i].ID < attachments[j].ID })
+	bindings := []policy.Binding{}
+	for _, item := range attachments {
+		if (item.PrincipalType == PrincipalUser && item.PrincipalID != subject) || (item.PrincipalType == PrincipalGroup && !slices.Contains(groups, item.PrincipalID)) {
+			continue
+		}
+		raw, ok := policies[item.PolicyID]
+		if !ok {
+			continue
+		}
+		var p policy.Policy
+		err := json.Unmarshal(raw, &p)
+		if err == nil {
+			if issues := policy.NormalizeStored(&p, ResourceProfileNames()); len(issues) > 0 {
+				err = fmt.Errorf("%s %s", issues[0].Field, issues[0].Message)
+			}
+		}
+		if err != nil {
+			return groups, nil, damaged(Document{Kind: PolicyKind, ID: item.PolicyID}, err)
+		}
+		bindings = append(bindings, policy.Binding{Policy: p, Source: item.PrincipalType + ":" + item.PrincipalID})
+	}
+	return groups, bindings, nil
+}
+
+// damaged names the record, so an operator can find and repair it. Until then it
+// may hold a denial for anyone.
+func damaged(doc Document, err error) error {
+	return unavailable(fmt.Errorf("the stored %s %q is damaged: %w", doc.Kind, doc.ID, err))
 }

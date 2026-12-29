@@ -3,12 +3,22 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+// ragAnswer writes a quote with its passage number, as a query reply does.
+func ragAnswer(ctx context.Context, system, user string, temperature float64, maxTokens int, passages []string) (string, error) {
+	quote, n, err := ragGenerate(ctx, system, user, temperature, maxTokens, passages)
+	if n > 0 {
+		quote = fmt.Sprintf("%s [%d]", quote, n)
+	}
+	return quote, err
+}
 
 func configureRAGTestModel(t *testing.T, endpoint string) {
 	t.Helper()
@@ -36,7 +46,7 @@ func TestRAGModelConfiguration(t *testing.T) {
 			if ragModelAvailable() {
 				t.Fatal("unsafe or incomplete configuration accepted")
 			}
-			if answer, err := ragGenerate(t.Context(), "system", "question", 0, 128, []string{"evidence"}); err == nil || answer != "" {
+			if answer, err := ragAnswer(t.Context(), "system", "question", 0, 128, []string{"evidence"}); err == nil || answer != "" {
 				t.Fatal("missing model must fail closed")
 			}
 		})
@@ -85,7 +95,7 @@ func TestRAGProviderGrounding(t *testing.T) {
 			}))
 			defer srv.Close()
 			configureRAGTestModel(t, srv.URL+"/v1/")
-			got, err := ragGenerate(t.Context(), system, user, 0.2, 128, passages)
+			got, err := ragAnswer(t.Context(), system, user, 0.2, 128, passages)
 			if (err != nil) != tc.fail || got != tc.want {
 				t.Errorf("answer %q, error %v", got, err)
 			}
@@ -104,7 +114,7 @@ func TestRAGProviderNoRedirectOrRawErrors(t *testing.T) {
 			_, _ = w.Write([]byte("private provider detail"))
 		}))
 		configureRAGTestModel(t, srv.URL)
-		got, err := ragGenerate(t.Context(), "private prompt", "private content", 0, 128, []string{"private evidence"})
+		got, err := ragAnswer(t.Context(), "private prompt", "private content", 0, 128, []string{"private evidence"})
 		srv.Close()
 		if got != "" || err == nil || strings.Contains(err.Error(), "private") || leaked.Load() {
 			t.Fatal("provider failure disclosed private data")
@@ -112,7 +122,7 @@ func TestRAGProviderNoRedirectOrRawErrors(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := ragGenerate(ctx, "private", "private", 0, 128, []string{"private"}); err == nil {
+	if _, err := ragAnswer(ctx, "private", "private", 0, 128, []string{"private"}); err == nil {
 		t.Fatal("cancellation ignored")
 	}
 }

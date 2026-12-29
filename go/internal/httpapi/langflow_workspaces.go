@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -165,6 +166,10 @@ func (s *Server) createLangflowWorkspace(w http.ResponseWriter, r *http.Request)
 	}
 	if !slices.Contains(principal(r).Roles, auth.RoleAdmin) && !slices.Contains(principal(r).Roles, auth.RoleOperator) {
 		access, err := s.store.AccessFor(principal(r).Subject)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeUnavailable(w, "reading the caller's access profile", err)
+			return
+		}
 		if err != nil || access.Compute.MaxVMs < 1 || count >= access.Compute.MaxVMs || req.CPU > int64(access.Compute.VCPUs) || req.MemoryGB > int64(access.Compute.MemoryGB) || req.StorageGB > int64(access.Storage.SizeGB) {
 			writeError(w, 403, "resource_not_provisioned", "Workspace exceeds your assigned capacity")
 			return
@@ -212,7 +217,7 @@ func (s *Server) launchLangflowWorkspace(w http.ResponseWriter, r *http.Request)
 	if id == "local" && os.Getenv("KIONGA_WORKSPACE_NAMESPACE") == "" {
 		target, err := workspaceTarget("langflow", r)
 		if err != nil {
-			writeError(w, 503, "workspace_unavailable", err.Error())
+			writeWorkspaceUnavailable(w, err)
 			return
 		}
 		s.writeWorkspaceLaunch(w, r, target, "langflow", "/workspaces/langflow/")

@@ -1,4 +1,4 @@
-const {test, expect, ADMIN, signIn, screenshotPath} = require('./fixtures.cjs');
+const {test, expect, ADMIN, signIn, chooseProject, screenshotPath} = require('./fixtures.cjs');
 
 test('native agent canvas saves and reloads a connected graph', async ({page}, testInfo) => {
   await signIn(page, ADMIN, '/console/agent-designer');
@@ -20,6 +20,7 @@ test('native agent canvas saves and reloads a connected graph', async ({page}, t
   await page.locator('[data-design-in^="prompt-"]').click();
   await page.locator('[data-design-out^="prompt-"]').click();
   await page.locator('[data-design-in="output"]').click();
+  await chooseProject(page);
   await page.locator('#design-name').fill(`canvas-smoke-${Date.now()}`);
   await page.locator('#design-save').click();
   await expect(page.locator('#design-message')).toContainText('Saved revision 1.');

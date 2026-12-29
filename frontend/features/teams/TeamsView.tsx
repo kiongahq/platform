@@ -1,16 +1,18 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { APIError, errorMessage } from "@/lib/api";
+import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
-import { DataState, Feedback, Modal, ResourceTable, type ViewProps } from "@/features/shared/View";
+import { DataState, Feedback, Modal, PageNotice, ResourceTable, useHeldFocus, type ViewProps } from "@/features/shared/View";
 import { definitionsApi, DEFINITIONS_PATH, runsApi, teamsApi, TEAMS_PATH } from "./api";
 import { PersonaEditor } from "./PersonaEditor";
 import { MemberDiscovery } from "./AgentCapabilities";
+import { blocked, delegationBlocked, useCapabilities } from "./capabilities";
 import { CheckedSteps } from "./CheckedSteps";
-import { checkedPlan, initialSteps, validateRunSize, type DraftStep } from "./checkedPlan";
+import { assignEligible, checkedPlan, initialSteps, validateRunSize, type DraftStep } from "./checkedPlan";
 import { Orchestration } from "./Orchestration";
 import { Portrait } from "../persona/Persona";
 import { RevisionHistory } from "./RevisionHistory";
@@ -23,6 +25,7 @@ import {
   conflictFrom,
   failureText,
   setSearchParam,
+  useItemNotice,
   type SaveConflict,
 } from "./shared";
 import { applyTemplate, TEAM_TEMPLATES } from "./templates";
@@ -36,11 +39,12 @@ const comparable = (draft: Team) => JSON.stringify(teamPayload(draft));
 export function TeamsView({ identity, project, resource, onNavigate }: ViewProps) {
   const writable = identity.permissions.agents_write === true;
   const list = useQuery<List<Team>>(resource ? null : TEAMS_PATH);
-  const [notice, setNotice] = useState(""),
-    [seed, setSeed] = useState<Team | null>(null),
+  const [notice, setNotice] = useItemNotice(resource);
+  const [seed, setSeed] = useState<Team | null>(null),
     [templateOpen, setTemplateOpen] = useState(false),
     [starting, setStarting] = useState<Team | null>(null),
     [removing, setRemoving] = useState<Team | null>(null);
+  const runDrafts = useRef<RunDrafts>(new Map());
   if (resource)
     return (
       <TeamEditor
@@ -86,7 +90,7 @@ export function TeamsView({ identity, project, resource, onNavigate }: ViewProps
           </div>
         )}
       </div>
-      <Feedback message={notice} />
+      <PageNotice message={notice} onDismiss={() => setNotice("")} />
       <DataState loading={list.loading && !list.data} error={list.error} onRetry={list.reload}>
         {rows.length ? (
           <ResourceTable
@@ -131,13 +135,13 @@ export function TeamsView({ identity, project, resource, onNavigate }: ViewProps
           onApplied={(team) => {
             setSeed(team);
             setTemplateOpen(false);
-            setNotice("Agents are ready. Review this team, then save it. Add any grants the template lists on the Reusable agents page.");
+            setNotice("Agents are ready. Review this team, then save it. Add any grants the template lists on the Reusable agents page.", "new");
             onNavigate(VIEW, "new");
           }}
         />
       )}
       {starting && (
-        <StartRunDialog team={starting} onClose={() => setStarting(null)} onStarted={(id) => onNavigate("team-runs", id)} />
+        <StartRunDialog team={starting} kept={runDrafts.current} onClose={() => setStarting(null)} onStarted={(id) => onNavigate("team-runs", id)} />
       )}
       {removing && (
         <ConfirmDialog
@@ -170,6 +174,7 @@ function TemplateDialog({
     [target, setTarget] = useState(project),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const onScreen = useOnScreen();
   const chosen = TEAM_TEMPLATES.find((item) => item.id === template)!;
   return (
     <Modal title="Use a team template" onClose={onClose}>
@@ -184,8 +189,11 @@ function TemplateDialog({
           setBusy(true);
           setError("");
           try {
-            onApplied(await applyTemplate(chosen, target, await definitionsApi.list()));
+            const team = await applyTemplate(chosen, target, await definitionsApi.list());
+            // Closed in the meantime: the person is doing something else now.
+            if (onScreen.current) onApplied(team);
           } catch (failure) {
+            if (!onScreen.current) reportLateFailure(failure);
             setError(`${errorMessage(failure)} Agents already created are reused when you retry.`);
             setBusy(false);
           }
@@ -215,32 +223,62 @@ function TemplateDialog({
     </Modal>
   );
 }
+type RunDraft = { input: string; checked: boolean; steps: DraftStep[]; roster: string };
+export type RunDrafts = Map<string, RunDraft>;
+const roster = (team: Team) => JSON.stringify([team.orchestration || "", team.members]);
+// The steps of a draft name members, so they fit only the members they were written for.
+const draftFor = (drafts: RunDrafts, team?: Team) => {
+  const draft = team?.id ? drafts.get(team.id) : undefined;
+  return draft && team && draft.roster !== roster(team) ? { ...draft, steps: initialSteps(team) } : draft;
+};
 export function StartRunDialog({
   team,
   teams,
+  kept,
   onClose,
   onStarted,
 }: {
   team?: Team;
   teams?: Team[];
+  /** What was typed for each team, kept by the page while the dialog is closed. Never stored. */
+  kept?: RunDrafts;
   onClose: () => void;
   onStarted: (id: string) => void;
 }) {
+  const own = useRef<RunDrafts>(new Map());
+  const drafts = kept || own.current;
+  const [first] = useState(() => draftFor(drafts, team));
   const [teamId, setTeamId] = useState(team?.id || ""),
-    [input, setInput] = useState(""),
+    [input, setInput] = useState(first?.input ?? ""),
     [sideEffects, setSideEffects] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const selectedTeam = team || teams?.find(item => item.id === teamId);
-  const [checked, setChecked] = useState(false);
-  const [steps, setSteps] = useState<DraftStep[]>([]);
+  const onScreen = useOnScreen();
+  // The saved team, read again after the gateway said that it had changed.
+  const [latest, setLatest] = useState<Team>();
+  const selectedTeam = latest && latest.id === teamId ? latest : team || teams?.find(item => item.id === teamId);
+  const [checked, setChecked] = useState(first?.checked ?? false);
+  const [steps, setSteps] = useState<DraftStep[]>(first?.steps ?? []);
   const definitions = useQuery<List<AgentDefinition>>(checked ? DEFINITIONS_PATH : null);
-  const drafts = useRef(new Map<string, { input: string; checked: boolean; steps: DraftStep[] }>());
+  const members = definitions.data?.items;
+  useEffect(() => {
+    if (checked && selectedTeam && members) setSteps(current => assignEligible(selectedTeam, current, members));
+  }, [checked, teamId, members]);
+  const capabilities = useCapabilities();
+  const planBlocked = blocked(capabilities?.checked_plans);
+  // The answer can arrive after someone already chose judging.
+  const judgeBlocked = steps.some(step => step.judge) ? blocked(capabilities?.judge) : "";
+  const startBlocked = checked
+    ? planBlocked || (judgeBlocked && judgeBlocked + " Turn off judging in each step to start.")
+    : delegationBlocked(capabilities);
+  const keep = () => { if (selectedTeam?.id) drafts.set(selectedTeam.id, { input, checked, steps, roster: roster(selectedTeam) }); };
+  // Fixing a limit means closing this dialog, so a plan must survive that.
+  const close = () => { keep(); onClose(); };
   // A retry after a lost response must keep the same key, even after switching teams.
   const key = useRef(`ui-${crypto.randomUUID()}`);
   const memberDataPending = checked && (definitions.loading || !definitions.data || !!definitions.error);
   return (
-    <Modal title={team ? `Start a run of ${team.name}` : "Start a run"} onClose={onClose}>
+    <Modal title={team ? `Start a run of ${team.name}` : "Start a run"} onClose={close}>
       <form
         className="action-form"
         id="start-team-run"
@@ -248,21 +286,42 @@ export function StartRunDialog({
         noValidate
         onSubmit={async (event) => {
           event.preventDefault();
-          if (busy || memberDataPending) return;
+          if (busy) return;
           if (!teamId || !selectedTeam) return setError("Select a team.");
+          if (memberDataPending || startBlocked) return;
           if (!input.trim()) return setError("Enter the task for this team.");
           setBusy(true);
           setError("");
           try {
             const base = { team_id: teamId, input, allow_side_effects: !checked && sideEffects };
             const body = checked
-              ? { ...base, ...checkedPlan(selectedTeam, steps, definitions.data?.items || []) }
+              ? { ...base, team_revision: selectedTeam.revision, ...checkedPlan(selectedTeam, steps, definitions.data?.items || []) }
               : base;
             const request = { ...body, idempotency_key: key.current };
             validateRunSize(request);
             const run = await runsApi.start(request);
-            onStarted(run.id);
+            drafts.delete(teamId);
+            if (onScreen.current) onStarted(run.id);
           } catch (failure) {
+            if (!onScreen.current) {
+              reportLateFailure(failure);
+              return;
+            }
+            if (failure instanceof APIError && failure.code === "team_changed") {
+              try {
+                const saved = await teamsApi.get(teamId);
+                const same = roster(saved) === roster(selectedTeam);
+                if (!same) setSteps(initialSteps(saved));
+                setLatest(saved);
+                setError(same
+                  ? "This team was saved again since you opened it. Its members are the same and your plan is kept. Start again to use the saved team."
+                  : "The members of this team changed since you opened it, so the steps were cleared. Write them for the current members, then start again.");
+              } catch (reload) {
+                setError(`This team changed since you opened it, and it could not be loaded again: ${errorMessage(reload)}`);
+              }
+              setBusy(false);
+              return;
+            }
             const hint = checked && failure instanceof APIError && failure.code === "invalid_plan" && steps.some(s => s.judge)
               ? " Ask your operator to check the configured judge model, or turn off judging to run schema checks only."
               : "";
@@ -275,8 +334,8 @@ export function StartRunDialog({
           <div className="field">
             <label htmlFor="team-run-team">Team</label>
             <Select id="team-run-team" value={teamId} disabled={busy} onChange={(event) => {
-              if (teamId) drafts.current.set(teamId, { input, checked, steps });
-              const next = drafts.current.get(event.target.value);
+              keep();
+              const next = draftFor(drafts, teams?.find(item => item.id === event.target.value));
               setTeamId(event.target.value);
               setChecked(next?.checked ?? false);
               setSteps(next?.steps ?? []);
@@ -299,16 +358,19 @@ export function StartRunDialog({
           <textarea id="team-run-input" rows={checked ? 3 : 6} required value={input} disabled={busy} onChange={(event) => setInput(event.target.value)} />
         </div>
         {selectedTeam && <label>
-          <input type="checkbox" checked={checked} disabled={busy} onChange={event => {
+          <input type="checkbox" checked={checked} disabled={busy || (!checked && !!planBlocked)} onChange={event => {
             setChecked(event.target.checked);
             setSideEffects(false);
             setError("");
             if (!steps.length) setSteps(initialSteps(selectedTeam));
           }}/> Checked plan with automatic healing
         </label>}
+        {selectedTeam && startBlocked
+          ? <p className="team-banner" id="team-run-blocked">{startBlocked}</p>
+          : selectedTeam && planBlocked && <p className="team-muted">{planBlocked}</p>}
         {checked && selectedTeam ? (
           <DataState loading={definitions.loading && !definitions.data} error={definitions.error} onRetry={definitions.reload}>
-            <CheckedSteps team={selectedTeam} steps={steps} members={definitions.data?.items || []} busy={busy} change={setSteps}
+            <CheckedSteps judge={capabilities?.judge} team={selectedTeam} steps={steps} members={definitions.data?.items || []} busy={busy} change={setSteps}
               sample={() => {
                 if (!input.trim()) setInput("Write the draft label. If you receive feedback that it failed verification, submit the revised label.");
                 setSteps([{...steps[0], fields: "answer", judge: true, threshold: "0.8",
@@ -330,8 +392,8 @@ export function StartRunDialog({
         </>}
         <Feedback error={error} />
         <div className="button-row">
-          <button type="button" onClick={onClose} disabled={busy}>Cancel</button>
-          <button className="primary" type="submit" disabled={busy || memberDataPending}>{busy ? "Starting…" : "Start run"}</button>
+          <button type="button" onClick={close} disabled={busy}>Cancel</button>
+          <button className="primary" type="submit" aria-describedby={selectedTeam && startBlocked ? "team-run-blocked" : undefined} disabled={busy || memberDataPending || (!!selectedTeam && !!startBlocked)}>{busy ? "Starting…" : "Start run"}</button>
         </div>
       </form>
     </Modal>
@@ -348,7 +410,7 @@ function TeamEditor({
   seed: Team | null;
   writable: boolean;
   notice: string;
-  onNotice: (value: string) => void;
+  onNotice: (value: string, id?: string) => void;
   onBack: () => void;
   onStarted: (id: string) => void;
 }) {
@@ -372,7 +434,7 @@ export function TeamForm({
   initial: Team;
   writable: boolean;
   notice: string;
-  onNotice: (value: string) => void;
+  onNotice: (value: string, id?: string) => void;
   onBack: () => void;
   onStarted: (id: string) => void;
 }) {
@@ -387,8 +449,11 @@ export function TeamForm({
     [conflict, setConflict] = useState<SaveConflict>(null),
     [busy, setBusy] = useState(false),
     [starting, setStarting] = useState(false);
+  useHeldFocus(busy);
+  const runDrafts = useRef<RunDrafts>(new Map());
   const dirty = comparable(draft) !== baseline;
   useUnsaved(dirty);
+  const onScreen = useOnScreen();
   const change = (patch: Partial<Team>) => setDraft((old) => ({ ...old, ...patch }));
   const candidates = (definitions.data?.items || []).filter((item) => item.project_id === draft.project_id);
   const missing = draft.members.filter((id) => definitions.data && !candidates.some((item) => item.id === id));
@@ -410,9 +475,12 @@ export function TeamForm({
       setSaved(result);
       setBaseline(comparable(draft));
       setDraft((old) => ({ ...old, id: result.id, revision: result.revision }));
-      onNotice(`Saved ${result.name}, revision ${result.revision}.`);
+      // Once this editor is gone, the page and its address belong to another item.
+      if (!onScreen.current) return;
+      onNotice(`Saved ${result.name}, revision ${result.revision}.`, result.id);
       if (!saved.id && result.id) setSearchParam("resource", result.id);
     } catch (failure) {
+      if (!onScreen.current) reportLateFailure(failure);
       const clash = conflictFrom(failure);
       setConflict(clash);
       setError(clash ? "Someone else saved this team after you opened it." : failureText(failure));
@@ -421,6 +489,7 @@ export function TeamForm({
     }
   }
   const disabled = !writable || busy;
+  const runBlocked = delegationBlocked(useCapabilities());
   return (
     <>
     <form className="action-form team-editor" id="agent-team-form" onSubmit={save} noValidate aria-busy={busy}>
@@ -433,26 +502,12 @@ export function TeamForm({
       </div>
       {!writable && <p className="feedback">You have read-only access to teams.</p>}
       <ErrorSummary errors={errors} idFor={fieldId} focusToken={attempt} />
-      <Feedback error={error} message={notice} />
-      {conflict?.latest && (
-        <button
-          type="button"
-          onClick={() => {
-            const latest = conflict.latest as Team;
-            setDraft(latest);
-            setSaved(latest);
-            setBaseline(comparable(latest));
-            setConflict(null);
-            setError("");
-          }}
-        >
-          Discard my changes and load the latest revision
-        </button>
-      )}
+      <PageNotice message={notice} onDismiss={() => onNotice("")} />
       <div className="form-grid">
         <ProjectField id="team-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value, members: [] })} />
         <TextField id="team-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} onChange={(value) => change({ name: value })} />
         <TextField id="team-description" label="Description" multiline rows={2} value={draft.description} error={errors.description} disabled={disabled} onChange={(value) => change({ description: value })} />
+        {runBlocked && <p className="team-banner field-wide">You can save this team. {runBlocked}</p>}
         <Orchestration team={draft} members={candidates} disabled={disabled} change={orchestration => change({ orchestration })} />
         <PersonaEditor coordinator disabled={disabled} errors={errors} value={draft.coordinator.persona}
           onChange={persona => change({ coordinator: { ...draft.coordinator, persona } })} />
@@ -547,6 +602,22 @@ export function TeamForm({
           {saved.id && dirty && <small className="team-muted">Save to start a run of the current team.</small>}
         </div>
       )}
+      <Feedback error={error} />
+      {conflict?.latest && (
+        <button
+          type="button"
+          onClick={() => {
+            const latest = conflict.latest as Team;
+            setDraft(latest);
+            setSaved(latest);
+            setBaseline(comparable(latest));
+            setConflict(null);
+            setError("");
+          }}
+        >
+          Discard my changes and load the latest revision
+        </button>
+      )}
       {saved.id && (
         <RevisionHistory<Team>
           load={(signal) => teamsApi.revisions(saved.id!, signal)}
@@ -560,7 +631,7 @@ export function TeamForm({
         />
       )}
     </form>
-    {starting && <StartRunDialog team={saved} onClose={() => setStarting(false)} onStarted={onStarted} />}
+    {starting && <StartRunDialog team={saved} kept={runDrafts.current} onClose={() => setStarting(false)} onStarted={onStarted} />}
     </>
   );
 }

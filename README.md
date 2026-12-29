@@ -95,10 +95,18 @@ system and user prompts, and test answers with source citations. The
 [setup and API guide](docs/rags.md) explains local extraction, optional
 model-assisted quotation, existing vector stores and IAM controls.
 
+### Project datasets
+
+Open **Langflow → Project datasets** to register a bucket and prefix for a
+project, check that its files can be read, and preview CSV files with inferred
+column types. See the [dataset guide](docs/datasets.md) for the access each
+person needs.
+
 ### Native agent designer
 
 Open **Agents → Agent designer** (or `/console/agent-designer`) to build,
-test, evaluate and publish agent graphs inside the Kionga console.
+test, evaluate and publish agent graphs inside the Kionga console. The
+[step-by-step guide](docs/agent-designer.md) covers one agent from start to finish.
 
 - **Build.** Start from a template (RAG assistant, customer support, tool-using
   agent, structured extraction, API lookup, dataset-grounded answer), import JSON,
@@ -106,7 +114,9 @@ test, evaluate and publish agent graphs inside the Kionga console.
   object, API call, condition (true/false branches), memory, input and output.
   The inspector is generated from the component registry and lists only the
   models, tools, knowledge bases, datasets and API connections permitted in the
-  design's project; graphs hold resource IDs, never credentials. Undo/redo,
+  design's project; graphs hold resource IDs, never credentials. Knowledge nodes
+  can search a [local RAG index](docs/rags.md#use-a-local-index-in-the-agent-designer)
+  or a Qdrant or pgvector base. Undo/redo,
   zoom-to-fit, groups, keyboard movement and revision restore (20 revisions,
   optimistic concurrency) are built in.
 - **Validate.** Types, ports, required settings, condition grammar, cycles and
@@ -114,15 +124,19 @@ test, evaluate and publish agent graphs inside the Kionga console.
 - **Test.** The playground runs the saved revision in the isolated designer runner
   (`agent-runtime`), streams a node-by-node trace (status, timing, tokens, redacted
   input and output), supports multi-turn sessions, a "test up to this node" mode
-  and cancellation. Tools and API calls run only when you allow side effects.
+  and cancellation. Tools and API calls run only when you allow side effects. A
+  design can require a JSON reply with named keys; runs and evaluations fail when
+  the reply does not match. Deployed agents do not check this.
 - **Evaluate.** Save runs as regression test cases, evaluate a revision or a
   published version against a quality gate, and compare two evaluations case by
-  case.
+  case. A case fails when the end of its run could not be stored, whatever the reply was.
 - **Publish and deploy.** Publishing creates an immutable version identified by a
   behavior hash; publishing unchanged behavior returns the existing version, and
-  an evaluation can be attached as the quality gate. Versions run from the
-  designer without the draft and deploy to the managed Kubernetes agent runtime;
-  deploying an earlier version rolls back.
+  an evaluation of exactly that design can be attached as the quality gate, also
+  after a first publish without one. Versions run from the
+  designer without the draft and deploy to the managed Kubernetes agent runtime.
+  Each deployment is a new agent with its own ID; to go back, deploy the earlier
+  version and call that agent instead.
 
 Graph, component, run-event and artifact schemas live in
 [kiongahq/contracts `agent-graph/`](https://github.com/kiongahq/contracts/tree/main/agent-graph).
@@ -155,7 +169,11 @@ visitors to sign-in. The install ships no marketing pages: set
 studio screen has a page route. Retired `.html` page URLs are unavailable.
 
 Kubernetes workloads (applications, functions, model deployments) are described
-in [docs/kubernetes-workloads.md](docs/kubernetes-workloads.md).
+in [docs/kubernetes-workloads.md](docs/kubernetes-workloads.md). Building images
+in the cluster is in [docs/image-builds.md](docs/image-builds.md).
+
+Connecting Prefect, the credential the pipeline runner needs and how a run ends are
+described in [docs/pipeline-runs.md](docs/pipeline-runs.md).
 
 ## License
 

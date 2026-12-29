@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -134,5 +135,110 @@ func TestPreviewRejectsTraversal(t *testing.T) {
 	_, err := testBrowser(server.URL).PreviewObject("bucket", "../../etc/passwd")
 	if err == nil {
 		t.Fatal("expected traversal rejection")
+	}
+}
+
+func TestProblemNamesTheCause(t *testing.T) {
+	answer := func(status int, body string) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+		_, err := testBrowser(server.URL).ListObjects("team-data", "")
+		return Problem(err)
+	}
+	for _, test := range []struct {
+		status     int
+		body, want string
+	}{
+		{404, `<?xml version="1.0"?><Error><Code>NoSuchBucket</Code><Message>gone</Message></Error>`, "missing_bucket"},
+		{404, `<Error><Code>NoSuchKey</Code></Error>`, "not_found"},
+		// A proxy or a wrong endpoint also answers 404. It is not proof.
+		{404, `<html>Not found</html>`, "not_found"},
+		{403, `<Error><Code>AccessDenied</Code></Error>`, "access_denied"},
+		{503, `busy`, "unreachable"},
+		{503, `<Error><Code>NoSuchBucket</Code></Error>`, "unreachable"},
+		{404, `<Error><Code>NoSuchBucket</Code><Mess`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><broken`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><Error/>`, "not_found"},
+		{404, "<?xml version=\"1.0\"?>\n<Error><Code>NoSuchBucket</Code></Error>\n", "missing_bucket"},
+		{404, `<Error><Code>NoSuchBucket</Code>` + strings.Repeat(" ", 9000) + `</Error>`, "not_found"},
+		{404, `<html><Code>NoSuchBucket</Code></html>`, "not_found"},
+		{404, `junk<Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error>junk`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><!DOCTYPE Error>`, "not_found"},
+		{404, `<!DOCTYPE Error><Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
+		{404, `<Error><Code>NoSuchBucket</Code></Error><?xml version="1.0"?>`, "not_found"},
+		{404, `<?xml garbage?><Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
+		{404, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchBucket</Code></Error>`, "missing_bucket"},
+		{404, `<?other?><Error><Code>NoSuchBucket</Code></Error>`, "not_found"},
+	} {
+		if got := answer(test.status, test.body); got != test.want {
+			t.Errorf("%d %s: %s, want %s", test.status, test.body, got, test.want)
+		}
+	}
+	if _, err := NewBrowser(Config{}).ListObjects("team-data", ""); Problem(err) != "not_configured" {
+		t.Error("missing configuration:", err)
+	}
+	if _, err := testBrowser("http://127.0.0.1:1").ListObjects("team-data", ""); Problem(err) != "unreachable" {
+		t.Error("refused connection:", err)
+	}
+}
+
+func TestCreateObjectNeverReplacesAndSaysWhatIsCertain(t *testing.T) {
+	for name, test := range map[string]struct {
+		head, put int
+		body      string
+		want      string
+		puts      int
+	}{
+		"new":                    {404, 200, "", "", 1},
+		"already there":          {200, 200, "", "exists", 0},
+		"appeared meanwhile":     {404, 412, "", "exists", 1},
+		"cannot look":            {403, 200, "", "access_denied", 0},
+		"look fails":             {500, 200, "", "unreachable", 0},
+		"no bucket":              {404, 404, "<Error><Code>NoSuchBucket</Code></Error>", "missing_bucket", 1},
+		"write refused":          {404, 403, "", "access_denied", 1},
+		"write fails":            {404, 500, "", "unconfirmed", 1},
+		"redirect is no success": {404, 303, "", "unconfirmed", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			puts := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodHead:
+					w.WriteHeader(test.head)
+				case http.MethodPut:
+					puts++
+					content, _ := io.ReadAll(r.Body)
+					if string(content) != "id\n1\n" || r.URL.Path != "/team-data/orders/Jan sales.csv" || r.Header.Get("If-None-Match") != "*" || r.Header.Get("Content-Type") != "text/csv" || r.URL.Query().Get("X-Amz-Signature") == "" {
+						t.Errorf("%s %v %q", r.URL, r.Header, content)
+					}
+					w.Header().Set("Location", "/elsewhere")
+					w.WriteHeader(test.put)
+					_, _ = w.Write([]byte(test.body))
+				}
+			}))
+			defer server.Close()
+			err := testBrowser(server.URL).CreateObject(t.Context(), "team-data", "orders/Jan sales.csv", "text/csv", []byte("id\n1\n"))
+			if got := ""; err != nil {
+				got = Problem(err)
+				if got != test.want {
+					t.Errorf("%s: %v, want %q", got, err, test.want)
+				}
+			} else if test.want != "" {
+				t.Errorf("succeeded, want %q", test.want)
+			}
+			if puts != test.puts {
+				t.Errorf("%d writes, want %d", puts, test.puts)
+			}
+		})
+	}
+	asked := false
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+	defer server.Close()
+	if err := testBrowser(server.URL).CreateObject(t.Context(), "team-data", "../a.csv", "text/csv", nil); err == nil || asked {
+		t.Errorf("a key outside the bucket: %v, store asked: %v", err, asked)
 	}
 }

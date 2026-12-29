@@ -58,6 +58,32 @@ type LogFilter struct {
 	Before     int64
 	Limit      int
 	Descending bool
+	// Allowed limits the entries to those of known owners. The store applies it
+	// before it cuts the page, so a page, its cursor and its size never depend
+	// on an entry the caller may not read. Nil means no restriction. Without
+	// owners it matches nothing.
+	Allowed *LogAllowance
+}
+
+// LogAllowance names the owners whose entries a query may return.
+type LogAllowance struct {
+	Owners map[LogOwner]struct{}
+}
+
+// LogOwner is what decides who may read a log entry: its pipeline or, when the
+// entry names none, its run. RunID is empty when PipelineID is set.
+type LogOwner struct {
+	ProjectID  string
+	PipelineID string
+	RunID      string
+}
+
+// Owner returns the owner of an entry.
+func (e LogEntry) Owner() LogOwner {
+	if e.PipelineID != "" {
+		return LogOwner{ProjectID: e.ProjectID, PipelineID: e.PipelineID}
+	}
+	return LogOwner{ProjectID: e.ProjectID, RunID: e.RunID}
 }
 
 // IngestLogsRequest is sent by runners: lines of one run, any nodes.

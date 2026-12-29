@@ -46,6 +46,8 @@ export const runsApi = {
     teamId ? `${RUNS_PATH}?team_id=${part(teamId)}` : RUNS_PATH,
   start: (body: (ReturnType<typeof import("./checkedPlan").checkedPlan> | { plan?: never; recovery?: never }) & {
     team_id: string;
+    /** With a plan: the team the plan was written for. The gateway refuses another one. */
+    team_revision?: number;
     input: string;
     allow_side_effects: boolean;
     idempotency_key?: string;

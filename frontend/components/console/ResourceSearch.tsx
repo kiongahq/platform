@@ -77,7 +77,7 @@ export function ResourceSearch({
                 ),
                 type: source.type,
                 view: source.view,
-                detail: String(item.status || item.version || ""),
+                detail: String(item.status || (item.version ? `Version ${String(item.version).replace(/^v(?=\d)/i, "")}` : "")),
               })),
               error: "",
             };

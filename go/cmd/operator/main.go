@@ -84,6 +84,11 @@ func main() {
 	for _, kind := range []platformoperator.WorkloadKind{platformoperator.ApplicationKind, platformoperator.FunctionKind} {
 		must((&platformoperator.WorkloadReconciler{Client: manager.GetClient(), Kind: kind, Config: workloads, Capabilities: capabilities}).SetupWithManager(manager))
 	}
+	if capabilities.ImageBuilds {
+		must((&platformoperator.ImageBuildReconciler{Client: manager.GetClient(), Live: manager.GetAPIReader(), Config: workloads}).SetupWithManager(manager))
+	} else {
+		log.Printf("image builds are off: the cluster has no KiongaImageBuild definition; upgrade the Kionga chart")
+	}
 	mlflow := integrations.NewMLflow(os.Getenv("MLFLOW_URL"), os.Getenv("MLFLOW_TOKEN"))
 	must((&platformoperator.ModelPromotionReconciler{Client: manager.GetClient(), MLflow: mlflow}).SetupWithManager(manager))
 	must((&platformoperator.ModelDeploymentReconciler{

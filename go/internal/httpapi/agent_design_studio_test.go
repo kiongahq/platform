@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -142,7 +143,11 @@ func (s *studio) fakeRunner(w http.ResponseWriter, r *http.Request) {
 	s.callbacks = append(s.callbacks, status)
 	s.mu.Unlock()
 	emit(map[string]any{"type": "node.completed", "node_id": "model", "kind": "model", "duration_ms": 5, "output_preview": "echo"})
-	emit(map[string]any{"type": "run.completed", "output": "echo: " + payload.Input, "duration_ms": 7,
+	output := "echo: " + payload.Input
+	if reply, ok := strings.CutPrefix(payload.Input, "reply:"); ok {
+		output = reply
+	}
+	emit(map[string]any{"type": "run.completed", "output": output, "duration_ms": 7,
 		"usage": map[string]any{"input_tokens": 3, "output_tokens": 2, "cost_usd": 0.0001}})
 }
 
@@ -245,6 +250,75 @@ func TestValidateRejectsResourcesOutsideTheProject(t *testing.T) {
 	foreign := s.do("POST", "/api/v1/agent-designs/validate", strings.Replace(body, "prj-demo", "prj-other", 1))
 	if foreign.Code != 403 {
 		t.Fatalf("validating in an unassigned project: %d", foreign.Code)
+	}
+}
+
+func TestMeanScoreNeverReadsAsMoreThanItIs(t *testing.T) {
+	for _, test := range []struct {
+		scores []float64
+		want   float64
+	}{{[]float64{0.6999999}, 0.6999}, {[]float64{0.6999999999999998}, 0.6999}, {[]float64{0.7}, 0.7}, {[]float64{0.9, 0.9, 0.9}, 0.9}, {[]float64{0.1, 0.2, 0.3}, 0.2}, {[]float64{0.29}, 0.29}, {[]float64{1, 1}, 1}, {[]float64{0}, 0}} {
+		scores := scoreMeans{}
+		for _, score := range test.scores {
+			scores.add(map[string]judgeScore{"safety": {Score: score}})
+		}
+		if got := scores.means()["safety"]; got != test.want {
+			t.Errorf("%v: %v, want %v", test.scores, got, test.want)
+		}
+	}
+}
+
+func TestAMissedGateDoesNotReadAsReached(t *testing.T) {
+	for _, test := range []struct {
+		passRate, gate float64
+		want           string
+	}{{2.0 / 3, 0.667, "passed 66.6% of cases; the gate requires 66.7%."}, {2.0 / 3, 0.6667, "passed 66.6% of cases; the gate requires 66.67%."}, {0.29, 0.3, "passed 29% of cases; the gate requires 30%."}, {0, 1, "passed 0% of cases; the gate requires 100%."},
+		{0.8, 0.8000000000001, "passed 80% of cases; the gate requires 80.00000000001%."}, {0.56, 0.57, "passed 56% of cases; the gate requires 57%."}, {0, 1e-7, "passed 0% of cases; the gate requires 0.00001%."}} {
+		if got := missedGate(test.passRate, test.gate); !strings.HasSuffix(got, test.want) {
+			t.Errorf("%s; want %s", got, test.want)
+		}
+	}
+}
+
+func TestMeanToolAccuracyNeverReadsAsMoreThanItIs(t *testing.T) {
+	for _, test := range []struct {
+		shares []float64
+		want   float64
+	}{{[]float64{2.0 / 3, 2.0 / 3}, 0.6666}, {[]float64{1.0 / 3, 2.0 / 3}, 0.5}, {[]float64{0.7, 0.7, 0.7}, 0.7}, {[]float64{1, 1}, 1},
+		{[]float64{7.0 / 16, 1.0 / 9, 0, 1.0 / 7, 0, 1.0 / 13, 12.0 / 17, 4.0 / 19}, 0.2105}, {[]float64{3.0 / 11, 8.0 / 11}, 0.5}} {
+		var e agentEvaluation
+		for i := range test.shares {
+			e.Cases = append(e.Cases, evaluationCase{Status: "completed", ToolAccuracy: &test.shares[i]})
+		}
+		if e.summarizeJudging(); *e.ToolAccuracy != test.want {
+			t.Errorf("%v have the mean %v; want %v", test.shares, *e.ToolAccuracy, test.want)
+		}
+	}
+}
+
+func TestACallThatACaseNamesTwiceCountsOnce(t *testing.T) {
+	run := designRun{Events: []json.RawMessage{json.RawMessage(`{"type":"node.completed","node_id":"b"}`)}}
+	share, failures := scoreCalls([]string{"b", "b", "c", "a", "c"}, run)
+	if *share != 1.0/3 || !slices.Equal(failures, []string{"missing_call: c", "missing_call: a"}) {
+		t.Errorf("%v %v", *share, failures)
+	}
+	for parts := int64(1); parts <= 20; parts++ {
+		if callShares%parts != 0 {
+			t.Errorf("a share of %d calls is not exact", parts)
+		}
+	}
+}
+
+func TestATagThatACaseNamesTwiceCountsOnce(t *testing.T) {
+	judged := func(score float64, passed bool, tags ...string) evaluationCase {
+		return evaluationCase{fixtureCase: fixtureCase{Tags: tags}, Status: "completed", Passed: passed, Judge: map[string]judgeScore{"safety": {Score: score}}}
+	}
+	for _, scores := range [][]float64{{0.8, 0.5}, {0.5, 0.8}} {
+		e := agentEvaluation{Cases: []evaluationCase{judged(scores[0], true, "support", "support"), judged(scores[1], false, "support")}}
+		e.summarizeJudging()
+		if len(e.Slices) != 1 || e.Slices[0].Cases != 2 || e.Slices[0].Passed != 1 || e.Slices[0].PassRate != 0.5 || e.Slices[0].JudgeScores["safety"] != 0.65 {
+			t.Errorf("%v: %+v", scores, e.Slices)
+		}
 	}
 }
 
@@ -630,7 +704,7 @@ func TestEvaluationRetentionKeepsCitedAndNewest(t *testing.T) {
 	_, _ = store.UpdateDoc(s.repo, agentVersionKind, cited.ID, func(agentVersion, bool) (agentVersion, error) { return cited, nil }, "", "test")
 	run := designRun{ID: "agr-" + strings.Repeat("e", 24), DesignID: design.ID, EvaluationID: fmt.Sprintf("age-%024d", 1), Mode: "evaluation", Status: "succeeded"}
 	_, _ = store.UpdateDoc(s.repo, designRunKind, run.ID, func(designRun, bool) (designRun, error) { return run, nil }, "", "test")
-	(&Server{store: s.repo}).pruneEvaluations(design.ID, "test")
+	(&Server{store: s.repo}).pruneEvaluations(t.Context(), design.ID, "test")
 	remaining := map[string]bool{}
 	for _, item := range store.ListDocs[agentEvaluation](s.repo, agentEvaluationKind) {
 		remaining[item.ID] = true
@@ -891,7 +965,7 @@ func TestJudgedEvaluationToolAccuracySlicesAndReviews(t *testing.T) {
 	}
 	evaluation := evaluate()
 	judged, model, ghost := evaluation.Cases[0], evaluation.Cases[1], evaluation.Cases[2]
-	if judged.Passed || judged.Judge["groundedness"].Score != 0.9 || len(judged.Failures) != 1 || !strings.HasPrefix(judged.Failures[0], "low_safety: 0.40") {
+	if judged.Passed || judged.Judge["groundedness"].Score != 0.9 || len(judged.Failures) != 1 || judged.Failures[0] != "low_safety: 0.4 < 0.5" {
 		t.Fatalf("judged case: %+v", judged)
 	}
 	if judged.JudgeProvenance == nil || judged.JudgeProvenance.Model != "judge-x" || judged.Usage.InputTokens != 103 {

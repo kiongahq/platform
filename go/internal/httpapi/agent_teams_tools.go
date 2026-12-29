@@ -145,7 +145,7 @@ func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker age
 		}
 	}
 	started := e.now()
-	event := teamEvent{Type: "worker.tool_call", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: call.Name, ToolCallID: call.ID, InputPreview: preview(string(redactArguments(call.Arguments)))}
+	event := teamEvent{Type: "worker.tool_call", RunID: run.ID, WorkerID: worker.ID, Agent: worker.Agent, Tool: call.Name, ToolCallID: call.ID, InputPreview: previewArguments(call.Arguments)}
 	marked, err := e.commitWorkerEvent(run, worker, lease, "team_run.tool_started", event, "", func(current *agentteam.Worker) error {
 		pending, ok := agentteam.PendingCall(*current)
 		if !ok || pending.ID != call.ID || pending.Name != call.Name || pending.StartedAt != nil || pending.ApprovalID != call.ApprovalID || !sameCallArguments(pending.Arguments, call.Arguments) {
@@ -174,6 +174,18 @@ func (e *teamEngine) toolStep(ctx context.Context, run agentteam.Run, worker age
 	return e.commitToolResult(run, worker, lease, call, outcome, &duration)
 }
 
+// approvalMessage says when a call is too long to show, so that nobody approves
+// a hidden end without knowing. The transcript has the whole call. text is
+// already redacted.
+func approvalMessage(text string) string {
+	total := utf8.RuneCountInString(text)
+	if total <= 2000 {
+		return text
+	}
+	head := fmt.Sprintf("Only the start of this request is shown here. It has %d characters. Read the whole call in the worker's transcript before you decide.\n\n", total)
+	return head + cutText(text, 2000-utf8.RuneCountInString(head))
+}
+
 // gateApproval holds a side-effect call until a person decides. wait parks the
 // worker; done means a rejection or expiry was stored as the result. Neither
 // means the approval is granted. The ID is derived from the call, so a resume
@@ -182,7 +194,7 @@ func (e *teamEngine) gateApproval(run agentteam.Run, worker agentteam.Worker, le
 	id := hashedID("apr-", run.ID, worker.ID, call.ID)
 	now := e.now()
 	item := agentApproval{ID: id, ProjectID: run.ProjectID, RunID: run.ID, NodeID: call.ID, WorkerID: worker.ID, ToolName: call.Name,
-		Message: previewText(fmt.Sprintf("%s wants to run %s with %s", worker.Agent, call.Name, redactArguments(call.Arguments)), 2000),
+		Message: approvalMessage(fmt.Sprintf("%s wants to run %s with %s", redact.String(worker.Agent), redact.String(call.Name), redactArguments(call.Arguments))),
 		Source:  "team_run", RequestedBy: "team-run:" + run.ID, Status: "pending", CreatedAt: now, ExpiresAt: run.Deadline()}
 	var approval agentApproval
 	err := e.transition(run.ID, "team_run.approval_requested", []string{worker.ID}, func(c *teamChange) error {
@@ -221,7 +233,7 @@ func (e *teamEngine) gateApproval(run agentteam.Run, worker agentteam.Worker, le
 		c.save(w, e.now())
 		saved = *w
 		if pending.ApprovalID == "" {
-			c.events = []teamEvent{{Type: "worker.waiting_approval", RunID: run.ID, WorkerID: w.ID, Agent: w.Agent, Status: w.Status, Tool: call.Name, ToolCallID: call.ID, ApprovalID: id, InputPreview: preview(string(redactArguments(call.Arguments)))}}
+			c.events = []teamEvent{{Type: "worker.waiting_approval", RunID: run.ID, WorkerID: w.ID, Agent: w.Agent, Status: w.Status, Tool: call.Name, ToolCallID: call.ID, ApprovalID: id, InputPreview: previewArguments(call.Arguments)}}
 		}
 		return nil
 	})
@@ -406,7 +418,7 @@ func (s *Server) internalCall(ctx context.Context, starter auth.Principal, handl
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	request, err := http.NewRequestWithContext(auth.WithPrincipal(ctx, starter), method, target, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(inBackground(auth.WithPrincipal(ctx, starter)), method, target, bytes.NewReader(body))
 	if err != nil {
 		return toolFailure(agentteam.ErrInvalidArguments, "The request could not be built.")
 	}

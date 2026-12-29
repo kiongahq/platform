@@ -16,5 +16,6 @@ done
 
 export TEST_DATABASE_URL="postgres://kionga:kionga-local@localhost:${PORT}/kionga?sslmode=disable"
 (cd "$(dirname "$0")/../go" && go test -buildvcs=false -tags=integration -v ./integration)
-# The Agent Teams suite runs on the file store everywhere and on PostgreSQL here.
-(cd "$(dirname "$0")/../go" && go test -buildvcs=false -race ./internal/httpapi -run '^TestTeam' -count=1)
+# The Agent Teams suite and the race between publishing an agent version and evaluation
+# cleanup run on the file store everywhere and on PostgreSQL here.
+(cd "$(dirname "$0")/../go" && go test -buildvcs=false -race ./internal/httpapi -run '^Test(Team|PublishingAndRetention)' -count=1)

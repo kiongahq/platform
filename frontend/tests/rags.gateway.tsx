@@ -37,7 +37,7 @@ async function run() {
     fill("Source name","timetable.md");
     fill("Source text","The Aurora ferry departs at 07:45.");
     await click("Add & index");
-    await find(/revision 1 · ready · 1 chunks/);
+    await find(/revision 1 · ready · 1 chunk$/);
     fill("Question","When does the Aurora ferry depart?");
     await click("Preview prompts");
     await find(/Question \(JSON string\)/);

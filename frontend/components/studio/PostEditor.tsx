@@ -8,6 +8,8 @@ import Link from "next/link";
 import type { Editor } from "@tiptap/react";
 import { Writer } from "./Writer";
 import { ArticleBlocks } from "./ArticleBlocks";
+import { FormLock, useHeldFocus } from "@/features/shared/View";
+import { useOnScreen } from "@/lib/lateFailure";
 import { useStudio } from "./StudioShell";
 import { createSaveController, type SaveState } from "@/lib/editorial-save";
 import {
@@ -150,7 +152,8 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
     [busy, setBusy] = useState(false),
     [publishAt, setPublishAt] = useState(localDate(initial.publish_at)),
     [focus, setFocus] = useState(false),
-    [preview, setPreview] = useState(false),
+    // The text that was checked, which can differ from what is typed since.
+    [preview, setPreview] = useState<Draft | null>(null),
     [previewMode, setPreviewMode] = useState<"desktop" | "mobile">("desktop"),
     [historyOpen, setHistoryOpen] = useState(false),
     [revisions, setRevisions] = useState<any[]>([]),
@@ -159,7 +162,20 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
     [markdownOpen, setMarkdownOpen] = useState(false),
     [markdown, setMarkdown] = useState(""),
     [library, setLibrary] = useState<Media[] | null>(null),
-    [tagsText, setTagsText] = useState(initial.tags.join(", "));
+    [tagsText, setTagsText] = useState(initial.tags.join(", ")),
+    [restoring, setRestoring] = useState(false),
+    [importing, setImporting] = useState(false);
+  // Only the last choice of a cover, comparison or import counts.
+  const coverAsked = useRef(0),
+    compareAsked = useRef(0),
+    importAsked = useRef(0);
+  const restoringRef = useRef(false);
+  restoringRef.current = restoring;
+  const onScreen = useOnScreen();
+  useHeldFocus(restoring || importing);
+  /** A result that arrives after the person left names its post. */
+  const about = (text: string) =>
+    onScreen.current ? text : `${draftRef.current.title || "Untitled post"}: ${text}`;
   const postRef = useRef(post),
     draftRef = useRef(draft),
     editorRef = useRef<Editor | null>(null),
@@ -235,7 +251,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
     const keyboard = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        if (postRef.current.can_edit) {
+        if (postRef.current.can_edit && !restoringRef.current) {
           controller.changed(draftRef.current);
           void controller.flush();
         }
@@ -324,14 +340,17 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
       postRef.current = updated;
       setPost(updated);
       notify(
-        action === "publish"
-          ? "Published. The post is live on the blog."
-          : action === "schedule"
-            ? `Scheduled for ${new Date(publishAt).toLocaleString()}.`
-            : `${actions[action]}: done.`,
+        about(
+          action === "publish"
+            ? "Published. The post is live on the blog."
+            : action === "schedule"
+              ? `Scheduled for ${new Date(publishAt).toLocaleString()}.`
+              : `${actions[action]}: done.`,
+        ),
       );
     } catch (failure) {
       setError((failure as Error).message);
+      if (!onScreen.current) notify(about((failure as Error).message));
     } finally {
       setBusy(false);
     }
@@ -343,7 +362,9 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
     setRevisions(result.items);
   }
   const words = wordCount(draft.blocks);
-  const readonly = !post.can_edit;
+  const readonly = !post.can_edit,
+    // A restored revision replaces the whole draft, so nothing is typed meanwhile.
+    locked = readonly || restoring;
   return (
     <div id="ed-editor" className={focus ? "studio-focus" : ""}>
       <h1 className="sr-only">
@@ -372,7 +393,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
           title="Undo"
           className="icon-button"
           aria-label="Undo"
-          disabled={readonly}
+          disabled={locked}
           onClick={() => editorRef.current?.chain().focus().undo().run()}
         >
           <UndoIcon fontSize="small" aria-hidden="true" />
@@ -383,7 +404,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
           title="Redo"
           className="icon-button"
           aria-label="Redo"
-          disabled={readonly}
+          disabled={locked}
           onClick={() => editorRef.current?.chain().focus().redo().run()}
         >
           <RedoIcon fontSize="small" aria-hidden="true" />
@@ -393,11 +414,12 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
           type="button"
           onClick={async () => {
             try {
+              const checked = draftRef.current;
               await editorial("/api/v1/editorial/preview", {
                 method: "POST",
-                body: draftRef.current,
+                body: checked,
               });
-              setPreview(true);
+              setPreview(checked);
             } catch (failure) {
               setError((failure as Error).message);
             }
@@ -411,6 +433,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
           disabled={!post.id}
           onClick={async () => {
             try {
+              compareAsked.current++;
               setComparison(null);
               setSelected([]);
               await loadHistory();
@@ -433,7 +456,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
         <button
           id="ed-save"
           type="button"
-          disabled={readonly || saveState === "saving"}
+          disabled={locked || saveState === "saving"}
           onClick={() => void save()}
         >
           Save draft
@@ -516,7 +539,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
             rows={2}
             maxLength={200}
             placeholder="Post title"
-            disabled={readonly}
+            disabled={locked}
             value={draft.title}
             onChange={(event) => {
               const title = event.target.value.replace(/\n/g, " ");
@@ -535,14 +558,14 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
             rows={3}
             maxLength={600}
             placeholder="What will readers learn?"
-            disabled={readonly}
+            disabled={locked}
             value={draft.summary}
             onChange={(event) => change({ summary: event.target.value })}
           />
           <div id="ed-holder">
             <Writer
               blocks={draft.blocks}
-              readOnly={readonly}
+              readOnly={locked}
               loadKey={loadKey}
               onChange={(blocks) => change({ blocks })}
               onReady={(editor) => {
@@ -608,7 +631,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
                 id="ed-slug"
                 value={draft.slug}
                 maxLength={80}
-                disabled={readonly}
+                disabled={locked}
                 onChange={(e) => {
                   manualSlug.current = !!e.target.value.trim();
                   change({ slug: e.target.value });
@@ -622,7 +645,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
               <input
                 id="ed-tags"
                 value={tagsText}
-                disabled={readonly}
+                disabled={locked}
                 onChange={(e) => {
                   setTagsText(e.target.value);
                   change({
@@ -653,13 +676,16 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
                 id="ed-cover-file"
                 className="sr-only"
                 type="file"
-                disabled={readonly}
+                disabled={locked}
                 accept="image/jpeg,image/png,image/webp,image/gif"
                 onChange={async (e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
+                  const mine = ++coverAsked.current;
                   try {
                     const result = await uploadMedia(file);
+                    // Another cover was chosen, or none, since this upload began.
+                    if (mine !== coverAsked.current) return;
                     change({
                       cover: {
                         media_id: result.file.media_id,
@@ -677,7 +703,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
             <div className="button-row">
               <button
                 id="ed-cover-pick"
-                disabled={readonly}
+                disabled={locked}
                 onClick={async () => {
                   try {
                     const result = await editorial<{ items: Media[] }>(
@@ -693,8 +719,11 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
               </button>
               <button
                 id="ed-cover-remove"
-                disabled={readonly || !draft.cover}
-                onClick={() => change({ cover: null })}
+                disabled={locked || !draft.cover}
+                onClick={() => {
+                  coverAsked.current++;
+                  change({ cover: null });
+                }}
               >
                 Remove
               </button>
@@ -704,7 +733,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
               <input
                 id="ed-cover-alt"
                 maxLength={300}
-                disabled={readonly || !draft.cover}
+                disabled={locked || !draft.cover}
                 value={draft.cover?.alt || ""}
                 onChange={(e) =>
                   draft.cover &&
@@ -720,7 +749,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
               <input
                 id="ed-seo-title"
                 maxLength={120}
-                disabled={readonly}
+                disabled={locked}
                 value={draft.seo.title || ""}
                 placeholder="Defaults to the post title"
                 onChange={(e) =>
@@ -735,7 +764,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
                 id="ed-seo-description"
                 rows={3}
                 maxLength={320}
-                disabled={readonly}
+                disabled={locked}
                 value={draft.seo.description || ""}
                 placeholder="Defaults to the summary"
                 onChange={(e) =>
@@ -760,7 +789,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
             <div className="button-row">
               <button
                 id="ed-import"
-                disabled={readonly}
+                disabled={locked}
                 onClick={() => setMarkdownOpen(true)}
               >
                 Import Markdown
@@ -780,7 +809,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
         <Dialog
           id="ed-preview-dialog"
           title="Preview"
-          onClose={() => setPreview(false)}
+          onClose={() => setPreview(null)}
         >
           <div className="tabs" role="group" aria-label="Preview width">
             {(["desktop", "mobile"] as const).map((mode) => (
@@ -799,16 +828,16 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
             data-mode={previewMode}
             className={`article-shell preview-${previewMode}`}
           >
-            <h1>{draft.title || "Untitled post"}</h1>
-            <p>{draft.summary}</p>
-            {draft.cover && (
+            <h1>{preview.title || "Untitled post"}</h1>
+            <p>{preview.summary}</p>
+            {preview.cover && (
               <img
-                src={`/media/blog/${encodeURIComponent(draft.cover.media_id)}/960`}
-                alt={draft.cover.alt}
+                src={`/media/blog/${encodeURIComponent(preview.cover.media_id)}/960`}
+                alt={preview.cover.alt}
               />
             )}
             <div className="article-content">
-              <ArticleBlocks blocks={draft.blocks} />
+              <ArticleBlocks blocks={preview.blocks} />
             </div>
           </div>
         </Dialog>
@@ -867,15 +896,17 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
                       {revision.number !== post.revision && !readonly && (
                         <button
                           data-restore={revision.number}
+                          disabled={restoring}
                           onClick={async () => {
-                            await save();
-                            if (
-                              ["conflict", "error", "offline"].includes(
-                                controller.state,
-                              )
-                            )
-                              return;
+                            setRestoring(true);
                             try {
+                              await save();
+                              if (
+                                ["conflict", "error", "offline"].includes(
+                                  controller.state,
+                                )
+                              )
+                                return;
                               const restored = await editorial<EditorialPost>(
                                 `/api/v1/editorial/posts/${encodeURIComponent(postRef.current.id)}/revisions/${revision.number}/restore`,
                                 {
@@ -883,16 +914,21 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
                                   body: { base_revision: controller.revision },
                                 },
                               );
+                              // A cover that is still uploading belongs to the draft before.
+                              coverAsked.current++;
                               controller.resolve(restored, false);
                               postRef.current = restored;
                               setPost(restored);
                               replace(fromPost(restored));
                               notify(
-                                `Restored revision #${revision.number} as revision #${restored.revision}.`,
+                                about(`Restored revision #${revision.number} as revision #${restored.revision}.`),
                               );
                               await loadHistory();
                             } catch (failure) {
                               setError((failure as Error).message);
+                              if (!onScreen.current) notify(about((failure as Error).message));
+                            } finally {
+                              setRestoring(false);
                             }
                           }}
                         >
@@ -912,14 +948,14 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
                 return;
               }
               const [from, to] = [...selected].sort((a, b) => a - b);
+              const mine = ++compareAsked.current;
               try {
-                setComparison(
-                  await editorial(
-                    `/api/v1/editorial/posts/${encodeURIComponent(post.id)}/compare?from=${from}&to=${to}`,
-                  ),
+                const result = await editorial(
+                  `/api/v1/editorial/posts/${encodeURIComponent(post.id)}/compare?from=${from}&to=${to}`,
                 );
+                if (mine === compareAsked.current) setComparison(result);
               } catch (failure) {
-                notify((failure as Error).message);
+                if (mine === compareAsked.current) notify((failure as Error).message);
               }
             }}
           >
@@ -962,16 +998,24 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
         <Dialog
           id="ed-markdown-dialog"
           title="Import Markdown"
-          onClose={() => setMarkdownOpen(false)}
+          onClose={() => {
+            // Closing the dialog gives the import up.
+            importAsked.current++;
+            setImporting(false);
+            setMarkdownOpen(false);
+          }}
         >
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              const mine = ++importAsked.current;
+              setImporting(true);
               try {
                 const result = await editorial<{ blocks: Block[] }>(
                   "/api/v1/editorial/markdown",
                   { method: "POST", body: { markdown } },
                 );
+                if (mine !== importAsked.current || !onScreen.current) return;
                 const next = {
                   ...draftRef.current,
                   blocks: [...draftRef.current.blocks, ...result.blocks],
@@ -981,10 +1025,13 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
                 setMarkdownOpen(false);
                 setMarkdown("");
               } catch (failure) {
-                notify((failure as Error).message);
+                if (mine === importAsked.current) notify((failure as Error).message);
+              } finally {
+                if (mine === importAsked.current) setImporting(false);
               }
             }}
           >
+            <FormLock busy={importing}>
             <div className="field"><span className="field-caption">Markdown</span><CodeEditor language="markdown" label="Markdown"
                 name="markdown"
                 rows={14}
@@ -993,6 +1040,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
               />
             </div>
             <button className="primary">Append blocks</button>
+            </FormLock>
           </form>
         </Dialog>
       )}
@@ -1010,6 +1058,7 @@ function EditorWork({ initial }: { initial: EditorialPost }) {
                   type="button"
                   aria-label={`Choose ${media.alt || media.id}`}
                   onClick={() => {
+                    coverAsked.current++;
                     change({ cover: { media_id: media.id, alt: media.alt } });
                     setLibrary(null);
                   }}

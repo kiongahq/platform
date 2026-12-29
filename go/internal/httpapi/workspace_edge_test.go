@@ -19,9 +19,13 @@ type testEdgeRepository struct {
 	access   api.UserAccess
 	redeemed bool
 	revoked  bool
+	lookup   error
 }
 
 func (r *testEdgeRepository) AccessFor(subject string) (api.UserAccess, error) {
+	if r.lookup != nil {
+		return api.UserAccess{}, r.lookup
+	}
 	if subject != r.access.Subject {
 		return api.UserAccess{}, errors.New("unknown user")
 	}
@@ -97,6 +101,12 @@ func TestWorkspaceHostIsolationAndRevocation(t *testing.T) {
 	if w := request(otherHost, "/workspaces/workbench/lab", "session"); w.Code != 401 {
 		t.Fatal("cross-workspace session accepted")
 	}
+	// A profile that cannot be read refuses the request but keeps the session.
+	repo.lookup = errLookup
+	if w := request(workspaceHost, "/workspaces/workbench/lab", "session"); w.Code != 503 || repo.revoked || strings.Contains(w.Body.String(), errLookup.Error()) {
+		t.Fatalf("unreadable profile: %d, session revoked %v: %s", w.Code, repo.revoked, w.Body.String())
+	}
+	repo.lookup = nil
 	repo.access.Disabled = true
 	if w := request(workspaceHost, "/workspaces/workbench/lab", "session"); w.Code != 403 || !repo.revoked {
 		t.Fatal("revoked user retained access")

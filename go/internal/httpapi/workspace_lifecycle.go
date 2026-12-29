@@ -169,7 +169,7 @@ func (s *Server) changeWorkspaceLifecycle(w http.ResponseWriter, r *http.Request
 	}
 	namespace := os.Getenv("KIONGA_WORKSPACE_NAMESPACE")
 	if namespace == "" {
-		writeNotConfigured(w, "Developer workspaces are started and stopped on Kubernetes. This install runs them as Compose services.", workspaceStartEnablement)
+		writeNotConfigured(w, r, "Developer workspaces are started and stopped on Kubernetes. This install runs them as Compose services.", "", workspaceStartEnablement)
 		return
 	}
 	subject := caller.Subject

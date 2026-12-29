@@ -145,15 +145,15 @@ func repairMessage(id string, s team.VerificationSlot) team.InboxMessage {
 	return team.InboxMessage{ID: fmt.Sprintf("repair:%s:%d", id, s.Attempt), Source: "platform", Kind: "message", Body: body}
 }
 
-func recordReport(s *team.VerificationSlot, outcome string) {
-	s.ReportStep.Receipts = append(s.ReportStep.Receipts, team.ReportReceipt{Attempt: s.Attempt, Index: s.Index, Candidate: s.Candidate, Outcome: outcome, Intent: s.Intent})
+func recordReport(s *team.VerificationSlot, outcome, reason string) {
+	s.ReportStep.Receipts = append(s.ReportStep.Receipts, team.ReportReceipt{Attempt: s.Attempt, Index: s.Index, Candidate: s.Candidate, Outcome: outcome, Reason: reason, Intent: s.Intent})
 }
 
 // Completion, generation, decision and inbox delivery form one transaction.
 // No ordinary NotifyPending window exists, even for a failed generation.
-func (l *lockedReports) settle(id string, s team.VerificationSlot, report, outcome string) error {
+func (l *lockedReports) settle(id string, s team.VerificationSlot, report, outcome, reason string) error {
 	w := l.workers[s.Worker]
-	recordReport(&s, outcome)
+	recordReport(&s, outcome, reason)
 	team.Complete(w, "")
 	w.NotifyPending = false
 	switch outcome {
@@ -191,19 +191,13 @@ func (l *lockedReports) settle(id string, s team.VerificationSlot, report, outco
 
 var judgeNumber = regexp.MustCompile(`^(0(\.[0-9]{1,9})?|1(\.0{1,9})?)$`)
 
-func judgeOutcome(j team.ReportJudge, res turnResponse, err error) string {
-	if err != nil {
-		return string(checkUnknown)
+func reportScore(res turnResponse) (float64, bool) {
+	text := strings.TrimSpace(res.Content)
+	if len(res.ToolCalls) != 0 || len(text) > 11 || !judgeNumber.MatchString(text) {
+		return 0, false
 	}
-	score := strings.TrimSpace(res.Content)
-	if res.Error != nil || len(res.ToolCalls) != 0 || res.Model != j.Model || len(score) > 11 || !judgeNumber.MatchString(score) || res.Usage.InputTokens <= 0 || res.Usage.OutputTokens <= 0 || res.Usage.InputTokens > j.TokenReserve || res.Usage.OutputTokens > 16 || res.Usage.Total() > j.TokenReserve {
-		return "judge_unavailable"
-	}
-	n, err := strconv.ParseFloat(score, 64)
-	if err != nil || n < j.Threshold {
-		return "check_failed"
-	}
-	return "passed"
+	score, err := strconv.ParseFloat(text, 64)
+	return score, err == nil
 }
 
 // finish consumes an already charged, settled worker turn. A confirmed
@@ -264,17 +258,29 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 			return err
 		}
 		s.Candidate = digest
-		if !valid || boundaryLeak(report) || !check.Pass([]byte(report)) {
-			return l.settle(id, s, "", "check_failed")
+		reason := ""
+		switch {
+		case !valid:
+			reason = reasonNoReport
+		case boundaryLeak(report):
+			reason = reasonWrapperText
+		case !check.Pass([]byte(report)):
+			reason = reasonSchemaMismatch
+		}
+		if reason != "" {
+			return l.settle(id, s, "", "check_failed", reason)
 		}
 		if def.Judge == nil {
-			return l.settle(id, s, report, "passed")
+			return l.settle(id, s, report, "passed", "")
 		}
-		recordReport(&s, "passed")
+		recordReport(&s, "passed", "")
 		s.Index = 1
 		judge = *def.Judge
-		if d.runner == nil || strings.EqualFold(judge.Model, "mock") || judge.TokenReserve >= l.run.Snapshot.Team.Limits.MaxTokens-l.run.Usage.Total() {
-			return l.settle(id, s, "", "judge_unavailable")
+		if d.runner == nil || strings.EqualFold(judge.Model, "mock") {
+			return l.settle(id, s, "", "judge_unavailable", reasonJudgeMissing)
+		}
+		if judge.TokenReserve >= l.run.Snapshot.Team.Limits.MaxTokens-l.run.Usage.Total() {
+			return l.settle(id, s, "", "judge_unavailable", reasonNoBudget)
 		}
 		intent, err = newOpaqueID("atw-")
 		if err != nil {
@@ -295,7 +301,7 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 				deadline = until
 			}
 			if deadline.Sub(l.now) < time.Second {
-				return l.settle(id, s, "", "judge_unavailable")
+				return l.settle(id, s, "", "judge_unavailable", reasonNoTime)
 			}
 		}
 		dispatchBefore = *w.LeaseExpiresAt
@@ -318,7 +324,7 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 			request.Messages[0].Content = team.Frame("platform", "message", nonce, string(data))
 			if len(request.System)+len(request.Messages[0].Content)+1024 > judge.TokenReserve {
 				request = nil
-				return l.settle(id, s, "", "judge_unavailable")
+				return l.settle(id, s, "", "judge_unavailable", reasonJudgeInput)
 			}
 		}
 		s.State, s.Intent = string(checkOpen), intent
@@ -344,14 +350,14 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 		judgeClient = httpTeamRunner{judge: true}
 	}
 	res, callErr := judgeClient.Turn(call, *request)
-	outcome := judgeOutcome(judge, res, callErr)
+	outcome, reason := judgeOutcome(judge, res, callErr)
 	return d.change(ctx, "judge_receipt", nil, func(l *lockedReports) error {
 		s := l.run.Verification[id]
 		if !match(l, s) || s.State != string(checkOpen) || s.Index != 1 || s.Intent != intent || s.Candidate != digest || !l.now.Before(deadline) {
 			return errVerificationFence
 		}
 		if outcome != "passed" && outcome != "check_failed" {
-			return l.settle(id, s, report, outcome)
+			return l.settle(id, s, report, outcome, reason)
 		}
 		coord := l.workers[l.run.CoordinatorID]
 		if coord.Usage.InputTokens < judge.TokenReserve {
@@ -362,13 +368,16 @@ func (d reportDriver) finish(ctx context.Context, id string, attempt int) error 
 		// A later stochastic pass cannot reverse a rejection of identical evidence.
 		for _, prev := range s.ReportStep.Receipts {
 			if prev.Index == 1 && prev.Outcome == "check_failed" && prev.Candidate == digest {
+				if outcome == "passed" {
+					reason = reasonRepeatedReport
+				}
 				outcome = "check_failed"
 			}
 		}
-		if err := l.settle(id, s, report, outcome); err != nil {
+		if err := l.settle(id, s, report, outcome, reason); err != nil {
 			return err
 		}
-		score, _ := strconv.ParseFloat(strings.TrimSpace(res.Content), 64)
+		score, _ := reportScore(res)
 		receipts := s.ReportStep.Receipts
 		receipts[len(receipts)-1].Score = &score
 		receipts[len(receipts)-1].JudgeUsage = res.Usage

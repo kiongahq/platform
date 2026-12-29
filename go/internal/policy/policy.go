@@ -312,6 +312,24 @@ func segment(value string) string {
 	return url.PathEscape(value)
 }
 
+// CanonicalResource spells a resource the way the functions below do. Routes
+// build their resources with them, and MatchResource compares spellings, so
+// "%61da" and "ada" are two names until one of them is rewritten.
+func CanonicalResource(resource string) string {
+	rest, ok := strings.CutPrefix(resource, ResourcePrefix)
+	if !ok {
+		return resource
+	}
+	segments := strings.Split(rest, "/")
+	for i, escaped := range segments {
+		if name, err := url.PathUnescape(escaped); err == nil {
+			escaped = name
+		}
+		segments[i] = segment(escaped)
+	}
+	return ResourcePrefix + strings.Join(segments, "/")
+}
+
 // ProjectResource names a project: kionga:project/<id>.
 func ProjectResource(projectID string) string {
 	return ResourcePrefix + "project/" + segment(projectID)
@@ -369,6 +387,12 @@ func FunctionResource(project, name string) string {
 func BucketResource(bucket string) string {
 	return ResourcePrefix + "storage/bucket/" + segment(bucket)
 }
+
+// DatasetBucketResource names one bucket as used by one project's datasets, so
+// a grant covers exactly that pair.
+func DatasetBucketResource(project, bucket string) string {
+	return ProjectResource(project) + "/dataset-bucket/" + segment(bucket)
+}
 func CatalogResource(kind, name string) string {
 	return ResourcePrefix + "catalog/" + segment(kind) + "/" + segment(name)
 }
@@ -400,6 +424,7 @@ const (
 	FunctionInvoke             = "function:Invoke"
 	StorageList                = "storage:List"
 	StorageRead                = "storage:Read"
+	DatasetImport              = "dataset:Import"
 	CatalogRead                = "catalog:Read"
 	ProjectRead                = "project:Read"
 	ProjectCreate              = "project:Create"
@@ -452,6 +477,7 @@ var catalog = []ActionInfo{
 	{FunctionInvoke, "Invoke a function synchronously or asynchronously.", "kionga:project/<project>/function/<name>", "POST /api/v1/functions/{name}/invoke and /invoke-async"},
 	{StorageList, "Discover buckets and list keys.", "kionga:storage/bucket/<bucket>", "GET /api/v1/storage/buckets and /objects, registered-storage lists"},
 	{StorageRead, "Fetch object content.", "kionga:storage/bucket/<bucket>", "GET /api/v1/storage/object and /registered-storage/{id}/object"},
+	{DatasetImport, "Add new files to a project's datasets in one bucket. No role includes it except administrator and operator.", "kionga:project/<project>/dataset-bucket/<bucket>", "POST /api/v1/datasets/{id}/files"},
 	{CatalogRead, "Discover an item by kind and name.", "kionga:catalog/<kind>/<name>", "GET /api/v1/catalog"},
 	{ProjectRead, "See a project and its metadata.", "kionga:project/<project>", "GET /api/v1/projects, GET /api/v1/projects/{id}"},
 	{ProjectCreate, "Create a new project (quotas still apply).", "kionga:project/*", "POST /api/v1/projects"},
@@ -466,10 +492,10 @@ var catalog = []ActionInfo{
 	{FeatureRead, "See feature views.", "kionga:feature/<name>", "GET /api/v1/features"},
 	{FeatureWrite, "Apply feature views and report materializations.", "kionga:feature/<name>", "POST /api/v1/features"},
 	{SecretRead, "Read connection secrets. Reserved: the gateway never returns secrets today.", "kionga:connection/<id>", "not yet enforced"},
-	{InfraProvision, "Create, edit, test and activate infrastructure connections.", "kionga:connection/<id>", "POST /api/v1/connections, PUT connections/{id}, POST connections/{id}/test, connections/{id}/activate"},
+	{InfraProvision, "Create, edit, test, activate and remove infrastructure connections.", "kionga:connection/<id>", "POST /api/v1/connections, PUT/DELETE connections/{id}, POST connections/{id}/test, connections/{id}/activate"},
 	{BlogWrite, "Create, edit and delete engineering blog drafts.", "kionga:blog/<id>", "POST/PUT/DELETE /api/v1/admin/blogs"},
 	{BlogPublish, "Publish a blog post.", "kionga:blog/<id>", "saving a post with status published"},
-	{PolicyRead, "Read policies, groups and attachments; explain another principal's access.", "kionga:policy/<id>, kionga:user/<subject>", "GET /api/v1/admin/iam/*, GET /api/v1/iam/explain for other principals"},
+	{PolicyRead, "Read policies, groups and attachments; explain another principal's access.", "kionga:policy/<id>, kionga:group/<id>, kionga:user/<subject>", "GET /api/v1/admin/iam/*, GET /api/v1/iam/explain for other principals"},
 	{PolicyWrite, "Create, edit and delete policies and groups.", "kionga:policy/<id>, kionga:group/<id>", "POST/PUT/DELETE /api/v1/admin/iam/policies, /groups"},
 	{PolicyAttach, "Attach or detach a policy. The actor must already hold every action the policy grants.", "kionga:policy/<id>", "POST/DELETE /api/v1/admin/iam/attachments"},
 	{UserManage, "Provision, change, suspend or revoke user access and passwords; review access requests.", "kionga:user/<subject>", "PUT/DELETE /api/v1/admin/users/{subject}, local passwords, access request review"},
@@ -477,6 +503,40 @@ var catalog = []ActionInfo{
 
 // Catalog returns the documented action catalog.
 func Catalog() []ActionInfo { return slices.Clone(catalog) }
+
+// AsksAbout reports whether resource has a shape that the catalog documents
+// for action. A route that uses the action never asks about anything else.
+// In resource a "*" stands for any name and, at the end, for all that follows.
+func AsksAbout(action, resource string) bool {
+	if resource == "*" {
+		return true
+	}
+	asked := strings.Split(strings.TrimPrefix(resource, ResourcePrefix), "/")
+	i := slices.IndexFunc(catalog, func(info ActionInfo) bool { return info.Action == action })
+	if i < 0 || !strings.HasPrefix(resource, ResourcePrefix) {
+		return false
+	}
+	return slices.ContainsFunc(strings.Fields(strings.ReplaceAll(catalog[i].Resource, ",", " ")), func(documented string) bool {
+		shape, ok := strings.CutPrefix(documented, ResourcePrefix)
+		return ok && hasShape(strings.Split(shape, "/"), asked)
+	})
+}
+
+// hasShape compares segments. "<id>" and "*" in shape stand for any one name.
+func hasShape(shape, asked []string) bool {
+	for i, segment := range asked {
+		if i >= len(shape) {
+			return false
+		}
+		if segment == "*" && i == len(asked)-1 {
+			return true
+		}
+		if name := shape[i] == "*" || strings.HasPrefix(shape[i], "<"); !name && shape[i] != segment {
+			return false
+		}
+	}
+	return len(asked) == len(shape)
+}
 
 // Namespaces returns the action namespaces ("project", "pipeline", ...).
 func Namespaces() []string {
@@ -730,6 +790,24 @@ func cleanList(values []string) []string {
 		}
 	}
 	return out
+}
+
+// NormalizeStored is Normalize for a stored policy. It returns only the problems
+// with what the policy decides: a statement that was lost or cannot match may
+// have been a denial. A missing name or sid changes no decision. Saving removes
+// blank condition values, so a stored one is damage: without it, the condition
+// would be gone and an allow statement would cover more.
+func NormalizeStored(p *Policy, knownProfiles []string) Issues {
+	var issues Issues
+	blank := func(value string) bool { return strings.TrimSpace(value) == "" }
+	for i, statement := range p.Statements {
+		if c := statement.Conditions; c != nil && (slices.ContainsFunc(c.IPCIDR, blank) || slices.ContainsFunc(c.ResourceProfile, blank)) {
+			issues = append(issues, Issue{Field: fmt.Sprintf("statements[%d].conditions", i), Message: "a value is empty"})
+		}
+	}
+	return append(issues, slices.DeleteFunc(Normalize(p, knownProfiles), func(issue Issue) bool {
+		return !strings.HasPrefix(issue.Field, "statements") || strings.HasSuffix(issue.Field, ".sid")
+	})...)
 }
 
 // Grants lists the (action, resource) pairs a policy's allow statements

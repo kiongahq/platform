@@ -288,14 +288,39 @@ criteria and a passing score above zero and at most one (default 0.8).
 Budget above the sum of member token limits across steps plus 216,000 per
 judged step. This covers three possible judge calls at 72,000 each.
 
+A plan is written for the members you saw. The console sends the team's
+`team_revision` with it, and the gateway answers `409 team_changed` if someone
+saved the team since. The console then loads the team again. It keeps your steps
+if the members are the same and clears them if not. API clients can send the
+field too. Without it, the plan runs with the team as saved.
+
 For a synthetic trial, start with a blank task on an adaptive team and
 choose **Use example steps and criteria**. The example requests a draft
 and a revised label after rejection. Model behavior can vary. Choose
 **Start run** and follow **Report checks** for schema and judge decisions,
-repair attempts and verification. The gateway permits up to two repairs
+repair attempts and the outcome. A step without a judge ends with **Format
+checked**. That means the required fields were present, and nothing reviewed
+the answer. A judged step ends with **Format and judge checks passed**. The
+gateway permits up to two repairs
 for failed checks. Exhaustion fails the run. Messages and manual resume
 are locked. The plan applies to this run only. The event history gives
 pass or fail decisions and does not expose numeric model scores.
+
+The run page draws every run as a live graph above the **Workers** table.
+Swarms show each member, adaptive teams show each started worker and the
+members not used, and checked plans show each step with the check it last
+passed or failed. The graph uses the run, worker and event responses described
+here. Each station is a button with its name and state as text. The same counts
+appear in a sentence above the drawing, and lines do not move when the device
+asks for reduced motion. Graphs show at most 16 stations, current work first.
+Step dependencies are not drawn, because the run response does not return the
+plan.
+
+**Report checks** also shows what each attempt submitted, as labelled fields.
+Long values stay closed until opened. An attempt that repeats the report before
+it says so instead. The page reads the reports from the redacted worker
+transcripts, under the same access checks. An attempt without a valid report
+shows none. The judge's criteria are not shown.
 
 ### Start a checked run through the API
 
@@ -340,6 +365,14 @@ judge rubric. An identical report rejected by the judge remains rejected
 on retry even if its later score improves. View per-attempt scores, thresholds,
 outcomes and reported tokens in the run detail response under `judgments`.
 
+The same response lists attempts that did not pass under `check_failures`, with
+the step, attempt, check (`format`, `judge` or `worker`), outcome and a fixed
+reason category. `below_threshold` and `repeated_report` are rejections. Reasons
+such as `judge_timeout`, `judge_busy` and `judge_no_score` mean that no usable
+score exists. Those runs end with `verification_unavailable` instead of
+`verification_failed`, and they are not repaired. Categories never quote the
+rubric, the report or a provider message. Workers never receive them.
+
 A failed schema or sub-threshold score queues up to two in-place repairs.
 Inspect `GET /api/v1/team-runs/{id}/events` for plan.set, step.started,
 step.verifying, step.check_passed, step.verify_failed, step.repairing,
@@ -365,6 +398,24 @@ Set `KIONGA_TEAM_RUNNER_FINISH_ONLY=true` on a gateway whose runner only support
 the finish tool and scoring. New ordinary team runs return HTTP 409 before any
 worker starts. Select a checked plan or use a saved agent trial. Existing run
 records remain accessible. This switch does not enable checked plans by itself.
+Without any configured runner, new ordinary runs return HTTP 503.
+
+`GET /api/v1/team-runs/capabilities` tells a signed-in person what the gateway
+already knows, before they submit a task. The console uses it in the team
+editor, the start dialog and the agent test box.
+
+| Field | `configured` | `unavailable` reasons |
+|---|---|---|
+| `trials` | A runner address is set. | `runner_missing` |
+| `delegation` | Never reported. | `runner_missing`, `finish_only` |
+| `checked_plans` | Reports are on and the caller has an access profile. | `runner_missing`, `reports_disabled`, `profile_required` |
+| `judge` | A judge model other than `mock` is set, with a credential if it has its own runner. | `judge_missing`, `judge_credential_missing` |
+
+`unknown` means that only a run can show whether the runner supports the
+feature. `delegation` is `unknown` unless the gateway would refuse the run.
+`configured` is a statement about settings. It does not prove that a model
+answers. The response has no address, model name or credential, and the gateway
+makes no runner call to build it. Admission applies the same rules again.
 
 System health probes the configured runner at `GET /healthz` with a one-second
 timeout and no credentials. An HTTP 200 JSON response with `status` set to

@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -75,6 +77,39 @@ func TestPersonalTrial(t *testing.T) {
 		return turnResponse{Model: "fixture", Content: "must not return"}, nil
 	}
 	h.api("POST", path, body, 422)
+}
+
+func TestFailedTrialSaysWhy(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	const base = "/api/v1/agent-definitions"
+	d := decodeTeam[agentDefinitionDoc](t, h.api("POST", base, `{"project_id":"personal","name":"notes","description":"Summarize","instructions":"Summarize notes","workspace":"none"}`, 201))
+	failed := func(code string, wait int) turnResponse {
+		return turnResponse{Error: &turnError{Code: code, Message: "VIOLET provider detail", RetryAfterSeconds: wait}}
+	}
+	for _, test := range []struct {
+		name       string
+		reply      turnResponse
+		err        error
+		code, says string
+	}{
+		{"slow", turnResponse{}, fmt.Errorf("VIOLET: %w", context.DeadlineExceeded), "runner_timeout", "did not answer in time"},
+		{"runner away", turnResponse{}, errors.New("VIOLET dial"), "runner_unavailable", "cannot be reached"},
+		{"runner status", turnResponse{}, fmt.Errorf("VIOLET 500: %w", errRunnerResponse), "runner_unavailable", "cannot use"},
+		{"no model named", turnResponse{Content: "Apples"}, nil, "runner_unavailable", "which model"},
+		{"busy", failed("rate_limited", 0), nil, "rate_limited", "busy. Try again later"},
+		{"busy for a time", failed("rate_limited", 30), nil, "rate_limited", "in 30 seconds"},
+		{"model away", failed("provider_unavailable", 0), nil, "provider_unavailable", "cannot be reached"},
+		{"refused", failed("invalid_request", 0), nil, "invalid_request", "token limit"},
+		{"model error", failed("model_error", 0), nil, "model_error", "no usable answer"},
+		{"a code of a later runner", failed("VIOLET", 0), nil, "model_error", "no usable answer"},
+	} {
+		h.runner.script = func(context.Context, turnRequest) (turnResponse, error) { return test.reply, test.err }
+		res := h.api("POST", base+"/"+d.ID+"/trial", `{"revision":1,"question":"Summarize apples"}`, 503)
+		got := decodeTeam[api.APIError](t, res)
+		if got.Error != test.code || !strings.Contains(got.Message, test.says) || strings.Contains(string(res), "VIOLET") {
+			t.Errorf("%s: %+v", test.name, got)
+		}
+	}
 }
 
 func TestSlowPersonalTrial(t *testing.T) {

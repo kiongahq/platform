@@ -103,6 +103,13 @@ func TestValidationReportsEveryIssueWithNodeAndLine(t *testing.T) {
 	}
 }
 
+func TestAWrongTimezoneIsNotReportedAsTheCronExpression(t *testing.T) {
+	_, issues := ParseAndValidate([]byte(strings.Replace(branchedYAML, "timezone: Africa/Nairobi", "timezone: Nairobi", 1)))
+	if len(issues) != 1 || issues[0].Path != "spec.triggers[0].timezone" || !strings.Contains(issues[0].Message, `"Nairobi"`) {
+		t.Fatalf("issues: %+v", issues)
+	}
+}
+
 func TestCycleIsReportedAsAPath(t *testing.T) {
 	jobs := []api.PipelineJob{
 		{Name: "a", Kind: "container", Image: "x", DependsOn: []string{"c"}},

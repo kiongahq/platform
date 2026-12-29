@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { APIError, errorMessage } from "@/lib/api";
+import { isRefusal } from "@/lib/refusal";
 import { approvalsApi, runEventsStreamUrl, runsApi } from "./api";
 import { lastSeq, mergeEvents } from "./runState";
 import type { Approval, RunEvent, TeamRun, TeamWorker } from "./types";
@@ -31,27 +32,54 @@ export function useTeamRun(id: string, pollMs = 2000) {
     [connection, setConnection] = useState<RunConnection>("connecting");
   const after = useRef(-1),
     latestRefresh = useRef(0),
+    newestRefresh = useRef<Promise<boolean>>(Promise.resolve(true)),
     alive = useRef(true),
     catchUp = useRef<() => Promise<unknown>>(() => Promise.resolve());
-  const refresh = useCallback(async () => {
+  /** Takes everything about the run off the screen. */
+  const withdraw = useCallback((message: string) => {
+    latestRefresh.current++;
+    newestRefresh.current = Promise.resolve(true);
+    after.current = -1;
+    setPlanMode("unknown");
+    setEvents([]);
+    setWorkers([]);
+    setApprovals([]);
+    setApprovalsError("");
+    setRun(null);
+    setError(message);
+    setLoading(false);
+  }, []);
+  /** Resolves to false when the run could not be read, but may be later. */
+  const refresh = useCallback(() => (newestRefresh.current = (async () => {
     const ticket = ++latestRefresh.current;
     const [runResult, workersResult, approvalsResult] = await Promise.allSettled([
       runsApi.get(id),
       runsApi.workers(id),
       approvalsApi.pending(id),
     ]);
-    // An older, slower response never overwrites a newer one.
-    if (!alive.current || ticket !== latestRefresh.current) return;
+    if (!alive.current) return true;
+    // An older, slower response never overwrites a newer one, whose result counts.
+    if (ticket !== latestRefresh.current) return newestRefresh.current;
+    const failed = [runResult, workersResult].flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+    // Access can end while a run is open, also when the run itself is over.
+    const refusal = failed.find(isRefusal);
+    if (refusal) {
+      withdraw(errorMessage(refusal));
+      return true;
+    }
     if (runResult.status === "fulfilled") setRun(runResult.value);
     if (workersResult.status === "fulfilled") setWorkers(workersResult.value);
     if (approvalsResult.status === "fulfilled") {
       setApprovals(approvalsResult.value);
       setApprovalsError("");
-    } else setApprovalsError(errorMessage(approvalsResult.reason));
-    const failed = [runResult, workersResult].find((result) => result.status === "rejected");
-    setError(failed ? errorMessage((failed as PromiseRejectedResult).reason) : "");
+    } else {
+      if (isRefusal(approvalsResult.reason)) setApprovals([]);
+      setApprovalsError(errorMessage(approvalsResult.reason));
+    }
+    setError(failed.length ? errorMessage(failed[0]) : "");
     setLoading(false);
-  }, [id]);
+    return !failed.length;
+  })()), [id, withdraw]);
   useEffect(() => {
     alive.current = true;
     after.current = -1;
@@ -62,10 +90,11 @@ export function useTeamRun(id: string, pollMs = 2000) {
     setApprovals([]);
     setLoading(true);
     void refresh();
-    window.addEventListener("kionga:refresh", refresh);
+    const reread = () => void refresh();
+    window.addEventListener("kionga:refresh", reread);
     return () => {
       alive.current = false;
-      window.removeEventListener("kionga:refresh", refresh);
+      window.removeEventListener("kionga:refresh", reread);
     };
   }, [id, refresh]);
   const known = !!run;
@@ -78,7 +107,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
       debounce: ReturnType<typeof setTimeout> | undefined,
       safety: ReturnType<typeof setInterval> | undefined,
       stopped = false;
-    const unavailable = () => {
+    const unavailable = (message = "Run unavailable. Retry to reload it.") => {
       if (controller.signal.aborted) return;
       stopped = true;
       controller.abort();
@@ -86,14 +115,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
       clearInterval(safety);
       clearTimeout(debounce);
       clearTimeout(pollTimer);
-      latestRefresh.current++;
-      after.current = -1;
-      setPlanMode("unknown");
-      setEvents([]);
-      setWorkers([]);
-      setApprovals([]);
-      setRun(null);
-      setError("Run unavailable. Retry to reload it.");
+      withdraw(message);
     };
     const ingest = (incoming: RunEvent[]) => {
       // An explicit resume still needs to consume events after the stream finished.
@@ -108,17 +130,24 @@ export function useTeamRun(id: string, pollMs = 2000) {
       after.current = lastSeq(incoming, after.current);
       setEvents((old) => mergeEvents(old, incoming));
       clearTimeout(debounce);
-      debounce = setTimeout(() => void refresh(), REFRESH_DEBOUNCE_MS);
+      // After the end, whoever asked for these events also reads the run.
+      if (!stopped) debounce = setTimeout(() => void refresh(), REFRESH_DEBOUNCE_MS);
     };
     const finish = () => {
+      if (stopped) return;
       // A complete stream can supply the log even if the initial page failed.
       setPlanMode(mode => mode === "unknown" ? "ordinary" : mode);
       stopped = true;
       source?.close();
       clearTimeout(pollTimer);
+      clearTimeout(debounce);
       clearInterval(safety);
       setConnection("finished");
-      void refresh();
+      // Nothing else reads the run after this, so its last state is asked for until it comes.
+      const settle = async () => {
+        if (!(await refresh()) && !controller.signal.aborted) pollTimer = setTimeout(settle, pollMs);
+      };
+      void settle();
     };
     /** Reads pages until none is left. Returns true when the log says it is complete. */
     const readPages = async () => {
@@ -126,6 +155,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
         const cursor = after.current;
         const page = await runsApi.events(id, cursor, controller.signal).catch(error => {
           if (error instanceof APIError && error.status === 404) unavailable();
+          else if (isRefusal(error)) unavailable(errorMessage(error));
           throw error;
         });
         if (controller.signal.aborted) return false;
@@ -140,7 +170,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
       try {
         if (await readPages()) return finish();
       } catch (failure) {
-        if (controller.signal.aborted) return;
+        if (stopped) return;
         setError(errorMessage(failure));
       }
       if (!stopped) pollTimer = setTimeout(poll, pollMs);
@@ -193,13 +223,15 @@ export function useTeamRun(id: string, pollMs = 2000) {
       try {
         if (await readPages()) return finish();
       } catch (failure) {
-        if (controller.signal.aborted) return;
+        if (stopped) return;
         setError(errorMessage(failure));
       }
-      if (!controller.signal.aborted) connect();
+      // A safety read can have found the end of the log meanwhile.
+      if (!stopped) connect();
     };
     // A proxy can hold a stream open and deliver nothing, so the log is also read directly.
-    catchUp.current = () => readPages().catch(() => undefined);
+    // It can also be the one to learn that the log is complete.
+    catchUp.current = () => readPages().then((done) => { if (done) finish(); }, () => undefined);
     void start();
     safety = setInterval(() => {
       void catchUp.current();
@@ -213,7 +245,7 @@ export function useTeamRun(id: string, pollMs = 2000) {
       clearTimeout(debounce);
       clearInterval(safety);
     };
-  }, [id, known, resumes, pollMs, refresh]);
+  }, [id, known, resumes, pollMs, refresh, withdraw]);
   /** After an action: shows its effect now rather than when the next event arrives. */
   const sync = useCallback(async () => {
     await catchUp.current();

@@ -221,7 +221,11 @@ func Validate(req api.UpsertPipelineDefinitionRequest) (api.UpsertPipelineDefini
 				trigger.Timezone = "UTC"
 			}
 			if _, _, err := ParseCron(trigger.Cron, trigger.Timezone); err != nil {
-				add(path+".cron", "", "%v", err)
+				field := ".cron"
+				if _, wrong := time.LoadLocation(trigger.Timezone); wrong != nil {
+					field = ".timezone"
+				}
+				add(path+field, "", "%v", err)
 			}
 		case "event":
 			if strings.TrimSpace(trigger.Topic) == "" {

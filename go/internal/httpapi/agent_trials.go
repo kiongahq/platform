@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -90,8 +91,8 @@ func (s *Server) trial(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
 	res, err := s.teamRunnerFor().Turn(ctx, turnRequest{RunID: run, WorkerID: id, Turn: 1, Model: definition.Model, System: system, Messages: turnMessages(worker), Tools: tools, MaxOutputTokens: min(8000, definition.Limits.MaxTokens)})
-	if err != nil || res.Error != nil || strings.TrimSpace(res.Model) == "" {
-		writeError(w, 503, "runner_unavailable", "Check the agent runner, model and available capacity.")
+	if code, message := trialFailure(res, err); code != "" {
+		writeError(w, 503, code, message)
 		return
 	}
 	answer, err := trial.Accept(1, agentteam.ModelReply{Content: res.Content, ToolCalls: res.ToolCalls, Usage: res.Usage}, time.Now(), access, randomToken)
@@ -101,6 +102,35 @@ func (s *Server) trial(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"answer": redact.String(answer), "model": redact.String(res.Model), "usage": res.Usage})
+}
+
+// trialFailure says why a turn gave no reply, in words for the person who asked.
+// The runner's own message can hold provider details, so it is not passed on.
+func trialFailure(res turnResponse, err error) (code, message string) {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "runner_timeout", "The agent did not answer in time. Try again, or ask a shorter question."
+	case errors.Is(err, errRunnerResponse):
+		return "runner_unavailable", "The agent runner sent an answer that Kionga cannot use. Ask an operator to check the runner."
+	case err != nil:
+		return "runner_unavailable", "The agent runner cannot be reached. Ask an operator to check that it is running."
+	case res.Error == nil && strings.TrimSpace(res.Model) != "":
+		return "", ""
+	case res.Error == nil:
+		return "runner_unavailable", "The agent runner did not say which model answered. Ask an operator to check the runner."
+	}
+	switch res.Error.Code {
+	case "rate_limited":
+		if wait := res.Error.RetryAfterSeconds; wait > 0 {
+			return "rate_limited", fmt.Sprintf("The model is busy. Try again in %d seconds.", wait)
+		}
+		return "rate_limited", "The model is busy. Try again later."
+	case agentteam.ErrProviderUnavailable:
+		return agentteam.ErrProviderUnavailable, "The model did not answer in time or cannot be reached. Try again. If it keeps failing, ask an operator to check the model."
+	case "invalid_request":
+		return "invalid_request", "The model refused this request. Check the agent's model and its token limit."
+	}
+	return "model_error", "The model gave no usable answer. Try again, or choose another model for this agent."
 }
 
 func boundaryLeak(text string) bool {

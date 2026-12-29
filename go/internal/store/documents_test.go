@@ -18,6 +18,15 @@ func TestStoreDocuments(t *testing.T) {
 	}
 }
 
+func TestFileStoreDesignTransactions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	storetest.Designs(t, store.New(path), "agd-1")
+	if _, err := store.New(path).GetDocument("agent_version", "agd-1-d"); err != nil {
+		t.Fatalf("the saved version is not in the file: %v", err)
+	}
+	storetest.Designs(t, store.New(), "agd-1")
+}
+
 func TestStorePipelineRevisions(t *testing.T) {
 	repo := store.New()
 	project, err := repo.CreateProject(api.CreateProjectRequest{Name: "Revisions project"}, "tester")
@@ -25,6 +34,7 @@ func TestStorePipelineRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.PipelineRevisions(t, repo, project.ID)
+	storetest.ProjectRepository(t, repo, "file")
 }
 
 func TestStoreConcurrentStepReports(t *testing.T) {
@@ -34,6 +44,7 @@ func TestStoreConcurrentStepReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.ConcurrentStepReports(t, repo, project.ID)
+	storetest.RunsByID(t, repo, project.ID)
 }
 
 func TestStoreLogs(t *testing.T) {
@@ -54,10 +65,16 @@ func TestScaffoldJobDocuments(t *testing.T) {
 
 func TestFileStoreRevokesTokensWhenAccessIsWithdrawn(t *testing.T) {
 	storetest.TokenRevocation(t, store.New(filepath.Join(t.TempDir(), "state.json")), "file")
+	storetest.AccessChecks(t, store.New(filepath.Join(t.TempDir(), "state.json")), "file", func() bool { return store.LockWaiters("UpsertUserAccess") == 1 })
+	storetest.PasswordChecks(t, store.New(filepath.Join(t.TempDir(), "state.json")), "file", func() bool { return store.LockWaiters("UpsertUserAccess") == 1 })
 }
 
 func TestStoreRuntimeGuard(t *testing.T) {
 	storetest.RuntimeGuard(t, store.New(filepath.Join(t.TempDir(), "state.json")))
+}
+
+func TestStoreConnectionRemoval(t *testing.T) {
+	storetest.ConnectionRemoval(t, store.New(filepath.Join(t.TempDir(), "state.json")))
 }
 
 func TestStoreConnections(t *testing.T) {

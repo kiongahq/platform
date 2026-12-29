@@ -82,7 +82,7 @@ func sealReports(r *team.Run, p auth.Principal, raw json.RawMessage) error {
 		}
 		if len(s.Checks) == 2 {
 			j := s.Checks[1]
-			if j.Kind != "judge" || j.Threshold == nil || j.Rubric == nil || j.Schema != nil {
+			if j.Kind != "judge" || j.Threshold == nil || j.Rubric == nil || j.Schema != nil || judgeBlocked() != "" {
 				return errVerificationFence
 			}
 			d.Judge = &team.ReportJudge{Model: os.Getenv("KIONGA_TEAM_JUDGE_MODEL"), Rubric: redact.String(*j.Rubric), Threshold: *j.Threshold, TokenReserve: 72000}
@@ -150,7 +150,8 @@ func (e *teamEngine) scheduleReports(ctx context.Context, r team.Run, workers []
 			}
 			ready[s.Worker] = eligible
 		default:
-			e.failRun(r.ID, "verification_failed", "Report verification stopped ("+s.State+"). Inspect the run before starting another.")
+			code, message := reportStop(s.State)
+			e.failRun(r.ID, code, message)
 			return
 		}
 	}
@@ -343,6 +344,9 @@ func reportEvents(rows verificationRows, r team.Run, worker, action string) erro
 			ev := teamEvent{RunID: r.ID, Type: "step." + kind, PlanRevision: 1, StepID: id, WorkerID: worker, Attempt: s.Attempt, CheckIndex: idx}
 			if failed {
 				ev.Error = eventError("verification_failed", "Report verification did not pass.")
+			}
+			if kind == "failed" {
+				ev.Error = eventError(reportStop(s.State))
 			}
 			_, err := appendEventTail(rows, ev, false)
 			return err

@@ -1,9 +1,11 @@
 "use client";
+import { consoleAddress } from "@/lib/consoleAddress";
 import { createPortal } from "react-dom";
 import { readConsolePreferences } from "@/lib/preferences";
 import { Select } from "@/components/ui/Select";
 import { ServiceHealth, useServiceHealth } from "@/components/layout/ServiceHealth";
 import { SessionNotice } from "@/components/layout/SessionNotice";
+import { LateFailures } from "@/components/layout/LateFailures";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -20,13 +22,16 @@ import { useQuery } from "@/hooks/useQuery";
 import { UnsavedContext } from "@/hooks/useUnsaved";
 import {
   hasService,
+  opensWorkspace,
   isAdministrator,
   items,
   type Identity,
   type Entity,
 } from "@/lib/types";
+import { accountViews, groups, pageTitle, serviceOf, titles } from "@/lib/navigation";
 import { DataState } from "@/features/shared/View";
 import { Icon } from "@/components/ui/Icon";
+import { AgentGuide } from "@/components/console/AgentGuide";
 import { ResourceSearch } from "@/components/console/ResourceSearch";
 import { OperationsView } from "@/features/operations/OperationsView";
 import { LangflowView } from "@/features/langflow/LangflowView";
@@ -37,64 +42,6 @@ import { RagsView } from "@/features/rags/RagsView";
 import { TeamsView } from "@/features/teams/TeamsView";
 import { TeamRunsView } from "@/features/teams/TeamRunsView";
 import { PipelineEditor } from "@/features/pipelines/PipelineEditor";
-const groups = [
-  {
-    label: "Build",
-    views: [
-      ["overview", "Overview"],
-      ["projects", "Projects"],
-      ["pipelines", "Pipelines"],
-      ["functions", "Functions"],
-      ["applications", "Applications"],
-    ],
-  },
-  {
-    label: "Agents",
-    views: [
-      ["agent-definitions", "Reusable agents"],
-      ["agents", "Container agents"],
-      ["agent-designer", "Agent designer"],
-      ["rags", "RAGs"],
-      ["agent-teams", "Agent teams"],
-      ["team-runs", "Team runs"],
-      ["langflow", "Langflow"],
-    ],
-  },
-  {
-    label: "Models and data",
-    views: [
-      ["models", "Models"],
-      ["features", "Feature stores"],
-      ["storage", "Storage"],
-      ["realtime", "Realtime"],
-      ["catalog", "Catalog"],
-    ],
-  },
-  {
-    label: "Operate",
-    views: [
-      ["logs", "Logs"],
-      ["platform", "Platform"],
-      ["access", "Access"],
-      ["blogs", "Publishing"],
-      ["profile", "My access"],
-      ["settings", "Settings"],
-    ],
-  },
-];
-const titles: Record<string, string> = Object.fromEntries(
-  groups.flatMap((group) => group.views),
-);
-const service = (view: string) =>
-  ({
-    "agent-designer": "agents",
-    "agent-definitions": "agents",
-    rags: "langflow",
-    "agent-teams": "agents",
-    "team-runs": "agents",
-    "pipeline-editor": "pipelines",
-    logs: "pipelines",
-  })[view] || view;
 const ungated = new Set(["profile", "settings", "blogs"]);
 /**
  * Whether a console view is shown. Publishing exists only when the install
@@ -104,14 +51,49 @@ export function consoleViewAllowed(target: string, identity: Identity, blogAutho
   if (target === "blogs" && !blogAuthoring) return false;
   return (
     ungated.has(target) ||
-    (target === "access" ? isAdministrator(identity) : hasService(identity, service(target)))
+    (target === "access" ? isAdministrator(identity) : hasService(identity, serviceOf(target)))
   );
 }
+/**
+ * The page the logo opens: the first one in the menu that the person can use, or
+ * My access when there is none. Publishing is not a home page.
+ */
+export const homeView = (identity: Identity) =>
+  groups
+    .flatMap((group) => group.views.map(([id]) => id))
+    .find((id) => consoleViewAllowed(id, identity, false)) || "profile";
 export default function ConsolePage({ view }: { view?: string }) {
   return (
     <Suspense fallback={<p role="status">Opening console…</p>}>
       <ConsoleApplication view={view} />
     </Suspense>
+  );
+}
+/** Opens JupyterLab and the IDE. One that nobody has set up on this install says
+ * so before the click: its page has setup steps, not a tool. */
+export function WorkspaceToolLinks({ identity, workspaces, project }: { identity: Identity; workspaces: Entity[]; project: string }) {
+  return (
+    <>
+      {[["workbench", "JupyterLab"], ["ide", "Browser IDE"]]
+        .filter(([tool]) => opensWorkspace(identity, tool))
+        .map(([tool, name]) => {
+          const missing = workspaces.some((item) => item.id === tool && item.state === "not_configured");
+          return (
+            <a
+              id={`${tool}-link`}
+              key={tool}
+              aria-label={missing ? `${name}, not set up` : name}
+              href={`/workspace?tool=${tool}${project ? `&project=${encodeURIComponent(project)}` : ""}`}
+            >
+              <Icon name={tool} />
+              <span>
+                {name}
+                {missing && <small> (not set up)</small>}
+              </span>
+            </a>
+          );
+        })}
+    </>
   );
 }
 function ConsoleApplication({ view: requestedView }: { view?: string }) {
@@ -145,8 +127,10 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const maxWidth = isMobile ? drawerMax : 360;
   const panelWidth = isMobile ? Math.min(drawerWidth, drawerMax) : sidebarWidth;
   const [navigationHint, setNavigationHint] = useState<{label:string;left:number;top:number} | null>(null);
-  // With a mouse, the sidebar shows icons until the pointer or focus is on it, then
-  // expands over the page. A width already narrowed to icons stays as chosen.
+  // The menu keeps its own column, so its labels never cover the page. With a mouse,
+  // someone who wants the space can unpin it: it then shows icons until the pointer or
+  // focus is on it and opens over the page. A width narrowed to icons stays as chosen.
+  const [pinned, setPinned] = useState(true);
   const [canHover, setCanHover] = useState(false);
   useEffect(() => {
     const media = window.matchMedia("(hover: hover) and (pointer: fine)");
@@ -155,12 +139,13 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  const autoCollapse = !isMobile && canHover && sidebarWidth > 112;
+  const canUnpin = !isMobile && canHover && sidebarWidth > 112;
+  const autoCollapse = canUnpin && !pinned;
   const sidebarPeek = useAutoCollapse({ enabled: autoCollapse });
   const iconNavigation = !isMobile && (sidebarWidth <= 112 || (autoCollapse && !sidebarPeek.expanded));
   useEffect(() => setNavigationHint(null), [sidebarWidth, isMobile, view, iconNavigation]);
   function showNavigationHint(target: EventTarget | null) {
-    const link = target instanceof Element ? target.closest<HTMLAnchorElement>("a[aria-label]") : null;
+    const link = target instanceof Element ? target.closest<HTMLElement>("a[aria-label], .sidebar-pin") : null;
     if (!iconNavigation || !link) { setNavigationHint(null); return; }
     const bounds = link.getBoundingClientRect();
     setNavigationHint({label:link.getAttribute("aria-label")!,left:bounds.right+12,top:Math.max(24,Math.min(window.innerHeight-24,bounds.top+bounds.height/2))});
@@ -219,6 +204,8 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     return () => window.removeEventListener("keydown", key);
   }, [isMobile, navOpen]);
   const project = query.get("project") || "",
+    // The closed box can be too narrow for a long name.
+    projectName = items(projects.data).find((item) => item.id === project)?.name,
     resource = query.get("resource") || "";
   const readPreferences = useCallback(() => {
     try {
@@ -227,6 +214,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
       if (drawer >= 224 && drawer <= 360) setDrawerWidth(drawer);
       const width = Number(localStorage.getItem("kionga.sidebar.width"));
       if (width >= 64 && width <= 360) setSidebarWidth(width);
+      setPinned(localStorage.getItem("kionga.sidebar.pinned") !== "false");
     } catch {
       /* preferences are optional */
     }
@@ -279,12 +267,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     if (me.data && view === "overview" && !hasService(identity, "overview"))
       route.replace("/console/profile");
   }, [me.data, view, route]);
-  function url(target: string, id = "", targetProject = project) {
-    const next = new URLSearchParams();
-    if (targetProject) next.set("project", targetProject);
-    if (id) next.set("resource", id);
-    return `${target === "overview" ? "/console" : `/console/${target}`}${next.size ? `?${next}` : ""}`;
-  }
+  const url = (target: string, id = "", targetProject = project) => consoleAddress(target, id, targetProject);
   function navigate(target: string, id = "", targetProject = project) {
     if (
       dirty &&
@@ -312,15 +295,39 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   const allowed = (target: string) =>
     consoleViewAllowed(target, identity, site.blogAuthoring);
   const props = { view, identity, project, resource, onNavigate: navigate, projectOptions: items(projects.data) };
+  // Until the account is known the logo keeps its usual target.
+  const home = me.data ? homeView(identity) : "overview";
   const account = identity.email || identity.subject;
-  const title =
-    view === "pipeline-editor" ? "Pipeline editor" : titles[view] || "Console";
+  const title = pageTitle(view);
   function resize(width: number) {
     const value = Math.max(minWidth, Math.min(maxWidth, Math.round(width)));
     if (isMobile) setDrawerWidth(value);
     else setSidebarWidth(value);
     try { localStorage.setItem(isMobile ? "kionga.drawer.width" : "kionga.sidebar.width", String(value)); } catch { /* resizing remains available without storage */ }
   }
+  function pin(value: boolean) {
+    setPinned(value);
+    try { localStorage.setItem("kionga.sidebar.pinned", String(value)); } catch { /* the choice lasts until the page closes */ }
+  }
+  const menuLink = ([id, label]: string[]) => (
+    <Link
+      key={id}
+      data-view={id}
+      aria-label={label}
+      href={url(id)}
+      onMouseEnter={() => route.prefetch(url(id))}
+      onFocus={() => route.prefetch(url(id))}
+      aria-current={view === id ? "page" : undefined}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        navigate(id);
+      }}
+    >
+      <Icon name={id} />
+      <span>{label}</span>
+    </Link>
+  );
   return (
     <UnsavedContext.Provider value={setDirty}>
       <div
@@ -352,11 +359,11 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           <div className="drawer-scroll">
           <Link
             className="wordmark"
-            aria-label="Kionga overview"
-            href="/console"
+            aria-label={home === "overview" ? "Kionga overview" : `Kionga ${titles[home]}`}
+            href={url(home)}
             onClick={(event) => {
               event.preventDefault();
-              navigate("overview");
+              navigate(home);
             }}
           >
             <img src="/logo.svg" width={87} height={24} alt="" />
@@ -374,7 +381,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
             <Icon name="close" />
           </button>
           <nav className="sidebar-nav" aria-label="Platform">
-            {groups.map((group) => (
+            {groups.filter((group) => group.views.some(([id]) => allowed(id))).map((group) => (
               <section
                 className="nav-group"
                 key={group.label}
@@ -385,44 +392,12 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 </h2>
                 {group.views
                   .filter(([id]) => allowed(id))
-                  .map(([id, label]) => (
-                    <Link
-                      key={id}
-                      data-view={id}
-                      aria-label={label}
-                      href={url(id)}
-                      onMouseEnter={() => route.prefetch(url(id))}
-                      onFocus={() => route.prefetch(url(id))}
-                      aria-current={view === id ? "page" : undefined}
-                      onClick={(event) => {
-                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                        event.preventDefault();
-                        navigate(id);
-                      }}
-                    >
-                      <Icon name={id} />
-                      <span>{label}</span>
-                    </Link>
-                  ))}
+                  .map(menuLink)}
               </section>
             ))}
           </nav>
           <div className="workspace-links">
-            {["workbench", "ide"]
-              .filter((tool) => hasService(identity, tool))
-              .map((tool) => (
-                <a
-                  id={`${tool === "workbench" ? "workbench" : "ide"}-link`}
-                  key={tool}
-                  aria-label={tool === "workbench" ? "JupyterLab" : "Browser IDE"}
-                  href={`/workspace?tool=${tool}${project ? `&project=${encodeURIComponent(project)}` : ""}`}
-                >
-                  <Icon name={tool} />
-                  <span>
-                    {tool === "workbench" ? "JupyterLab" : "Browser IDE"}
-                  </span>
-                </a>
-              ))}
+            <WorkspaceToolLinks identity={identity} workspaces={items(workspaceQuery.data)} project={project} />
             {website && (
               <a id="website-link" aria-label="Kionga website" href={website} target="_blank" rel="noopener noreferrer">
                 <Icon name="website" />
@@ -430,6 +405,16 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               </a>
             )}
           </div>
+          <nav className="sidebar-account" aria-label="Account">
+            {accountViews.filter(([id]) => allowed(id)).map(menuLink)}
+          </nav>
+          {canUnpin && (
+            <button type="button" className="sidebar-pin" aria-label="Keep menu open"
+              aria-pressed={pinned} onClick={() => pin(!pinned)}>
+              <Icon name={pinned ? "pinned" : "pin"} />
+              <span>Keep menu open</span>
+            </button>
+          )}
           </div>
           <button
             className="sidebar-resizer"
@@ -512,6 +497,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           </header>
           <main className="app-main" inert={isMobile && navOpen} id="main">
             <SessionNotice />
+            <LateFailures />
             <header className="page-header console-page-header">
               <div>
                 <h1 id="page-title">{title}</h1>
@@ -523,6 +509,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                   "pipelines",
                   "functions",
                   "applications",
+                  "images",
                   "models",
                   "agents",
                   "agent-designer",
@@ -538,6 +525,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                     Project
                     <Select
                       id="project-context"
+                      title={projectName}
                       value={project}
                       onChange={(event) => selectProject(event.target.value)}
                     >
@@ -567,6 +555,9 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 </button>
               </div>
             </header>
+            {me.data && !resource && allowed(view) && (
+              <AgentGuide view={view} allowed={allowed} onNavigate={navigate} />
+            )}
             <DataState
               loading={me.loading && !me.data}
               error={me.error}
@@ -591,9 +582,9 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               ) : view === "rags" ? (
                 <RagsView key={JSON.stringify([identity.subject, project])} {...props} />
               ) : view === "agent-teams" ? (
-                <TeamsView {...props} />
+                <TeamsView key={identity.subject} {...props} />
               ) : view === "team-runs" ? (
-                <TeamRunsView {...props} />
+                <TeamRunsView key={identity.subject} {...props} />
               ) : view === "pipeline-editor" ? (
                 <PipelineEditor {...props} />
               ) : (

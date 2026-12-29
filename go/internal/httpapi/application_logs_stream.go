@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +14,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 // Log streaming: GET /api/v1/applications/{name}/logs?follow=true answers
@@ -154,7 +156,7 @@ func logSince(r *http.Request) (time.Time, error) {
 	return since, nil
 }
 
-func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, access *kubeAccess, name, container string, tail int64) {
+func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, access *kubeAccess, shown api.Application, container string, tail int64) {
 	cursor, resumed, err := logResumePoint(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -169,7 +171,7 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 		}
 		seconds = value
 	}
-	pods, err := applicationPods(r.Context(), access, name)
+	pods, err := applicationPods(r.Context(), access, shown.Name)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "kubernetes_unavailable", "listing pods failed: "+err.Error())
 		return
@@ -177,7 +179,6 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 	if len(pods) > maxLogPods {
 		pods = pods[:maxLogPods]
 	}
-	controller := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -264,18 +265,9 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 		close(lines)
 	}()
 
-	// send bounds every write: a client that stops reading cannot hold the
-	// handler (and its pod streams) past streamWriteTimeout. Any write error
-	// ends the stream; the deferred cancel stops the pod readers.
-	send := func(text string) bool {
-		if err := controller.SetWriteDeadline(time.Now().Add(streamWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			return false
-		}
-		if _, err := io.WriteString(w, text); err != nil {
-			return false
-		}
-		return controller.Flush() == nil
-	}
+	// Any write error ends the stream; the deferred cancel stops the pod
+	// readers.
+	send := streamSender(w)
 	end := func(reason string) {
 		payload, _ := json.Marshal(map[string]string{"reason": reason})
 		send("event: end\ndata: " + string(payload) + "\n\n")
@@ -286,11 +278,38 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 	}
 	heartbeat := time.NewTicker(logHeartbeat)
 	defer heartbeat.Stop()
+	recheck := time.NewTicker(streamAccessCheck)
+	defer recheck.Stop()
+	// Finding the pods can take a while, and so can a slow write, so the time
+	// since the last check decides, not only the ticker.
+	var checked time.Time
+	readable := func() bool {
+		if time.Since(checked) < streamAccessCheck {
+			return true
+		}
+		live, ok := s.liveRequest(r)
+		if ok {
+			// Names can be reused, so compare with the application that the
+			// caller was allowed to open.
+			app, err := store.GetApplication(s.store, shown.Name)
+			ok = err == nil && app.ProjectID == shown.ProjectID && app.CreatedAt.Equal(shown.CreatedAt) &&
+				projectAllowed(s.store, principal(live), app.ProjectID)
+		}
+		if ok {
+			checked = time.Now()
+		} else {
+			end("access to this application ended")
+		}
+		return ok
+	}
 	for {
 		select {
 		case entry, open := <-lines:
 			if !open {
 				end("all pod log streams closed")
+				return
+			}
+			if !readable() {
 				return
 			}
 			payload, _ := json.Marshal(entry.logLine)
@@ -302,6 +321,11 @@ func (s *Server) streamApplicationLogs(w http.ResponseWriter, r *http.Request, a
 				event = "id: " + position.encode() + "\n"
 			}
 			if !send(event + "event: log\ndata: " + string(payload) + "\n\n") {
+				return
+			}
+		case <-recheck.C:
+			checked = time.Time{} // Always check here, so an idle stream ends too.
+			if !readable() {
 				return
 			}
 		case <-heartbeat.C:

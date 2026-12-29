@@ -55,6 +55,8 @@ type ReportJudge struct {
 type ReportReceipt struct {
 	Score      *float64 `json:"score,omitempty"`
 	JudgeUsage Usage    `json:"judge_usage,omitempty"`
+	// Reason is a fixed category for the person who started the run.
+	Reason string `json:"reason,omitempty"`
 
 	Attempt, Index             int
 	Candidate, Outcome, Intent string

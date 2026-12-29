@@ -109,6 +109,7 @@ export function StorageConnectionDialog({
           );
           onSaved(checked);
         }}
+        onDone={onClose}
       />
     </Modal>
   );

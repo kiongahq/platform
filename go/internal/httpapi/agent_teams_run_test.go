@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiongahq/platform/internal/agentteam"
 	"github.com/kiongahq/platform/internal/auth"
@@ -999,12 +1000,17 @@ type approvalPage struct {
 
 func approvalRun(t *testing.T, h *teamHarness, connection string) (string, agentApproval) {
 	t.Helper()
+	return approvalRunWith(t, h, connection, map[string]any{"amount": 5})
+}
+
+func approvalRunWith(t *testing.T, h *teamHarness, connection string, arguments map[string]any) (string, agentApproval) {
+	t.Helper()
 	team := h.team([]string{h.definition("one", func(body map[string]any) {
 		body["tools"] = []map[string]any{{"kind": "connection", "ref": connection}}
 	})}, nil)
 	h.runner.set(workerScript("one", func(_ context.Context, request turnRequest) (turnResponse, error) {
 		if request.Turn == 1 {
-			return reply("", toolCall("connection_"+connection, map[string]any{"amount": 5})), nil
+			return reply("", toolCall("connection_"+connection, arguments)), nil
 		}
 		return reply("", finishCall("result: "+toolReplyBody(request))), nil
 	}))
@@ -1019,6 +1025,75 @@ func approvalRun(t *testing.T, h *teamHarness, connection string) (string, agent
 		t.Fatalf("approvals: %+v", items)
 	}
 	return runID, items[0]
+}
+
+// A person must learn that the end of a long call is hidden, and find it.
+func TestTeamApprovalSaysWhenTheCallIsShortened(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	connection, _ := h.connectionStub(nil)
+	runID, approval := approvalRunWith(t, h, connection, map[string]any{"a": strings.Repeat("é", 3000), "z": "pay everything"})
+	if n := utf8.RuneCountInString(approval.Message); n > 2000 || !strings.HasPrefix(approval.Message, "Only the start of this request is shown here. It has 3") || strings.Contains(approval.Message, "pay everything") {
+		t.Fatalf("%d characters: %.200s", n, approval.Message)
+	}
+	detail := string(h.api("GET", "/api/v1/team-runs/"+runID+"/workers/"+approval.WorkerID, "", 200))
+	if !strings.Contains(detail, "pay everything") {
+		t.Fatal("the transcript does not hold the whole call")
+	}
+	secrets := map[string]any{"password": `prefix"sensitive-suffix`, "nested": []any{map[string]any{"api_key": map[string]any{"part": "sensitive-suffix"}, "pin_token": 424242}}, "max_tokens": 77, "use_token": true, "order": json.Number("9007199254740993"),
+		"headers": map[string]any{"Authorization": "Basic dXNlcjpwYXNz"}, "env": []any{map[string]any{"name": "DB_PASSWORD", "value": "sensitive-suffix"}},
+		"argv": []any{"login", "--password", "sensitive-suffix", "--region", "eu"}, "run": "a && b", "z": strings.Repeat("y", 3000)}
+	h = newTeamHarness(t, store.New())
+	connection, _ = h.connectionStub(nil)
+	secretRun, secret := approvalRunWith(t, h, connection, secrets)
+	for _, text := range []string{secret.Message, string(h.api("GET", "/api/v1/team-runs/"+secretRun+"/workers/"+secret.WorkerID, "", 200)), string(h.api("GET", "/api/v1/team-runs/"+secretRun+"/events", "", 200))} {
+		if strings.Contains(text, "sensitive-suffix") || strings.Contains(text, "424242") || strings.Contains(text, "dXNlcjpwYXNz") || !strings.Contains(text, "REDACTED") {
+			t.Fatalf("a secret is readable: %.600s", text)
+		}
+		for _, shown := range []string{`"max_tokens":77`, `"use_token":true`, `"order":9007199254740993`, `"--region","eu"`} {
+			if !strings.Contains(strings.ReplaceAll(text, `\"`, `"`), shown) {
+				t.Errorf("%s is hidden: %.900s", shown, text)
+			}
+		}
+	}
+	if detail := string(redactArguments([]byte(`{"max_tokens":77,"use_token":true,"password":null}`))); detail != `{"max_tokens":77,"password":null,"use_token":true}` {
+		t.Fatal(detail)
+	}
+	if !strings.Contains(secret.Message, "a && b") {
+		t.Errorf("a command is hard to read: %.900s", secret.Message)
+	}
+	// Text in one argument cannot hide the next one, and no argument is lost.
+	for given, want := range map[string]string{
+		`{"a":"password: '","amount":50000,"b":"'"}`:                                    `{"a":"password: [REDACTED] [more is hidden here]","amount":50000,"b":"'"}`,
+		`{"hf_abcdefghijklmnopqrstuvwx":1,"hf_bbcdefghijklmnopqrstuvwx":2}`:             `{"[REDACTED]":1,"[REDACTED] 2":2}`,
+		`{"argv":["login","--password","-private123","--region","eu"]}`:                 `{"argv":["login","--password","[REDACTED]","--region","eu"]}`,
+		`{"argv":["login","--password=first,private123","--region=eu"]}`:                `{"argv":["login","--password=[REDACTED]","--region=eu"]}`,
+		`{"argv":["curl","--header=X-Api-Key: first,private123"]}`:                      `{"argv":["curl","--header=X-Api-Key: [REDACTED]"]}`,
+		`{"argv":["sh","-c","DB_PASSWORD=first,private123 deploy production --force"]}`: `{"argv":["sh","-c","DB_PASSWORD=[REDACTED] deploy production --force"]}`,
+		`{"argv":["deploy","--use-token","production","--password","-v"]}`:              `{"argv":["deploy","--use-token","production","--password","-v"]}`,
+		`{"password":"false","DB_PASSWORD":false,"command":"password=true"}`:            `{"DB_PASSWORD":false,"command":"password=[REDACTED]","password":"[REDACTED]"}`,
+		`{"name":"max_tokens","value":77}`:                                              `{"name":"max_tokens","value":77}`,
+	} {
+		if got := string(redactArguments([]byte(given))); got != want || cutText(got, 2000) != previewArguments([]byte(given)) {
+			t.Errorf("%s became %s", given, got)
+		}
+	}
+	// Many names that become the same keep short, different names.
+	many := map[string]int{"[REDACTED] 2": -1}
+	for i := range 20_000 {
+		many[fmt.Sprintf("hf_%024d", i)] = i
+	}
+	given, _ := json.Marshal(many)
+	began, kept := time.Now(), map[string]int{}
+	if err := json.Unmarshal(redactArguments(given), &kept); err != nil || len(kept) != len(many) {
+		t.Fatalf("%d of %d arguments left: %v", len(kept), len(many), err)
+	}
+	if spent := time.Since(began); spent > 5*time.Second {
+		t.Errorf("masking the names took %v", spent)
+	}
+	exact := strings.Repeat("x", 2000)
+	if approvalMessage(exact) != exact || approvalMessage(exact+"y") == exact {
+		t.Fatal("the limit is not 2,000 characters")
+	}
 }
 
 func TestTeamApprovalFlow(t *testing.T) {

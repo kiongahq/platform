@@ -19,8 +19,12 @@ Work rules:
 - outcome_unknown means a call may or may not have taken effect. Check the current state before you try again.
 - sandbox_unavailable means no code workspace can be used. Say so in your report rather than pretending the work was done.`
 
-// ReportFormat closes ordinary system prompts.
-const ReportFormat = `Report format, for your finish call:
+// ReportFormat closes ordinary system prompts. The check for open questions comes
+// first: as one more work rule it changed no reply in the evaluation.
+const ReportFormat = `Open questions:
+Check each question in the task. If the findings, tools or sources do not answer it, write "The sources do not say" and name it. Do not answer it with yes, no or a number. If they do answer it, give that answer.
+
+Report format, for your finish call:
 - Per-item result: each requested item and what happened to it.
 - Evidence: commands run, outputs and files that support each result.
 - Not verified: anything you did not check.

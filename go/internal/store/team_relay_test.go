@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -88,6 +89,40 @@ func (p *auditProbe) PublishConfirmed(_ context.Context, topic string, _ json.Ra
 	}
 	return errors.New("unconfirmed")
 }
+
+type commandProbe struct {
+	auditProbe
+	sent []string
+}
+
+func (p *commandProbe) PendingOutbox(context.Context, int) ([]OutboxEvent, error) {
+	if p.sent != nil {
+		return nil, nil
+	}
+	return []OutboxEvent{
+		{Sequence: 7, Topic: "kionga.connection.commands", Payload: json.RawMessage(`{"id":"conn-1"}`)},
+		{Sequence: 8, Topic: "kionga.audit.operations", Payload: json.RawMessage(`{"id":"evt-1"}`)},
+		{Sequence: 9, Topic: "kionga.connection.commands", Payload: json.RawMessage(`{"id":"conn-1","kind":"connection_command","sequence":9}`)},
+	}, nil
+}
+func (p *commandProbe) PublishConfirmed(_ context.Context, _ string, payload json.RawMessage) error {
+	p.sent = append(p.sent, string(payload))
+	return nil
+}
+
+// The database numbers the commands of connections. A gateway that added the
+// number while it sends would number a command that another release sends
+// without one, and the consumer would take the other's newer command for old.
+func TestOutboxSendsCommandsAsTheyWereSaved(t *testing.T) {
+	p := &commandProbe{}
+	if err := (&OutboxWorker{repository: p, publisher: p}).Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{`{"id":"conn-1"}`, `{"id":"evt-1"}`, `{"id":"conn-1","kind":"connection_command","sequence":9}`}; !slices.Equal(p.sent, want) {
+		t.Fatalf("published %q, want %q", p.sent, want)
+	}
+}
+
 func TestOutboxRejectsFailedAuditRecord(t *testing.T) {
 	p := &auditProbe{}
 	worker := OutboxWorker{repository: p, publisher: p}
