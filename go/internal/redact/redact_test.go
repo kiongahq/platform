@@ -104,6 +104,7 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 		// Known: this looks like "token <credential>".
 		"deploy --use-token production-europe":                 "deploy --use-token [REDACTED]",
 		"password=abc,user=bob, city=Nairobi":                  "password=[REDACTED],user=bob, city=Nairobi",
+		"COOKIE[0]+=abc deploy production --force":             "COOKIE[0]+=[REDACTED] deploy production --force",
 		"COOKIE=abc deploy production --force":                 "COOKIE=[REDACTED] deploy production --force",
 		"cookie=a=b; session=private; deploy":                  "cookie=[REDACTED]; deploy",
 		"curl -b 'cookie=a=b; session=private' https://x":      "curl -b 'cookie=[REDACTED]' https://x",
@@ -122,6 +123,10 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 		`password="a\"b" amount=500`:                           `password=[REDACTED] amount=500`,
 		`TOKEN+=private`:                                       `TOKEN+=[REDACTED]`,
 		`TOKEN[api_key, 0]=private deploy`:                     `TOKEN[api_key, 0]=[REDACTED] deploy`,
+		`TOKEN[a[0]+1]=private deploy`:                         `TOKEN[a[0]+1]=[REDACTED] deploy`,
+		`TOKEN[$((i+1))]=private deploy`:                       `TOKEN[$((i+1))]=[REDACTED] deploy`,
+		`TOKEN[$(x --api-key private)]=1`:                      `TOKEN[$(x --api-key [REDACTED]`,
+		`TOKEN[a, password=private]=1`:                         `TOKEN[a, password=[REDACTED]`,
 		`TOKEN[0]=private deploy`:                              `TOKEN[0]=[REDACTED] deploy`,
 		`token += "a b"`:                                       `token += [REDACTED]`,
 		`os.environ["API_KEY"] = "a b"`:                        `os.environ["API_KEY"] = [REDACTED]`,

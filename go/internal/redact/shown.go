@@ -56,6 +56,7 @@ func Shown(text string) string {
 	// Behind a value that hides the whole rest no name counts any more.
 	for ; at != nil && !(line && to == len(text)); at = nextName(text, at[1]) {
 		name, separator, start := text[at[4]:at[5]], text[at[8]:at[9]], at[1]
+		separator = separator[strings.LastIndexAny(separator, "]\x03")+1:] // TOKEN[0]= is read as TOKEN=
 		rest := text[start:]
 		word := rest[:len(rest)-len(strings.TrimLeft(rest, letters))]
 		sign, alone := ownSign(at[2] >= 0, separator)
@@ -84,7 +85,7 @@ func Shown(text string) string {
 			line:   kind != "" && kind != separator || strings.HasSuffix(kind, ":"),
 			header: strings.HasSuffix(kind, ":"),
 			// TOKEN= deploy runs deploy.
-			more: dashed || alone || strings.Contains(separator, "\n") || strings.HasSuffix(kind, "=") && separator != kind && strings.IndexByte("=+[", separator[0]) >= 0,
+			more: dashed || alone || strings.Contains(separator, "\n") || strings.HasSuffix(kind, "=") && separator != kind && strings.IndexByte("=+", separator[0]) >= 0,
 		}
 		if alone && rest != "" {
 			v.start = at[1]
@@ -199,17 +200,20 @@ func brokenOption(text string) int {
 		}
 		return at
 	}
-	from = min(from, origin(hiddenOption(joined)))
+	from = min(from, origin(hiddenOption(joined)), origin(unclearSubscript(joined)))
 	if !mayName(joined) {
 		return from
 	}
 	whole := &reading{text: joined}
 	for at := nextName(joined, 0); at != nil && origin(at[1]) < from; at = nextName(joined, at[1]) {
+		separator := joined[at[8]:at[9]]
+		// The break can also be in front of the sign: TOKEN[0]\ and then =a.
+		end := max(at[5], at[8]+strings.LastIndexAny(separator, "=:")+1)
 		first, _ := slices.BinarySearch(places, at[0]+1)
-		if first == len(places) || places[first] >= at[5] || at[1] == len(joined) {
+		if first == len(places) || places[first] >= end || at[1] == len(joined) {
 			continue // no break in this name, or nothing behind it
 		}
-		kind := strings.Trim(joined[at[8]:at[9]], " \t\r\n\\\"'")
+		kind := strings.Trim(separator, " \t\r\n\\\"'")
 		if kind != "" || at[2] >= 0 && optionValue(joined[at[4]:at[5]], whole.nextWord(at[1], false)) {
 			return origin(at[1])
 		}
@@ -279,8 +283,36 @@ func cutPatterns(text string) (string, bool) {
 			break
 		}
 	}
-	from = min(from, hiddenOption(text), brokenOption(text))
+	from = min(from, hiddenOption(text), brokenOption(text), unclearSubscript(text))
 	return text[:from], from < len(text)
+}
+
+var (
+	// subscripted matches a secret name with a subscript.
+	subscripted = regexp.MustCompile(`(?i)(?:` + secretNames + `|authorization|cookies?)[a-z0-9_.-]*\\*["']?[\]\x03]*\[`)
+	// clearSubscripts matches the ones that can be read in one way: [0], [$i], ["a"].
+	clearSubscripts = regexp.MustCompile(`^(?:\[\s*(?:` + index + `|"` + index + `"|'` + index + `')\s*\]|\]|\x03)*`)
+)
+
+const index = `[\w$@*.,/+{}-]*`
+
+// unclearSubscript returns where the first subscript of a secret name starts that
+// a command or a bracket can be in, as in TOKEN[$(x --api-key a)]=b. Without a
+// "]=" behind it nothing is assigned.
+func unclearSubscript(text string) int {
+	end := subscriptEnd(text)
+	for from := 0; from < end; {
+		at := subscripted.FindStringIndex(text[from:end])
+		if at == nil {
+			break
+		}
+		from += at[1] - 1
+		from += len(clearSubscripts.FindString(text[from:]))
+		if from < end && text[from] == '[' {
+			return from
+		}
+	}
+	return len(text)
 }
 
 // optionWord is a word that can be the name of an option, and what follows it. A

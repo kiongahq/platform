@@ -85,21 +85,22 @@ func namesEnd(text string) int {
 	}
 	rest := strings.TrimLeft(text[last:], letters+"_.-")
 	rest = strings.TrimLeft(rest, `\"'`)
-	if before := text[:last]; strings.LastIndexByte(before, '[') > strings.LastIndexByte(before, ']') {
-		rest = rest[max(0, strings.IndexByte(rest, ']')):] // it can be in the brackets of another name: TOKEN[api_key, 0]=
-	}
-	for rest != "" && (rest[0] == '[' || rest[0] == ']') { // TOKEN[0]= and env["TOKEN"]=
-		end := strings.IndexByte(rest, ']')
-		if end < 0 {
-			break
-		}
-		rest = rest[end+1:]
-	}
 	rest = strings.TrimPrefix(strings.TrimLeft(rest, spaces), "+")
 	if rest != "" && (rest[0] == '=' || rest[0] == ':') {
 		rest = strings.TrimLeft(rest[1:], spaces)
 	}
-	return len(text) - len(rest)
+	return max(len(text)-len(rest), subscriptEnd(text))
+}
+
+// subscriptEnd returns the end of the last "]=" in a text, with what can stand
+// between the two and behind them, or 0.
+func subscriptEnd(text string) int {
+	for at := strings.LastIndexAny(text, "]\x03"); at >= 0; at = strings.LastIndexAny(text[:at], "]\x03") {
+		if rest := strings.TrimLeft(text[at+1:], spaces+`\"'+`); strings.HasPrefix(rest, "=") {
+			return len(text) - len(strings.TrimLeft(rest[1:], spaces))
+		}
+	}
+	return 0
 }
 
 const secretNames = `password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential`
@@ -254,12 +255,18 @@ var (
 	otherOption    = regexp.MustCompile("^(?:-[A-Za-z]|--[a-z]+(?:-[a-z]+)*(?:=[^\\s\\\\`(]*)?)$")
 )
 
+// subscripts matches what can stand between a name and =, as in TOKEN[0]=,
+// TOKEN[a[0]+1]= and env["TOKEN"]["a b"]=. It ends before what can hold a name
+// and a value of its own, such as TOKEN[$(x --api-key a)]=. Shown reads the text
+// [REDACTED] as \x03, and TOKEN[REDACTED]= is a subscript too.
+const subscripts = `(?:\[\s*(?:[^\[\]\s=:]|\[[^\[\]\s=:]*\])*\s*\]|\[(?:[^\[\]\x60(=:-]|\[[^\[\]\x60(=:-]*\])*\]|\]|\x03)*`
+
 // assignment finds a secret name and what separates it from its value:
 // key=value, key: value, "key": "value", the same with escaped quotes, and
 // --key value, also with the name in quotes. A shell also has KEY+=value and
 // KEY[0]=value, and other languages env["KEY"] = value.
 var (
-	assignment = regexp.MustCompile(`(?i)(--?)?\b([a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*|[a-z0-9_.-]*(authorization|cookies?))(\\*["']?(?:\s*:|(?:\[[^\]]*\]|\])*\s*\+?=)\s*|\\*["']?\s+)`)
+	assignment = regexp.MustCompile(`(?i)(--?)?\b([a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*|[a-z0-9_.-]*(authorization|cookies?))(\\*["']?(?:\s*:|` + subscripts + `\s*\+?=)\s*|\\*["']?\s+)`)
 	literal    = regexp.MustCompile(`^\\*["']\s*:`)
 	opening    = regexp.MustCompile(`^\\*["']`)
 	// A header's value is a scheme and a credential, or one of these lists.
@@ -293,7 +300,7 @@ func maskAssignments(text string) string {
 				continue // ordinary words, or an option without a value
 			}
 		}
-		assigned := strings.HasSuffix(strings.TrimSpace(separator), "=") && strings.IndexByte("=+[ \t\n\f\r", separator[0]) >= 0
+		assigned := strings.TrimPrefix(strings.TrimSpace(separator[strings.LastIndexByte(separator, ']')+1:]), "+") == "="
 		ends.countQuotes(text, at[0])
 		end := ends.value(text, start, name, at[6] >= 0, quoteBefore(text, at[0]), literal.MatchString(separator), assigned)
 		if end <= to || end == start {
