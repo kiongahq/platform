@@ -495,6 +495,8 @@ func (w *heldWriter) Write(raw []byte) (int, error) {
 	return w.ResponseRecorder.Write(raw)
 }
 
+func (w *heldWriter) WriteString(text string) (int, error) { return w.Write([]byte(text)) }
+
 // hold opens a run's stream for a client that stops reading at the marker, and
 // returns once it has stopped. resume lets it read on and returns all it got.
 func (f *designerKnowledge) hold(path, marker string) (resume func() string) {

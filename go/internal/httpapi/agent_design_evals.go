@@ -291,6 +291,8 @@ func (s *Server) executeEvaluation(ctx context.Context, caller runCaller, design
 			message := runNotStarted
 			if errors.As(err, &startErr) {
 				message = startErr.message
+			} else if errors.Is(err, errEndNotStored) {
+				message = err.Error() // the run did start
 			} else {
 				log.Printf("agent evaluation %s: %v", evaluation.ID, err)
 			}

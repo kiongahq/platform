@@ -266,7 +266,7 @@ func TestUnfilteredLogStreamFollowsProjectChanges(t *testing.T) {
 	}))
 	defer server.Close()
 	write := func(project, text string) {
-		if err := f.repo.AppendLogs([]api.LogEntry{{ProjectID: project, Source: "runner", Severity: "info", Message: text, Timestamp: time.Now()}}); err != nil {
+		if err := f.repo.AppendLogs([]api.LogEntry{{ProjectID: project, PipelineID: "daily", Source: "runner", Severity: "info", Message: text, Timestamp: time.Now()}}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -979,9 +979,14 @@ func (p *Postgres) writeTx(ctx context.Context, tx pgx.Tx, kind, resourceID stri
 	if err != nil {
 		return err
 	}
+	return p.recordTx(ctx, tx, kind, resourceID, payload, action, actor, metadata)
+}
+
+// recordTx audits a change to a resource and queues its events in tx.
+func (p *Postgres) recordTx(ctx context.Context, tx pgx.Tx, kind, resourceID string, payload []byte, action, actor string, metadata map[string]any) error {
 	event := api.AuditEvent{ID: id("evt"), Action: action, Resource: kind, ResourceID: resourceID, Actor: actorOrAnonymous(actor), Metadata: metadata, CreatedAt: time.Now().UTC()}
 	eventPayload, _ := json.Marshal(event)
-	_, err = tx.Exec(ctx, `INSERT INTO audit_events (tenant_id,id,action,resource,resource_id,actor,metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+	_, err := tx.Exec(ctx, `INSERT INTO audit_events (tenant_id,id,action,resource,resource_id,actor,metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 		p.tenant, event.ID, event.Action, event.Resource, event.ResourceID, event.Actor, event.Metadata, event.CreatedAt)
 	if err != nil {
 		return err

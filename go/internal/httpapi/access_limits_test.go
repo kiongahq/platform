@@ -142,6 +142,7 @@ type limitsRequest struct{ method, path, body, seen string }
 // behind the route, its code.
 var limitsDone = map[string]string{
 	"agent:Deploy, Deploy an agent":                           "202",
+	"dataset:Import, Add files to a dataset":                  "415 unsupported_media_type", // the file is looked at last
 	"feature:Write, Apply a feature view":                     "201",
 	"function:Delete, Delete a function":                      "204",
 	"function:Deploy, Deploy a function":                      "202",
@@ -314,6 +315,14 @@ func TestSimulatorAnswersLikeTheRoutes(t *testing.T) {
 		},
 		policy.StorageList: storage("objects", "objects"),
 		policy.StorageRead: storage("object", "object?key=a"),
+		policy.DatasetImport: func(f *limitsFixture) (string, map[string]limitsRequest) {
+			if _, err := store.UpdateDoc(f.repo, datasetKind, "ds-orders", func(projectDataset, bool) (projectDataset, error) {
+				return projectDataset{ID: "ds-orders", ProjectID: "prj-demo", Name: "Orders", Bucket: "finance-private", Prefix: "orders/"}, nil
+			}, "test", "root"); err != nil {
+				f.t.Fatal(err)
+			}
+			return policy.DatasetBucketResource("prj-demo", "finance-private"), map[string]limitsRequest{"Add files to a dataset": {post, "/api/v1/datasets/ds-orders/files?name=a.csv", "id\n1\n", ""}}
+		},
 		policy.CatalogRead: func(*limitsFixture) (string, map[string]limitsRequest) {
 			return policy.CatalogResource("model", "churn"), map[string]limitsRequest{"Catalog": {get, "/api/v1/catalog", "", `"churn"`}}
 		},

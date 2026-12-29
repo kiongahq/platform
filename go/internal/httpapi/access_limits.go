@@ -624,6 +624,8 @@ func (q accessQuestion) routes() []accessRoute {
 		return q.storageRoutes("/api/v1/storage/objects", "/objects")
 	case policy.StorageRead:
 		return q.storageRoutes("/api/v1/storage/object", "/object")
+	case policy.DatasetImport:
+		return []accessRoute{q.route("Add files to a dataset", post, "/api/v1/datasets/{id}/files", with(q.alsoOn(policy.BucketResource(q.name()), policy.StorageList), project, q.bucketLimit())...)}
 	case policy.CatalogRead:
 		return []accessRoute{q.route("Catalog", get, "/api/v1/catalog", q.catalogLimits()...)}
 	case policy.WorkspaceOpen:

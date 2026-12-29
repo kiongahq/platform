@@ -10,6 +10,8 @@ afterEach(() => { cleanup(); globalThis.fetch = realFetch; Reflect.deletePropert
 
 class Tail {
   static all: Tail[] = [];
+  static CLOSED = 2;
+  readyState = 1;
   closed = false;
   listeners: Record<string, (event: { data: string }) => void> = {};
   constructor(public url: string) { Tail.all.push(this); }

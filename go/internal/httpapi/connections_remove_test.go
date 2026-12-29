@@ -94,7 +94,7 @@ func TestRemoveConnectionRefusesWhatIsInUse(t *testing.T) {
 	}
 	// The gateway keeps using the active one, and a restart brings nothing back.
 	for _, reopened := range []store.Repository{repository, store.New(path)} {
-		if active := (&Server{store: reopened}).activeConnection("prefect"); active == nil || active.ID != current.ID || len(reopened.Connections()) != 1 {
+		if active, err := (&Server{store: reopened}).activeConnection("prefect"); err != nil || active == nil || active.ID != current.ID || len(reopened.Connections()) != 1 {
 			t.Fatalf("connections after the removal: %+v", reopened.Connections())
 		}
 	}

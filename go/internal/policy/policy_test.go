@@ -165,7 +165,7 @@ func TestAsksAbout(t *testing.T) {
 	kinds := map[string]string{
 		"project": ProjectResource("p"), "pipeline": PipelineResource("p", "x"), "model": ModelResource("p", "x"), "agent": AgentResource("p", "x"),
 		"function": FunctionResource("p", "x"), "rag": RAGResource("p", "x"), "knowledge": KnowledgeResource("p", "x"),
-		"workspace": WorkspaceResource("", "x"), "project workspace": WorkspaceResource("p", "x"), "bucket": BucketResource("x"), "catalog": CatalogResource("x", "x"),
+		"workspace": WorkspaceResource("", "x"), "project workspace": WorkspaceResource("p", "x"), "bucket": BucketResource("x"), "dataset bucket": DatasetBucketResource("p", "x"), "catalog": CatalogResource("x", "x"),
 		"feature": FeatureResource("x"), "connection": ConnectionResource("x"), "blog": BlogResource("x"), "policy": PolicyResource("x"), "group": GroupResource("x"), "user": UserResource("x"),
 	}
 	used := map[string][]string{
@@ -173,7 +173,7 @@ func TestAsksAbout(t *testing.T) {
 		RAGRead: {"rag"}, RAGWrite: {"rag"}, RAGQuery: {"rag"}, RAGGenerate: {"rag"}, RAGUseKnowledge: {"knowledge"},
 		AgentRead: {"agent"}, AgentDeploy: {"agent"}, AgentTraffic: {"agent"}, AgentInvoke: {"agent"},
 		FunctionRead: {"function"}, FunctionDeploy: {"function"}, FunctionDelete: {"function"}, FunctionInvoke: {"function"},
-		StorageList: {"bucket"}, StorageRead: {"bucket"}, CatalogRead: {"catalog"}, ProjectRead: {"project"}, ProjectCreate: {"project"},
+		StorageList: {"bucket"}, StorageRead: {"bucket"}, DatasetImport: {"dataset bucket"}, CatalogRead: {"catalog"}, ProjectRead: {"project"}, ProjectCreate: {"project"},
 		PipelineRead: {"pipeline"}, PipelineWrite: {"pipeline"}, PipelineRun: {"pipeline"}, LogsRead: {"pipeline"},
 		PipelineOverrideParameters: {"pipeline"}, PipelineOverrideResources: {"pipeline"}, PipelineOverrideImage: {"pipeline"},
 		WorkspaceOpen: {"workspace", "project workspace"}, FeatureRead: {"feature"}, FeatureWrite: {"feature"},

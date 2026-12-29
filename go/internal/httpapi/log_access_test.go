@@ -472,7 +472,11 @@ func TestLogsOfAnOwnedProjectAreNotPassedOver(t *testing.T) {
 		return response
 	}
 	token := principal
-	token.Credential, token.ProjectIDs = "api_token", []string{l.p1, owned.ID}
+	created, err := l.repo.CreateAPIToken("eve", api.CreateAPITokenRequest{Name: "logs", Services: []string{"pipelines"}, ExpiresInDays: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token.Credential, token.TokenID, token.ProjectIDs = "api_token", created.Token.ID, []string{l.p1, owned.ID}
 	workspace := principal
 	workspace.WorkspaceProjectID = owned.ID
 	for name, as := range map[string]auth.Principal{"signed in": principal, "with a token": token, "in a workspace": workspace} {
