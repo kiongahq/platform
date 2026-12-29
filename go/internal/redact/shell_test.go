@@ -242,6 +242,11 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`bash -c 'x --api-key --http2 y' z`: `bash -c 'x --api-key ` + more + ` y' z`,
 		`x --api-key --http2=$X y`:          `x --api-key ` + more + ` y`,
 		`x --api-key '--http2 b' y`:         `x --api-key [REDACTED] y`,
+		`x --api-key -I/usr/include -Wall`:  `x --api-key ` + more + ` -Wall`,
+		`x --api-key -Wl,-z y`:              `x --api-key ` + more + ` y`,
+		`x --api-key '-DNAME=a b' y`:        `x --api-key ` + more + ` y`,
+		`x --api-key -- y`:                  `x --api-key ` + more + ` y`,
+		`x --api-key - y`:                   `x --api-key [REDACTED] y`,
 		`x --api-key=--private123 y`:        `x --api-key=[REDACTED] y`,
 		// An option that ends with its command is an option.
 		`x --api-key --region; deploy`:                       `x --api-key --region; deploy`,

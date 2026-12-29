@@ -139,8 +139,9 @@ const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 var (
 	ends = regexp.MustCompile(`^(?:$|[\s"',;&|)}\]\\])`)
-	// maybeOption matches what can be the name of an option, with or without a value.
-	maybeOption = regexp.MustCompile(`^-[A-Za-z0-9._-]+(?:=|$)`)
+	// maybeOption matches what can be an option, also with a value: -I/usr/include,
+	// -Wl,-z and -DNAME=a b. One that ends with a comma is a part of a list.
+	maybeOption = regexp.MustCompile(`^-[^\s␍=]*(?:=|[^\s␍,]$)`)
 	cookieName  = regexp.MustCompile(`(?i)cookies?$`)
 	schemeOnly  = regexp.MustCompile(`(?i)^(?:basic|bearer|token|apikey|negotiate|ntlm)[ \t]+[A-Za-z0-9._~+/=:-]+$`)
 	// A program in quotes follows: sh -c "TOKEN=a deploy".
