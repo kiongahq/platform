@@ -122,9 +122,14 @@ func TestWorkspaceHostAndRedirectValidation(t *testing.T) {
 			t.Fatalf("accepted %q", host)
 		}
 	}
-	for _, next := range []string{"//evil.test", "/workspaces/ide/", "/workspaces/workbench/../console", "https://evil.test"} {
-		if safeWorkspaceNext(next, "workbench") {
-			t.Fatalf("accepted redirect %q", next)
+	for _, next := range []string{"", "//evil.test", "/workspaces/ide/", "/workspaces/workbench", "/workspaces/workbench/../console", "/workspaces/workbench/%2e%2e/console", "/workspaces/workbench/\\\\evil.test", "/workspaces/workbench/#there", "/workspaces/workbench/%zz", "https://evil.test", "https://evil.test/workspaces/workbench/"} {
+		if target, ok := workspaceNext(next, "workbench"); ok || target != "" {
+			t.Fatalf("accepted redirect %q as %q", next, target)
+		}
+	}
+	for _, next := range []string{"/workspaces/workbench/", "/workspaces/workbench/lab/tree/a%20b.ipynb?reset=1&token=x"} {
+		if target, ok := workspaceNext(next, "workbench"); !ok || target != next {
+			t.Fatalf("refused redirect %q: %q", next, target)
 		}
 	}
 }

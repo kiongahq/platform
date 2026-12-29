@@ -386,6 +386,9 @@ it, because the same name can now do other work. That also holds for a deploymen
 began and failed. The gateway records that one begins before it changes the function; if
 it cannot, it answers 503 and changes nothing.
 
+A rerun needs `pipeline:Read` on the previous run. Without it, checking and starting
+the rerun both answer as if that run did not exist.
+
 A rerun of a rerun also takes over what the first one had from the run before it. It
 uses a result only when it uses the result of every step before that one too. If such a
 step has to run again, the steps after it run again as well.

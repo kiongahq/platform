@@ -825,7 +825,7 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 		}
 		decidedBy = append(decidedBy, action+"="+decision.DecidedBy)
 	}
-	check := s.preflight(principal(r), req)
+	check := s.preflight(a, req)
 	if deny := a.deniedFunction(req.ProjectID, check.Nodes); deny != nil {
 		writeDenied(w, *deny)
 		return
