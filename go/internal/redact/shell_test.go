@@ -376,6 +376,7 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		"bash -c \"read -n \\`a;b\\` TOKEN <<< private\"":                                        "bash -c \"read -n \\`a;b\\` TOKEN <<" + more,
 		`bash -c "read -p \"\$(x \"a;b\")\" TOKEN <<< private"`:                                  `bash -c "read -p \"\$(x \"a;b\")\" TOKEN <<` + more,
 		`read -t "$TOKEN_TIMEOUT" line <<< hello; x`:                                             `read -t "$TOKEN_TIMEOUT" line <<< hello; x`,
+		`if x; then y; elif read API_KEY <<< private; then z; fi`:                                `if x; then y; elif read API_KEY <<` + more,
 		`x --api-key==private deploy`:                                                            `x --api-key=[REDACTED] deploy`,
 		`test token[0] == production`:                                                            `test token[0] =` + more,
 		`test token == production`:                                                               `test token =` + more,

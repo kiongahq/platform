@@ -369,7 +369,7 @@ const (
 	// the middle of a quoted text "set TOKEN before" is a sentence.
 	commandStart = `(?:^|[;&|(){}\n` + "`" + `]|\s-[a-z]*c\s+\\*["'])\s*((?:(?:[\w./:=@<>-]|"[^"\n]*"|'[^'\n]*')+[ \t]+)*?)["'\\]*`
 	// readStart is where read can start. "Please read the token" is a sentence.
-	readStart = `(?:^|[;&|(){}\n!` + "`" + `]|\s-[a-z]*c\s+\\*["']|\beval\s+\\*["']?|\b(?:if|while|until|then|do|else|time|command|builtin|env|exec|coproc)\s(?:\s*-\S+\s)*)\s*["'\\]*`
+	readStart = `(?:^|[;&|(){}\n!` + "`" + `]|\s-[a-z]*c\s+\\*["']|\beval\s+\\*["']?|\b(?:if|elif|while|until|then|do|else|time|command|builtin|env|exec|coproc)\s(?:\s*-\S+\s)*)\s*["'\\]*`
 	// inBrackets is what stands in $( ), with two more levels.
 	inBrackets = `\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)`
 	// shellWord is a word of a command, also one with an open quote.
