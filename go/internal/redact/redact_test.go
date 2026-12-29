@@ -120,6 +120,13 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 		`x "--password" ,a deploy`:                             `x "--password" [REDACTED] deploy`,
 		"Authorization: Basic dXNlcjpwYXNz\nHost: example.com": "Authorization: [REDACTED]\nHost: example.com",
 		`password="a\"b" amount=500`:                           `password=[REDACTED] amount=500`,
+		`TOKEN+=private`:                                       `TOKEN+=[REDACTED]`,
+		`TOKEN[api_key, 0]=private deploy`:                     `TOKEN[api_key, 0]=[REDACTED] deploy`,
+		`TOKEN[0]=private deploy`:                              `TOKEN[0]=[REDACTED] deploy`,
+		`token += "a b"`:                                       `token += [REDACTED]`,
+		`os.environ["API_KEY"] = "a b"`:                        `os.environ["API_KEY"] = [REDACTED]`,
+		`gh auth login --with-token --git-protocol=https`:      `gh auth login --with-token --git-protocol=https`,
+		"token\tabcdefghijklmnopq":                             "token\t[REDACTED]",
 		`{\"password\":\"x y\",\"amount\":500}`:                `{\"password\":[REDACTED],\"amount\":500}`,
 	} {
 		if got := With(text, nil); got != want {
@@ -131,8 +138,8 @@ func TestKeepsWhatIsNotASecret(t *testing.T) {
 // The pattern finds the same names in the part of a text that it reads.
 func TestNamesEndHidesNoName(t *testing.T) {
 	random := rand.New(rand.NewPCG(5, 6))
-	parts := []string{"token", "API_KEY", "api", "key", "Cookie", "x-authorization", "passwd", "to\u212aen", "pa\u017fsword", "\u023a", "--", "-", "_", ".", "a", `\`, `"`, "'", " ", "\t", "\r\n", "=", ":", ",", ";"}
-	for range 60_000 {
+	parts := []string{"token", "API_KEY", "api", "key", "Cookie", "x-authorization", "passwd", "to\u212aen", "pa\u017fsword", "\u023a", "--", "-", "_", ".", "a", `\`, `"`, "'", " ", "\t", "\r\n", "=", ":", ",", ";", "+=", "[", "]", "[0]", "]="}
+	for range 200_000 {
 		var made strings.Builder
 		for range 1 + random.IntN(9) {
 			made.WriteString(parts[random.IntN(len(parts))])
@@ -387,8 +394,8 @@ func TestShortcutMissesNoAttachedHeader(t *testing.T) {
 
 // The scan for a name at the start of an argument agrees with the pattern that says what it is.
 func TestInlineNameIsThePattern(t *testing.T) {
-	pattern := regexp.MustCompile(`^(-{0,2}[A-Za-z0-9_.-]+)(=|:\s*)`)
-	parts := []string{"a", "Z", "7", "_", ".", "-", "--", "=", ":", " ", "\t", "\n", "\f", "\r", "\v", "\u00a0", "é", `"`}
+	pattern := regexp.MustCompile(`^(-{0,2}[A-Za-z0-9_.-]+)((?:\[[^\]]{0,64}\])?\+?=|:\s*)`)
+	parts := []string{"a", "Z", "7", "_", ".", "-", "--", "=", "+=", "[", "]", "[0]", ":", " ", "\t", "\n", "\f", "\r", "\v", "\u00a0", "é", `"`}
 	random := rand.New(rand.NewPCG(3, 4))
 	for range 20_000 {
 		var text strings.Builder

@@ -84,7 +84,18 @@ func namesEnd(text string) int {
 		return 0
 	}
 	rest := strings.TrimLeft(text[last:], letters+"_.-")
-	rest = strings.TrimLeft(strings.TrimLeft(rest, `\"'`), spaces)
+	rest = strings.TrimLeft(rest, `\"'`)
+	if before := text[:last]; strings.LastIndexByte(before, '[') > strings.LastIndexByte(before, ']') {
+		rest = rest[max(0, strings.IndexByte(rest, ']')):] // it can be in the brackets of another name: TOKEN[api_key, 0]=
+	}
+	for rest != "" && (rest[0] == '[' || rest[0] == ']') { // TOKEN[0]= and env["TOKEN"]=
+		end := strings.IndexByte(rest, ']')
+		if end < 0 {
+			break
+		}
+		rest = rest[end+1:]
+	}
+	rest = strings.TrimPrefix(strings.TrimLeft(rest, spaces), "+")
 	if rest != "" && (rest[0] == '=' || rest[0] == ':') {
 		rest = strings.TrimLeft(rest[1:], spaces)
 	}
@@ -177,7 +188,7 @@ func argument(text string, isHeader bool) string {
 		if name == "" {
 			return text
 		}
-		key, assigned := Key(name), separator == "="
+		key, assigned := Key(name), strings.HasSuffix(separator, "=")
 		at += len(name) + len(separator)
 		switch {
 		case !key && assigned:
@@ -196,21 +207,30 @@ func mayAttachHeader(text string) bool {
 	return strings.HasPrefix(text, "-H") || strings.HasPrefix(name, "--") && strings.HasSuffix(name, "header")
 }
 
-// inlineName returns the name that text starts with, when = or a colon with any
-// space follows it, and what follows. An argument can have very many names, so
-// this is no pattern.
+// inlineName returns the name that text starts with, when =, += or a colon with
+// any space follows it, and what follows: also NAME[0]=, with up to 64 characters
+// in the brackets. An argument can have very many names, so this is no pattern.
 func inlineName(text string) (name, separator string) {
 	rest := strings.TrimLeft(text, letters+"_.-")
 	name = text[:len(text)-len(rest)]
 	switch {
 	case name == "" || rest == "":
 		return "", ""
-	case rest[0] == '=':
-		return name, "="
 	case rest[0] == ':':
 		return name, rest[:len(rest)-len(strings.TrimLeft(rest[1:], spaces))]
 	}
-	return "", ""
+	sign := rest
+	if sign[0] == '[' {
+		end := strings.IndexByte(sign[:min(len(sign), 66)], ']')
+		if end < 0 {
+			return "", ""
+		}
+		sign = sign[end+1:]
+	}
+	if sign = strings.TrimPrefix(sign, "+"); !strings.HasPrefix(sign, "=") {
+		return "", ""
+	}
+	return name, rest[:len(rest)-len(sign)+1]
 }
 
 // optionValue reports whether next, the argument after a command-line option,
@@ -236,9 +256,10 @@ var (
 
 // assignment finds a secret name and what separates it from its value:
 // key=value, key: value, "key": "value", the same with escaped quotes, and
-// --key value, also with the name in quotes.
+// --key value, also with the name in quotes. A shell also has KEY+=value and
+// KEY[0]=value, and other languages env["KEY"] = value.
 var (
-	assignment = regexp.MustCompile(`(?i)(--?)?\b([a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*|[a-z0-9_.-]*(authorization|cookies?))(\\*["']?\s*[=:]\s*|\\*["']?\s+)`)
+	assignment = regexp.MustCompile(`(?i)(--?)?\b([a-z0-9_.-]*(?:` + secretNames + `)[a-z0-9_.-]*|[a-z0-9_.-]*(authorization|cookies?))(\\*["']?(?:\s*:|(?:\[[^\]]*\]|\])*\s*\+?=)\s*|\\*["']?\s+)`)
 	literal    = regexp.MustCompile(`^\\*["']\s*:`)
 	opening    = regexp.MustCompile(`^\\*["']`)
 	// A header's value is a scheme and a credential, or one of these lists.
@@ -272,7 +293,7 @@ func maskAssignments(text string) string {
 				continue // ordinary words, or an option without a value
 			}
 		}
-		assigned := strings.TrimSpace(separator) == "="
+		assigned := strings.HasSuffix(strings.TrimSpace(separator), "=") && strings.IndexByte("=+[ \t\n\f\r", separator[0]) >= 0
 		ends.countQuotes(text, at[0])
 		end := ends.value(text, start, name, at[6] >= 0, quoteBefore(text, at[0]), literal.MatchString(separator), assigned)
 		if end <= to || end == start {
@@ -672,10 +693,12 @@ func With(text string, secrets []string) string {
 			text = strings.ReplaceAll(text, value, Mask)
 		}
 	}
-	return maskAssignments(maskPatterns(text))
+	return maskAssignments(maskPatterns(text, false))
 }
 
-func maskPatterns(text string) string {
+// maskPatterns masks what looks like a credential. In "token deploy-to-production"
+// that is a guess, which a command that is shown says.
+func maskPatterns(text string, shown bool) string {
 	for _, pattern := range patterns {
 		if !pattern.possible(text) {
 			continue
@@ -685,11 +708,20 @@ func maskPatterns(text string) string {
 				scheme, _, _ := strings.Cut(match, "://")
 				return scheme + "://" + Mask + "@"
 			}
-			if lower := strings.ToLower(match); strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(lower, "token ") {
-				prefix, _, _ := strings.Cut(match, " ")
-				return prefix + " " + Mask
+			name := match[:len(match)-len(strings.TrimLeft(match, letters))]
+			token := strings.EqualFold(name, "token")
+			if !token && !strings.EqualFold(name, "bearer") {
+				return Mask
 			}
-			return Mask
+			value := strings.TrimLeft(match[len(name):], spaces)
+			switch before := match[:len(match)-len(value)]; {
+			case otherOption.MatchString(value): // --with-token --git-protocol=https
+				return match
+			case shown && (token || value[0] == '-'):
+				return before + hiddenMore
+			default:
+				return before + Mask
+			}
 		})
 	}
 	return basic.ReplaceAllStringFunc(text, maskBasic)

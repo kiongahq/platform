@@ -84,7 +84,7 @@ func Shown(text string) string {
 			line:   kind != "" && kind != separator || strings.HasSuffix(kind, ":"),
 			header: strings.HasSuffix(kind, ":"),
 			// TOKEN= deploy runs deploy.
-			more: dashed || alone || strings.Contains(separator, "\n") || kind == "=" && separator != kind && separator[0] == '=',
+			more: dashed || alone || strings.Contains(separator, "\n") || strings.HasSuffix(kind, "=") && separator != kind && strings.IndexByte("=+[", separator[0]) >= 0,
 		}
 		if alone && rest != "" {
 			v.start = at[1]
@@ -116,7 +116,7 @@ func Shown(text string) string {
 	}
 	flush()
 	out.WriteString(text[to:])
-	shown := maskPatterns(masked.Replace(out.String()))
+	shown := maskPatterns(masked.Replace(out.String()), true)
 	if cut {
 		shown += hiddenMore
 	}
@@ -574,7 +574,7 @@ func nextWord(text string, list bool) (word string, length int) {
 }
 
 // spacedSign is a separator with a space before the sign, as in --api-key =a.
-var spacedSign = regexp.MustCompile(`\s[=:](\s*)$`)
+var spacedSign = regexp.MustCompile(`\s(?:\+?=|:)(\s*)$`)
 
 // ownSign returns how much of the separator behind a name can belong to the
 // value, and whether that is a word of its own. A shell gives --api-key =a the
