@@ -62,14 +62,17 @@ func Shown(text string) string {
 		if sign == 0 && rest == "" || Plain(name, word) && ends.MatchString(rest[len(word):]) {
 			continue
 		}
-		kind := strings.TrimSpace(separator)
+		kind, dashed := strings.TrimSpace(separator), false
 		if strings.Trim(kind, `\"'`) == "" {
 			if kind != "" {
 				continue // cutPatterns has seen --api-key" already: the quote closes a longer text
 			}
-			if at[2] < 0 || !optionValue(name, whole.nextWord(start, false)) {
+			next := whole.nextWord(start, false)
+			if at[2] < 0 || !optionValue(name, next) {
 				continue // ordinary words, or an option without a value
 			}
+			// --http2 and --private123 look alike. Hidden with a note is right for both.
+			dashed = maybeOption.MatchString(next)
 		}
 		start -= sign
 		v := value{
@@ -80,7 +83,7 @@ func Shown(text string) string {
 			line:   kind != "" && kind != separator || strings.HasSuffix(kind, ":"),
 			header: strings.HasSuffix(kind, ":"),
 			// TOKEN= deploy runs deploy.
-			more: alone || strings.Contains(separator, "\n") || kind == "=" && separator != kind && separator[0] == '=',
+			more: dashed || alone || strings.Contains(separator, "\n") || kind == "=" && separator != kind && separator[0] == '=',
 		}
 		if alone && rest != "" {
 			v.start = at[1]
@@ -135,22 +138,27 @@ func nextName(text string, from int) []int {
 const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 var (
-	ends       = regexp.MustCompile(`^(?:$|[\s"',;&|)}\]\\])`)
-	cookieName = regexp.MustCompile(`(?i)cookies?$`)
-	schemeOnly = regexp.MustCompile(`(?i)^(?:basic|bearer|token|apikey|negotiate|ntlm)[ \t]+[A-Za-z0-9._~+/=:-]+$`)
+	ends = regexp.MustCompile(`^(?:$|[\s"',;&|)}\]\\])`)
+	// maybeOption matches what can be the name of an option, with or without a value.
+	maybeOption = regexp.MustCompile(`^-[A-Za-z0-9._-]+(?:=|$)`)
+	cookieName  = regexp.MustCompile(`(?i)cookies?$`)
+	schemeOnly  = regexp.MustCompile(`(?i)^(?:basic|bearer|token|apikey|negotiate|ntlm)[ \t]+[A-Za-z0-9._~+/=:-]+$`)
 	// A program in quotes follows: sh -c "TOKEN=a deploy".
 	programNext = regexp.MustCompile(`\s-[A-Za-z]*c\s*$`)
 	withLogin   = regexp.MustCompile(`://[^\s:/@]+:[^\s@/]+@`)
 	keyBlock    = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
 )
 
+// continued is what a shell takes out of a command to put two lines together. A
+// command in quotes has more backslashes, and three of them leave one for the
+// next line break: bash -c "x --api\\\ and, behind an empty line, -key a".
+const continued = `\\{3,}\r?\n(?:\\*\r?\n)*|\\+\r?\n`
+
 var (
 	// brokenName is a secret name that goes on in the next line: --api-key\ and
 	// then the value.
-	brokenName = regexp.MustCompile(`(?i)[a-z0-9_.-]*(?:` + secretNames + `|authorization|cookies?)[a-z0-9_.-]*\\+\r?\n`)
-	// lineBreak is what a shell takes out of a command to put two lines together.
-	// A command in quotes has more backslashes.
-	lineBreak = regexp.MustCompile(`\\+\r?\n`)
+	brokenName = regexp.MustCompile(`(?i)[a-z0-9_.-]*(?:` + secretNames + `|authorization|cookies?)[a-z0-9_.-]*(?:` + continued + `)`)
+	lineBreak  = regexp.MustCompile(continued)
 )
 
 // brokenOption returns where the text behind the first secret name starts that a
@@ -223,7 +231,7 @@ func lineBreaks(text string) (breaks [][]int) {
 		ticks += strings.Count(before, "`")
 		quotes = quotes || strings.ContainsAny(before, `"'`)
 		last = at[0]
-		slashes := strings.Count(text[at[0]:at[1]], `\`)
+		slashes := at[1] - at[0] - len(strings.TrimLeft(text[at[0]:at[1]], `\`))
 		if nested := whole.nested(at[0], at[1]); nested || ticks%2 == 1 || ticks > 0 && quotes || slashes%2 == 1 {
 			breaks = append(breaks, at)
 		}
@@ -477,8 +485,9 @@ var (
 	// wordStops matches what ends a word behind its closing quote.
 	wordStops = regexp.MustCompile(`^(?:[;&|<>)\s]|$)`)
 	// joined matches what starts like a redirection and is a part of the word:
-	// "a"<(true)b, and "a"<1-9>b in zsh. A line can be continued in it.
-	joined = regexp.MustCompile(`^(?:[<>](?:\\\r?\n)*\(|<(?:[0-9]|\\\r?\n)*-(?:[0-9]|\\\r?\n)*>)`)
+	// "a"<(true)b, and "a"<1-9>b in zsh. A line can be continued in it, and in
+	// backticks a backslash more stands in front of the line break.
+	joined = regexp.MustCompile(`^(?:[<>][\\(]|<[0-9\\\r\n]*-[0-9\\\r\n]*>)`)
 	// partStops matches what can also end it in a list: ["TOKEN=a", "deploy"].
 	partStops = regexp.MustCompile(`^[,}\]]+(?:$|\s)`)
 	// partStarts matches the text in front of a part of a list.
