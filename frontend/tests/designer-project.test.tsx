@@ -510,15 +510,18 @@ test("no two connections get the same label", async () => {
 
 test("whatever names and ports a file has, every connection gets a label of its own", () => {
   let seed = 7;
-  const next = (below: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % below;
+  const next = (below: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 16) % below;
   const parts = ["", "x", "y", ") (", ", connection 2", " (2)", "\u200b", " ", "a out b", "a", "b", " to "];
   const text = () => Array.from({ length: next(4) }, () => parts[next(parts.length)]).join("");
+  let named = 0;
   for (let round = 0; round < 3000; round++) {
     const names: Record<string, string> = { a: text() || "a", b: text() || "b", c: text() || "c" };
     const edges = Array.from({ length: 2 + next(6) }, () => ({ from: "abc"[next(3)], to: "abc"[next(3)], from_port: text(), to_port: text() }));
     const seen = edges.map(connectionLabels(edges, (id) => names[id], "to")).map((label) => label.replace(/\u200b/g, "").replace(/\s+/g, " ").trim());
     assert.equal(new Set(seen).size, seen.length, JSON.stringify([names, edges, seen]));
+    named += edges.filter((edge) => edge.from_port && edge.to_port).length;
   }
+  assert.ok(named > 5000, `only ${named} connections had two ports`);
 });
 
 // The same table is in go/internal/agentgraph/labels_test.go.
