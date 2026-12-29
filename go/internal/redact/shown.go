@@ -369,18 +369,21 @@ const (
 	// the middle of a quoted text "set TOKEN before" is a sentence.
 	commandStart = `(?:^|[;&|(){}\n` + "`" + `]|\s-[a-z]*c\s+\\*["'])\s*((?:(?:[\w./:=@<>-]|"[^"\n]*"|'[^'\n]*')+[ \t]+)*?)["'\\]*`
 	// readStart is where read can start. "Please read the token" is a sentence.
-	readStart = `(?:^|[;&|(){}\n!` + "`" + `]|\s-[a-z]*c\s+\\*["']|\beval\s+\\*["']?|\b(?:if|while|until|then|do|else|time|command|builtin|env|exec|coproc)\s(?:\s*-\S+\s)*|(?:=|[<>]&?\s*)(?:"[^"]*"|'[^']*'|\S)*\s)\s*["'\\]*`
+	readStart = `(?:^|[;&|(){}\n!` + "`" + `]|\s-[a-z]*c\s+\\*["']|\beval\s+\\*["']?|\b(?:if|while|until|then|do|else|time|command|builtin|env|exec|coproc)\s(?:\s*-\S+\s)*)\s*["'\\]*`
+	// inBrackets is what stands in $( ), with two more levels.
+	inBrackets = `\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)`
 	// shellWord is a word of a command, also one with an open quote.
 	// \\; can be a part of it, because in bash -c "..." it stands for \;.
-	shellWord = `(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\"(?:\\[^"]|[^"\\])*\\"|\\+[^\n\\]|\$\([^()]*\)|[^\s;&|<>()"'\\]|["'])+`
+	shellWord = `(?:"(?:\\[\s\S]|\$` + inBrackets + `|[^"\\])*"|'[^']*'|\\"(?:\\*\$` + inBrackets + `|\\[^"]|[^"\\])*\\"|\\*\$` + inBrackets + `|\\*\$\{[^}]*\}|\\*` + "`[^`]*`" + `|\\+[^\n\\]|[^\s;&|<>()"'\\]|["'])+`
 )
 
 var (
-	setters  = regexp.MustCompile(`(?i)` + commandStart + `(?:set|setx|setenv|git\s(?:[^;&|\n]*?\s)??config)["'\\]*\s`)
-	printers = regexp.MustCompile(`(?i)\bprintf["'\\]*\s`)
-	readers  = regexp.MustCompile(`(?i)` + readStart + `(?:read|mapfile|readarray)["'\\]*\s`)
-	// loops matches for TOKEN in a b; do.
-	loops = regexp.MustCompile(`(?i)\b(?:for|select)\s+["'\\]*(\w+)` + subscripts + `["'\\]*\s+(?:#[^\n]*\n\s*)*in\s()[\s\S]*?(?:\bdo\b|\{)`)
+	setters  = regexp.MustCompile(`(?i)` + commandStart + `(?:` + quoted("set", "setx", "setenv") + `|git\s(?:[^;&|\n]*?\s)??` + quoted("config") + `)()[\s<>&]`)
+	printers = regexp.MustCompile(`(?i)\b` + quoted("printf") + `()[\s<>&]`)
+	readers  = regexp.MustCompile(`(?i)(?:(` + readStart + `)|\s["'\\]*)` + quoted("read", "mapfile", "readarray") + `()[\s<>&]`)
+	// loops matches for TOKEN in, and loopBody what stands behind a b.
+	loops    = regexp.MustCompile(`(?i)\b(?:for|select)\s+["'\\]*(\w+)` + subscripts + `["'\\]*\s+(?:#[^\n]*\n\s*)*in\s`)
+	loopBody = regexp.MustCompile(`\bdo\b|\{`)
 	// commandPart matches a space or a redirection, or else a word.
 	commandPart = regexp.MustCompile(`^(?:[ \t\r]+|\\\n|\d*(?:&>>?|<<<|<<-?|<>|>\||[<>]{1,2}&?)[ \t]*(?:` + shellWord + `)?|(` + shellWord + `))`)
 	inputs      = regexp.MustCompile(`<\\*<`)
@@ -391,11 +394,24 @@ var (
 // noQuotes takes the quotes from a name: API"_"KEY.
 func noQuotes(text string) string { return quotes.Replace(strings.ReplaceAll(text, `\`, "")) }
 
+// plainWord has the characters that mean nothing else to a shell.
+const plainWord = letters + "_./:=@%+,-"
+
 // commandWords calls each with the words of the command that starts text, until
 // it returns false. It returns how much it read.
 func commandWords(text string, each func(name string, start, end int) bool) int {
 	at := 0
 	for {
+		// A plain word and a space need no pattern, which is slow.
+		rest := strings.TrimLeft(text[at:], " \t")
+		at = len(text) - len(rest)
+		if end := len(rest) - len(strings.TrimLeft(rest, plainWord)); end > 0 && (end == len(rest) || strings.IndexByte(" \t\n;", rest[end]) >= 0) {
+			if !each(rest[:end], at, at+end) {
+				return at
+			}
+			at += end
+			continue
+		}
 		part := commandPart.FindStringSubmatchIndex(text[at:])
 		if part == nil {
 			return at
@@ -408,6 +424,30 @@ func commandWords(text string, each func(name string, start, end int) bool) int 
 		}
 		at += part[1]
 	}
+}
+
+// quoted returns a pattern for commands that can have quotes in their names: re"ad".
+func quoted(names ...string) string {
+	for i, name := range names {
+		names[i] = strings.Join(strings.Split(name, ""), `["'\\]*`)
+	}
+	return `(?:` + strings.Join(names, "|") + `)["'\\]*`
+}
+
+// readName returns the variable that a word behind read names, and whether the
+// next word belongs to an option: -aTOKEN names one, -p "Token" is a prompt.
+func readName(word string) (name string, argument bool) {
+	if !strings.HasPrefix(word, "-") {
+		name, _, _ = strings.Cut(word, "?") // zsh: read "TOKEN?Your token: "
+		return name, false
+	}
+	if at := strings.IndexAny(word, "adipC"); at >= 0 {
+		if word[at] == 'a' {
+			return word[at+1:], false
+		}
+		return "", at == len(word)-1
+	}
+	return "", false
 }
 
 // secret reports whether the text behind a name is one: not the 77 of max_tokens.
@@ -460,32 +500,46 @@ func setting(text string) int {
 	if has("set", "config") {
 		for _, at := range setters.FindAllStringSubmatchIndex(text, -1) {
 			// echo set TOKEN before a: a sentence without quotes.
-			if says := strings.Fields(strings.ToLower(text[at[2]:at[3]])); at[1] < from && !slices.Contains(says, "echo") && !slices.Contains(says, "printf") {
-				value(at[1], false)
+			if says := strings.Fields(strings.ToLower(text[at[2]:at[3]])); at[4] < from && !slices.Contains(says, "echo") && !slices.Contains(says, "printf") {
+				value(at[4], false)
 			}
 		}
 	}
 	if has("printf") {
-		for _, at := range printers.FindAllStringIndex(text, -1) {
-			if at[1] < from {
-				value(at[1], true)
+		for _, at := range printers.FindAllStringSubmatchIndex(text, -1) {
+			if at[2] < from {
+				value(at[2], true)
 			}
 		}
 	}
 	if has("for", "select") {
 		for _, at := range loops.FindAllStringSubmatchIndex(text, -1) {
-			if secret(text[at[2]:at[3]], strings.TrimLeft(text[at[4]:], spaces)) {
-				from = min(from, at[4])
+			if secret(text[at[2]:at[3]], strings.TrimLeft(text[at[1]:], spaces)) {
+				if loopBody.MatchString(text[at[1]:]) {
+					from = min(from, at[1])
+				}
 				break
 			}
 		}
 	}
 	if input := inputs.FindStringIndex(text); input != nil && input[1] <= from && has("read", "mapfile") {
 		left = len(text) + 1000
-		for _, at := range readers.FindAllStringIndex(text, -1) {
-			found := false
-			left -= commandWords(text[at[1]:], func(name string, _, _ int) bool {
-				name = strings.TrimLeft(name, "-") // -aTOKEN
+		read, mark, line := 0, -1, 0
+		for _, at := range readers.FindAllStringSubmatchIndex(text, -1) {
+			before := text[read:at[0]]
+			mark, line = max(mark, read+strings.LastIndexAny(before, "=<>")), max(line, read+strings.LastIndexByte(before, '\n'))
+			read = at[0]
+			// Behind IFS= or <<<a read is a command too, and in "please read the token" it is none.
+			if behind := strings.TrimRight(before, spaces); at[2] < 0 && mark < line && !strings.HasSuffix(behind, `"`) && !strings.HasSuffix(behind, "'") {
+				continue
+			}
+			found, argument := false, false
+			left -= commandWords(text[at[4]:], func(name string, _, _ int) bool {
+				if argument {
+					argument = false
+					return true
+				}
+				name, argument = readName(name)
 				found = settingName.MatchString(name) && Key(name)
 				return !found
 			})

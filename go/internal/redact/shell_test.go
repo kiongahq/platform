@@ -353,6 +353,29 @@ func TestShownSaysThatMoreIsHidden(t *testing.T) {
 		`2>/dev/null set -x TOKEN private; x`:                                                    `2>/dev/null set -x TOKEN ` + more,
 		`A="b c" git config x.token private; x`:                                                  `A="b c" git config x.token ` + more,
 		`bash $X -c "set -x TOKEN private"`:                                                      `bash $X -c "set -x TOKEN ` + more,
+		`read<<<private API_KEY; x`:                                                              `read<<` + more,
+		`printf>/dev/null -v API_KEY %s private; x`:                                              `printf>/dev/null -v API_KEY ` + more,
+		`read -n $((3+4)) API_KEY <<< private; x`:                                                `read -n $((3+4)) API_KEY <<` + more,
+		`read -p "$(x "a;b")" API_KEY <<< private; x`:                                            `read -p "$(x "a;b")" API_KEY <<` + more,
+		`read -n ${X:-1;} API_KEY <<< private; x`:                                                `read -n ${X:-1;} API_KEY <<` + more,
+		"read -n `a;b` API_KEY <<< private; x":                                                   "read -n `a;b` API_KEY <<" + more,
+		`for item in "$(for API_KEY in private; do x; done)"; do x; done`:                        `for item in "$(for API_KEY in ` + more,
+		`X="$(read TOKEN <<< private)" read b`:                                                   `X="$(read TOKEN <<` + more,
+		`read "TOKEN?Your name: " <<< private`:                                                   `read "TOKEN?Your name: " <<` + more,
+		`read -p "Password" line <<< hello; x`:                                                   `read -p "Password" line <<< hello; x`,
+		`read -p "Password" TOKEN <<< private; x`:                                                `read -p "Password" TOKEN <<` + more,
+		`the for TOKEN in words are needed`:                                                      `the for TOKEN in words are needed`,
+		`re"ad" TOKEN <<< private; x`:                                                            `re"ad" TOKEN <<` + more,
+		`pr"intf" -v TOKEN %s private; x`:                                                        `pr"intf" -v TOKEN ` + more,
+		`X="$(IFS=, read TOKEN <<< private)" read b`:                                             `X="$(IFS=, read TOKEN <<` + more,
+		"IFS='\n' read TOKEN <<< private":                                                        "IFS='\n' read TOKEN <<" + more,
+		"IFS=\"\n\" read TOKEN <<< private":                                                      "IFS=\"\n\" read TOKEN <<" + more,
+		"x=1 y <<EOF\nPlease read the token first.\nEOF":                                         "x=1 y <<EOF\nPlease read the token first.\nEOF",
+		`bash -c "read -n \$((3+4)) TOKEN <<< private"`:                                          `bash -c "read -n \$((3+4)) TOKEN <<` + more,
+		`bash -c "read -n \${X:-1;} TOKEN <<< private"`:                                          `bash -c "read -n \${X:-1;} TOKEN <<` + more,
+		"bash -c \"read -n \\`a;b\\` TOKEN <<< private\"":                                        "bash -c \"read -n \\`a;b\\` TOKEN <<" + more,
+		`bash -c "read -p \"\$(x \"a;b\")\" TOKEN <<< private"`:                                  `bash -c "read -p \"\$(x \"a;b\")\" TOKEN <<` + more,
+		`read -t "$TOKEN_TIMEOUT" line <<< hello; x`:                                             `read -t "$TOKEN_TIMEOUT" line <<< hello; x`,
 		`x --api-key==private deploy`:                                                            `x --api-key=[REDACTED] deploy`,
 		`test token[0] == production`:                                                            `test token[0] =` + more,
 		`test token == production`:                                                               `test token =` + more,
@@ -652,6 +675,18 @@ func TestTheDefaultOfASecretIsHidden(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestReadName(t *testing.T) {
+	for word, want := range map[string]string{"TOKEN": "TOKEN", "TOKEN?Your name": "TOKEN", "-r": "", "-aTOKEN": "TOKEN", "-raTOKEN": "TOKEN", "-a": "", "-p": "next", "-rp": "next", "-pToken": "", "-d": "next", "-i": "next", "-C": "next", "-": "", "": ""} {
+		name, argument := readName(word)
+		if argument {
+			name += "next"
+		}
+		if name != want {
+			t.Errorf("%s: got %q, want %q", word, name, want)
 		}
 	}
 }
