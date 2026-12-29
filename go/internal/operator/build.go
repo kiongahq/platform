@@ -187,6 +187,9 @@ func (r *WorkloadReconciler) setBuildCondition(object client.Object, status *kio
 	apimeta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: ConditionBuild, Status: value, Reason: reason, Message: message, ObservedGeneration: object.GetGeneration()})
 }
 
+// buildKept is how long the Job of a build stays after its end, for the log.
+const buildKept = 24 * time.Hour
+
 // jobFailure returns the condition that says why a Job failed, or nil. From
 // Kubernetes 1.31 on FailureTarget says it first. Failed follows once the pod
 // has stopped, which a node that is gone never reports.
@@ -277,7 +280,7 @@ func newBuildJob(workloads WorkloadConfig, request buildRequest) *batchv1.Job {
 		// environment, which holds cluster addresses. $$ is a literal $.
 		args[i] = strings.ReplaceAll(args[i], "$", "$$")
 	}
-	backoff, deadline, ttl := int32(0), int64(3600), int32(86400)
+	backoff, deadline, ttl := int32(0), int64(3600), int32(buildKept/time.Second)
 	user, automount := int64(1000), false
 	volumes := []corev1.Volume{
 		{Name: "buildkitd", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},

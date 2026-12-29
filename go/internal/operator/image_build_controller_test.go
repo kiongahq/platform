@@ -512,6 +512,48 @@ func TestImageBuildOnALostNodeEndsAndFreesItsSlot(t *testing.T) {
 	}
 }
 
+// Kubernetes deletes a Job a day after it has ended. One on a node that is gone
+// never ends, so the operator deletes it, and the copy of the token that it owns
+// goes with it.
+func TestImageBuildOnALostNodeKeepsItsTokenForADay(t *testing.T) {
+	for name, test := range map[string]struct {
+		job    []batchv1.JobConditionType
+		remain bool
+	}{
+		"never ends": {[]batchv1.JobConditionType{batchv1.JobFailureTarget}, false},
+		"failed":     {[]batchv1.JobConditionType{batchv1.JobFailureTarget, batchv1.JobFailed}, true},
+	} {
+		c := testClient(testScheme(t), privateBuild("lost-1"), gitSecret(true, "tok-very-secret"))
+		// Every pass is made by an operator that has just started.
+		pass := func(later time.Duration) time.Duration {
+			reconciler := imageReconciler(c, 1)
+			reconciler.Now = func() time.Time { return imageBuildEpoch.Add(time.Hour + later) }
+			return reconcileOnce(t, reconciler, "lost-1").RequeueAfter
+		}
+		pass(0)
+		setJob(t, c, "lost-1", test.job...)
+		for _, later := range []time.Duration{0, time.Hour, buildKept - time.Second} {
+			want := buildKept - later
+			if test.remain {
+				want = 0
+			}
+			if again := pass(later); again != want {
+				t.Errorf("%s: after %s it looks again in %s", name, later, again)
+			}
+			if !metav1.IsControlledBy(tokenCopy(t, c, "lost-1"), imageJob(t, c, "lost-1")) {
+				t.Fatalf("%s: the log needs the token for a day", name)
+			}
+		}
+		pass(buildKept)
+		if err := c.Get(context.Background(), client.ObjectKey{Name: ImageBuildJobName("lost-1"), Namespace: testNamespace}, &batchv1.Job{}); (err == nil) != test.remain {
+			t.Errorf("%s: after a day the Job is there: %v", name, err == nil)
+		}
+		if phase := storedBuild(t, c, "lost-1").Status.Phase; phase != kiongav1.ImageBuildFailed {
+			t.Errorf("%s: %s", name, phase)
+		}
+	}
+}
+
 // Once the Job has failed, its pod has stopped, and nothing holds the slot.
 func TestFailedImageBuildFreesItsSlotAtOnce(t *testing.T) {
 	c := testClient(testScheme(t), inlineBuild("failed-1", 1), inlineBuild("next-1", 2))

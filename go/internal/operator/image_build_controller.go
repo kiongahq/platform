@@ -120,7 +120,7 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, request ctrl.Reque
 	if imageBuildFinal(build.Status.Phase) {
 		// Owner references remove the Job, the ConfigMap and the token with the build. A
 		// final phase never changes: the Job may be long gone.
-		return ctrl.Result{}, r.removeStopped(ctx, &build)
+		return r.removeJob(ctx, &build)
 	}
 	before := build.Status.DeepCopy()
 	result, err := r.reconcile(ctx, &build)
@@ -138,7 +138,7 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, request ctrl.Reque
 	build.Status.ObservedGeneration = build.Generation
 	err = updateStatusIfChanged(ctx, r.Client, &build, before, &build.Status)
 	if err == nil && imageBuildFinal(build.Status.Phase) {
-		err = r.removeStopped(ctx, &build)
+		return r.removeJob(ctx, &build)
 	}
 	return result, err
 }
@@ -309,20 +309,32 @@ func (r *ImageBuildReconciler) stopped(ctx context.Context, build *kiongav1.Kion
 	}), nil
 }
 
-// removeStopped deletes the Job that a cancel suspended, once the outcome is
-// stored. Until then the Job and its pod are what an operator that starts again
-// reads the outcome from. A Job that completed keeps its log as any other.
-func (r *ImageBuildReconciler) removeStopped(ctx context.Context, build *kiongav1.KiongaImageBuild) error {
-	if !cancelRequested(build) {
-		return nil
+// removeJob deletes the Job of a build whose outcome is stored, where Kubernetes
+// does not. Until then the Job and its pod are what an operator that starts again
+// reads the outcome from.
+func (r *ImageBuildReconciler) removeJob(ctx context.Context, build *kiongav1.KiongaImageBuild) (ctrl.Result, error) {
+	reader := client.Reader(r.Client)
+	if cancelRequested(build) {
+		reader = r.Live // it was suspended a moment ago
 	}
 	var job batchv1.Job
-	err := r.Live.Get(ctx, client.ObjectKey{Name: ImageBuildJobName(build.Name), Namespace: build.Namespace}, &job)
-	if err != nil || !suspended(&job) || !metav1.IsControlledBy(&job, build) ||
-		build.Status.Phase == kiongav1.ImageBuildSucceeded && jobFinished(&job, batchv1.JobComplete) {
-		return client.IgnoreNotFound(err)
+	err := reader.Get(ctx, client.ObjectKey{Name: ImageBuildJobName(build.Name), Namespace: build.Namespace}, &job)
+	if err != nil || !metav1.IsControlledBy(&job, build) {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	return client.IgnoreNotFound(r.Delete(ctx, &job, client.PropagationPolicy(metav1.DeletePropagationBackground), client.Preconditions{UID: &job.UID}))
+	complete := jobFinished(&job, batchv1.JobComplete)
+	// A cancel suspended it. One that completed all the same keeps its log.
+	stopped := cancelRequested(build) && suspended(&job) && !(complete && build.Status.Phase == kiongav1.ImageBuildSucceeded)
+	if !stopped {
+		if complete || jobFinished(&job, batchv1.JobFailed) || build.Status.CompletedAt == nil {
+			return ctrl.Result{}, nil // Kubernetes deletes it a day after its end
+		}
+		// On a node that is gone it never ends, and would keep its token for good.
+		if left := buildKept - r.now().Sub(build.Status.CompletedAt.Time); left > 0 {
+			return ctrl.Result{RequeueAfter: left}, nil
+		}
+	}
+	return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, &job, client.PropagationPolicy(metav1.DeletePropagationBackground), client.Preconditions{UID: &job.UID}))
 }
 
 func suspended(job *batchv1.Job) bool { return job.Spec.Suspend != nil && *job.Spec.Suspend }
