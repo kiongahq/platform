@@ -260,6 +260,14 @@ func (s *Store) Connections() []api.Connection {
 	return clone(s.data.Connections)
 }
 
+func (s *Store) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
+	return s.Runs(), unavailable(ctx.Err())
+}
+
+func (s *Store) AgentsContext(ctx context.Context) ([]api.Agent, error) {
+	return s.Agents(), unavailable(ctx.Err())
+}
+
 func (s *Store) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
 	return s.Connections(), ctx.Err()
 }

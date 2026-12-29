@@ -73,14 +73,15 @@ type ContextDocumentUpdater interface {
 // ErrSkipWrite lets an UpdateDocument callback decline to write.
 var ErrSkipWrite = errors.New("skip write")
 
-// GetDoc decodes one document.
+// GetDoc decodes one document. One that is damaged is as unreadable as one that
+// the storage does not give.
 func GetDoc[T any](docs Documents, kind, id string) (T, error) {
 	var value T
 	raw, err := docs.GetDocument(kind, id)
 	if err != nil {
 		return value, err
 	}
-	return value, json.Unmarshal(raw, &value)
+	return value, unavailable(json.Unmarshal(raw, &value))
 }
 
 // ListDocs decodes every document of a kind, skipping undecodable rows. It must
@@ -129,7 +130,7 @@ func updateDoc[T any](update func(string, string, func(json.RawMessage) (any, er
 		exists := current != nil
 		if exists {
 			if err := json.Unmarshal(current, &value); err != nil {
-				return nil, err
+				return nil, unavailable(err)
 			}
 		}
 		return fn(value, exists)
@@ -137,7 +138,7 @@ func updateDoc[T any](update func(string, string, func(json.RawMessage) (any, er
 	if err != nil {
 		return result, err
 	}
-	return result, json.Unmarshal(raw, &result)
+	return result, unavailable(json.Unmarshal(raw, &result))
 }
 
 // --- file/memory backend ---
@@ -266,7 +267,7 @@ func (s *Store) updateDocument(ctx context.Context, kind, id string, fn func(jso
 			for _, doc := range s.data.Documents[RAGSummaryKind] {
 				var item ragMetadata
 				if err = json.Unmarshal(doc.Payload, &item); err != nil {
-					return nil, err
+					return nil, unavailable(err)
 				}
 				if item.Project == meta.Project {
 					count++
@@ -330,7 +331,7 @@ func (s *Store) deleteDocument(kind, id, action, actor string) error {
 		for _, d := range s.data.Documents[RAGSummaryKind] {
 			var item ragMetadata
 			if err := json.Unmarshal(d.Payload, &item); err != nil {
-				return err
+				return unavailable(err)
 			}
 			if slices.Contains(item.IDs, id) {
 				return ErrBaseInUse
@@ -360,7 +361,7 @@ func (p *Postgres) GetDocumentContext(ctx context.Context, kind, resourceID stri
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return raw, err
+	return raw, unavailable(err)
 }
 
 func (p *Postgres) ListDocuments(kind string) []json.RawMessage {

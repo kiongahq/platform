@@ -152,6 +152,7 @@ export function Pipelines({
       definition_id: run.data.definition_id,
       project_id: run.data.project_id,
       rerun_from: run.data.id,
+      parameters: run.data.parameters,
       selected_nodes: [...descendants],
     });
     onNavigate("pipelines", "");
@@ -508,6 +509,7 @@ export function Pipelines({
                                 definition_id: shown.definition_id,
                                 project_id: shown.project_id,
                                 rerun_from: shown.id,
+                                parameters: shown.parameters,
                               });
                               onNavigate("pipelines", "");
                             }}
@@ -716,7 +718,7 @@ function RunConfiguration({
       project_id: initial.project_id || "",
       name: "",
       definition_id: initial.definition_id || "",
-      parameters: "{}",
+      parameters: JSON.stringify(initial.parameters || {}),
       overrides: "{}",
     }),
     [checked, setChecked] = useState<RecordData | null>(null),
@@ -731,7 +733,24 @@ function RunConfiguration({
     [selected, setSelected] = useState<string[]>([]),
     [parallelism, setParallelism] = useState("");
   useEffect(() => {
-    setParameters({});
+    // Results are reused only with the parameters that they were made with.
+    const earlier = Object.entries(
+      (definition?.id === initial.definition_id && initial.parameters) || {},
+    ).filter(
+      ([name, value]) =>
+        definition?.overridable?.parameters?.includes(name) &&
+        JSON.stringify(value) !== JSON.stringify(definition.parameters?.[name]),
+    );
+    setParameters(
+      Object.fromEntries(
+        earlier.map(([name, value]) => [
+          name,
+          typeof value === "string" && value.trim() && loose(value) === value
+            ? value
+            : JSON.stringify(value),
+        ]),
+      ),
+    );
     setNodes({});
     setSelected(
       initial.selected_nodes ||

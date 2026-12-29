@@ -87,8 +87,16 @@ func (s *Server) dispatchKubernetes(run api.PipelineRun) api.PipelineRun {
 	}
 	definition, err := s.executionDefinition(run)
 	if err != nil {
-		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: err.Error()}, "system")
+		failed, _ := s.reportStep(run.ID, api.UpdateRunStepRequest{Step: "load-definition", Status: "failed", Message: loadProblem(run.ID, err)}, "system")
 		return failed
+	}
+	reuse, err := s.priorOutputs(run, definition.Jobs)
+	if err != nil {
+		return s.failWithoutPrevious(run, err)
+	}
+	reused := map[string]string{}
+	for name := range reuse {
+		reused[name] = reusedFrom(run)
 	}
 	maxParallel := 0
 	if run.Provenance != nil && run.Provenance.Overrides != nil {
@@ -97,7 +105,7 @@ func (s *Server) dispatchKubernetes(run api.PipelineRun) api.PipelineRun {
 	ctx, done := s.startRunExecution(run.ID)
 	go func() {
 		defer done()
-		executor.Run(ctx, run, definition.Jobs, stepReporter{s: s, runID: run.ID}, maxParallel)
+		executor.Run(ctx, run, definition.Jobs, reused, stepReporter{s: s, runID: run.ID}, maxParallel)
 	}()
 	return run
 }

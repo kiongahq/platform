@@ -705,6 +705,10 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 func (s *Server) runFor(w http.ResponseWriter, r *http.Request, action string) (api.PipelineRun, bool) {
 	a := s.authorizerFor(r)
 	run, err := s.store.Run(r.PathValue("id"))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeUnavailable(w, "reading a run", err)
+		return run, false
+	}
 	if err != nil || !a.allowed(policy.PipelineRead, runResource(run)) {
 		writeError(w, http.StatusNotFound, "not_found", "run not found")
 		return run, false
@@ -774,6 +778,10 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if previous.ExecutionMode == "functions" {
 		def, err := s.executionDefinition(previous)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeUnavailable(w, "reading the flow of a run", err)
+			return
+		}
 		if err != nil {
 			writeError(w, 409, "definition_unavailable", "Cannot check the functions in this revision.")
 			return
@@ -822,6 +830,10 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 		writeDenied(w, *deny)
 		return
 	}
+	if check.unavailable != nil {
+		writeUnavailable(w, "checking a run before it starts", check.unavailable)
+		return
+	}
 	if !check.Allowed {
 		status := http.StatusUnprocessableEntity
 		for _, item := range check.Checks {
@@ -841,6 +853,10 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	req.OwnerSubject = runOwnerSubject(r)
 	run, err := s.store.SubmitPipeline(req, actor(r))
+	if errors.Is(err, store.ErrUnavailable) {
+		writeUnavailable(w, "recording a run", err)
+		return
+	}
 	if err != nil {
 		status := http.StatusUnprocessableEntity
 		if err == store.ErrNotFound {
@@ -1381,28 +1397,41 @@ func (s *Server) reportRealtime(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// openfaas builds the serverless client from the environment; nil when the
-// integration is not configured.
-func (s *Server) openfaas() *integrations.OpenFaaS {
+// openfaas builds the serverless client; nil when the integration is not
+// configured. With an error nobody can tell whether it is.
+func (s *Server) openfaas() (*integrations.OpenFaaS, error) {
 	base := os.Getenv("OPENFAAS_URL")
 	password := os.Getenv("OPENFAAS_PASSWORD")
-	if connection := s.activeConnection("openfaas"); connection != nil {
+	connection, err := s.activeConnection("openfaas")
+	if err != nil {
+		return nil, err
+	}
+	if connection != nil {
 		base = connection.Endpoint
-		var err error
 		password, err = connectionToken(*connection)
 		if err != nil {
-			return nil
+			return nil, nil
 		}
 	}
 	if base == "" {
-		return nil
+		return nil, nil
 	}
 	user := os.Getenv("OPENFAAS_USER")
 	if user == "" {
 		user = "admin"
 	}
 	client := integrations.NewOpenFaaS(base, user, password)
-	return &client
+	return &client, nil
+}
+
+// writeNoFunctions answers a request that needs a function engine there is none
+// for. A connection that cannot be read is not a missing one.
+func writeNoFunctions(w http.ResponseWriter, r *http.Request, err error) {
+	if err != nil {
+		writeUnavailable(w, "reading the function engine", err)
+		return
+	}
+	writeFunctionsNotConfigured(w, r)
 }
 
 func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
@@ -1419,7 +1448,11 @@ func (s *Server) functions(w http.ResponseWriter, r *http.Request) {
 		s.listKubernetesFunctions(w, r, persisted)
 		return
 	}
-	client := s.openfaas()
+	client, err := s.openfaas()
+	if err != nil {
+		writeNoFunctions(w, r, err)
+		return
+	}
 	if client == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "triggers": functionTriggers(), "items": persisted, "total": len(persisted)})
 		return
@@ -1492,13 +1525,13 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	if !s.requireResource(w, r, policy.FunctionDeploy, policy.FunctionResource(req.ProjectID, req.Name)) {
 		return
 	}
-	client := s.openfaas()
+	client, err := s.openfaas()
 	if client == nil && !kubernetesMode() {
-		writeFunctionsNotConfigured(w, r)
+		writeNoFunctions(w, r, err)
 		return
 	}
 	if err := enforceFunctionResources(s.store, principal(r), req); err != nil {
-		writeError(w, http.StatusForbidden, "resource_not_provisioned", err.Error())
+		writeOverGrant(w, "resource_not_provisioned", err)
 		return
 	}
 	// Refuse another project's name before taking the write lock, so a
@@ -1506,7 +1539,7 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	// as below, so a caller at quota cannot tell whether a name is taken.
 	if owner, err := s.store.Function(req.Name); err == nil && owner.ProjectID != req.ProjectID {
 		if err := enforceFunctionQuota(s.store, principal(r)); err != nil {
-			writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
+			writeOverGrant(w, "quota_exceeded", err)
 			return
 		}
 		writeNameTaken(w, errNameTaken, req.Name)
@@ -1527,7 +1560,7 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	if isNew || existing.ProjectID != req.ProjectID {
 		if err := enforceFunctionQuota(s.store, principal(r)); err != nil {
-			writeError(w, http.StatusForbidden, "quota_exceeded", err.Error())
+			writeOverGrant(w, "quota_exceeded", err)
 			return
 		}
 	}
@@ -1569,6 +1602,9 @@ func (s *Server) deployFunction(w http.ResponseWriter, r *http.Request) {
 		limits["memory"], requests["memory"] = req.Memory, req.Memory
 	}
 	deployment := integrations.Function{Name: req.Name, Image: req.Image, EnvVars: req.EnvVars, Labels: req.Labels, Annotations: req.Annotations, Limits: limits, Requests: requests}
+	if !s.beginDeployment(w, req) {
+		return
+	}
 	if err := client.DeployFunction(r.Context(), deployment); err != nil {
 		writeError(w, http.StatusBadGateway, "deploy_failed", functionProviderMessage("deploy", err, false))
 		return
@@ -1598,9 +1634,9 @@ func (s *Server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		client := s.openfaas()
+		client, err := s.openfaas()
 		if client == nil {
-			writeFunctionsNotConfigured(w, r)
+			writeNoFunctions(w, r, err)
 			return
 		}
 		if err := client.DeleteFunction(r.Context(), name); err != nil {
@@ -1620,9 +1656,9 @@ func (s *Server) invokeFunction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	client := s.functionRuntime(project)
+	client, err := s.functionRuntime(project)
 	if client == nil {
-		writeFunctionsNotConfigured(w, r)
+		writeNoFunctions(w, r, err)
 		return
 	}
 
@@ -1646,9 +1682,9 @@ func (s *Server) invokeFunctionAsync(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runtime := s.functionRuntime(project)
+	runtime, err := s.functionRuntime(project)
 	if runtime == nil {
-		writeFunctionsNotConfigured(w, r)
+		writeNoFunctions(w, r, err)
 		return
 	}
 

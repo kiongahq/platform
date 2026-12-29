@@ -176,6 +176,7 @@ type tracedStore struct {
 	// caller of ListDocuments can see of it.
 	failing map[string]bool
 	partial int
+	raw     bool // failures are the database's own, without ErrUnavailable
 }
 
 var errRunStoreDown = errors.New("connection to db-7.internal lost")
@@ -192,6 +193,9 @@ func (c *tracedStore) fail(partial int, what ...string) {
 func (c *tracedStore) failure(what string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.failing[what] && c.raw {
+		return errStoreDown
+	}
 	if c.failing[what] {
 		return fmt.Errorf("%w: %w", store.ErrUnavailable, errRunStoreDown)
 	}
@@ -284,6 +288,7 @@ func (c *tracedStore) GetDocument(kind, id string) (json.RawMessage, error) {
 }
 
 func (c *tracedStore) AccessFor(subject string) (api.UserAccess, error) {
+	c.reading("access")
 	if err := c.failure("access"); err != nil {
 		return api.UserAccess{}, err
 	}
@@ -326,6 +331,62 @@ func (c *tracedStore) QueryLogsContext(ctx context.Context, filter api.LogFilter
 		return nil, err
 	}
 	return c.Store.QueryLogsContext(ctx, filter)
+}
+
+func (c *tracedStore) RunsContext(ctx context.Context) ([]api.PipelineRun, error) {
+	c.reading("runs")
+	if err := c.failure("runs"); err != nil {
+		return nil, err
+	}
+	return c.Store.RunsContext(ctx)
+}
+
+func (c *tracedStore) AgentsContext(ctx context.Context) ([]api.Agent, error) {
+	c.reading("agents")
+	if err := c.failure("agents"); err != nil {
+		return nil, err
+	}
+	return c.Store.AgentsContext(ctx)
+}
+
+func (c *tracedStore) PipelineDefinition(id string) (api.PipelineDefinition, error) {
+	c.reading("definition")
+	if err := c.failure("definition"); err != nil {
+		return api.PipelineDefinition{}, err
+	}
+	return c.Store.PipelineDefinition(id)
+}
+
+func (c *tracedStore) Run(id string) (api.PipelineRun, error) {
+	c.reading("run")
+	if err := c.failure("run"); err != nil {
+		return api.PipelineRun{}, err
+	}
+	return c.Store.Run(id)
+}
+
+func (c *tracedStore) Function(name string) (api.Function, error) {
+	c.reading("function")
+	if err := c.failure("function"); err != nil {
+		return api.Function{}, err
+	}
+	return c.Store.Function(name)
+}
+
+func (c *tracedStore) ConnectionsContext(ctx context.Context) ([]api.Connection, error) {
+	c.reading("connections")
+	if err := c.failure("connections"); err != nil {
+		return nil, err
+	}
+	return c.Store.ConnectionsContext(ctx)
+}
+
+func (c *tracedStore) SubmitPipeline(request api.SubmitPipelineRequest, actors ...string) (api.PipelineRun, error) {
+	c.reading("submit")
+	if err := c.failure("submit"); err != nil {
+		return api.PipelineRun{}, err
+	}
+	return c.Store.SubmitPipeline(request, actors...)
 }
 
 func (c *tracedStore) RunsByID(ctx context.Context, ids []string) ([]api.PipelineRun, error) {
