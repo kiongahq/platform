@@ -49,6 +49,7 @@ func Shown(text string) string {
 			out.WriteString(strings.TrimPrefix(hiddenMore, Mask))
 		}
 	}
+	sum := arithmetic.FindStringIndex(text)
 	var at []int
 	if mayName(text) {
 		at = nextName(text, 0)
@@ -86,7 +87,8 @@ func Shown(text string) string {
 			header: strings.HasSuffix(kind, ":"),
 			// TOKEN= deploy runs deploy.
 			more: dashed || alone || strings.Contains(separator, "\n") || strings.HasSuffix(kind, "=") && separator != kind && strings.IndexByte("=+", separator[0]) >= 0 ||
-				at[2] < 0 && strings.HasSuffix(kind, "=") && strings.HasPrefix(rest, "="), // a comparison: token[0]==0
+				at[2] < 0 && strings.HasSuffix(kind, "=") && (strings.HasPrefix(rest, "=") || // a comparison: token[0]==0
+					sum != nil && sum[0] < at[0] && !number.MatchString(rest)), // (( token=1,count++ ))
 		}
 		if alone && rest != "" {
 			v.start = at[1]
@@ -321,24 +323,32 @@ func unclearSubscript(text string) int {
 }
 
 var (
+	// arithmetic matches the start of what a shell calculates. A value in it can
+	// change another variable.
+	arithmetic = regexp.MustCompile(`\((?:\\\r?\n)*\(|\blet\s|\s-[A-Za-z]*i[A-Za-z]*\s|[\w$]\[|\$\{\w+:`)
+	// number matches a value that changes nothing.
+	number = regexp.MustCompile(`^(?:|[\w\x03]+["']*|"[\w \x03]*"|'[\w \x03]*')(?:$|[\s)\]};&|])`)
 	// expanded matches the start of ${TOKEN}, up to the end of a secret name.
 	expanded = regexp.MustCompile(`\$\{[!#]?(?i:\w*(?:` + secretNames + `|authorization|cookies?)\w*)`)
 	// readSubscript matches a subscript that is only read: [$((i+1))]}.
 	readSubscript = regexp.MustCompile("^\\[(?:[^\\[\\]{}()\"'\\\\`]|\\$?\\(\\([^\\[\\]{}()\"'\\\\`]*\\)\\))*\\]\\}")
+	// removal matches what puts nothing in place of the text it finds.
+	removal = regexp.MustCompile("^/[^/}\"'\\\\`$(){]*/?\\}|^//[^/}\"'\\\\`$(){]*/?\\}")
 	// operated matches the end of a subscript with an operator behind it.
 	operated = regexp.MustCompile(`\][-=+?/:]`)
 )
 
 // unclearExpansion returns where the text starts that a shell uses in place of
 // the first secret variable, as in ${TOKEN-a}, ${TOKEN[0]:=a} and ${TOKEN/x/a}.
-// ${TOKEN:-a} and ${TOKEN=a} are found as a name and its value.
+// ${TOKENS[@]// /} only takes something out.
 func unclearExpansion(text string) int {
 	for _, at := range expanded.FindAllStringIndex(text, -1) {
 		subscript := clearSubscripts.FindString(text[at[1]:])
 		start := at[1] + len(subscript)
 		switch rest := text[start:]; {
 		case rest == "":
-		case strings.IndexByte("-+?/", rest[0]) >= 0, rest[0] == ':' && subscript != "",
+		case removal.MatchString(rest):
+		case strings.IndexByte("-=+?:/", rest[0]) >= 0,
 			rest[0] == '[' && readSubscript.FindString(rest) == "" && operated.MatchString(rest):
 			return start
 		}
