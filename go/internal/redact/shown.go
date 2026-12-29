@@ -71,8 +71,9 @@ func Shown(text string) string {
 			if at[2] < 0 || !optionValue(name, next) {
 				continue // ordinary words, or an option without a value
 			}
-			// --http2 and --private123 look alike. Hidden with a note is right for both.
-			dashed = maybeOption.MatchString(next)
+			// --http2, -F, and --private123 look alike. Hidden with a note is right for
+			// an option and for a password.
+			dashed = strings.HasPrefix(next, "-")
 		}
 		start -= sign
 		v := value{
@@ -138,12 +139,9 @@ func nextName(text string, from int) []int {
 const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 var (
-	ends = regexp.MustCompile(`^(?:$|[\s"',;&|)}\]\\])`)
-	// maybeOption matches what can be an option, also with a value: -I/usr/include,
-	// -Wl,-z and -DNAME=a b. One that ends with a comma is a part of a list.
-	maybeOption = regexp.MustCompile(`^-[^\s␍=]*(?:=|[^\s␍,]$)`)
-	cookieName  = regexp.MustCompile(`(?i)cookies?$`)
-	schemeOnly  = regexp.MustCompile(`(?i)^(?:basic|bearer|token|apikey|negotiate|ntlm)[ \t]+[A-Za-z0-9._~+/=:-]+$`)
+	ends       = regexp.MustCompile(`^(?:$|[\s"',;&|)}\]\\])`)
+	cookieName = regexp.MustCompile(`(?i)cookies?$`)
+	schemeOnly = regexp.MustCompile(`(?i)^(?:basic|bearer|token|apikey|negotiate|ntlm)[ \t]+[A-Za-z0-9._~+/=:-]+$`)
 	// A program in quotes follows: sh -c "TOKEN=a deploy".
 	programNext = regexp.MustCompile(`\s-[A-Za-z]*c\s*$`)
 	withLogin   = regexp.MustCompile(`://[^\s:/@]+:[^\s@/]+@`)
