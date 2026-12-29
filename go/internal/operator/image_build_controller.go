@@ -50,12 +50,14 @@ const (
 	// container has stopped, which Kubernetes gives half a minute.
 	imageBuildStopPoll = 2 * time.Second
 	// imageBuildStop is how long it waits for that. A node that is gone never
-	// says so.
+	// says so, and then the Job is deleted all the same.
 	imageBuildStop = 2 * time.Minute
 	// imageBuildStartLimit is how long Kubernetes may refuse to start a build.
 	imageBuildStartLimit = time.Hour
 	// conditionStartRefused is set while Kubernetes refuses a build's Job.
 	conditionStartRefused = "StartRefused"
+	// conditionStopping says since when a cancelled build stops.
+	conditionStopping = "Stopping"
 
 	inlineDockerfileDir = "/run/kionga-dockerfile"
 	inlineContextDir    = "/run/kionga-context"
@@ -284,7 +286,7 @@ func (r *ImageBuildReconciler) built(build *kiongav1.KiongaImageBuild, job *batc
 // stopped looks at a build whose Job a cancel suspended. It returns the image if
 // the build still pushed one, and whether no container works any more. Both come
 // from one list of the pods: one that ends between two looks can be gone.
-func (r *ImageBuildReconciler) stopped(ctx context.Context, job *batchv1.Job) (digest string, stopped bool, err error) {
+func (r *ImageBuildReconciler) stopped(ctx context.Context, build *kiongav1.KiongaImageBuild, job *batchv1.Job) (digest string, stopped bool, err error) {
 	pods, err := buildPods(ctx, r.Live, job)
 	if err != nil {
 		return "", false, err
@@ -292,18 +294,19 @@ func (r *ImageBuildReconciler) stopped(ctx context.Context, job *batchv1.Job) (d
 	if digest := podDigest(pods); digest != "" {
 		return digest, true, nil
 	}
-	// Kubernetes can count a pod that was stopped as failed. Neither a suspended
-	// nor a failed Job creates another pod.
-	index := slices.IndexFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
-		return condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobSuspended || condition.Type == batchv1.JobFailed)
-	})
-	switch {
-	case index < 0:
-		return "", false, nil // the Job may still create a pod
-	case r.now().Sub(job.Status.Conditions[index].LastTransitionTime.Time) >= imageBuildStop:
-		return "", true, nil // its node is gone
+	// The wait has its own clock: what a Job says about itself, and whether it says
+	// anything, depends on the version of Kubernetes.
+	since := metav1.Condition{Type: conditionStopping, Status: metav1.ConditionTrue, Reason: "Cancelled", Message: "waiting for the container to stop", LastTransitionTime: r.now(), ObservedGeneration: build.Generation}
+	apimeta.SetStatusCondition(&build.Status.Conditions, since)
+	if since := apimeta.FindStatusCondition(build.Status.Conditions, conditionStopping); r.now().Sub(since.LastTransitionTime.Time) >= imageBuildStop {
+		return "", true, nil
 	}
-	return "", !slices.ContainsFunc(pods, func(pod corev1.Pod) bool {
+	// Until its controller has seen that it is suspended, a Job can create a pod.
+	// Kubernetes can count a pod that was stopped as failed.
+	settled := slices.ContainsFunc([]batchv1.JobConditionType{batchv1.JobSuspended, batchv1.JobFailureTarget, batchv1.JobFailed}, func(kind batchv1.JobConditionType) bool {
+		return jobFinished(job, kind)
+	})
+	return "", settled && !slices.ContainsFunc(pods, func(pod corev1.Pod) bool {
 		return pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed
 	}), nil
 }
@@ -359,7 +362,7 @@ func (r *ImageBuildReconciler) follow(ctx context.Context, build *kiongav1.Kiong
 		}
 		return ctrl.Result{}, invalid(reason, "%s", message)
 	case stopping:
-		digest, stopped, err := r.stopped(ctx, job)
+		digest, stopped, err := r.stopped(ctx, build, job)
 		switch {
 		case err != nil:
 			return ctrl.Result{}, err
@@ -739,6 +742,7 @@ func (r *ImageBuildReconciler) finish(build *kiongav1.KiongaImageBuild, phase, r
 	}
 	now := r.now()
 	build.Status.CompletedAt = &now
+	apimeta.RemoveStatusCondition(&build.Status.Conditions, conditionStopping)
 	r.report(build, phase, value, reason, message)
 }
 

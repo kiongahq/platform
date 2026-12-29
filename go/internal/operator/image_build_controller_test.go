@@ -758,7 +758,11 @@ func TestCancelEndsWithWhatThePodReports(t *testing.T) {
 		"only failed, the pod still ends": {[]batchv1.JobConditionType{batchv1.JobFailed}, &running, 0, kiongav1.ImageBuildRunning, true},
 		"only failed, the pod is gone":    {[]batchv1.JobConditionType{batchv1.JobFailed}, nil, 0, kiongav1.ImageBuildCancelled, false},
 		"the pod is gone":                 {[]batchv1.JobConditionType{batchv1.JobSuspended}, nil, 0, kiongav1.ImageBuildCancelled, false},
-		"no pod, not suspended yet":       {nil, nil, time.Hour, kiongav1.ImageBuildRunning, true},
+		"no pod, not suspended yet":       {nil, nil, imageBuildStop - time.Second, kiongav1.ImageBuildRunning, true},
+		"nobody suspends it":              {nil, nil, imageBuildStop, kiongav1.ImageBuildCancelled, false},
+		"it fails, the pod is gone":       {[]batchv1.JobConditionType{batchv1.JobFailureTarget}, nil, 0, kiongav1.ImageBuildCancelled, false},
+		"it fails, the pod still ends":    {[]batchv1.JobConditionType{batchv1.JobFailureTarget}, &running, imageBuildStop - time.Second, kiongav1.ImageBuildRunning, true},
+		"it fails, and its node is gone":  {[]batchv1.JobConditionType{batchv1.JobFailureTarget}, &running, imageBuildStop, kiongav1.ImageBuildCancelled, false},
 		"it still works":                  {[]batchv1.JobConditionType{batchv1.JobSuspended}, &running, imageBuildStop - time.Second, kiongav1.ImageBuildRunning, true},
 		"its node is gone":                {[]batchv1.JobConditionType{batchv1.JobSuspended}, &running, imageBuildStop, kiongav1.ImageBuildCancelled, false},
 		"failed, and its node is gone":    {[]batchv1.JobConditionType{batchv1.JobFailed}, &running, imageBuildStop, kiongav1.ImageBuildCancelled, false},
@@ -769,6 +773,7 @@ func TestCancelEndsWithWhatThePodReports(t *testing.T) {
 		reconcileOnce(t, imageReconciler(c, 1), "pod-1")
 		cancelBuild(t, c, "pod-1")
 		reconcileOnce(t, imageReconciler(c, 1), "pod-1")
+		reconcileOnce(t, imageReconciler(c, 1), "pod-1") // from now on it waits
 		if test.pod != nil {
 			addBuildPod(t, c, "pod-1", *test.pod)
 		}
@@ -779,6 +784,9 @@ func TestCancelEndsWithWhatThePodReports(t *testing.T) {
 		status := storedBuild(t, c, "pod-1").Status
 		if status.Phase != test.phase || strings.HasSuffix(status.Image, "@"+digest) != (test.phase == kiongav1.ImageBuildSucceeded) {
 			t.Errorf("%s: %+v", name, status)
+		}
+		if waits := condition(status.Conditions, conditionStopping).Status != ""; waits != (test.phase == kiongav1.ImageBuildRunning) {
+			t.Errorf("%s: says that it stops: %v", name, waits)
 		}
 		var job batchv1.Job
 		if err := c.Get(context.Background(), client.ObjectKey{Name: ImageBuildJobName("pod-1"), Namespace: testNamespace}, &job); (err == nil) != test.remain {
