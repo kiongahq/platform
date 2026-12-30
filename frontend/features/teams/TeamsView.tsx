@@ -234,12 +234,15 @@ const draftFor = (drafts: RunDrafts, team?: Team) => {
 export function StartRunDialog({
   team,
   teams,
+  chosen,
   kept,
   onClose,
   onStarted,
 }: {
   team?: Team;
   teams?: Team[];
+  /** The team that is selected first. Another one can still be chosen. */
+  chosen?: Team;
   /** What was typed for each team, kept by the page while the dialog is closed. Never stored. */
   kept?: RunDrafts;
   onClose: () => void;
@@ -247,8 +250,8 @@ export function StartRunDialog({
 }) {
   const own = useRef<RunDrafts>(new Map());
   const drafts = kept || own.current;
-  const [first] = useState(() => draftFor(drafts, team));
-  const [teamId, setTeamId] = useState(team?.id || ""),
+  const [first] = useState(() => draftFor(drafts, team || chosen));
+  const [teamId, setTeamId] = useState((team || chosen)?.id || ""),
     [input, setInput] = useState(first?.input ?? ""),
     [sideEffects, setSideEffects] = useState(false),
     [error, setError] = useState(""),

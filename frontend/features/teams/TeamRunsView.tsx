@@ -25,6 +25,7 @@ function RunList({ identity, project, onNavigate }: ViewProps) {
   const teams = useQuery<List<Team>>(TEAMS_PATH),
     runs = useQuery<RunListPage>(runsApi.listPath(team));
   const teamRows = (teams.data?.items || []).filter((item) => !project || item.project_id === project);
+  const chosen = teamRows.find((item) => item.id === team);
   const rows = (runs.data?.items || []).filter((item) => !project || !item.project_id || item.project_id === project);
   const hidden = (runs.data?.hidden || []).filter((item) => !project || item.project_id === project).reduce((sum, item) => sum + item.count, 0);
   const names = new Map((teams.data?.items || []).map((item) => [item.id, item.name]));
@@ -91,7 +92,7 @@ function RunList({ identity, project, onNavigate }: ViewProps) {
           </div>
         )}
       </DataState>
-      {starting && <StartRunDialog teams={teamRows} kept={runDrafts.current} onClose={() => setStarting(false)} onStarted={(id) => onNavigate(VIEW, id)} />}
+      {starting && <StartRunDialog teams={teamRows} chosen={chosen} kept={runDrafts.current} onClose={() => setStarting(false)} onStarted={(id) => onNavigate(VIEW, id)} />}
     </section>
   );
 }
