@@ -449,7 +449,8 @@ func readName(word string) (name string, argument bool) {
 	}
 	if at := strings.IndexAny(word, "adipC"); at >= 0 {
 		if word[at] == 'a' {
-			return word[at+1:], false
+			name, _, _ = strings.Cut(word[at+1:], "[") // -a'TOKEN[0]'
+			return name, false
 		}
 		return "", at == len(word)-1
 	}
@@ -504,6 +505,7 @@ func setting(text string) int {
 				if name, option = strings.CutPrefix(name, "-v"); !option {
 					return false
 				}
+				name, _, _ = strings.Cut(name, "[") // -v'TOKEN[0]'
 				first = ""
 			}
 			next := start + end
