@@ -1531,7 +1531,13 @@ test("the registry shortens a commit and separates registration, weights and ser
     ] },
     "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
   });
-  const view = app("models");
+  // As in the console, the address decides which model is open. Without it, a click
+  // that comes before the effect for the loaded list is undone by that effect.
+  function Routed() {
+    const [resource, setResource] = React.useState("");
+    return <OperationsView view="models" identity={identity} project="p1" resource={resource} onNavigate={(_view, id = "") => setResource(id)} />;
+  }
+  const view = render(<Routed />);
   const name = await view.findByRole("button", { name: "org/tiny-model v0123456789ab" });
   assert.equal(name.title, `org/tiny-model v${HUB_COMMIT}`);
   const row = name.closest("tr")!.textContent!;
@@ -1539,7 +1545,7 @@ test("the registry shortens a commit and separates registration, weights and ser
   assert.match(row, /not deployed/);
   assert.match(row, /needs evaluation/);
   fireEvent.click(name);
-  const text = view.getByRole("dialog", { name: "org/tiny-model v0123456789ab" }).textContent!;
+  const text = (await view.findByRole("dialog", { name: "org/tiny-model v0123456789ab" })).textContent!;
   assert.match(text, /Registering did not download them/);
   assert.match(text, /No model server runs for this version/);
   assert.ok(text.includes(HUB_COMMIT), "the full commit stays available");
