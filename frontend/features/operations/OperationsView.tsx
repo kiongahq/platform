@@ -11,6 +11,7 @@ import {
 } from "./shared";
 import { Overview, Models, Functions } from "./Resources";
 import { Applications } from "./Applications";
+import { Images } from "./Images";
 import { Features, Storage, Catalog, Realtime } from "./Data";
 import { Projects } from "./Projects";
 import { Pipelines } from "./Pipelines";
@@ -34,6 +35,8 @@ export function OperationsView(props: OperationsProps) {
       return <Functions {...props} />;
     case "applications":
       return <Applications {...props} />;
+    case "images":
+      return <Images {...props} />;
     case "features":
       return <Features />;
     case "storage":

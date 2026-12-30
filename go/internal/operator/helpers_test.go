@@ -44,7 +44,7 @@ func testScheme(t *testing.T, optional ...schema.GroupVersionKind) *runtime.Sche
 
 func testClient(scheme *runtime.Scheme, objects ...client.Object) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(&kiongav1.KiongaApplication{}, &kiongav1.KiongaFunction{}, &kiongav1.KiongaAgent{}, &kiongav1.KiongaModelDeployment{}, &kiongav1.KiongaModelPromotion{}, &appsv1.Deployment{}, &batchv1.Job{}, &corev1.Pod{}).
+		WithStatusSubresource(&kiongav1.KiongaApplication{}, &kiongav1.KiongaFunction{}, &kiongav1.KiongaAgent{}, &kiongav1.KiongaModelDeployment{}, &kiongav1.KiongaModelPromotion{}, &kiongav1.KiongaImageBuild{}, &appsv1.Deployment{}, &batchv1.Job{}, &corev1.Pod{}).
 		WithObjects(objects...).Build()
 }
 

@@ -66,16 +66,16 @@ test("the summary says what can be saved and only claims what validation found f
   const view = await openDesign();
   const summary = () => view.container.querySelector("#design-graph-summary")!.textContent || "";
   const validate = () => fireEvent.click(view.getByRole("button", { name: "Validate graph" }));
-  assert.match(summary(), /Saved\. Validate it to see whether it can run\.$/);
+  assert.match(summary(), /^Saved 2 nodes, 1 connection Validate it to see whether it can run\.$/);
 
   fireEvent.click(view.getByRole("tab", { name: "Validation" }));
   result = { runnable: false, issues: [{ severity: "error", message: "Connect the output." }, { severity: "warning", message: "Unused." }] };
   validate();
-  await waitFor(() => assert.match(summary(), /Saved\. It cannot run yet: 1 problem listed under Validation\.$/));
+  await waitFor(() => assert.match(summary(), /^Saved 2 nodes, 1 connection It cannot run yet: 1 problem listed under Validation\.$/));
 
   fireEvent.click(view.container.querySelector('[data-design-select="input"]')!);
   fireEvent.change(view.container.querySelector("#design-node-name")!, { target: { value: "Asked" } });
-  assert.match(summary(), /Can be saved\. It changed since the last validation\./);
+  assert.match(summary(), /^Can be saved 2 nodes, 1 connection It changed since the last validation\./);
 
   // An answer that never arrived says nothing about the edited graph.
   result = Response.json({ message: "Unavailable" }, { status: 503 });
@@ -85,7 +85,7 @@ test("the summary says what can be saved and only claims what validation found f
 
   result = { runnable: true, issues: [] };
   validate();
-  await waitFor(() => assert.match(summary(), /Can be saved\. It can run\.$/));
+  await waitFor(() => assert.match(summary(), /^Can be saved 2 nodes, 1 connection It can run\.$/));
 });
 
 test("Show node brings the canvas back into view with the node, and is left out for a node that is gone", async () => {

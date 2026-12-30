@@ -1,6 +1,8 @@
 import "./setup-dom";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import React from "react";
 import { render, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { RagsView } from "../features/rags/RagsView";
@@ -167,7 +169,6 @@ test("progress and errors of a question show beside it, those of a save at the t
   assert.equal(view.getAllByText("Guardrail denied request").length,1);
   fill("RAG name",""); await click("Save & reindex");
   assert.equal(inTest(await find(/enter a name and choose/)),false);
-  assert.equal(view.queryByText("Guardrail denied request"),null);
 });
 
 test("read-only users cannot create, modify, test or remove a RAG", async () => {
@@ -230,6 +231,112 @@ for (const saved of [false, true]) {
     assert.equal((view.getByLabelText(field) as HTMLInputElement).value,"Unsaved example");
   });
 }
+
+/** The part of the page a message stands in: the panel or form section around it. */
+const standsWith = (message: HTMLElement, control: HTMLElement) => {
+  const row = control.closest(".button-row, .rag-inline, .rag-base, .toolbar") || control;
+  return row.nextElementSibling === message;
+};
+
+test("each RAG action reports its error beside itself and leaves the other messages alone", async () => {
+  const {view,fill,click} = setup({saved:true});
+  await click("Open Help");
+  const working = globalThis.fetch;
+  const refuse = (match: string, method: string, message: string) => {
+    const next = globalThis.fetch;
+    globalThis.fetch = async (input, options) => String(input).endsWith(match) && options?.method === method
+      ? new Response(JSON.stringify({message}), {status:422}) : next(input, options);
+  };
+  refuse("/preview","POST","The question matches a blocked term.");
+  refuse("/rags/a","PUT","The name is already used.");
+  refuse("/rags/a","DELETE","The RAG is in use.");
+  refuse("/bases","POST","The base name is already used.");
+  const alert = (text: string) => view.findByText(text, {selector:'[role="alert"]'}, {timeout:4000});
+
+  fill("Question","a blocked question");
+  await click("Preview prompts");
+  assert.ok(standsWith(await alert("The question matches a blocked term."), view.getByRole("button",{name:"Ask RAG"})));
+
+  fill("RAG name","Other");
+  assert.ok(view.queryByText("The question matches a blocked term."), "editing the name keeps the message about the question");
+  await click("Save & reindex");
+  assert.ok(standsWith(await alert("The name is already used."), view.getByRole("button",{name:"Save & reindex"})));
+
+  assert.ok(view.queryByText("The question matches a blocked term."), "a save that failed keeps the message about the question");
+
+  fill("Question","another question");
+  assert.ok(view.queryByText("The name is already used."), "editing the question keeps the message about the name");
+  await click("Preview prompts");
+  await alert("The question matches a blocked term.");
+  fill("Question","a third question");
+  assert.equal(view.queryByText("The question matches a blocked term."), null);
+  fill("RAG name","Third");
+  assert.equal(view.queryByText("The name is already used."), null);
+  await click("Discard edits");
+
+  fill("New local base","Guide");
+  await click("Create & select");
+  assert.ok(standsWith(await alert("The base name is already used."), view.getByRole("button",{name:"Create & select"})));
+  fill("New local base","");
+  assert.equal(view.queryByText("The base name is already used."), null);
+
+  await click("Delete RAG");
+  assert.ok(standsWith(await alert("The RAG is in use."), view.getByRole("button",{name:"Delete RAG"})));
+  globalThis.fetch = working;
+});
+
+test("a refused source keeps its message beside Add & index until the source is edited", async () => {
+  const {view,fill,click} = setup({saved:true});
+  await click("Open Help");
+  fill("Source name","Hours"); fill("Source text","invalid");
+  await click("Add & index");
+  const message = await view.findByText("No readable text", {selector:'[role="alert"]'}, {timeout:4000});
+  assert.ok(standsWith(message, view.getByRole("button",{name:"Add & index"})));
+  fill("Source text","Open on Monday");
+  assert.equal(view.queryByText("No readable text"), null);
+});
+
+test("the keyboard stays on the button after a refused question", async () => {
+  const {view,fill,click} = setup({saved:true});
+  await click("Open Help");
+  let answer = () => {};
+  globalThis.fetch = () => new Promise(resolve => {
+    answer = () => resolve(new Response(JSON.stringify({message:"Refused"}), {status:422}));
+  });
+  fill("Question","anything");
+  const button = view.getByRole("button",{name:"Preview prompts"}) as HTMLButtonElement;
+  button.focus();
+  fireEvent.click(button);
+  // A browser moves focus to the page once the focused button is disabled. This
+  // DOM does not, and refuses to blur a disabled button, so enable it for the blur.
+  await waitFor(() => assert.equal(button.disabled, true));
+  button.disabled = false; button.blur(); button.disabled = true;
+  assert.ok(document.activeElement === document.body, "focus is lost while the question is sent");
+  answer();
+  await view.findByText("Refused");
+  assert.ok(document.activeElement === button, "focus is back on " + document.activeElement?.outerHTML.slice(0, 80));
+});
+
+test("one chunk is counted in the singular everywhere", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  fill("Source name","Hours"); fill("Source text","Open on Monday");
+  await click("Add & index");
+  await find(/Guide · revision 1/);
+  assert.match(view.container.textContent || "", /1 local chunk(?!s)/);
+  assert.doesNotMatch(view.container.textContent || "", /\b1 (local )?chunks/);
+});
+
+test("a base row and a RAG row line their button up with the text", async () => {
+  const {view,click} = setup({saved:true});
+  await view.findByRole("button",{name:"Open Help"});
+  await click("New RAG");
+  const remove = await view.findByRole("button",{name:"Delete base"});
+  assert.ok(remove.parentElement?.classList.contains("rag-base"));
+  const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
+  assert.match(css, /\.rag-base \{[^}]*align-items: center;[^}]*justify-content: space-between/);
+  assert.match(css, /\.rag-view > \.panel\.toolbar > div \{ flex: 1; min-width: 0; \}/);
+});
 
 test("saved RAG links reopen the editor and clear the resource on return", async () => {
   const {click} = setup({saved:true, resource:"a"});
@@ -328,4 +435,15 @@ test("deleting sits apart from testing and base rows and selects share one style
     assert.ok(view.getByLabelText(label).closest(".select-control"),label);
   const rows = [...view.container.querySelectorAll(".rag-option")].filter(row => row.textContent?.includes("·"));
   assert.ok(rows.length && rows.every(row => row.parentElement?.className === "rag-base"));
+});
+
+test("RAG choices use the shared dropdown, and bare groups and file pickers match the other controls", async () => {
+  const {view, find} = setup({saved:true, resource:"a"});
+  await find("Sources");
+  const selects = Array.from(view.container.querySelectorAll("select"));
+  assert.ok(selects.length > 0);
+  for (const select of selects) assert.ok(select.closest(".select-control"), select.closest("label")?.textContent || "select");
+  const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
+  assert.match(css, /(?:^|\s)fieldset \{[^}]*border-radius: var\(/m);
+  assert.match(css, /::file-selector-button \{[^}]*border-radius: var\(/);
 });

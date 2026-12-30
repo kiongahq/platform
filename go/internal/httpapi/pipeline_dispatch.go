@@ -137,6 +137,15 @@ const (
 	noPipelineEngine  = "Not run: no pipeline engine is set up. The run was only recorded. Ask an administrator to connect an engine."
 )
 
+// prefectFlow names the flow that the pipeline runner registers for a kind of run:
+// one for every saved flow, and one for the built-in training pipeline.
+func prefectFlow(definitionID string) string {
+	if definitionID != "" {
+		return "pipeline-definition"
+	}
+	return "training-pipeline"
+}
+
 // dispatchPipeline hands a recorded run to its execution engine. Container
 // DAGs go to the pipeline runner (Prefect locally); function DAGs execute
 // here against OpenFaaS. Engine rejections mark the run failed rather than
@@ -175,7 +184,7 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 	}
 	parameters := map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "parameters": run.Parameters}
 	// A caller-provided run name is a label, never a deployment selector.
-	flowName := "training-pipeline"
+	flowName := prefectFlow(run.DefinitionID)
 	if run.DefinitionID != "" {
 		definition, err := s.executionDefinition(run)
 		if err != nil {
@@ -194,7 +203,6 @@ func (s *Server) dispatchPipeline(ctx context.Context, run api.PipelineRun) api.
 			payload["max_parallelism"] = run.Provenance.Overrides.MaxParallelism
 		}
 		parameters["definition"] = payload
-		flowName = "pipeline-definition"
 	}
 	engineID, err := engine.CreateFlowRun(ctx, flowName, "kionga", run.Name, parameters)
 	if err != nil {

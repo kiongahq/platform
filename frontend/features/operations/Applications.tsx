@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { request } from "@/lib/api";
+import { builtImagesHelp, useBuiltImages, type BuiltImage } from "./built-images";
 import {
   can,
   csv,
@@ -80,7 +81,7 @@ export function applicationFormValues(app: RecordData): RecordData {
 }
 
 /** The create form's fields. Editing fixes the name and the project. */
-function applicationFields(projects: RecordData[], sourceType: string, editing = false): Field[] {
+function applicationFields(projects: RecordData[], sourceType: string, images: BuiltImage[], editing = false): Field[] {
   const source: Field[] =
     sourceType === "git"
       ? [
@@ -89,7 +90,7 @@ function applicationFields(projects: RecordData[], sourceType: string, editing =
           { name: "context_dir", label: "Context directory", placeholder: "." },
           { name: "dockerfile", label: "Dockerfile", placeholder: "Dockerfile" },
         ]
-      : [{ name: "image", label: "OCI image", required: true, placeholder: "ghcr.io/acme/billing:1.4" }];
+      : [{ name: "image", label: "OCI image", required: true, placeholder: "ghcr.io/acme/billing:1.4", images, help: builtImagesHelp(images) }];
   const identity: Field[] = editing
     ? [{ name: "name", label: "Name", readOnly: true, help: "The name is the host name and cannot change." }]
     : [
@@ -149,7 +150,9 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
   const query = useResource("/api/v1/applications"),
     projects = useResource("/api/v1/project-options");
   const [creating, setCreating] = useState(false),
-    [sourceType, setSourceType] = useState("image");
+    [sourceType, setSourceType] = useState("image"),
+    [formProject, setFormProject] = useState(project);
+  const images = useBuiltImages(identity, creating ? formProject : "");
   const action = useAction(query.reload);
   const writable = can(identity, "applications_write");
   const rows = scoped(items(query.data), project);
@@ -163,7 +166,7 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
           Your services, each at its own address under{" "}
           <code>{query.data?.base_domain || "the applications domain"}</code>, scaled and restarted by Kubernetes.
         </p>
-        <button className="primary" id="create-application" disabled={!writable} onClick={() => setCreating(true)}>
+        <button className="primary" id="create-application" disabled={!writable} onClick={() => { setFormProject(project); setSourceType("image"); setCreating(true); }}>
           Deploy application
         </button>
       </header>
@@ -171,6 +174,7 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
       <State loading={query.loading && !query.data} error={query.error} retry={query.reload}>
         <Table
           rows={rows}
+          note={(row) => action.feedbackAt(row.name)}
           rowKey={(row) => row.name}
           columns={[
             {
@@ -214,7 +218,7 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
                 disabled={!writable || action.busy}
                 onClick={() =>
                   void action
-                    .run(() => request(`/api/v1/applications/${encode(row.name)}/redeploy`, { method: "POST" }), `Redeploying ${row.name}.`)
+                    .run(() => request(`/api/v1/applications/${encode(row.name)}/redeploy`, { method: "POST" }), `Redeploying ${row.name}.`, row.name)
                     .catch(() => {})
                 }
               >
@@ -243,13 +247,16 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
               dockerfile: "Dockerfile",
               env: "{}",
             }}
-            fields={applicationFields(items(projects.data), sourceType)}
-            onChange={(value) => setSourceType(value.source_type || "image")}
+            fields={applicationFields(items(projects.data), sourceType, images)}
+            onChange={(value) => { setSourceType(value.source_type || "image"); setFormProject(value.project_id || ""); }}
             submit="Deploy application"
             onSubmit={async (value) => {
               const created = await request<RecordData>("/api/v1/applications", { method: "POST", body: applicationRequest(value) });
-              setCreating(false);
               query.reload();
+              return created;
+            }}
+            onDone={(created) => {
+              setCreating(false);
               onNavigate("applications", created.name);
             }}
           />
@@ -257,6 +264,8 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
       )}
       {resource && (
         <ApplicationDetail
+          key={resource}
+          identity={identity}
           name={resource}
           summary={selected}
           writable={writable}
@@ -269,12 +278,14 @@ export function Applications({ identity, project, resource, onNavigate }: Operat
 }
 
 function ApplicationDetail({
+  identity,
   name,
   summary,
   writable,
   onClose,
   onChanged,
 }: {
+  identity: OperationsProps["identity"];
   name: string;
   summary?: RecordData;
   writable: boolean;
@@ -292,6 +303,7 @@ function ApplicationDetail({
     onChanged();
   });
   const app = detail.data || summary || {};
+  const images = useBuiltImages(identity, editing ? app.project_id : "");
   return (
     <Modal title={name} onClose={onClose}>
       {action.feedback}
@@ -324,8 +336,7 @@ function ApplicationDetail({
           onClick={() => {
             if (!window.confirm(`Delete ${name}? Its pods, address and autoscaler are removed.`)) return;
             void action
-              .run(() => request(`/api/v1/applications/${encode(name)}`, { method: "DELETE" }), "Application deleted.")
-              .then(onClose)
+              .run(() => request(`/api/v1/applications/${encode(name)}`, { method: "DELETE" }), "Application deleted.", "", onClose)
               .catch(() => {});
           }}
         >
@@ -338,16 +349,16 @@ function ApplicationDetail({
           <p>Saving rolls out new pods. The address does not change.</p>
           <Form
             initial={applicationFormValues(app)}
-            fields={applicationFields([], sourceType, true)}
+            fields={applicationFields([], sourceType, images, true)}
             onChange={(value) => setSourceType(value.source_type || "image")}
             submit="Save and roll out"
             onSubmit={async (value) => {
               await request(`/api/v1/applications/${encode(name)}`, { method: "PUT", body: applicationRequest(value) });
-              setEditing(false);
               detail.reload();
               events.reload();
               onChanged();
             }}
+            onDone={() => setEditing(false)}
           >
             <button type="button" onClick={() => setEditing(false)}>
               Cancel
@@ -357,12 +368,11 @@ function ApplicationDetail({
       )}
       <State loading={detail.loading && !detail.data} error={detail.error} retry={detail.reload}>
         <section aria-labelledby="application-status">
-          <h3 id="application-status">
-            Status <Status value={app.status} />
-          </h3>
+          <h3 id="application-status">Status</h3>
           {app.message && <p className="feedback">{app.message}</p>}
           <Facts
             value={{
+              status: app.status || "unknown",
               url: app.url,
               ready_replicas: app.ready_replicas,
               replicas: `${app.replicas?.min ?? 0}–${app.replicas?.max ?? 0}`,

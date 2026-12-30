@@ -1,4 +1,5 @@
 "use client";
+import { reportLateFailure } from "@/lib/lateFailure";
 import {
   GraphCanvas,
   type GraphCanvasHandle,
@@ -11,15 +12,20 @@ import { request, APIError, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { items, hasService, type Entity } from "@/lib/types";
-import { DataState, Feedback, type ViewProps } from "@/features/shared/View";
+import { DataState, Feedback, PageNotice, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import {
   activeEdge,
   type NodeActivity,
   blankGraph as starterGraph,
   connectionIssue,
   fromGraph,
+  importGraph,
   graphIssues,
+  nodeLabels,
+  connectionLabels,
   graphPayload,
+  exportGraph,
+  mostFileBytes,
   graphIdentity,
   runState,
   type GraphDraft,
@@ -29,6 +35,7 @@ import {
 import { DesignStudio } from "./DesignStudio";
 import { Portrait } from "@/features/persona/Persona";
 import { ModelPersonality } from "./ModelPersonality";
+const counted = (count: number, thing: string) => `${count} ${thing}${count === 1 ? "" : "s"}`;
 function blankGraph(project = ""): GraphDraft {
   return { ...starterGraph(project), nodes: [], edges: [] };
 }
@@ -107,6 +114,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     // The graph that validation answers for. Edits after it make the answer old.
     [validated, setValidated] = useState(""),
     [conflict, setConflict] = useState<Entity | null>(null);
+  // Messages of the canvas and the validation panel. Saving and opening a design
+  // report beside their own buttons, at the top.
+  const notes = usePlacedFeedback();
+  useHeldFocus(saving);
   const [paletteOpen, setPaletteOpen] = useState(true);
   const [expanded, setExpanded] = useState(false),
     [context, setContext] = useState<{
@@ -163,6 +174,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   // Counts validations, so an earlier one that answers late replaces no later one.
   const validations = useRef(0);
   const [identical] = useState(graphIdentity);
+  // The list as it was when a save finished. It does not know that save yet.
+  const listed = useRef(designs.data),
+    outdated = useRef<unknown>(null);
+  listed.current = designs.data;
   useEffect(
     () => () => {
       generation.current++;
@@ -203,21 +218,33 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         ? ["true", "false"]
         : node.kind === "output"
           ? []
-          : ["out"]);
+          : ["out"]),
+    // A connection from a file can leave out its port. The gateway then takes the first.
+    firstPort = (node?: GraphNode) => (node && ports(node)[0]) || "out",
+    portOf = (edge: GraphEdge) => edge.from_port || firstPort(draft.nodes.find((n) => n.id === edge.from)),
+    portsIssue = (graph: GraphDraft, from: string, to: string, port?: string) =>
+      connectionIssue(graph, from, to, port, firstPort(graph.nodes.find((n) => n.id === from)));
   // Nodes or connections are selected, never both.
   const setSelected = (ids: string[]) => {
     setSelectedNodes(ids);
     setSelectedEdges([]);
   };
-  const update = (next: GraphDraft, record = true) =>
+  const update = (next: GraphDraft, record = true) => {
+    notes.clear("canvas");
     dispatch({ type: "change", draft: next, record });
+  };
   /** Drops what the page says about the design that leaves the screen. */
   function leave() {
     generation.current++;
+    notes.clear();
     setError("");
     setMessage("");
     setValidation(null);
     setConflict(null);
+    setSelected([]);
+    setConnecting(null);
+    setContext(null);
+    setNodeStatus({});
   }
   function open(next: GraphDraft, changed = false) {
     if (latest.current.dirty && !window.confirm("Discard unsaved changes?")) return;
@@ -238,7 +265,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     if (next.id) url.searchParams.set("resource",next.id);
     else url.searchParams.delete("resource");
     historyReplace(url);
-    setSelected([]);
     flow.current?.fit();
   }
   useEffect(() => {
@@ -267,6 +293,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         blankGraph((filtered && project) || newProject);
       // A refresh that brings the same revision leaves the page as it is.
       const shown = current.current;
+      if (designs.data === outdated.current && selection.current.id === shown.id)
+        return;
       if (
         value.id !== shown.id ||
         value.revision !== shown.revision ||
@@ -311,6 +339,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     return () => abort.abort();
   }, [identity.subject]);
   const chosenEdges = draft.edges.filter((edge, index) => selectedEdges.includes(edgeID(edge, index)));
+  const nodeName = nodeLabels(draft.nodes),
+    shownEdge = connectionLabels(draft.edges, nodeName, "→", portOf),
+    spokenEdge = connectionLabels(draft.edges, nodeName, "to", portOf);
   function disconnect(removed: GraphEdge[]) {
     update({ ...draft, edges: draft.edges.filter((edge) => !removed.includes(edge)) });
     setSelectedEdges([]);
@@ -349,13 +380,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         draft.edges.filter((e) => kept.has(e.from) && kept.has(e.to)),
       ),
     };
-    setMessage(`Copied ${nodes.length} nodes.`);
+    setMessage(`Copied ${nodes.length} ${nodes.length === 1 ? "node" : "nodes"}.`);
   }
   function paste() {
     const clip = copied.current;
     if (!clip) return;
     if (draft.nodes.length + clip.nodes.length > 100) {
-      setError("A design can have at most 100 nodes.");
+      notes.fail("canvas", "A design can have at most 100 nodes.");
+      return;
+    }
+    if (draft.edges.length + clip.edges.length > 300) {
+      setError("A design can have at most 300 connections.");
       return;
     }
     const ids = new Map(
@@ -386,9 +421,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }
   function connect(to: string, source = connecting) {
     if (!source) return;
-    const issue = connectionIssue(draft, source.id, to, source.port);
+    const issue = portsIssue(draft, source.id, to, source.port);
     if (issue) {
-      setError(issue);
+      notes.fail("canvas", issue);
       return;
     }
     update({
@@ -396,11 +431,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       edges: [...draft.edges, { from: source.id, to, from_port: source.port }],
     });
     setConnecting(null);
-    setError("");
   }
+  /** What keeps the design from being saved. */
+  const issues = graphIssues(draft),
+    saved = !!draft.id && !dirty;
   async function save() {
-    if (graphIssues(draft).length) {
-      setError(graphIssues(draft).join(" "));
+    if (issues.length) {
+      setError(issues.join(" "));
       return;
     }
     const started = generation.current;
@@ -427,13 +464,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       });
       setBaseline(JSON.stringify(graphPayload(saved)));
       selection.current = {resource,project,id:saved.id!,saved:true};
+      outdated.current = listed.current;
       designs.reload();
       const url = new URL(location.href);
       url.searchParams.set("resource", saved.id!);
       historyReplace(url);
       setMessage(`Saved revision ${saved.revision}.`);
     } catch (e) {
-      if (generation.current !== started) return;
+      if (generation.current !== started) {
+        reportLateFailure(e);
+        return;
+      }
       setError(errorMessage(e));
       if (e instanceof APIError && e.status === 409)
         setConflict(e.body.latest || {});
@@ -444,14 +485,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   async function validate() {
     const started = generation.current,
       asked = ++validations.current;
-    setError("");
-    setMessage("");
+    notes.clear("validate");
     const graph = identical.of(draft);
     const late = () => {
       if (generation.current !== started || validations.current !== asked)
         return true;
       if (identical.of(current.current) === graph) return false;
-      setMessage("The graph changed while it was being checked. Validate it again.");
+      notes.say("validate", "The graph changed while it was being checked. Validate it again.");
       return true;
     };
     try {
@@ -475,7 +515,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       return result;
     } catch (e) {
       if (late()) return;
-      setError(errorMessage(e));
+      notes.fail("validate", errorMessage(e));
       if (e instanceof APIError && e.body.issues) {
         setValidation({ runnable: false, issues: e.body.issues });
         setValidated(graph);
@@ -494,7 +534,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }
   function add(kind: string, position?: { x: number; y: number }) {
     if (draft.nodes.length >= 100) {
-      setError("A design can have at most 100 nodes.");
+      notes.fail("canvas", "A design can have at most 100 nodes.");
       return;
     }
     const spec = component(kind);
@@ -570,7 +610,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               if (draft.nodes.length < 100) {
                 update({ ...draft, nodes: [...draft.nodes, clone] });
                 setSelected([clone.id]);
-              }
+              } else notes.fail("canvas", "A design can have at most 100 nodes.");
               setContext(null);
             }}
           >
@@ -668,22 +708,15 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           <button onClick={() => file.current?.click()}>Import graph</button>
           <button
             onClick={() => {
-              const blob = new Blob(
-                [
-                  JSON.stringify(
-                    {
-                      schema_version: draft.schema_version || 2,
-                      nodes: graphPayload(draft).nodes,
-                      edges: draft.edges,
-                      settings: draft.settings,
-                      output: draft.output,
-                    },
-                    null,
-                    2,
-                  ),
-                ],
-                { type: "application/json" },
-              );
+              let text = "";
+              try {
+                text = exportGraph(draft);
+              } catch (e) {
+                setError(errorMessage(e));
+                return;
+              }
+              setError("");
+              const blob = new Blob([text], { type: "application/json" });
               const url = URL.createObjectURL(blob),
                 link = document.createElement("a");
               link.href = url;
@@ -713,14 +746,14 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               upload = input.files?.[0];
             input.value = "";
             if (!upload) return;
-            if (upload.size > 2097152) {
-              setError("Graph imports can be at most 2 MiB.");
+            if (upload.size > mostFileBytes) {
+              setError("Graph imports can be at most 3 MiB.");
               return;
             }
             try {
               const text = await upload.text();
               if (!file.current) return; // the person left the page
-              open(fromGraph(JSON.parse(text), latest.current.newProject), true);
+              open(importGraph(text, latest.current.newProject), true);
             } catch (e) {
               setError(errorMessage(e));
             }
@@ -731,11 +764,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         <div className="feedback error">
           <p>A newer revision is available. Your unsaved graph remains open.</p>
           <button
-            onClick={() =>
-              void request<GraphDraft>(
-                `/api/v1/agent-designs/${draft.id}`,
-              ).then((value) => open(value))
-            }
+            onClick={() => {
+              const started = generation.current;
+              setError("");
+              void request<GraphDraft>(`/api/v1/agent-designs/${draft.id}`)
+                .then((value) => {
+                  if (generation.current === started) open(value);
+                })
+                .catch((e) => {
+                  if (generation.current === started) setError(errorMessage(e));
+                });
+            }}
           >
             Load latest revision
           </button>
@@ -791,7 +830,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             {dirty ? ", unsaved changes" : ""}
           </p>
           <div id="design-message">
-            <Feedback error={error} message={message} />
+            <Feedback error={error} />
+            <PageNotice message={message} onDismiss={() => setMessage("")} />
           </div>
         </div>
         <div
@@ -893,10 +933,11 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               )}
             </div>
           </div>
+          {notes.at("canvas")}
           <p className="graph-help">
             Drag components onto the canvas. Move nodes by their labels, connect
             output and input handles, and right-click a node to configure it.
-            Drag the background to pan.
+            Drag the background to pan. Hold Shift, Ctrl or Command and click to select several nodes.
           </p>
           <div className="graph-workbench">
             <aside className="graph-palette">
@@ -914,7 +955,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     />
                   </label>
                   <DataState
-                    loading={registry.loading}
+                    loading={registry.loading && !registry.data}
                     error={registry.error}
                     onRetry={registry.reload}
                   >
@@ -1060,7 +1101,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     connect(to, { id: from, port })
                   }
                   canConnect={(from, to, port) =>
-                    !connectionIssue(current.current, from, to, port)
+                    !portsIssue(current.current, from, to, port)
                   }
                   onContext={(event, id) => {
                     setSelected([id]);
@@ -1071,12 +1112,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     selected: chosenEdges.includes(edge),
                     from: edge.from,
                     to: edge.to,
-                    port: edge.from_port || "out",
-                    status: activeEdge(edge, nodeStatus) ? "running" : undefined,
-                    label:
-                      edge.from_port && edge.from_port !== "out"
-                        ? edge.from_port
-                        : undefined,
+                    port: portOf(edge),
+                    status: activeEdge(edge, nodeStatus, portOf(edge)) ? "running" : undefined,
+                    label: portOf(edge) !== "out" ? portOf(edge) : undefined,
                   }))}
                   nodes={draft.nodes.map((node) => ({
                     id: node.id,
@@ -1095,7 +1133,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           <button
                             className="graph-input nodrag"
                             data-design-in={node.id}
-                            aria-label={`Connect to ${node.name}`}
+                            aria-label={`Connect to ${nodeName(node.id)}`}
                             disabled={!writable || !connecting}
                             onClick={() => connect(node.id)}
                           >
@@ -1110,7 +1148,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           aria-label={`${node.kind} ${node.name} ${node.id}`}
                           aria-description={nodeStatus[node.id]?.status}
                           aria-pressed={selected.includes(node.id)}
-                          onClick={() => setSelected([node.id])}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
@@ -1130,7 +1167,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                               key={port}
                               data-design-out={node.id}
                               data-design-port={port}
-                              aria-label={`Connect ${node.name} ${port}`}
+                              aria-label={`Connect ${nodeName(node.id)} ${port}`}
                               aria-pressed={
                                 connecting?.id === node.id &&
                                 connecting.port === port
@@ -1180,6 +1217,11 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               {selectedNode ? (
                 <>
                   <h2>Node settings</h2>
+                  {components.length > 0 && !component(selectedNode.kind) && (
+                    <p className="feedback error">
+                      This Kionga has no component {selectedNode.kind}. Remove the node, or the design cannot run.
+                    </p>
+                  )}
                   <label className="field">
                     Label
                     <input
@@ -1340,16 +1382,16 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                         e.from === selectedNode.id || e.to === selectedNode.id,
                     )
                     .map((edge, i) => (
-                      <p key={i}>
-                        {edge.from} {edge.from_port || "out"} → {edge.to}
+                      <div className="connection-row" key={i}>
+                        <span>{shownEdge(edge)}</span>
                         <button
                           disabled={!writable}
-                          aria-label={`Remove connection ${edge.from} to ${edge.to}`}
+                          aria-label={`Remove connection ${spokenEdge(edge)}`}
                           onClick={() => disconnect([edge])}
                         >
                           Remove
                         </button>
-                      </p>
+                      </div>
                     ))}
                   <button
                     disabled={
@@ -1408,11 +1450,15 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             </ul>
           </details>
         )}
-        <p id="design-graph-summary" role="status">
-          {draft.nodes.length} nodes / {draft.edges.length} connections /{" "}
-          {graphIssues(draft).join(" ") ||
-            `${draft.id && !dirty ? "Saved" : "Can be saved"}. ${runState(validation, validated === identical.of(draft))}`}
-        </p>
+        <div id="design-graph-summary" role="status">
+          <strong className={!writable ? undefined : issues.length ? "blocked" : saved ? "saved" : undefined}>
+            {!writable ? "View only" : issues.length ? "Cannot be saved yet" : saved ? "Saved" : "Can be saved"}
+          </strong>{" "}
+          <span>
+            {counted(draft.nodes.length, "node")}, {counted(draft.edges.length, "connection")}
+          </span>{" "}
+          <span>{issues.join(" ") || runState(validation, validated === identical.of(draft))}</span>
+        </div>
         <DesignStudio
           draft={draft}
           dirty={dirty}
@@ -1420,6 +1466,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           validation={validation}
           validated={validated === identical.of(draft)}
           onValidate={validate}
+          validateNote={notes.at("validate")}
           onIssueNode={(id) => {
             setSelected([id]);
             // The canvas is far above the findings, so bring it back.

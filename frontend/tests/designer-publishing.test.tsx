@@ -212,6 +212,23 @@ test("test case lists accept a second entry", async () => {
   assert.equal(contains.value, "refund,");
 });
 
+test("a list keeps what is typed in the moment it appears", async () => {
+  routes[`GET ${base}/fixtures`] = () => ({ revision: 1, cases: [{ id: "one", input: "Hi", expected: {} }] });
+  const view = render(<Studio />);
+  let contains: HTMLInputElement | undefined;
+  // Runs right after the field is in the page, before React runs its effects.
+  const watch = new window.MutationObserver(() => {
+    if (contains || !(contains = view.queryByLabelText("Contains") as HTMLInputElement || undefined)) return;
+    fireEvent.change(contains, { target: { value: "refund," } });
+  });
+  watch.observe(view.container, { childList: true, subtree: true });
+  tab(view, "Tests");
+  await view.findByLabelText("Contains");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  watch.disconnect();
+  assert.equal(contains?.value, "refund,");
+});
+
 test("a prompt that asks for JSON without a required format says replies are not checked", () => {
   const nodes = [...design.nodes, { id: "prompt", kind: "prompt", name: "Prompt", x: 0, y: 0, config: { template: "Reply with only a JSON object." } }];
   const view = render(<Studio initial={{ ...design, nodes }} />);
@@ -259,8 +276,24 @@ test("a finished evaluation updates the counters", async () => {
   const button = await view.findByRole("button", { name: "Run evaluation" });
   const loads = counterLoads();
   fireEvent.submit(button.closest("form")!);
+  await view.findByText("Evaluation started.");
   await view.findByText("Evaluation completed: passed quality gate.", {}, { timeout: 3000 });
+  assert.equal(view.queryByText("Evaluation started."), null, "the page still says that it started");
   await waitFor(() => assert.ok(counterLoads() > loads, "the counters were not refreshed"));
+});
+
+test("an evaluation that stopped says so, and the list shows its state as a badge", async () => {
+  let status = "running";
+  routes[`GET ${base}/fixtures`] = () => ({ revision: 1, cases: [{ id: "one", input: "Hi", expected: {} }] });
+  routes[`GET ${base}/evaluations`] = () => ({ items: [{ id: "e1", status }] });
+  routes[`POST ${base}/evaluations`] = () => ({ id: "e1", status: "running" });
+  routes["GET /api/v1/agent-evaluations/e1"] = () => ({ id: "e1", status: status = "failed", error: "The gateway restarted." });
+  const view = render(<Studio />);
+  tab(view, "Evaluations");
+  fireEvent.submit((await view.findByRole("button", { name: "Run evaluation" })).closest("form")!);
+  await view.findByText("Evaluation failed. The gateway restarted.", {}, { timeout: 3000 });
+  assert.equal(view.queryByText("Evaluation started."), null);
+  await waitFor(() => assert.equal(view.getByRole("checkbox", { name: "Compare evaluation e1" }).closest("tr")!.querySelector(".status")?.textContent, "failed"));
 });
 
 test("an evaluation without one reply in the required format says why it failed", async () => {
@@ -509,7 +542,7 @@ test("a validation answers only for the design it was asked about", async () => 
   await save(4, design.nodes.filter((node) => node.id !== "chat"));
   await replaced.answer(about("The model is missing."));
   assert.equal(view.queryAllByText(/The model is missing/).length, 0, "findings about a replaced graph appeared");
-  assert.match(view.container.textContent!, /2 nodes \/ 0 connections/);
+  assert.match(view.container.textContent!, /2 nodes, 0 connections /);
 
   // The message is about this design, so it goes away with it.
   await view.findByText(/The graph changed while it was being checked/);

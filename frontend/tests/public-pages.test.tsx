@@ -149,7 +149,7 @@ test('the workspace page names the tool in its heading and in the browser title'
   }
 });
 test('the sidebar marks a workspace that nobody has set up, and only that one', () => {
-  const identity: any = { subject: 'ada', roles: ['user'], services: ['workbench', 'ide'], permissions: {} };
+  const identity: any = { subject: 'ada', roles: ['user'], services: ['workbench', 'ide'], permissions: {}, provisioned: true };
   const link = (workspaces: any[], name: string) => {
     const view = render(<WorkspaceToolLinks identity={identity} project="p 1" workspaces={workspaces}/>);
     const found = view.getByRole('link', { name });

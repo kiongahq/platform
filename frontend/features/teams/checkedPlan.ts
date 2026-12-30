@@ -14,6 +14,13 @@ export function eligible(member?: AgentDefinition) {
   return member && member.workspace === "none" && !member.tools?.length && member.model === "llm";
 }
 
+/** Give a step nobody has written yet to the first member that can take it. */
+export function assignEligible(team: Team, steps: DraftStep[], members: AgentDefinition[]) {
+  const usable = (id: string) => eligible(members.find(m => m.id === id && m.project_id === team.project_id));
+  const first = team.orchestration === "swarm" ? undefined : team.members.find(usable);
+  return first ? steps.map(step => step.task || usable(step.agent) ? step : { ...step, agent: first }) : steps;
+}
+
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 export function checkedPlan(team: Team, steps: DraftStep[], members: AgentDefinition[]) {
   const swarm = team.orchestration === "swarm";

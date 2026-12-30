@@ -1,2 +1,3 @@
-export const metadata = {title: 'Agents — Kionga'};
+import { pageMetadata } from "@/lib/navigation";
+export const metadata = pageMetadata("agents");
 export default function Page() {return null;}

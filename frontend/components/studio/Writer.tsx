@@ -382,6 +382,10 @@ export function Writer({
           setUploading(true);
           try {
             const result = await uploadMedia(image);
+            if (editor.isDestroyed) {
+              notify("The image is in the media library. Its article was closed before the image could be added.");
+              return;
+            }
             add({
               type: "image",
               data: {

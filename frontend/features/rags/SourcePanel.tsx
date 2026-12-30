@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Feedback } from "@/features/shared/View";
 import { request } from "@/lib/api";
+import { statusText } from "@/lib/labels";
 import { Select } from "@/components/ui/Select";
 import { chunkCount, type Rag, type Base, type Source } from "./types";
 
 const empty = "This file is empty. Choose a file with text in it.";
 
-export function SourcePanel({saved, local, locked, writable, run, setUploading, url}: {
+export function SourcePanel({saved, local, locked, writable, run, note, clear, setUploading, url}: {
   saved: Rag; local: Base[]; locked: boolean; writable: boolean;
-  run: (label: string, op: () => Promise<void>) => Promise<void>;
+  run: (place: string, label: string, op: () => Promise<void>) => Promise<void>;
+  note: (place: string) => ReactNode; clear: (...places: string[]) => void;
   setUploading: (dirty: boolean) => void; url: string;
 }) {
   const [target, edit] = useState<Source>();
@@ -21,12 +23,13 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
   const [reading, read] = useState(false);
   const selected = target?.knowledge_base_id || (local.some(b => b.id === base) ? base : local[0]?.id);
   const sources = saved.sources || [];
+  function edited() { warn(""); clear("add"); }
   function start(source?: Source) {
-    edit(source); rename(source?.name || ""); update(""); attach(""); warn(""); setUploading(!!source);
+    edit(source); rename(source?.name || ""); update(""); attach(""); edited(); setUploading(!!source);
   }
   async function load(file?: File) {
     if (!file) return;
-    warn(""); read(true); update(""); attach(""); setUploading(true);
+    edited(); read(true); update(""); attach(""); setUploading(true);
     const refuse = (reason: string) => { setUploading(!!target || !!name); warn(reason); };
     try {
       if (/\.docx$/i.test(file.name)) {
@@ -52,27 +55,29 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
     <div className="toolbar">
       <h3>Sources</h3>
       {writable && !!sources.length && <button disabled={locked || !!target || !!text || !!word || reading} onClick={() =>
-        void run("Reindexing local sources…", async () => { await request(url + "/reindex", {method: "POST", body: {}}); })}>Reindex</button>}
+        void run("reindex", "Reindexing local sources…", async () => { await request(url + "/reindex", {method: "POST", body: {}}); })}>Reindex</button>}
     </div>
+    {note("reindex")}
     {saved.message && <p role="status">{saved.message}</p>}
     {sources.map(s => <div key={s.id} className="rag-source">
       <strong>{s.name}</strong>
       {writable && <label><input type="checkbox" aria-label={"Include " + s.name} checked={s.enabled !== false}
         disabled={locked || !!target || !!text || !!word || !!name || reading} onChange={e => {
           const enabled = e.target.checked;
-          void run("Updating index…", async () => {
+          void run("source:" + s.id, "Updating index…", async () => {
             await request(path(s) + "/selection", {method: "PUT", body: {enabled, revision: s.revision}});
           });
         }}/> Include in retrieval</label>}
-      <p className="team-muted">{local.find(b => b.id === s.knowledge_base_id)?.name || s.knowledge_base_id} · revision {s.revision} · {s.status} · {chunkCount(s.chunks)}</p>
+      <p className="team-muted">{local.find(b => b.id === s.knowledge_base_id)?.name || s.knowledge_base_id} · revision {s.revision} · {statusText(s.status)} · {chunkCount(s.chunks)}</p>
       {s.message && <p>{s.message}</p>}
       {s.note && <p className="team-muted">{s.note}</p>}
       {writable && <div className="button-row">
         <button disabled={locked || !!target || !!text || !!word || !!name || reading} onClick={() => start(s)}>Replace</button>
         <button disabled={locked || !!target || !!text || !!word || reading} onClick={() => {
-          if (window.confirm("Remove “" + s.name + "” and its indexed passages?")) void run("Removing source…", async () => {await request(path(s), {method: "DELETE"});});
+          if (window.confirm("Remove “" + s.name + "” and its indexed passages?")) void run("source:" + s.id, "Removing source…", async () => {await request(path(s), {method: "DELETE"});});
         }}>Remove</button>
       </div>}
+      {note("source:" + s.id)}
     </div>)}
     {local.length < saved.knowledge_base_ids.length && <p className="team-muted">Update external sources and their embeddings in the original vector store.</p>}
     {writable && !!local.length && <fieldset className="action-form" disabled={locked || reading}>
@@ -86,14 +91,14 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
       }}/></label>
       <Feedback error={problem}/>
       <label className="field">Source name<input maxLength={120} value={name} onChange={e => {
-        rename(e.target.value); setUploading(!!target || !!e.target.value || !!text || !!word);
+        edited(); rename(e.target.value); setUploading(!!target || !!e.target.value || !!text || !!word);
       }}/></label>
       <label className="field">Source text<textarea rows={5} value={text} disabled={!!word} placeholder={word ? "The gateway reads the text from the Word file." : undefined} onChange={e => {
-        update(e.target.value); setUploading(!!target || !!name || !!e.target.value);
+        edited(); update(e.target.value); setUploading(!!target || !!name || !!e.target.value);
       }}/></label>
       <div className="button-row">
         <button className="primary" disabled={!name.trim() || (!text.trim() && !word) || !selected || (!target && sources.length >= 8)} onClick={() =>
-          void run("Parsing and indexing…", async () => {
+          void run("add", "Parsing and indexing…", async () => {
             const content = word ? {file: word} : {text};
             if (target) await request(path(target), {method: "PUT", body: {name, ...content, revision: target.revision}});
             else await request(url + "/sources", {method: "POST", body: {knowledge_base_id: selected, name, ...content}});
@@ -101,6 +106,7 @@ export function SourcePanel({saved, local, locked, writable, run, setUploading, 
           })}>{target ? "Replace & index" : "Add & index"}</button>
         {(target || text || word || name) && <button onClick={() => start()}>Cancel source</button>}
       </div>
+      {note("add")}
     </fieldset>}
   </section>;
 }

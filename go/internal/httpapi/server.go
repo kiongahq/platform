@@ -820,6 +820,12 @@ func (s *Server) submitPipeline(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
+	// Without a project there is nothing to decide about.
+	if req.ProjectID == "" {
+		check := s.preflight(s.authorizerFor(r), req)
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "preflight_failed", "message": firstFailure(check), "details": check.Checks})
+		return
+	}
 	// Policy first (who may run this pipeline, and which overrides), then
 	// the preflight the console shows (what the flow and quotas allow).
 	pipelineID := req.DefinitionID

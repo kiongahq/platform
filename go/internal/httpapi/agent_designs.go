@@ -168,15 +168,14 @@ func validateAgentDesign(req saveDesignRequest) []string {
 	for id := range nodes {
 		indegree[id] = 0
 	}
-	for _, edge := range req.Edges {
+	// Compared as they are stored: an edge without a port uses the first one.
+	_, stored := normalizedRequest(req)
+	for index, edge := range req.Edges {
 		if nodes[edge.From].ID == "" || nodes[edge.To].ID == "" || edge.From == edge.To {
 			issues = append(issues, "Connections must link two different existing nodes.")
 			continue
 		}
-		key := edge.From + ">" + edge.To
-		if edge.FromPort != "" || edge.ToPort != "" {
-			key = edge.From + "." + edge.FromPort + ">" + edge.To + "." + edge.ToPort
-		}
+		key := edge.From + "." + stored.Edges[index].FromPort + ">" + edge.To + "." + stored.Edges[index].ToPort
 		if seen[key] {
 			issues = append(issues, fmt.Sprintf("The connection from %s to %s is duplicated.", label(edge.From), label(edge.To)))
 			continue
@@ -264,10 +263,34 @@ func (s *Server) agentDesign(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, item.upgraded())
 }
+
+const (
+	// maxDesignBytes is how large a design may be when it is saved.
+	maxDesignBytes = 2 << 20
+	// maxGraphBytes leaves room for the ports and settings that a save fills in,
+	// so a design that was saved can be exported, imported and checked. The
+	// console has the same number (mostFileBytes).
+	maxGraphBytes = 3 << 20
+)
+
+// decodeDesign reads a design to save. It answers the request when it cannot.
+func decodeDesign(w http.ResponseWriter, r *http.Request, req *saveDesignRequest) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxDesignBytes)
+	err := decode(r, req)
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "This design is larger than 2 MiB. Shorten the texts in its nodes, then save it.")
+		return false
+	}
+	if err != nil {
+		writeDecodeError(w, err)
+	}
+	return err == nil
+}
+
 func (s *Server) createAgentDesign(w http.ResponseWriter, r *http.Request) {
 	var req saveDesignRequest
-	if err := decode(r, &req); err != nil {
-		writeDecodeError(w, err)
+	if !decodeDesign(w, r, &req) {
 		return
 	}
 	if !projectAllowed(s.store, principal(r), req.ProjectID) || req.ProjectID == "" {
@@ -310,8 +333,7 @@ func (s *Server) saveAgentDesign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req saveDesignRequest
-	if err := decode(r, &req); err != nil {
-		writeDecodeError(w, err)
+	if !decodeDesign(w, r, &req) {
 		return
 	}
 	if req.ProjectID != existing.ProjectID {

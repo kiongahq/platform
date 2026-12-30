@@ -4,7 +4,7 @@ import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
-import { DesignStudio } from "../features/designer/DesignStudio";
+import { DesignStudio, telling } from "../features/designer/DesignStudio";
 import type { GraphDraft } from "../features/designer/graph";
 
 Object.assign(globalThis, { FormData: window.FormData });
@@ -44,7 +44,7 @@ afterEach(() => {
   cleanup();
   globalThis.fetch = originalFetch;
 });
-function start() {
+function start(send = true) {
   const view = render(
     <>
       <input aria-label="Elsewhere" />
@@ -52,6 +52,7 @@ function start() {
         onSettingsChange={() => {}} onOutputChange={() => {}} onNodeStatus={() => {}} />
     </>,
   );
+  if (!send) return view;
   const input = view.getByRole("textbox", { name: "Message" });
   fireEvent.change(input, { target: { value: "Where is my refund?" } });
   fireEvent.submit(input.closest("form")!);
@@ -79,6 +80,34 @@ test("an approval shows the step and the whole text as plain text, beside the wa
   assert.match(css, /\.approval-text \{[^}]*white-space: pre-wrap/);
   assert.match(css, /\.approval-request \{[^}]*overflow-wrap: anywhere/);
   assert.match(css, /\.resource-detail \{[^}]*grid-template-columns: minmax\(0,1fr\)/, "a long JSON line widens the page");
+});
+
+test("a talk that has not begun leaves no gap above the form, and is still announced", () => {
+  const log = start(false).container.querySelector("#design-chat-log")!;
+  assert.ok(log.matches(".playground-chat > .chat-log:empty"), log.outerHTML);
+  assert.equal(log.getAttribute("role"), "log");
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  // display: none would take it from a screen reader, which then misses the first message.
+  assert.match(css, /\.playground-chat > \.chat-log:empty \{ position: absolute; \}/);
+});
+
+test("the talk, the request and the buttons of a run keep one distance", async () => {
+  const view = start();
+  const request = await box(view);
+  const chat = request.parentElement!;
+  assert.equal(chat.className, "playground-chat");
+  for (const part of [view.container.querySelector("#design-chat-log"), view.getByRole("button", { name: "Run agent" }).closest("form")])
+    assert.equal(part!.parentElement, chat, "a part has a distance of its own");
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.playground-chat \{ display: grid; gap: var\(--space-4\)/);
+  assert.match(css, /\.playground-chat > \* \{ margin-block: 0; \}/);
+  // The form has a gap of its own, so its row of buttons adds none.
+  assert.match(css, /\.action-form > \.button-row \{ margin-top: 0; \}/);
+  // Nor does the last paragraph of a message add its margin below the talk.
+  assert.match(css, /\.chat-log > \* > p:last-child \{ margin-bottom: 0; \}/);
+  const last = [...view.container.querySelectorAll("#design-chat-log > div")].at(-1)!.lastElementChild!;
+  assert.ok(last.matches(".chat-log > * > p:last-child"), last.outerHTML);
+  assert.match(css, /\.approval-request fieldset > label \{ margin: 0; \}/, "Approve and Reject are on different lines");
 });
 
 test("no decision is preselected and a rejection takes the same steps as an approval", async () => {
@@ -161,4 +190,41 @@ test("the text a step passes on is shown unless the question is exactly that tex
   assert.deepEqual(await passedOn("Approve a refund of $1000?", ""), { shown: "The text is empty.", unknown: false });
   assert.deepEqual(await passedOn("Refund $100", "Refund $100"), { shown: undefined, unknown: false });
   assert.deepEqual(await passedOn("Refund $100"), { shown: undefined, unknown: true });
+});
+
+test("the credit on the canvas has the colours of the theme", () => {
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.react-flow__attribution \{ background: transparent; \}/);
+  assert.match(css, /\.react-flow__attribution a \{ color: var\(--color-muted\); \}/);
+});
+
+test("the words suggested for a test case carry no punctuation and no repeats", () => {
+  assert.deepEqual(telling('Juma missed Thursday. (Thursday!) Please call "Mother", soon.'), ["missed", "Thursday", "Please"]);
+  assert.deepEqual(telling("Élodie's refund-number: 12345, ok"), ["Élodie's", "refund-number", "12345"]);
+  assert.deepEqual(telling("It is ok."), []);
+});
+
+test("saving the last run as a test case suggests words of its reply", async () => {
+  const view = start();
+  await box(view);
+  events.push({ type: "run.completed", seq: 3, output: "Your refund arrives Thursday." });
+  const save = await view.findByRole("button", { name: "Save last run as test case" }, { timeout: 5000 });
+  await waitFor(() => assert.equal((save as HTMLButtonElement).disabled, false));
+  fireEvent.click(save);
+  assert.equal((await view.findByLabelText("Contains") as HTMLInputElement).value, "refund, arrives, Thursday");
+  assert.equal((view.getByLabelText("Input") as HTMLTextAreaElement).value, "Where is my refund?");
+});
+
+test("the buttons of a run stand in one row", async () => {
+  const view = start();
+  await box(view);
+  const row = view.getByRole("button", { name: "Run agent" }).parentElement!;
+  assert.equal(row.className, "button-row");
+  const cancel = view.getByRole("button", { name: "Cancel run" }) as HTMLButtonElement;
+  assert.equal(cancel.parentElement, row);
+  assert.equal(cancel.type, "button", "Cancel run would also send the form");
+  events.push({ type: "run.completed", seq: 3, output: "Your refund arrives Thursday." });
+  const save = await view.findByRole("button", { name: "Save last run as test case" }, { timeout: 5000 }) as HTMLButtonElement;
+  assert.equal(save.parentElement, view.getByRole("button", { name: "Run agent" }).parentElement);
+  assert.equal(save.type, "button");
 });

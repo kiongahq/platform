@@ -1,20 +1,29 @@
 "use client";
 import {Select} from "@/components/ui/Select";
 import {CodeEditor} from "@/components/ui/CodeEditor";
-import { useEffect, useRef, useState } from "react";
+import { TabPanel, Tabs } from "@/components/ui/Tabs";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { request, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import { useOnScreen } from "@/lib/lateFailure";
+import { eventLabel } from "@/lib/labels";
+import { cost, duration } from "@/lib/measures";
 import { items, type Entity } from "@/lib/types";
 import {
   ActionForm,
   DataState,
   Detail,
   Feedback,
+  PageNotice,
   Modal,
   ResourceTable,
   Status,
+  useHeldFocus,
+  usePlacedFeedback,
+  useRowKeys,
   type Field,
 } from "@/features/shared/View";
+import { Facts, RecordDetails } from "@/features/operations/shared";
 import { Speak } from "@/features/persona/Persona";
 import { PROFILES, type Voice } from "@/features/persona/profiles";
 import { AgentOperations } from "@/features/agents/AgentsView";
@@ -30,6 +39,7 @@ type StudioProps = {
   validation: Entity | null;
   /** The validation is about the graph as it is now. */
   validated?: boolean;
+  validateNote?: ReactNode;
   onValidate: () => Promise<unknown>;
   onIssueNode: (id: string) => void;
   onSettingsChange: (settings: Entity) => void;
@@ -37,6 +47,28 @@ type StudioProps = {
   onNodeStatus: (id: string, status: string, port?: string) => void;
   nodeStatus?: NodeActivity;
 };
+const PANEL = "design-panel";
+const tabs = [
+  "playground",
+  "validation",
+  "tests",
+  "evaluations",
+  "versions",
+  "operations",
+  "settings",
+];
+const LATENCY = "p95_latency_ms";
+/** What evaluations and their comparison measure. */
+const MEASURED = [
+  // Evaluations from before this was null hold a 0 that nobody measured.
+  { key: LATENCY, label: "P95 latency", render: (item: Entity) => duration(item.completed === 0 ? undefined : item[LATENCY]) },
+  { key: "cost_usd", label: "Cost", render: (item: Entity) => cost(item.cost_usd) },
+];
+/** The gateway decides the gate and the pass rate over all cases, so they hold once every case has run. */
+const finished = (evaluation: Entity) => evaluation.status === "completed";
+const soFar = (evaluation: Entity, text: string) => (finished(evaluation) ? text : `${text} so far`);
+const inWords = (parts: Record<string, unknown> | undefined, word: (name: string, value: any) => string) =>
+  Object.entries(parts || {}).map(([name, value]) => word(name, value)).join(", ");
 /** Each design gets its own panels, so an answer that arrives after another design was opened changes nothing there. */
 export function DesignStudio(props: StudioProps) {
   const { draft } = props;
@@ -75,6 +107,7 @@ function StudioPanels({
   writable,
   validation,
   validated = true,
+  validateNote,
   onValidate,
   onIssueNode,
   onSettingsChange,
@@ -95,18 +128,32 @@ function StudioPanels({
     [run, setRun] = useState<Entity | null>(null),
     [runGraph, setRunGraph] = useState<Pick<GraphDraft, "nodes" | "edges"> | null>(null),
     [target, setTarget] = useState(""),
+    // Counts the runs. The run itself goes when it ends, and its events stay.
+    [started, setStarted] = useState(0),
     [events, setEvents] = useState<Entity[]>([]),
     [turns, setTurns] = useState<Array<{ role: string; text: string }>>([]),
     [delta, setDelta] = useState(""),
     [last, setLast] = useState<{ input: string; output: string } | null>(null),
     [history, setHistory] = useState<Entity[]>([]),
     [session, setSession] = useState(""),
+    // The test cases on screen. `edited` says that they hold unsaved changes.
     [caseDraft, setCaseDraft] = useState<Entity | null>(null),
+    [savingCases, setSavingCases] = useState(false),
     [evaluation, setEvaluation] = useState<Entity | null>(null),
     [compare, setCompare] = useState<string[]>([]),
     [comparison, setComparison] = useState<Entity[] | null>(null),
     [opsAgent, setOpsAgent] = useState("");
-  const casesPanel = useRef<HTMLDivElement>(null);
+  // What a run or an evaluation reports by itself shows above the panel. An
+  // action inside a panel reports beside its own button.
+  const notes = usePlacedFeedback(),
+    onScreen = useOnScreen(),
+    lastRead = useRef(0);
+  useHeldFocus(savingCases);
+  const casesPanel = useRef<HTMLDivElement>(null),
+    caseRows = useRowKeys(caseDraft?.cases?.length || 0);
+  /** An edit of the test cases. They stay as they are until saved or discarded. */
+  const editCases = (cases: Entity[]) =>
+    setCaseDraft({ ...caseDraft, cases, edited: true });
   const path = draft.id
     ? `/api/v1/agent-designs/${encodeURIComponent(draft.id)}`
     : null;
@@ -142,8 +189,18 @@ function StudioPanels({
     checked.current = draft.revision;
     evaluations.reload();
   }, [draft.revision]);
+  function showCases(saved: Entity) {
+    caseRows.reset();
+    setCaseDraft(structuredClone(saved));
+  }
   useEffect(() => {
-    if (fixtures.data) setCaseDraft(structuredClone(fixtures.data));
+    // A reload replaces neither unsaved edits nor cases that are on screen already.
+    if (
+      fixtures.data &&
+      !caseDraft?.edited &&
+      (!caseDraft || caseDraft.revision !== fixtures.data.revision)
+    )
+      showCases(fixtures.data);
   }, [fixtures.data]);
   useEffect(() => {
     if (!run || !path) return;
@@ -208,7 +265,7 @@ function StudioPanels({
       }
       if (["run.completed", "run.failed", "run.cancelled"].includes(event.type)) onNodeStatus("", "end");
       if (event.type === "run.completed") {
-        succeeded = `Succeeded${event.duration_ms !== undefined ? ` in ${event.duration_ms} ms` : ""}.`;
+        succeeded = `Succeeded${event.duration_ms !== undefined ? ` in ${duration(event.duration_ms)}` : ""}.`;
         setMessage(run.output_requirement ? "Reply received. Checking its format…" : succeeded);
         const output = event.output || "";
         setDelta("");
@@ -288,7 +345,11 @@ function StudioPanels({
         signal: controller.signal,
       })
         .then((value) => {
-          setEvaluation(value);
+          changeEvaluation(value);
+          if (["failed", "cancelled"].includes(value.status)) {
+            evaluations.reload();
+            setMessage(`Evaluation ${value.status}.${value.error ? ` ${value.error}` : ""}`);
+          }
           if (value.status === "completed") {
             evaluations.reload();
             overview.reload();
@@ -306,17 +367,40 @@ function StudioPanels({
       clearInterval(timer);
     };
   }, [evaluation?.id, evaluation?.status]);
-  async function execute(task: () => Promise<any>) {
+  /** A later state of the open evaluation. It never replaces another one. */
+  function changeEvaluation(value: Entity) {
+    setEvaluation((open) => (open?.id === value.id ? value : open));
+  }
+  /** Every new action starts clean, so an old result never sits next to a new one. */
+  function clearStatus() {
     setError("");
     setMessage("");
+    notes.clear();
+  }
+  async function execute(at: string, task: () => Promise<any>) {
+    clearStatus();
     try {
       return await task();
     } catch (e) {
-      setError(errorMessage(e));
+      notes.fail(at, errorMessage(e));
       return null;
     }
   }
+  /** Opens something without changing it. Only the answer asked for last counts. */
+  async function read<T>(at: string, task: () => Promise<T>, show: (value: T) => void) {
+    const id = ++lastRead.current;
+    setError("");
+    setMessage("");
+    notes.clear();
+    try {
+      const value = await task();
+      if (lastRead.current === id) show(value);
+    } catch (e) {
+      if (lastRead.current === id && onScreen.current) notes.fail(at, errorMessage(e));
+    }
+  }
   async function start(values: Entity) {
+    clearStatus();
     if (!ready) throw new Error("Save your changes before running a design.");
     const sessionID = session || `play-${crypto.randomUUID()}`;
     setSession(sessionID);
@@ -324,6 +408,7 @@ function StudioPanels({
     setError("");
     setMessage("");
     setEvents([]);
+    setStarted((old) => old + 1);
     onNodeStatus("", "");
     setDelta("");
     const { version_id, ...body } = values;
@@ -355,15 +440,6 @@ function StudioPanels({
     setTurns((old) => [...old, { role: "You", text: values.input }]);
     setRun(value);
   }
-  const tabs = [
-    "playground",
-    "validation",
-    "tests",
-    "evaluations",
-    "versions",
-    "operations",
-    "settings",
-  ];
   const activeRun = run && !events.some(event => ["run.completed", "run.failed", "run.cancelled"].includes(event.type));
   const pending = activeRun ? events.filter(
     (event) =>
@@ -377,46 +453,47 @@ function StudioPanels({
     (runGraph?.nodes || draft.nodes).find((node) => node.id === id)?.name || id;
   return (
     <section className="designer-studio">
-      <dl className="stat-row" id="design-kpis">
-        {[
+      {/* While they are read again, the counters of before stay, marked as such. */}
+      <dl id="design-kpis" aria-busy={overview.loading}>
+        {([
           ["Designs", "designs"],
           ["Published versions", "versions"],
           ["Deployments", "deployments"],
           ["Runs", "runs"],
-          ["Success rate", "success_rate"],
-          ["P95 latency (ms)", "p95_latency_ms"],
-          ["Measured cost", "cost_usd"],
-        ].map(([label, key]) => (
+          ["Success rate", "success_rate", percent],
+          ["P95 latency", LATENCY, duration],
+          ["Measured cost", "cost_usd", cost],
+        ] as [string, string, ((value: unknown) => string)?][]).map(([label, key, shown]) => (
           <div key={key}>
             <dt>{label}</dt>
             <dd>
-              {overview.data?.[key] === null ||
-              overview.data?.[key] === undefined
-                ? "Unavailable"
-                : key === "success_rate"
-                  ? percent(overview.data[key])
-                  : overview.data[key]}
+              {!overview.data
+                ? overview.error ? "Not loaded" : "Loading"
+                : overview.data[key] === null || overview.data[key] === undefined
+                  ? "Not measured"
+                  : shown
+                    ? shown(overview.data[key])
+                    : overview.data[key]}
             </dd>
           </div>
         ))}
       </dl>
-      <div className="tabs" role="tablist" aria-label="Agent studio panels">
-        {tabs.map((value) => (
-          <button
-            key={value}
-            role="tab"
-            id={`design-tab-${value}`}
-            data-design-tab={value}
-            aria-selected={tab === value}
-            aria-controls={`design-panel-${value}`}
-            onClick={() => setTab(value)}
-          >
-            {value[0].toUpperCase() + value.slice(1)}
-          </button>
-        ))}
-      </div>
+      {overview.error && (
+        <div className="feedback error" role="alert">
+          <p>The counters could not be loaded. {overview.error}</p>
+          <button onClick={overview.reload}>Load counters again</button>
+        </div>
+      )}
+      <Tabs
+        label="Agent studio panels"
+        panel={PANEL}
+        tabs={tabs.map((value) => [value, value[0].toUpperCase() + value.slice(1)])}
+        value={tab}
+        onChange={setTab}
+      />
       {blocker && <p role="note">{blocker}</p>}
-      <Feedback error={error} message={message} />
+      <Feedback error={error} />
+      <PageNotice message={message} onDismiss={() => setMessage("")} />
       {/* Always present, so a screen reader announces the request when it arrives. */}
       <p role="status" id="design-approval-notice" className={pending.length && tab !== "playground" ? "feedback" : "sr-only"}>
         {pending.length > 0 &&
@@ -432,7 +509,7 @@ function StudioPanels({
         <button onClick={() => setPendingDeploy(null)}>Cancel</button>
         <button disabled={!writable || !!blocker} onClick={() => {
           setPendingDeploy(null);
-          void execute(async () => {
+          void execute("version:" + pendingDeploy.id, async () => {
             await request(`/api/v1/agent-versions/${pendingDeploy.id}/deploy`, {
               method: "POST", body: { require_evaluation: requireEvaluation },
             });
@@ -448,12 +525,7 @@ function StudioPanels({
           Save the design to run, evaluate or publish its current revision.
         </p>
       )}
-      <div
-        id={`design-panel-${tab}`}
-        role="tabpanel"
-        aria-labelledby={`design-tab-${tab}`}
-        data-design-panel={tab}
-      >
+      <TabPanel id={PANEL} value={tab}>
         {tab === "playground" && (
           <>
             {promptAsksForJSON && (
@@ -463,7 +535,7 @@ function StudioPanels({
               </p>
             )}
             <div className={runGraph ? "playground-live" : undefined}>
-            <div>
+            <div className="playground-chat">
             {turns.some(turn => turn.role === "Agent" && turn.text) && (
               <label className="field">
                 Playback voice
@@ -514,6 +586,7 @@ function StudioPanels({
                   passesOn={events.findLast((item) => item.type === "node.started" && item.node_id === event.node_id)?.input_preview}
                   writable={writable}
                   onDecide={async (body) => {
+                    clearStatus();
                     const result = await request<Entity>(`/api/v1/agent-approvals/${encodeURIComponent(id)}/decision`, { method: "POST", body });
                     setEvents((old) => [...old, { type: "approval.resolved", approval_id: id, approval: result }]);
                   }}
@@ -568,61 +641,60 @@ function StudioPanels({
               }
               submit="Run agent"
               onSubmit={start}
-            />
-            {run && (
-              <button
-                onClick={() =>
-                  void execute(() =>
-                    request(`${path}/runs/${run.id}/cancel`, {
-                      method: "POST",
-                      body: {},
-                    }),
-                  )
-                }
-              >
-                Cancel run
-              </button>
-            )}
-            {last && (
-              <button
-                disabled={!ready || !writable}
-                onClick={() => {
-                  const current = caseDraft || { revision: 0, cases: [] };
-                  setCaseDraft({
-                    ...current,
-                    cases: [
-                      ...(current.cases || []),
-                      {
-                        id: `case-${crypto.randomUUID().slice(0, 8)}`,
-                        input: last.input,
-                        expected: {
-                          contains: last.output
-                            .split(/\s+/)
-                            .filter((v) => v.length > 4)
-                            .slice(0, 3),
+              actions={<>
+                {run && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void execute("run", () =>
+                        request(`${path}/runs/${run.id}/cancel`, {
+                          method: "POST",
+                          body: {},
+                        }),
+                      )
+                    }
+                  >
+                    Cancel run
+                  </button>
+                )}
+                {last && (
+                  <button
+                    type="button"
+                    disabled={!ready || !writable || !caseDraft}
+                    onClick={() => {
+                      editCases([
+                        ...(caseDraft?.cases || []),
+                        {
+                          id: `case-${crypto.randomUUID().slice(0, 8)}`,
+                          input: last.input,
+                          expected: {
+                            contains: telling(last.output),
+                          },
                         },
-                      },
-                    ],
-                  });
-                  setTab("tests");
-                }}
-              >
-                Save last run as test case
-              </button>
-            )}
+                      ]);
+                      setTab("tests");
+                    }}
+                  >
+                    Save last run as test case
+                  </button>
+                )}
+              </>}
+            />
+            {notes.at("run")}
             </div>
             {runGraph && <RunGraph graph={runGraph} activity={nodeStatus} />}
             </div>
             <h3>Run trace</h3>
             <ResourceTable
+              key={started}
               rows={events}
               columns={[
                 { key: "seq", label: "Sequence" },
-                { key: "type", label: "Event" },
+                { key: "type", label: "Event", render: (event) => eventLabel(event.type) },
                 { key: "node_id", label: "Node" },
-                { key: "duration_ms", label: "Duration (ms)" },
+                { key: "duration_ms", label: "Duration", render: (event) => event.duration_ms == null ? "—" : duration(event.duration_ms) },
               ]}
-              actions={(event) => <Detail value={event} />}
+              details={(event) => <RecordDetails value={event} />}
             />
           </>
         )}
@@ -631,6 +703,7 @@ function StudioPanels({
             <button id="design-validate" onClick={() => void onValidate()}>
               Validate graph
             </button>
+            {validateNote}
             {validation ? (
               <>
                 {/* The list stays while a person works through it, but it no
@@ -668,7 +741,7 @@ function StudioPanels({
         )}
         {tab === "tests" && (
           <div ref={casesPanel}><DataState
-            loading={fixtures.loading}
+            loading={fixtures.loading && !fixtures.data}
             error={fixtures.error}
             onRetry={fixtures.reload}
           >
@@ -678,70 +751,81 @@ function StudioPanels({
             </p>
             {(caseDraft?.cases || []).map((item: Entity, index: number) => (
               <CaseEditor
-                key={index}
+                key={caseRows.at(index)}
                 item={item}
                 writable={writable}
                 onChange={(value) =>
-                  setCaseDraft({
-                    ...caseDraft,
-                    cases: caseDraft!.cases.map((old: Entity, i: number) =>
+                  editCases(
+                    caseDraft!.cases.map((old: Entity, i: number) =>
                       i === index ? value : old,
                     ),
-                  })
+                  )
                 }
-                onRemove={() =>
-                  setCaseDraft({
-                    ...caseDraft,
-                    cases: caseDraft!.cases.filter(
+                onRemove={() => {
+                  caseRows.remove(index);
+                  editCases(
+                    caseDraft!.cases.filter(
                       (_: Entity, i: number) => i !== index,
                     ),
-                  })
-                }
+                  );
+                }}
               />
             ))}
             <div className="button-row">
               <button
                 disabled={!ready || !writable}
                 onClick={() =>
-                  setCaseDraft({
-                    ...caseDraft,
-                    cases: [
-                      ...(caseDraft?.cases || []),
-                      {
-                        id: `case-${crypto.randomUUID().slice(0, 8)}`,
-                        input: "",
-                        expected: { contains: [] },
-                      },
-                    ],
-                  })
+                  editCases([
+                    ...(caseDraft?.cases || []),
+                    {
+                      id: `case-${crypto.randomUUID().slice(0, 8)}`,
+                      input: "",
+                      expected: { contains: [] },
+                    },
+                  ])
                 }
               >
                 Add test case
               </button>
               <button
                 className="primary"
-                disabled={!ready || !writable}
+                disabled={!ready || !writable || !caseDraft || savingCases}
                 onClick={() =>
-                  void execute(async () => {
+                  void execute("cases", async () => {
                     const invalid = [...(casesPanel.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea") || [])].find(control => !control.reportValidity());
                     if (invalid) throw new Error("Correct the invalid test case fields before saving.");
+                    setSavingCases(true);
                     const saved = await request<Entity>(`${path}/fixtures`, {
                       method: "PUT",
                       body: {
                         revision: caseDraft?.revision || 0,
                         cases: caseDraft?.cases || [],
                       },
-                    });
-                    setCaseDraft(saved);
-                    setMessage("Test cases saved.");
+                    }).finally(() => setSavingCases(false));
+                    // What was edited while the request ran is not saved yet.
+                    setCaseDraft((now) =>
+                      now === caseDraft ? saved : { ...now, revision: saved.revision },
+                    );
+                    notes.say("cases", "Test cases saved.");
                     fixtures.reload();
                   })
                 }
               >
                 Save test cases
               </button>
+              {caseDraft?.edited && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    showCases(fixtures.data || { cases: [] });
+                    fixtures.reload();
+                  }}
+                >
+                  Discard case changes
+                </button>
+              )}
             </div>
-          </DataState></div>
+          </DataState>{notes.at("cases")}</div>
         )}
         {tab === "evaluations" && (
           <>
@@ -780,8 +864,10 @@ function StudioPanels({
                 })) as Field[]
               }
               submit="Run evaluation"
-              done="Evaluation started."
+              done=""
               onSubmit={async (values) => {
+                const asked = ++lastRead.current;
+                clearStatus();
                 const item = await request<Entity>(`${path}/evaluations`, {
                   method: "POST",
                   body: {
@@ -790,12 +876,17 @@ function StudioPanels({
                     revision: draft.revision,
                   },
                 });
-                setEvaluation(item);
+                // Another evaluation may have been opened in the meantime.
+                if (lastRead.current === asked) {
+                  setEvaluation(item);
+                  // The message about the end takes the place of this one.
+                  setMessage("Evaluation started.");
+                }
                 evaluations.reload();
               }}
             />
             <DataState
-              loading={evaluations.loading}
+              loading={evaluations.loading && !evaluations.data}
               error={evaluations.error}
               onRetry={evaluations.reload}
             >
@@ -824,66 +915,73 @@ function StudioPanels({
                       </label>
                     ),
                   },
-                  { key: "status", label: "Status" },
+                  { key: "status", label: "Status", render: (item) => <Status value={item.status} /> },
                   {
                     key: "pass_rate",
                     label: "Pass rate",
-                    render: (item) => percent(item.pass_rate),
+                    render: (item) =>
+                      finished(item) ? percent(item.pass_rate) : `${item.completed || 0} of ${item.case_count || 0} cases run`,
                   },
                   {
                     key: "gate",
                     label: "Gate",
                     render: (item) =>
-                      `${percent(item.gate)} ${item.passed ? "passed" : "failed"}`,
+                      `${limit(item.gate)} ${finished(item) ? (item.passed ? "passed" : "failed") : "not decided"}`,
                   },
-                  { key: "p95_latency_ms", label: "P95 (ms)" },
-                  { key: "cost_usd", label: "Cost" },
+                  ...MEASURED,
                   {
                     key: "judge_scores",
                     label: "Judge scores",
-                    render: (item) => JSON.stringify(item.judge_scores || {}),
+                    render: (item) =>
+                      inWords(item.judge_scores, (criterion, mean) => `${criterion} ${mean}`) || soFar(item, "Not judged"),
                   },
                   {
                     key: "failure_reasons",
                     label: "Failure reasons",
                     render: (item) =>
-                      JSON.stringify(item.failure_reasons || {}),
+                      inWords(item.failure_reasons, (reason, count) => `${reason.replaceAll("_", " ")}: ${count}`) || soFar(item, "None"),
                   },
                 ]}
                 actions={(item) => (
+                  <>
                   <button
                     onClick={() =>
-                      void execute(async () =>
-                        setEvaluation(
-                          await request<Entity>(
+                      void read(
+                        "evaluation:" + item.id,
+                        () =>
+                          request<Entity>(
                             `/api/v1/agent-evaluations/${item.id}`,
                           ),
-                        ),
+                        setEvaluation,
                       )
                     }
                   >
                     View
                   </button>
+                  {notes.at("evaluation:" + item.id)}
+                  </>
                 )}
               />
             </DataState>
             {compare.length === 2 && (
               <button
                 onClick={() =>
-                  void execute(async () =>
-                    setComparison(
-                      await Promise.all(
+                  void read(
+                    "compare",
+                    () =>
+                      Promise.all(
                         compare.map((id) =>
                           request<Entity>(`/api/v1/agent-evaluations/${id}`),
                         ),
                       ),
-                    ),
+                    setComparison,
                   )
                 }
               >
                 Compare selected
               </button>
             )}
+            {notes.at("compare")}
             {comparison && (
               <section>
                 <h3>Evaluation comparison</h3>
@@ -896,8 +994,7 @@ function StudioPanels({
                       label: "Pass rate",
                       render: (item) => percent(item.pass_rate),
                     },
-                    { key: "p95_latency_ms", label: "P95 (ms)" },
-                    { key: "cost_usd", label: "Cost" },
+                    ...MEASURED,
                   ]}
                 />
                 <ResourceTable
@@ -908,89 +1005,28 @@ function StudioPanels({
                       key: "before",
                       label: "Before",
                       render: (item) =>
-                        String(
+                        outcome(
                           (comparison[0].cases || []).find(
                             (old: Entity) => old.id === item.id,
-                          )?.passed ?? "New",
+                          )?.passed,
                         ),
                     },
                     {
                       key: "passed",
                       label: "After",
-                      render: (item) => String(item.passed),
+                      render: (item) => outcome(item.passed),
                     },
                   ]}
                 />
               </section>
             )}
             {evaluation && (
-              <section>
-                <h3>Evaluation {evaluation.id}</h3>
-                <p>
-                  {evaluation.status} / {evaluation.completed} of{" "}
-                  {evaluation.case_count} cases /{" "}
-                  {percent(evaluation.pass_rate)} passed
-                </p>
-                {evaluation.error && <p>{evaluation.error}</p>}
-                <Detail value={evaluation.slices} />
-                <ResourceTable
-                  rows={evaluation.cases || []}
-                  columns={[
-                    { key: "id", label: "Case" },
-                    { key: "input", label: "Input" },
-                    { key: "output", label: "Output" },
-                    {
-                      key: "passed",
-                      label: "Result",
-                      render: (item) => (
-                        <Status value={item.passed ? "Passed" : "Failed"} />
-                      ),
-                    },
-                    {
-                      key: "failures",
-                      label: "Failures",
-                      render: (item) => (item.failures || []).join(", "),
-                    },
-                    {
-                      key: "judge",
-                      label: "Judge",
-                      render: (item) => JSON.stringify(item.judge || {}),
-                    },
-                  ]}
-                  actions={(item) => (
-                    <>
-                      <Detail value={item} />
-                      {writable && (
-                        <Select
-                          aria-label={`Review case ${item.id}`}
-                          value=""
-                          onChange={(event) => {
-                            const status = event.target.value;
-                            if (!status) return;
-                            const note = window.prompt(
-                              "Review note (optional)",
-                            );
-                            if (note === null) return;
-                            void execute(async () =>
-                              setEvaluation(
-                                await request<Entity>(
-                                  `/api/v1/agent-evaluations/${evaluation.id}/cases/${item.id}/review`,
-                                  { method: "POST", body: { status, note } },
-                                ),
-                              ),
-                            );
-                          }}
-                        >
-                          <option value="">Review</option>
-                          <option value="accepted">Accept</option>
-                          <option value="needs_changes">Needs changes</option>
-                          <option value="rejected">Reject</option>
-                        </Select>
-                      )}
-                    </>
-                  )}
-                />
-              </section>
+              <EvaluationDetail
+                key={evaluation.id}
+                evaluation={evaluation}
+                writable={writable}
+                onReviewed={changeEvaluation}
+              />
             )}
           </>
         )}
@@ -1027,8 +1063,7 @@ function StudioPanels({
               submit="Publish version"
               done=""
               onSubmit={async (body) => {
-                setError("");
-                setMessage("");
+                clearStatus();
                 // Without the list, nobody can say here whether this is new.
                 const known = versions.data && items(versions.data);
                 const published = await request<Entity>(`${path}/publish`, {
@@ -1048,7 +1083,7 @@ function StudioPanels({
             />
             <label className="field"><span><input type="checkbox" checked={requireEvaluation} onChange={event => setRequireEvaluation(event.target.checked)} /> Require a passing evaluation to deploy</span></label>
             <DataState
-              loading={versions.loading}
+              loading={versions.loading && !versions.data}
               error={versions.error}
               onRetry={versions.reload}
             >
@@ -1079,10 +1114,11 @@ function StudioPanels({
                     </button>
                     <button disabled={!writable || !!blocker || (requireEvaluation && !item.evaluation?.passed)}
                       onClick={() => setPendingDeploy(item)}>Deploy</button>
+                    {notes.at("version:" + item.id)}
                     {requireEvaluation && !item.evaluation?.passed && <small>Not deployable without a passing evaluation. Evaluate this design, then publish it again with the result.</small>}
-                    <Detail value={item} />
                   </>
                 )}
+                details={(item) => <RecordDetails value={item} />}
               />
             </DataState>
           </>
@@ -1114,6 +1150,7 @@ function StudioPanels({
             </label>
             {opsAgent ? (
               <AgentOperations
+                key={opsAgent}
                 agent={
                   items(agents.data).find((a) => a.id === opsAgent) || {
                     id: opsAgent,
@@ -1189,15 +1226,35 @@ function StudioPanels({
             )}
           </div>
         )}
-      </div>
+      </TabPanel>
     </section>
   );
 }
+// Words of a reply that a later reply should contain too, without the
+// punctuation around them.
+export function telling(output: string) {
+  const words = output.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*[\p{L}\p{N}]/gu) || [];
+  return [...new Set(words.filter((word) => word.length > 4))].slice(0, 3);
+}
+/** A share is never shown as more than it is: 66.67% must not read as the 66.7% that it missed. */
 function percent(value: any) {
   return typeof value === "number"
-    ? `${Math.round(value * 1000) / 10}%`
+    ? `${Math.floor(value * 1000) / 10}%`
     : "Unavailable";
 }
+/** The limit itself has every digit that somebody gave it. */
+function limit(value: any) {
+  if (typeof value !== "number") return "Unavailable";
+  const [digits, power = 0] = String(value).split("e");
+  const [whole, part = ""] = digits.split(".");
+  // Moves the point in the text, because 0.57 * 100 is not 57 and a number can lose the last digit.
+  const at = whole.length + Number(power) + 2;
+  const all = ("0".repeat(Math.max(0, 1 - at)) + whole + part).padEnd(at, "0");
+  const point = Math.max(at, 1);
+  return `${all.slice(0, point).replace(/^0+(?=\d)/, "")}${`.${all.slice(point)}`.replace(/\.?0*$/, "")}%`;
+}
+/** A case that the older evaluation did not have has no result there. */
+const outcome = (passed?: boolean) => (passed === undefined ? "New" : passed ? "Passed" : "Failed");
 const entries = (text: string) =>
   text
     .split(",")
@@ -1215,11 +1272,12 @@ function ListInput({
 }) {
   const [text, setText] = useState(value.join(", "));
   const current = value.join(",");
-  useEffect(() => {
-    setText((typed) =>
-      entries(typed).join(",") === current ? typed : current.replaceAll(",", ", "),
-    );
-  }, [current]);
+  const [seen, setSeen] = useState(current);
+  // While rendering, not in an effect: a late effect undid what was typed at once.
+  if (seen !== current) {
+    setSeen(current);
+    if (entries(text).join(",") !== current) setText(current.replaceAll(",", ", "));
+  }
   return (
     <input
       value={text}
@@ -1354,5 +1412,88 @@ function CaseEditor({
         Remove case
       </button>
     </fieldset>
+  );
+}
+/** One evaluation with the reviews of its cases. Cases of two evaluations can have
+ * the same id, so what a review reports belongs to this evaluation alone. */
+function EvaluationDetail({ evaluation, writable, onReviewed }: {
+  evaluation: Entity;
+  writable: boolean;
+  onReviewed: (value: Entity) => void;
+}) {
+  const notes = usePlacedFeedback();
+  async function review(id: string, status: string) {
+    const note = window.prompt("Review note (optional)");
+    if (note === null) return;
+    notes.clear();
+    try {
+      onReviewed(
+        await request<Entity>(
+          `/api/v1/agent-evaluations/${evaluation.id}/cases/${id}/review`,
+          { method: "POST", body: { status, note } },
+        ),
+      );
+    } catch (failure) {
+      notes.fail(id, failure);
+    }
+  }
+  return (
+    <section>
+      <h3>Evaluation {evaluation.id}</h3>
+      <Facts
+        value={{
+          status: evaluation.status,
+          cases_run: `${evaluation.completed} of ${evaluation.case_count}`,
+          passed: finished(evaluation) ? percent(evaluation.pass_rate) : "Not decided",
+        }}
+      />
+      {evaluation.error && <p>{evaluation.error}</p>}
+      <Detail value={evaluation.slices} />
+      <ResourceTable
+        rows={evaluation.cases || []}
+        columns={[
+          { key: "id", label: "Case" },
+          { key: "input", label: "Input" },
+          { key: "output", label: "Output" },
+          {
+            key: "passed",
+            label: "Result",
+            render: (item) => <Status value={item.status === "pending" ? "Pending" : item.passed ? "Passed" : "Failed"} />,
+          },
+          {
+            key: "failures",
+            label: "Failures",
+            render: (item) => (item.failures || []).join(", "),
+          },
+          {
+            key: "judge",
+            label: "Judge",
+            render: (item) =>
+              inWords(item.judge, (criterion, given) =>
+                `${criterion} ${given?.score === undefined ? "without a score" : given.score}${given?.reason ? ` (${given.reason})` : ""}`) || "Not judged",
+          },
+        ]}
+        actions={(item) => (
+          <>
+            {writable && (
+              <Select
+                aria-label={`Review case ${item.id}`}
+                value=""
+                onChange={(event) => {
+                  if (event.target.value) void review(item.id, event.target.value);
+                }}
+              >
+                <option value="">Review</option>
+                <option value="accepted">Accept</option>
+                <option value="needs_changes">Needs changes</option>
+                <option value="rejected">Reject</option>
+              </Select>
+            )}
+            {notes.at(item.id)}
+          </>
+        )}
+        details={(item) => <RecordDetails value={item} />}
+      />
+    </section>
   );
 }

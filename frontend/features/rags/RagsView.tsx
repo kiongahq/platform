@@ -1,13 +1,15 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { request, errorMessage } from "@/lib/api";
-import { DataState, Feedback, type ViewProps } from "@/features/shared/View";
+import { useOnScreen } from "@/lib/lateFailure";
+import { DataState, Feedback, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import { ProjectField } from "@/features/teams/shared";
 import { Icon } from "@/components/ui/Icon";
-import { SourcePanel } from "./SourcePanel";
 import { Select } from "@/components/ui/Select";
+import { statusText } from "@/lib/labels";
+import { SourcePanel } from "./SourcePanel";
 import { chunkCount, type Base, type Config, type Library, type Rag, type Settings, type Result } from "./types";
 
 const path = "/api/v1/rags";
@@ -67,7 +69,7 @@ function LibraryView({project, identity, resource, projectOptions}: ViewProps) {
       <p>{writable ? "Create a local base, add a text, Markdown, CSV or Word source, then ask a question. Extractive answers need no model." : "No RAGs are available in this project."}</p>
     </div>}
     {items.map(r => <section key={r.id} className="panel toolbar rag-card">
-      <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {chunkCount(r.chunks, "local ")} · {r.status}</p></div>
+      <div><h2>{r.name}</h2><p className="team-muted">{projectOptions?.find(item => item.id === r.project_id)?.name || r.project_id} · {r.settings.mode} · {chunkCount(r.chunks, "local ")} · {statusText(r.status)}</p></div>
       <button aria-label={"Open " + r.name} onClick={() => open(r.id)}>Open</button>
     </section>)}
   </div>;
@@ -80,12 +82,15 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
   const [draft, setDraft] = useState<Config>();
   const [baseName, setBaseName] = useState("");
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [busyAt, setBusyAt] = useState("");
+  // One message per part of the page, shown beside the action it is about.
+  const notes = usePlacedFeedback();
+  // Once this editor is gone, the address belongs to another page.
+  const onScreen = useOnScreen();
   const [question, ask] = useState("");
   const [result, show] = useState<Result>();
   const [uploading, setUploading] = useState(false);
   // Where the last action was started: the test panel is far below the top of the page.
-  const [testing, setTesting] = useState(false);
   const dirty = !!draft || !!baseName || uploading;
   useUnsaved(dirty);
   const config: Config = draft ?? (saved ? {
@@ -96,49 +101,53 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
   const bases = (library.bases || []).filter(b => b.project_id === config.project_id);
   const local = bases.filter(b => ids.includes(b.id) && b.backend === "local");
   const settings = config.settings;
-  const change = (patch: Partial<Config>) => { setDraft({...config, ...patch}); show(undefined); };
+  const change = (patch: Partial<Config>) => { notes.clear("editor"); setDraft({...config, ...patch}); show(undefined); };
   const tune = (patch: Partial<Settings>) => change({settings: {...settings, ...patch}});
   const locked = !!busy || refreshing;
+  useHeldFocus(locked);
   const unavailable = settings.mode === "model" && !library.model_available;
   const changed = draft && saved && saved.revision !== draft.revision;
-  async function run(label: string, op: () => Promise<void>, fromTest = false) {
+  const note = (place: string) => busy && busyAt === place
+    ? <><Feedback message={busy}/><progress aria-label={busy}/></> : notes.at(place);
+  async function run(place: string, label: string, op: () => Promise<void>, refresh = true) {
     if (locked) return;
-    setTesting(fromTest);
-    setBusy(label); setError(""); show(undefined);
-    try { await op(); }
-    catch (e) { setError(errorMessage(e)); }
-    finally { setBusy(""); if (!fromTest) reload(); }
+    setBusy(label); setBusyAt(place); notes.clear(place); show(undefined);
+    try {
+      await op();
+      // New settings or sources can change what happened to the last question.
+      if (!place.startsWith("base")) notes.clear("question");
+    }
+    catch (e) { notes.fail(place, errorMessage(e)); }
+    finally { setBusy(""); if (refresh) reload(); }
   }
   function save() {
     if (!config.project_id || !config.name.trim() || !ids.length) {
-      setTesting(false); setError("Select a project, enter a name and choose at least one knowledge base."); return;
+      notes.fail("editor", "Select a project, enter a name and choose at least one knowledge base."); return;
     }
-    void run("Saving and indexing…", async () => {
+    void run("editor", "Saving and indexing…", async () => {
       const data = await request<Rag>(saved ? route(saved.id) : path, {
         method: saved ? "PUT" : "POST",
         body: {...config, settings: {...settings, blocked_terms: terms(settings)}},
       });
-      setDraft(undefined); open(data.id);
+      setDraft(undefined); if (onScreen.current) open(data.id);
     });
   }
   function test(kind: "preview" | "query") {
     if (!saved) return;
-    void run(kind === "preview" ? "Rendering preview…" : "Retrieving evidence…", async () => {
+    void run("question", kind === "preview" ? "Rendering preview…" : "Retrieving evidence…", async () => {
       const response = await request<Result>(route(saved.id) + "/" + kind, {method: "POST", body: {
         question, ...(kind === "preview" && {settings: {...settings, blocked_terms: terms(settings)}}),
       }});
       show(response);
-    }, true);
+    }, false);
   }
   return <div className="resource-detail rag-view" aria-busy={!!busy}>
     <div className="toolbar">
       <button disabled={!!busy} onClick={() => { if (!dirty || window.confirm("Discard unsaved changes?")) open(""); }}>All RAGs</button>
       <h2>{saved?.name || "New RAG"}</h2>
-      {saved && <span className="team-muted">Revision {saved.revision} · {saved.status} · {chunkCount(saved.chunks, "local ")}</span>}
+      {saved && <span className="team-muted">Revision {saved.revision} · {statusText(saved.status)} · {chunkCount(saved.chunks, "local ")}</span>}
     </div>
     {!writable && <p>Read-only access</p>}
-    <Feedback error={(!testing && error) || (changed ? "The saved revision changed. Discard edits and review the latest settings." : "")} message={testing ? "" : busy}/>
-    {busy && !testing && <progress aria-label={busy}/>}
     <div className="rag-layout">
       <div className="resource-detail">
         <fieldset disabled={locked || !writable || uploading} className="panel action-form">
@@ -150,7 +159,7 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
             <label className="field">RAG name<input required maxLength={80} value={config.name} onChange={e => change({name: e.target.value})}/></label>
           </div>
           <p className="team-muted">Choose up to eight bases. Local sources belong only to this RAG. External bases search pre-indexed content with configured embeddings.</p>
-          {bases.map(b => <div key={b.id} className="rag-base">
+          {bases.map(b => <Fragment key={b.id}><div className="rag-base">
             <label className="rag-option"><input type="checkbox" checked={ids.includes(b.id)}
               disabled={ids.includes(b.id) ? saved?.sources?.some(s => s.knowledge_base_id === b.id) : ids.length >= 8 || (b.backend !== "local" && !library.embedding_available)}
               onChange={e => change({knowledge_base_ids: e.target.checked ? [...ids, b.id] : ids.filter(id => id !== b.id)})}/>
@@ -158,42 +167,44 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
             </label>
             {b.backend === "local" && !ids.includes(b.id) && !saved?.knowledge_base_ids.includes(b.id) &&
               <button onClick={() => {
-                if (window.confirm("Delete the unused local base “" + b.name + "” from this project?")) void run("Deleting base…", async () => {
+                if (window.confirm("Delete the unused local base “" + b.name + "” from this project?")) void run("base:" + b.id, "Deleting base…", async () => {
                   await request(path + "/bases/" + encodeURIComponent(b.id), {method: "DELETE"});
                 });
               }}>Delete base</button>}
-          </div>)}
+          </div>{note("base:" + b.id)}</Fragment>)}
           {saved?.sources?.length ? <small>Remove a base’s sources before deselecting it.</small> : null}
           {writable && <div className="rag-inline">
-            <label className="field">New local base<input placeholder="e.g. Team handbook" maxLength={80} value={baseName} onChange={e => setBaseName(e.target.value)}/></label>
-            <button disabled={!config.project_id || !baseName.trim() || ids.length >= 8} onClick={() => void run("Creating base…", async () => {
+            <label className="field">New local base<input placeholder="e.g. Team handbook" maxLength={80} value={baseName} onChange={e => { notes.clear("base"); setBaseName(e.target.value); }}/></label>
+            <button disabled={!config.project_id || !baseName.trim() || ids.length >= 8} onClick={() => void run("base", "Creating base…", async () => {
               const b = await request<Base>(path + "/bases", {method: "POST", body: {name: baseName, project_id: config.project_id}});
               change({knowledge_base_ids: [...ids, b.id]}); setBaseName("");
             })}>Create &amp; select</button>
           </div>}
+          {note("base")}
         </fieldset>
         <SettingsPanel settings={settings} tune={tune} disabled={locked || !writable || uploading} model={library.model_available} defaults={library.defaults}/>
         {writable && <div className="button-row">
           <button className="primary" disabled={locked || uploading || !!changed || !!baseName || (!!saved && !draft)} onClick={save}>{saved ? "Save & reindex" : "Create RAG"}</button>
-          {(draft || baseName) && <button disabled={locked} onClick={() => {setDraft(undefined); setBaseName(""); show(undefined); setError("");}}>Discard edits</button>}
+          {(draft || baseName) && <button disabled={locked} onClick={() => {setDraft(undefined); setBaseName(""); show(undefined); notes.clear("editor", "base");}}>Discard edits</button>}
         </div>}
+        {changed && <Feedback error="The saved revision changed. Discard edits and review the latest settings."/>}
+        {note("editor")}
       </div>
       <div className="resource-detail">
         {saved ? <>
           <SourcePanel saved={saved} local={local} locked={locked || !!draft || !!baseName} writable={writable}
-            setUploading={setUploading} run={run} url={route(saved.id)}/>
+            setUploading={setUploading} run={run} note={note} clear={notes.clear} url={route(saved.id)}/>
           <section className="panel action-form">
             <h3>Test retrieval</h3>
             {writable && <>
               <label className="field">Question<textarea rows={3} maxLength={4000} value={question} disabled={locked}
-                onChange={e => { ask(e.target.value); show(undefined); }}/></label>
+                onChange={e => { ask(e.target.value); show(undefined); notes.clear("question"); }}/></label>
               <div className="button-row">
                 <button disabled={locked || uploading || !!changed || !question.trim()} onClick={() => test("preview")}>Preview prompts</button>
                 <button className="primary" disabled={locked || dirty || unavailable || !question.trim() || !["ready","configured"].includes(saved.status)} onClick={() => test("query")}>Ask RAG</button>
               </div>
+              {note("question")}
               <p className="team-muted">{dirty ? "Save changes before querying. Preview uses draft settings and saved evidence." : "Preview renders both roles without calling a generation model."}</p>
-              {testing && <Feedback error={error} message={busy}/>}
-              {testing && busy && <progress aria-label={busy}/>}
               {result && <Answer result={result} bases={bases} mode={settings.mode}/>}
             </>}
           </section>
@@ -202,11 +213,12 @@ function Editor({library, saved, project, writable, open, reload, refreshing}: {
             <p className="team-muted">Removes its settings, uploaded sources and local index. Shared bases and external data remain.</p>
             <div className="button-row">
               <button className="danger" disabled={locked || dirty} onClick={() => {
-                if (window.confirm("Delete this RAG, its uploaded sources and local index? Shared bases and external data remain.")) void run("Deleting RAG…", async () => {
-                  await request(route(saved.id), {method: "DELETE"}); open("");
+                if (window.confirm("Delete this RAG, its uploaded sources and local index? Shared bases and external data remain.")) void run("delete", "Deleting RAG…", async () => {
+                  await request(route(saved.id), {method: "DELETE"}); if (onScreen.current) open("");
                 });
               }}>Delete RAG</button>
             </div>
+            {note("delete")}
           </section>}
         </> : <section className="panel action-form">
           <h3>From source to answer</h3>

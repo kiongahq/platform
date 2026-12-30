@@ -1,12 +1,16 @@
 package httpapi
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -158,6 +162,7 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 		} `json:"recovery"`
 		Plan             json.RawMessage `json:"plan"`
 		TeamID           string          `json:"team_id"`
+		TeamRevision     *int            `json:"team_revision"`
 		Input            string          `json:"input"`
 		AllowSideEffects bool            `json:"allow_side_effects"`
 		IdempotencyKey   string          `json:"idempotency_key"`
@@ -199,6 +204,11 @@ func (s *Server) createTeamRun(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, s.teamRunDetail(r, prior))
 			return
 		}
+	}
+	// A plan names members. Its author must have seen the team it runs with.
+	if req.TeamRevision != nil && *req.TeamRevision != team.Revision {
+		writeError(w, 409, "team_changed", "This team was changed since you opened it. Check its members and your plan, then start again.")
+		return
 	}
 	snapshot, issues := s.buildSnapshot(team)
 	if len(issues) > 0 {
@@ -416,11 +426,24 @@ func (s *Server) teamRunDetail(r *http.Request, run agentteam.Run) teamRunView {
 	return view
 }
 
+const teamRunListLimit = 200
+
+// hiddenRuns says how many runs of one project a list left out because the
+// caller may not search a knowledge base they use. It never says which.
+type hiddenRuns struct {
+	ProjectID string `json:"project_id"`
+	Count     int    `json:"count"`
+}
+
 func (s *Server) teamRuns(w http.ResponseWriter, r *http.Request) {
 	teamID, projectID := r.URL.Query().Get("team_id"), r.URL.Query().Get("project_id")
-	items := []agentteam.Run{}
+	items, unreadable := []agentteam.Run{}, []agentteam.Run{}
 	for _, run := range store.ListDocs[agentteam.Run](s.store, teamRunKind) {
-		if !s.canReadRun(r, run) || (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
+		if (teamID != "" && run.TeamID != teamID) || (projectID != "" && run.ProjectID != projectID) {
+			continue
+		}
+		if !s.canReadRun(r, run) {
+			unreadable = append(unreadable, run)
 			continue
 		}
 		run.Verification = nil
@@ -429,15 +452,43 @@ func (s *Server) teamRuns(w http.ResponseWriter, r *http.Request) {
 		items = append(items, run)
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
-	if len(items) > 200 {
-		items = items[:200]
+	// Runs older than a full list are left out because of its length, not
+	// because of their knowledge, so they are not counted as hidden.
+	var oldest time.Time
+	if len(items) > teamRunListLimit {
+		items = items[:teamRunListLimit]
+		oldest = items[teamRunListLimit-1].CreatedAt
 	}
 	for i := range items {
 		if !items[i].Terminal() {
 			items[i].Usage = sumUsage(teamWorkers(s.store, items[i]))
 		}
 	}
-	writeJSON(w, 200, map[string]any{"items": items})
+	writeJSON(w, 200, map[string]any{"items": items, "hidden": s.countHiddenRuns(principal(r), teamID, unreadable, oldest)})
+}
+
+// countHiddenRuns covers only projects the caller can see. With a team filter
+// the caller must also be able to read that team, so an unreadable team answers
+// like one that does not exist.
+func (s *Server) countHiddenRuns(p auth.Principal, teamID string, runs []agentteam.Run, oldest time.Time) []hiddenRuns {
+	hidden := []hiddenRuns{}
+	if teamID != "" {
+		team, err := store.GetDoc[agentTeamDoc](s.store, agentTeamKind, teamID)
+		if err != nil || !projectAllowed(s.store, p, team.ProjectID) {
+			return hidden
+		}
+	}
+	counts := map[string]int{}
+	for _, run := range runs {
+		if projectAllowed(s.store, p, run.ProjectID) && !run.CreatedAt.Before(oldest) {
+			counts[run.ProjectID]++
+		}
+	}
+	for project, count := range counts {
+		hidden = append(hidden, hiddenRuns{project, count})
+	}
+	sort.Slice(hidden, func(i, j int) bool { return hidden[i].ProjectID < hidden[j].ProjectID })
+	return hidden
 }
 
 func (s *Server) teamRun(w http.ResponseWriter, r *http.Request) {
@@ -477,31 +528,76 @@ func workerView(worker agentteam.Worker, withTranscript bool) agentteam.Worker {
 	return worker
 }
 
-// redactArguments keeps arguments valid JSON: redacting raw text could cut a string.
+// redactArguments masks secrets value by value. The result is valid JSON and
+// final: a pattern over the whole text would take the end of one value for
+// another, and could hide an argument from the person who approves the call.
+// Numbers and characters such as & stay as the agent wrote them.
 func redactArguments(raw json.RawMessage) json.RawMessage {
 	var value any
-	if json.Unmarshal(raw, &value) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
 		return json.RawMessage(`{}`)
 	}
-	out, err := json.Marshal(redactValue(value))
-	if err != nil {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if encoder.Encode(redactValue(value)) != nil {
 		return json.RawMessage(`{}`)
 	}
-	return out
+	return json.RawMessage(bytes.TrimSpace(out.Bytes()))
+}
+
+func plainValue(key string, value any) bool {
+	switch typed := value.(type) {
+	case nil, bool:
+		return true
+	case json.Number:
+		return redact.Plain(key, typed.String())
+	}
+	return false
 }
 
 func redactValue(value any) any {
 	switch typed := value.(type) {
 	case string:
-		return redact.String(typed)
+		return redact.Shown(typed)
+	case json.Number:
+		if text := typed.String(); redact.String(text) != text {
+			return redact.Mask
+		}
 	case []any:
-		for i := range typed {
-			typed[i] = redactValue(typed[i])
-		}
+		redact.Arguments(typed, redactValue)
 	case map[string]any:
-		for key := range typed {
-			typed[key] = redactValue(typed[key])
+		out, same := make(map[string]any, len(typed)), map[string]int{}
+		for _, key := range slices.Sorted(maps.Keys(typed)) {
+			item, field, secret := typed[key], key, redact.Key(key)
+			// {"name": "DB_PASSWORD", "value": "..."}, as in lists of headers
+			// and of environment variables.
+			if strings.EqualFold(key, "value") {
+				for _, label := range []string{"name", "key", "header"} {
+					if name, _ := typed[label].(string); redact.Key(name) {
+						field, secret = name, true
+					}
+				}
+			}
+			// The whole value goes, whatever it contains.
+			if secret && !plainValue(field, item) {
+				item = redact.Mask
+			} else {
+				item = redactValue(item)
+			}
+			// A name can hold a secret too. No argument may disappear when two
+			// masked names are the same.
+			masked := redact.String(key)
+			name := masked
+			for _, taken := out[name]; taken; _, taken = out[name] {
+				same[masked]++
+				name = fmt.Sprint(masked, " ", same[masked]+1)
+			}
+			out[name] = item
 		}
+		return out
 	}
 	return value
 }

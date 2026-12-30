@@ -43,6 +43,9 @@ type Documents interface {
 	// made with ChangeDocument run one after the other, so every change that
 	// can break the rule has to use it. check must not call the store.
 	ChangeDocument(kind, id string, check func([]json.RawMessage) error, fn func(json.RawMessage) (any, error), action, actor string) (json.RawMessage, error)
+	// DeleteDocumentIf also asks still, with the current value and while the
+	// row is locked. When that returns an error, nothing is deleted.
+	DeleteDocumentIf(kind, id string, still func(current json.RawMessage) error, action, actor string) error
 }
 
 // Document is a stored document with its place. Unlike a field of the payload,
@@ -317,8 +320,19 @@ func (s *Store) updateDocument(ctx context.Context, kind, id string, fn func(jso
 }
 
 func (s *Store) DeleteDocument(kind, id, action, actor string) error {
+	return s.DeleteDocumentIf(kind, id, func(json.RawMessage) error { return nil }, action, actor)
+}
+
+func (s *Store) DeleteDocumentIf(kind, id string, still func(current json.RawMessage) error, action, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	current, ok := s.data.Documents[kind][id]
+	if !ok {
+		return ErrNotFound
+	}
+	if err := still(slices.Clone(current.Payload)); err != nil {
+		return err
+	}
 	return s.deleteDocument(kind, id, action, actor)
 }
 
@@ -551,12 +565,33 @@ func (p *Postgres) updateDocumentTx(ctx context.Context, tx pgx.Tx, kind, resour
 }
 
 func (p *Postgres) DeleteDocument(kind, resourceID, action, actor string) error {
+	return p.deleteDocument(kind, resourceID, nil, action, actor)
+}
+
+func (p *Postgres) DeleteDocumentIf(kind, resourceID string, still func(current json.RawMessage) error, action, actor string) error {
+	return p.deleteDocument(kind, resourceID, still, action, actor)
+}
+
+func (p *Postgres) deleteDocument(kind, resourceID string, still func(current json.RawMessage) error, action, actor string) error {
 	ctx := context.Background()
 	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if still != nil {
+		var current []byte
+		err = tx.QueryRow(ctx, `SELECT payload FROM platform_resources WHERE tenant_id=$1 AND kind=$2 AND id=$3 FOR UPDATE`, p.tenant, kind, resourceID).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err = still(current); err != nil {
+			return err
+		}
+	}
 	if err := p.deleteDocumentTx(ctx, tx, kind, resourceID, action, actor); err != nil {
 		return err
 	}

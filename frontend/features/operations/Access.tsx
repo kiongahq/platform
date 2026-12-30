@@ -1,19 +1,25 @@
 "use client";
+import { TabPanel, Tabs } from "@/components/ui/Tabs";
 import { AccessGuide } from "@/components/console/AccessGuide";
 import { Select } from "@/components/ui/Select";
 import { CodeEditor } from "@/components/ui/CodeEditor";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { request } from "@/lib/api";
+import { FormLock, useHeldFocus, usePlacedFeedback, useRowKeys } from "@/features/shared/View";
+import { useOnScreen } from "@/lib/lateFailure";
+import { serviceLabel } from "@/lib/navigation";
 import {
   csv,
   date,
   Detail,
   encode,
   Facts,
+  failureDetails,
   Form,
   items,
   Modal,
   option,
+  projectNames,
   services,
   State,
   Status,
@@ -40,7 +46,7 @@ const userFields: Field[] = [
     name: "services",
     label: "Assigned services",
     type: "multiselect",
-    options: services.map(option),
+    options: services.map((value) => ({ value, label: serviceLabel(value) })),
   },
   { name: "project_ids", label: "Assigned projects", type: "multiselect" },
   { name: "storage_gb", label: "Storage GB", type: "number", min: 0 },
@@ -75,12 +81,21 @@ function accessSaved(subject: string, body: RecordData) {
     : "no services";
   return `Access saved for ${who}: role ${body.role}, ${services}, ${body.disabled ? "suspended" : "active"}.`;
 }
+/** The gateway checks no grant or capacity for these roles. See the quota checks
+ * in go/internal/httpapi/access.go. */
+const unlimited = (row: RecordData) => ["admin", "operator"].includes(row.role);
+/** The fields that a resource profile decides. */
+const ALLOCATION = [
+  "storage_gb", "vcpus", "memory_gb", "gpus", "gpu_type",
+  "max_vms", "max_projects", "max_runs", "max_functions",
+];
 export function Access({ identity }: OperationsProps) {
   const users = useResource("/api/v1/admin/users"),
     requests = useResource("/api/v1/admin/access-requests"),
     profiles = useResource("/api/v1/admin/resource-profiles"),
     projects = useResource("/api/v1/project-options"),
     buckets = useResource("/api/v1/storage/buckets");
+  const projectName = projectNames(projects.data);
   const listedBuckets: string[] = (buckets.data?.buckets || []).map(
     (item: RecordData) => item.name,
   );
@@ -114,6 +129,8 @@ export function Access({ identity }: OperationsProps) {
   const [tab, setTab] = useState("users"),
     [edit, setEdit] = useState<RecordData | null>(null),
     [profile, setProfile] = useState("custom"),
+    // What was typed for the account in the dialog.
+    typed = useRef<{ of: unknown; values: RecordData }>({ of: null, values: {} }),
     [reject, setReject] = useState<RecordData | null>(null),
     [saved, setSaved] = useState("");
   const action = useAction(() => {
@@ -143,31 +160,27 @@ export function Access({ identity }: OperationsProps) {
   return (
     <>
       <AccessGuide />
-      <div className="tabs" role="tablist" aria-label="Access management">
-        {["users", "groups", "policies", "attachments", "simulator"].map(
-          (value) => (
-            <button
-              role="tab"
-              key={value}
-              aria-selected={value === tab}
-              onClick={() => {
-                setTab(value);
-                const url = new URL(location.href);
-                url.searchParams.set("tab", value);
-                history.replaceState(null, "", url);
-              }}
-            >
-              {value[0].toUpperCase() + value.slice(1)}
-            </button>
-          ),
+      <Tabs
+        label="Access management"
+        panel="access-panel"
+        tabs={["users", "groups", "policies", "attachments", "simulator"].map(
+          (value) => [value, value[0].toUpperCase() + value.slice(1)],
         )}
-      </div>
+        value={tab}
+        onChange={(value) => {
+          setTab(value);
+          const url = new URL(location.href);
+          url.searchParams.set("tab", value);
+          history.replaceState(null, "", url);
+        }}
+      />
       {action.feedback}
       {saved && (
         <p className="feedback" role="status">
           {saved}
         </p>
       )}
+      <TabPanel id="access-panel" value={tab}>
       {tab === "users" ? (
         <>
           <section className="panel">
@@ -180,6 +193,7 @@ export function Access({ identity }: OperationsProps) {
             <State {...users} retry={users.reload}>
               <Table
                 rows={items(users.data)}
+                note={(row) => action.feedbackAt(row.subject)}
                 columns={[
                   {
                     key: "email",
@@ -195,18 +209,26 @@ export function Access({ identity }: OperationsProps) {
                   {
                     key: "services",
                     label: "Services",
-                    render: (row) => (row.services || []).join(", "),
+                    render: (row) =>
+                      unlimited(row)
+                        ? "Every service"
+                        : (row.services || []).map(serviceLabel).join(", "),
                   },
                   {
                     key: "project_ids",
                     label: "Projects",
-                    render: (row) => (row.project_ids || []).join(", "),
+                    render: (row) =>
+                      unlimited(row)
+                        ? "Every project"
+                        : (row.project_ids || []).map(projectName).join(", "),
                   },
                   {
                     key: "compute",
                     label: "Capacity",
                     render: (row) =>
-                      `${row.compute?.vcpus || 0} vCPU, ${row.compute?.memory_gb || 0} GB RAM, ${row.storage?.size_gb || 0} GB storage`,
+                      unlimited(row)
+                        ? "No limits apply"
+                        : `${row.compute?.vcpus || 0} vCPU, ${row.compute?.memory_gb || 0} GB RAM, ${row.storage?.size_gb || 0} GB storage`,
                   },
                   {
                     key: "disabled",
@@ -248,7 +270,7 @@ export function Access({ identity }: OperationsProps) {
                                   `/api/v1/admin/users/${encode(row.subject)}/local-password`,
                                   { method: "DELETE" },
                                 ).catch(() => {});
-                            }, "Access revoked.")
+                            }, "Access revoked.", row.subject)
                             .catch(() => {});
                       }}
                     >
@@ -269,7 +291,7 @@ export function Access({ identity }: OperationsProps) {
                   {
                     key: "requested_services",
                     label: "Requested services",
-                    render: (row) => (row.requested_services || []).join(", "),
+                    render: (row) => (row.requested_services || []).map(serviceLabel).join(", "),
                   },
                   { key: "reason", label: "Reason" },
                   {
@@ -311,6 +333,7 @@ export function Access({ identity }: OperationsProps) {
       ) : (
         <IAM tab={tab} />
       )}
+      </TabPanel>
       {edit && (
         <Modal
           title={edit.subject ? `Provision ${edit.subject}` : "Provision user"}
@@ -363,10 +386,17 @@ export function Access({ identity }: OperationsProps) {
               max_runs: compute.max_concurrent_runs ?? 1,
               max_functions: compute.max_functions ?? 3,
               disabled: !!edit.disabled,
+              // Another profile changes the allocation, not the rest of the form.
+              ...Object.fromEntries(
+                Object.entries(typed.current.of === edit ? typed.current.values : {})
+                  .filter(([name]) => !ALLOCATION.includes(name)),
+              ),
             };
             return (
               <Form
-                key={profile}
+                // The profiles can arrive after the dialog opened.
+                key={`${profile}:${profile !== "custom" && preset ? "known" : ""}`}
+                onChange={(values) => { typed.current = { of: edit, values }; }}
                 fields={userFields
                   .filter(
                     (field) =>
@@ -382,17 +412,7 @@ export function Access({ identity }: OperationsProps) {
                           (row) => row.subject === edit.subject,
                         )) ||
                       (profile !== "custom" &&
-                        [
-                          "storage_gb",
-                          "vcpus",
-                          "memory_gb",
-                          "gpus",
-                          "gpu_type",
-                          "max_vms",
-                          "max_projects",
-                          "max_runs",
-                          "max_functions",
-                        ].includes(field.name)),
+                        ALLOCATION.includes(field.name)),
                   }))}
                 initial={initial}
                 submit="Save access"
@@ -454,10 +474,10 @@ export function Access({ identity }: OperationsProps) {
                     done.push("Access request approved.");
                   }
                   setSaved(done.join(" "));
-                  setEdit(null);
                   users.reload();
                   requests.reload();
                 }}
+                onDone={() => setEdit(null)}
               />
             );
           })()}
@@ -484,9 +504,9 @@ export function Access({ identity }: OperationsProps) {
                   body: { status: "rejected", note: value.note },
                 },
               );
-              setReject(null);
               requests.reload();
             }}
+            onDone={() => setReject(null)}
           />
         </Modal>
       )}
@@ -497,24 +517,23 @@ export function Access({ identity }: OperationsProps) {
 function IAM({ tab }: { tab: string }) {
   const groups = useResource("/api/v1/admin/iam/groups"),
     policies = useResource("/api/v1/admin/iam/policies"),
-    attachments = useResource("/api/v1/admin/iam/attachments"),
-    catalog = useResource("/api/v1/iam/catalog");
-  const [group, setGroup] = useState<RecordData | null>(null),
-    [policy, setPolicy] = useState<RecordData | null>(null),
-    [history, setHistory] = useState<RecordData[] | null>(null),
-    [selectedPolicy, setSelectedPolicy] = useState<RecordData | null>(null),
-    [explanation, setExplanation] = useState<RecordData | null>(null),
-    [effective, setEffective] = useState<RecordData | null>(null),
-    [askedAction, setAskedAction] = useState("");
+    attachments = useResource("/api/v1/admin/iam/attachments");
+  // One dialog at a time. A history that arrives late never replaces an open one.
+  const [dialog, setDialog] = useState<{
+      kind: "group" | "policy" | "view";
+      item: RecordData;
+      history?: RecordData[];
+    } | null>(null);
   const action = useAction(() => {
     groups.reload();
     policies.reload();
     attachments.reload();
-  });
-  const actions: RecordData[] = catalog.data?.actions || [];
-  // The form starts with the first action.
-  const asked =
-    actions.find((item) => item.action === askedAction) || actions[0];
+  }, tab);
+  const close = () => setDialog(null),
+    group = dialog?.kind === "group" ? dialog.item : null,
+    policy = dialog?.kind === "policy" ? dialog.item : null,
+    selectedPolicy = dialog?.kind === "view" ? dialog.item : null,
+    history = dialog?.history;
   return (
     <>
       {action.feedback}
@@ -522,13 +541,14 @@ function IAM({ tab }: { tab: string }) {
         <section className="panel">
           <header className="page-header">
             <h2>Groups</h2>
-            <button className="primary" onClick={() => setGroup({})}>
+            <button className="primary" onClick={() => setDialog({ kind: "group", item: {} })}>
               New group
             </button>
           </header>
           <State {...groups} retry={groups.reload}>
             <Table
               rows={items(groups.data)}
+              note={(row) => action.feedbackAt(row.id)}
               columns={[
                 { key: "name", label: "Group" },
                 { key: "id", label: "ID" },
@@ -558,9 +578,10 @@ function IAM({ tab }: { tab: string }) {
               ]}
               actions={(row) => (
                 <>
-                  <button onClick={() => setGroup(row)}>Edit</button>
+                  <button onClick={() => setDialog({ kind: "group", item: row })}>Edit</button>
                   <button
                     className="danger"
+                    disabled={action.busy}
                     onClick={() => {
                       if (
                         window.confirm(
@@ -575,6 +596,7 @@ function IAM({ tab }: { tab: string }) {
                                 { method: "DELETE" },
                               ),
                             "Group deleted.",
+                            row.id,
                           )
                           .catch(() => {});
                     }}
@@ -591,13 +613,14 @@ function IAM({ tab }: { tab: string }) {
         <section className="panel">
           <header className="page-header">
             <h2>Policies</h2>
-            <button className="primary" onClick={() => setPolicy({})}>
+            <button className="primary" onClick={() => setDialog({ kind: "policy", item: {} })}>
               New policy
             </button>
           </header>
           <State {...policies} retry={policies.reload}>
             <Table
               rows={items(policies.data)}
+              note={(row) => action.feedbackAt(row.id)}
               columns={[
                 { key: "name", label: "Policy" },
                 { key: "id", label: "ID" },
@@ -619,7 +642,7 @@ function IAM({ tab }: { tab: string }) {
                 <>
                   <button
                     onClick={() =>
-                      row.managed ? setSelectedPolicy(row) : setPolicy(row)
+                      setDialog({ kind: row.managed ? "view" : "policy", item: row })
                     }
                   >
                     {row.managed ? "View" : "Edit"}
@@ -627,26 +650,26 @@ function IAM({ tab }: { tab: string }) {
                   {!row.managed && (
                     <>
                       <button
+                        disabled={action.busy}
                         onClick={() =>
-                          void action
-                            .run(
-                              () =>
-                                request<RecordData>(
-                                  `/api/v1/admin/iam/policies/${encode(row.id)}/revisions`,
-                                ),
-                              "History loaded.",
-                            )
-                            .then((value) => {
-                              setSelectedPolicy(row);
-                              setHistory(items(value));
-                            })
-                            .catch(() => {})
+                          void action.read(
+                            () =>
+                              request<RecordData>(
+                                `/api/v1/admin/iam/policies/${encode(row.id)}/revisions`,
+                              ),
+                            row.id,
+                            (value) =>
+                              setDialog(
+                                (open) => open ?? { kind: "view", item: row, history: items(value) },
+                              ),
+                          )
                         }
                       >
                         History
                       </button>
                       <button
                         className="danger"
+                        disabled={action.busy}
                         onClick={() => {
                           if (
                             window.confirm(
@@ -661,6 +684,7 @@ function IAM({ tab }: { tab: string }) {
                                     { method: "DELETE" },
                                   ),
                                 "Policy deleted.",
+                                row.id,
                               )
                               .catch(() => {});
                         }}
@@ -717,6 +741,7 @@ function IAM({ tab }: { tab: string }) {
           <State {...attachments} retry={attachments.reload}>
             <Table
               rows={items(attachments.data)}
+              note={(row) => action.feedbackAt(row.id)}
               columns={[
                 { key: "policy_id", label: "Policy" },
                 { key: "principal_type", label: "Principal type" },
@@ -731,6 +756,7 @@ function IAM({ tab }: { tab: string }) {
               actions={(row) => (
                 <button
                   className="danger"
+                  disabled={action.busy}
                   onClick={() => {
                     if (
                       window.confirm(
@@ -745,6 +771,7 @@ function IAM({ tab }: { tab: string }) {
                               { method: "DELETE" },
                             ),
                           "Policy detached.",
+                          row.id,
                         )
                         .catch(() => {});
                   }}
@@ -756,83 +783,11 @@ function IAM({ tab }: { tab: string }) {
           </State>
         </section>
       )}
-      {tab === "simulator" && (
-        <section className="panel">
-          <h2>Access simulator</h2>
-          <p>
-            Evaluate an action and resource using effective role, group and
-            policy bindings, and the limits outside the policies: assigned
-            services and projects, granted buckets and quotas.
-          </p>
-          <Form
-            fields={[
-              {
-                name: "action",
-                label: "Action",
-                type: "select",
-                required: true,
-                options: actions.map((item) => ({
-                  value: item.action,
-                  label: item.action,
-                })),
-                help: asked?.description,
-              },
-              {
-                name: "resource",
-                label: "Resource",
-                required: true,
-                help: asked?.resource && `Written as ${asked.resource}`,
-              },
-              {
-                name: "principal",
-                label: "Account subject",
-                help: "Empty evaluates the current caller.",
-              },
-              { name: "ip", label: "Source IP address" },
-              {
-                name: "resource_profile",
-                label: "Resource profile",
-                type: "select",
-                options: [
-                  { value: "", label: "Caller's profile" },
-                  ...(catalog.data?.profiles || []).map(option),
-                ],
-              },
-            ]}
-            submit="Explain access"
-            onChange={(value) => setAskedAction(value.action)}
-            onSubmit={async (value) => {
-              const query = new URLSearchParams(
-                Object.entries(value)
-                  .filter(([, value]) => !!value)
-                  .map(([key, value]) => [key, String(value)]),
-              );
-              const result = await request<RecordData>(
-                `/api/v1/iam/explain?${query}`,
-              );
-              setExplanation(result);
-              setEffective(
-                await request<RecordData>(
-                  `/api/v1/iam/effective${value.principal ? `?principal=${encode(value.principal)}` : ""}`,
-                ),
-              );
-            }}
-          />
-          {explanation && (
-            <>
-              <h3>Decision</h3>
-              <AccessDecision value={explanation} />
-              <Facts value={explanation} />
-              <h3>Effective policies</h3>
-              <Detail value={effective} />
-            </>
-          )}
-        </section>
-      )}
+      {tab === "simulator" && <Simulator />}
       {group && (
         <Modal
           title={group.id ? `Edit ${group.name}` : "New group"}
-          onClose={() => setGroup(null)}
+          onClose={close}
         >
           <Form
             initial={{
@@ -865,29 +820,23 @@ function IAM({ tab }: { tab: string }) {
                   : "/api/v1/admin/iam/groups",
                 { method: group.id ? "PUT" : "POST", body },
               );
-              setGroup(null);
               groups.reload();
             }}
+            onDone={close}
           />
         </Modal>
       )}
       {policy && (
         <PolicyEditor
           policy={policy}
-          onClose={() => setPolicy(null)}
-          onSaved={() => {
-            setPolicy(null);
-            policies.reload();
-          }}
+          onClose={close}
+          onSaved={policies.reload}
         />
       )}
       {selectedPolicy && (
         <Modal
           title={history ? "Policy revision history" : selectedPolicy.name}
-          onClose={() => {
-            setSelectedPolicy(null);
-            setHistory(null);
-          }}
+          onClose={close}
         >
           {history ? (
             history.map((revision) => (
@@ -898,16 +847,17 @@ function IAM({ tab }: { tab: string }) {
                 </summary>
                 <Detail value={revision.policy} />
                 <button
-                  onClick={() => {
-                    setPolicy({
-                      ...selectedPolicy,
-                      ...revision.policy,
-                      version: selectedPolicy.version,
-                      id: selectedPolicy.id,
-                    });
-                    setHistory(null);
-                    setSelectedPolicy(null);
-                  }}
+                  onClick={() =>
+                    setDialog({
+                      kind: "policy",
+                      item: {
+                        ...selectedPolicy,
+                        ...revision.policy,
+                        version: selectedPolicy.version,
+                        id: selectedPolicy.id,
+                      },
+                    })
+                  }
                 >
                   Load into editor
                 </button>
@@ -928,6 +878,102 @@ function IAM({ tab }: { tab: string }) {
   );
 }
 
+/** Explains one access at a time. The decision and the effective policies arrive
+ * together with the question they answer, and leave when the tab does. */
+function Simulator() {
+  const catalog = useResource("/api/v1/iam/catalog");
+  const [askedAction, setAskedAction] = useState("");
+  const actions: RecordData[] = catalog.data?.actions || [];
+  // The form starts with the first action.
+  const asked =
+    actions.find((item) => item.action === askedAction) || actions[0];
+  const [answer, setAnswer] = useState<{
+    asked: RecordData;
+    explanation: RecordData;
+    effective: RecordData;
+  } | null>(null);
+  return (
+    <section className="panel">
+      <h2>Access simulator</h2>
+      <p>
+        Evaluate an action and resource using effective role, group and
+        policy bindings, and the limits outside the policies: assigned
+        services and projects, granted buckets and quotas.
+      </p>
+      <Form
+        fields={[
+          {
+            name: "action",
+            label: "Action",
+            type: "select",
+            required: true,
+            options: actions.map((item) => ({
+              value: item.action,
+              label: item.action,
+            })),
+            help: asked?.description,
+          },
+          {
+            name: "resource",
+            label: "Resource",
+            required: true,
+            help: asked?.resource && `Written as ${asked.resource}`,
+          },
+          {
+            name: "principal",
+            label: "Account subject",
+            help: "Empty evaluates the current caller.",
+          },
+          { name: "ip", label: "Source IP address" },
+          {
+            name: "resource_profile",
+            label: "Resource profile",
+            type: "select",
+            options: [
+              { value: "", label: "Caller's profile" },
+              ...(catalog.data?.profiles || []).map(option),
+            ],
+          },
+        ]}
+        submit="Explain access"
+        onChange={(value) => setAskedAction(value.action)}
+        onSubmit={async (value) => {
+          // The answer to the previous question is gone before the next is asked.
+          setAnswer(null);
+          const query = new URLSearchParams(
+            Object.entries(value)
+              .filter(([, value]) => !!value)
+              .map(([key, value]) => [key, String(value)]),
+          );
+          const [explanation, effective] = await Promise.all([
+            request<RecordData>(`/api/v1/iam/explain?${query}`),
+            request<RecordData>(
+              `/api/v1/iam/effective${value.principal ? `?principal=${encode(value.principal)}` : ""}`,
+            ),
+          ]);
+          setAnswer({ asked: value, explanation, effective });
+        }}
+      />
+      {answer && (
+        <>
+          <h3>Decision for {answer.asked.principal || "your account"}</h3>
+          <p>
+            {[
+              `${answer.asked.action} on ${answer.asked.resource}`,
+              answer.asked.ip && `from ${answer.asked.ip}`,
+              answer.asked.resource_profile && `with profile ${answer.asked.resource_profile}`,
+            ].filter(Boolean).join(", ")}
+          </p>
+          <AccessDecision value={answer.explanation} />
+          <Facts value={answer.explanation} />
+          <h3>Effective policies</h3>
+          <Detail value={answer.effective} />
+        </>
+      )}
+    </section>
+  );
+}
+
 function PolicyEditor({
   policy,
   onClose,
@@ -945,11 +991,13 @@ function PolicyEditor({
       policy.statements || [],
     ),
     [json, setJson] = useState(""),
-    [error, setError] = useState(""),
-    [details, setDetails] = useState<RecordData[]>([]),
     [busy, setBusy] = useState(false);
+  const rows = useRowKeys(statements.length);
+  useHeldFocus(busy);
+  const notes = usePlacedFeedback(),
+    onScreen = useOnScreen();
   function changeMode(next: string) {
-    setError("");
+    notes.clear();
     try {
       if (next === "json")
         setJson(JSON.stringify({ name, description, statements }, null, 2));
@@ -958,18 +1006,19 @@ function PolicyEditor({
         setName(draft.name || "");
         setDescription(draft.description || "");
         setStatements(draft.statements || []);
+        rows.reset();
       }
       setMode(next);
     } catch (error) {
-      setError(
+      notes.fail(
+        "",
         `Fix the JSON before switching to the form: ${(error as Error).message}`,
       );
     }
   }
   async function save(event: FormEvent) {
     event.preventDefault();
-    setError("");
-    setDetails([]);
+    notes.clear();
     setBusy(true);
     try {
       const draft =
@@ -988,10 +1037,9 @@ function PolicyEditor({
         { method: policy.id ? "PUT" : "POST", body },
       );
       onSaved();
-    } catch (error) {
-      const failure = error as any;
-      setError(failure.message);
-      setDetails(failure.body?.details || failure.details || []);
+      if (onScreen.current) onClose();
+    } catch (failure) {
+      notes.fail("", failure, failureDetails(failure));
     } finally {
       setBusy(false);
     }
@@ -1012,19 +1060,22 @@ function PolicyEditor({
     >
       <div className="tabs">
         <button
+          disabled={busy}
           aria-pressed={mode === "form"}
           onClick={() => mode !== "form" && changeMode("form")}
         >
           Form
         </button>
         <button
+          disabled={busy}
           aria-pressed={mode === "json"}
           onClick={() => mode !== "json" && changeMode("json")}
         >
           JSON
         </button>
       </div>
-      <form onSubmit={save} className="stack">
+      <form onSubmit={save} onChange={() => notes.clear()} className="stack" aria-busy={busy}>
+        <FormLock busy={busy}>
         <label>
           Policy ID
           <input
@@ -1062,7 +1113,7 @@ function PolicyEditor({
               />
             </label>
             {statements.map((statement, index) => (
-              <fieldset key={index}>
+              <fieldset key={rows.at(index)}>
                 <legend>Statement {index + 1}</legend>
                 <div className="form-grid">
                   <label>
@@ -1119,9 +1170,10 @@ function PolicyEditor({
                 <button
                   type="button"
                   className="danger"
-                  onClick={() =>
-                    setStatements((old) => old.filter((_, i) => i !== index))
-                  }
+                  onClick={() => {
+                    rows.remove(index);
+                    setStatements((old) => old.filter((_, i) => i !== index));
+                  }}
                 >
                   Remove statement
                 </button>
@@ -1140,20 +1192,8 @@ function PolicyEditor({
             </button>
           </>
         )}
-        {error && (
-          <p role="alert" className="feedback error">
-            {error}
-          </p>
-        )}
-        {details.length > 0 && (
-          <ul>
-            {details.map((detail, index) => (
-              <li key={index}>
-                <code>{detail.field}</code> {detail.message}
-              </li>
-            ))}
-          </ul>
-        )}
+        </FormLock>
+        {notes.at("")}
         <button disabled={busy} type="submit" className="primary">
           {busy ? "Saving…" : "Save policy"}
         </button>

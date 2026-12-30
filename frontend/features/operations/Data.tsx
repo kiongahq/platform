@@ -3,8 +3,10 @@ import { Icon } from "@/components/ui/Icon";
 import { storageHref } from "@/components/ui/StoragePath";
 import type { MouseEvent } from "react";
 import { CodeBlock } from "@/components/ui/CodeBlock";
+import { Revision } from "@/components/ui/Revision";
+import { valueLabel } from "@/lib/labels";
+import { duration } from "@/lib/measures";
 import { useEffect, useState } from "react";
-import { request } from "@/lib/api";
 import {
   can,
   date,
@@ -27,8 +29,7 @@ export function Features() {
   const views = useResource("/api/v1/features/views"),
     stores = useResource("/api/v1/features/stores");
   const [search, setSearch] = useState(""),
-    [selected, setSelected] = useState<RecordData | null>(null),
-    [history, setHistory] = useState<RecordData>({});
+    [selected, setSelected] = useState<RecordData | null>(null);
   useEffect(() => {
     const read = () =>
       setSearch(new URLSearchParams(location.search).get("q") || "");
@@ -36,24 +37,6 @@ export function Features() {
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, []);
-  async function open(view: RecordData) {
-    setSelected(view);
-    setHistory({});
-    const [versions, lineage] = await Promise.allSettled([
-      request(`/api/v1/features/${encode(view.name)}/versions`),
-      request(`/api/v1/features/${encode(view.name)}/lineage`),
-    ]);
-    setHistory({
-      versions:
-        versions.status === "fulfilled"
-          ? versions.value
-          : { error: versions.reason.message },
-      lineage:
-        lineage.status === "fulfilled"
-          ? lineage.value
-          : { error: lineage.reason.message },
-    });
-  }
   return (
     <>
       <label className="field">
@@ -123,7 +106,7 @@ export function Features() {
               },
             ]}
             actions={(row) => (
-              <button onClick={() => void open(row)}>Schema and lineage</button>
+              <button onClick={() => setSelected(row)}>Schema and lineage</button>
             )}
           />
         </State>
@@ -178,12 +161,23 @@ export function Features() {
               { key: "type", label: "Type" },
             ]}
           />
-          <h3>Versions</h3>
-          <Detail value={history.versions || "Loading…"} />
-          <h3>Lineage</h3>
-          <Detail value={history.lineage || "Loading…"} />
+          <FeatureHistory key={selected.name} name={selected.name} />
         </Modal>
       )}
+    </>
+  );
+}
+function FeatureHistory({ name }: { name: string }) {
+  const versions = useResource(`/api/v1/features/${encode(name)}/versions`),
+    lineage = useResource(`/api/v1/features/${encode(name)}/lineage`);
+  const shown = ({ data, error }: { data?: unknown; error: string }) =>
+    error ? { error } : (data ?? "Loading…");
+  return (
+    <>
+      <h3>Versions</h3>
+      <Detail value={shown(versions)} />
+      <h3>Lineage</h3>
+      <Detail value={shown(lineage)} />
     </>
   );
 }
@@ -370,7 +364,7 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
               columns={[
                 { key: "name", label: "Model" },
                 { key: "endpoint_url", label: "Endpoint" },
-                { key: "deployment_status", label: "Status" },
+                { key: "deployment_status", label: "Status", render: (row) => <Status value={row.deployment_status} /> },
               ]}
               actions={(row) => (
                 <button onClick={() => onNavigate("models", row.id)}>
@@ -408,10 +402,13 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
           <State {...preview} retry={preview.reload}>
             {preview.data && (
               <>
-                <p>
-                  {preview.data.content_type} · {preview.data.size} bytes{" "}
-                  {preview.data.truncated ? "· Preview truncated" : ""}
-                </p>
+                <Facts
+                  value={{
+                    content_type: preview.data.content_type,
+                    size: `${preview.data.size} bytes`,
+                    preview: preview.data.truncated ? "Truncated" : "Whole file",
+                  }}
+                />
                 <CodeBlock
                   filename={objectKey}
                   language={
@@ -446,9 +443,12 @@ export function Catalog() {
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, []);
+  const described = items(query.data).some(
+    (row) => Object.keys(row.metadata || {}).length > 0,
+  );
   return (
     <>
-      <div className="tabs" aria-label="Catalog kind">
+      <div className="tabs" role="group" aria-label="Catalog kind">
         {["", "model", "dataset", "feature", "agent", "tool", "prompt"].map((value) => (
           <button
             key={value}
@@ -462,7 +462,7 @@ export function Catalog() {
               historyReplace(url);
             }}
           >
-            {value || "All kinds"}
+            {value ? valueLabel(value) : "All kinds"}
           </button>
         ))}
       </div>
@@ -471,17 +471,21 @@ export function Catalog() {
           rows={items(query.data)}
           columns={[
             { key: "name", label: "Name" },
-            { key: "kind", label: "Kind" },
-            { key: "version", label: "Version" },
+            { key: "kind", label: "Kind", render: (row) => valueLabel(row.kind) },
+            {
+              key: "version",
+              label: "Version",
+              render: (row) => <Revision value={row.version} />,
+            },
             {
               key: "status",
               label: "Status",
               render: (row) => <Status value={row.status} />,
             },
-            {
+            ...(described ? [{
               key: "metadata",
               label: "Metadata",
-              render: (row) =>
+              render: (row: RecordData) =>
                 Array.isArray(row.metadata) ? (
                   row.metadata.join(", ")
                 ) : (
@@ -498,7 +502,7 @@ export function Catalog() {
                       ))}
                   </span>
                 ),
-            },
+            }] : []),
           ]}
           actions={(row) => (
             <button onClick={() => setSelected(row)}>Details</button>
@@ -558,7 +562,7 @@ export function Realtime({ identity, onNavigate }: OperationsProps) {
                 <Facts
                   value={{
                     events: stats.events,
-                    avg_latency_ms: stats.avg_latency_ms,
+                    average_latency: duration(stats.avg_latency_ms),
                     ...(demo.key === "fraud" ? { flagged: stats.flagged } : {}),
                     updated: date(stats.updated_at),
                   }}

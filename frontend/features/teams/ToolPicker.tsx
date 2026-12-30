@@ -1,9 +1,11 @@
 "use client";
+import { useEffect } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
 import { hasService, items, type Identity } from "@/lib/types";
 import type { ProjectResource, ToolGrant } from "./types";
+import { ShortId } from "./shared";
 import type { FieldErrors } from "./validation";
 
 type RefKind = "tool" | "connection" | "knowledge" | "dataset";
@@ -15,7 +17,7 @@ const SOURCES: Array<{
   none: string;
   service?: string;
 }> = [
-  { kind: "tool", label: "Registered tools", path: "/api/v1/tools", hint: "Each call needs a person's approval. A tool registered without a function returns tool_no_function.", none: "No registered tools in this project.", service: "catalog" },
+  { kind: "tool", label: "Registered tools", path: "/api/v1/tools", hint: "Each call needs a person's approval. A tool registered without a function cannot run, and the agent is told so.", none: "No registered tools in this project.", service: "catalog" },
   { kind: "connection", label: "API connections", path: "/api/v1/agent-api-connections", hint: "Each call needs a person's approval.", none: "No API connections in this project." },
   { kind: "knowledge", label: "Knowledge bases", path: "/api/v1/knowledge-bases?for=agents", hint: "Read-only search with a text query. Local entries show the base and RAG together. Only included sources in that pair are searched. Retrieved passages are shared with the team model.", none: "No knowledge bases in this project." },
   { kind: "dataset", label: "Datasets", path: "/api/v1/datasets", hint: "Read-only access.", none: "No datasets in this project." },
@@ -32,7 +34,7 @@ function ResourceGroup({
   identity,
   tools,
   disabled,
-  onLabel,
+  onNames,
   onChange,
 }: {
   source: (typeof SOURCES)[number];
@@ -40,7 +42,7 @@ function ResourceGroup({
   identity: Identity;
   tools: ToolGrant[];
   disabled?: boolean;
-  onLabel?: (key: string, name: string) => void;
+  onNames?: (names: Record<string, string>) => void;
   onChange: (tools: ToolGrant[]) => void;
 }) {
   const permitted = !source.service || hasService(identity, source.service);
@@ -53,6 +55,10 @@ function ResourceGroup({
         .map((item) => [refOf(source.kind, item), item]),
     ).values(),
   ];
+  useEffect(() => {
+    onNames?.(Object.fromEntries(items<ProjectResource>(query.data).flatMap((item) =>
+      inProject(item, project) && item.name ? [[source.kind + ":" + refOf(source.kind, item), item.name]] : [])));
+  }, [query.data, project, source.kind, onNames]);
   const refs = new Set(available.map((item) => refOf(source.kind, item)));
   const selected = tools.flatMap((tool) => (tool.kind === source.kind ? [tool.ref] : []));
   const toggle = (ref: string, checked: boolean) =>
@@ -89,14 +95,11 @@ function ResourceGroup({
                   type="checkbox"
                   disabled={disabled}
                   checked={selected.includes(ref)}
-                  onChange={(event) => {
-                    if (event.target.checked && item.name) onLabel?.(source.kind + ":" + ref, item.name);
-                    toggle(ref, event.target.checked);
-                  }}
+                  onChange={(event) => toggle(ref, event.target.checked)}
                 />
                 <span>
                   {item.name || ref}
-                  {source.kind !== "tool" && <small className="team-mono">{ref}</small>}
+                  {source.kind !== "tool" && <small><ShortId id={ref} /></small>}
                 </span>
               </label>
             );
@@ -114,7 +117,7 @@ function ResourceGroup({
                   onChange={(event) => toggle(ref, event.target.checked)}
                 />
                 <span>
-                  <span className="team-mono">{ref}</span>
+                  <ShortId id={ref} />
                   <small>Not available in this project</small>
                 </span>
               </label>
@@ -222,7 +225,7 @@ export function ToolPicker({
   tools,
   errors,
   disabled,
-  onLabel,
+  onNames,
   onChange,
 }: {
   simple?: boolean;
@@ -231,7 +234,7 @@ export function ToolPicker({
   tools: ToolGrant[];
   errors: FieldErrors;
   disabled?: boolean;
-  onLabel?: (key: string, name: string) => void;
+  onNames?: (names: Record<string, string>) => void;
   onChange: (tools: ToolGrant[]) => void;
 }) {
   const sandbox = tools.some((tool) => tool.kind === "sandbox");
@@ -266,7 +269,7 @@ export function ToolPicker({
           <ResourceGroup
             key={source.kind}
             source={source}
-            onLabel={onLabel}
+            onNames={onNames}
             project={project}
             identity={identity}
             tools={tools}

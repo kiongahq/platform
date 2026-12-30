@@ -169,7 +169,8 @@ visitors to sign-in. The install ships no marketing pages: set
 studio screen has a page route. Retired `.html` page URLs are unavailable.
 
 Kubernetes workloads (applications, functions, model deployments) are described
-in [docs/kubernetes-workloads.md](docs/kubernetes-workloads.md).
+in [docs/kubernetes-workloads.md](docs/kubernetes-workloads.md). Building images
+in the cluster is in [docs/image-builds.md](docs/image-builds.md).
 
 Connecting Prefect, the credential the pipeline runner needs and how a run ends are
 described in [docs/pipeline-runs.md](docs/pipeline-runs.md).

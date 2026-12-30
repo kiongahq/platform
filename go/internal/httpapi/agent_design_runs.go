@@ -125,6 +125,10 @@ func (run designRun) view() designRun {
 	return run
 }
 
+// manual reports whether a person started the run, of a saved revision or of a
+// published version. The runs of an evaluation belong to its report.
+func (run designRun) manual() bool { return run.Mode == "playground" || run.Mode == "version" }
+
 func (run designRun) terminal() bool {
 	return run.Status == "succeeded" || run.Status == "failed" || run.Status == "cancelled"
 }
@@ -390,7 +394,7 @@ func (s *Server) prepareDesignRun(caller runCaller, design agentDesign, graph ag
 	if err != nil {
 		return designRun{}, "", nil, 500, err
 	}
-	if mode == "playground" {
+	if run.manual() {
 		s.pruneDesignRuns(design.ID, caller.actor)
 	}
 	return saved, token, flows, 202, nil
@@ -413,7 +417,7 @@ func (d *designRunner) untrack(id string, cancel context.CancelFunc) {
 func (s *Server) pruneDesignRuns(designID, actorName string) {
 	runs := []designRun{}
 	for _, run := range store.ListDocs[designRun](s.store, designRunKind) {
-		if run.DesignID == designID && run.Mode == "playground" {
+		if run.DesignID == designID && run.manual() {
 			runs = append(runs, run)
 		}
 	}
@@ -758,7 +762,7 @@ func (s *Server) designRuns(w http.ResponseWriter, r *http.Request) {
 	items := []designRun{}
 	readable := s.knowledgeReader(r)
 	for _, run := range store.ListDocs[designRun](s.store, designRunKind) {
-		if run.DesignID == design.ID && run.Mode == "playground" && readable(run.ProjectID, run.LocalKnowledge) {
+		if run.DesignID == design.ID && run.manual() && readable(run.ProjectID, run.LocalKnowledge) {
 			run = run.view()
 			run.Events = nil
 			items = append(items, run)

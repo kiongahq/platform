@@ -19,6 +19,13 @@ func builtImage(digit string) string {
 	return "registry.example.net/kionga/team-a-billing@sha256:" + strings.Repeat(digit, 64)
 }
 
+// jobPod is a pod as Kubernetes makes one for a Job.
+func jobPod(job *batchv1.Job) *corev1.Pod {
+	controller := true
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-x", Namespace: job.Namespace, Labels: map[string]string{"job-name": job.Name},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: &controller}}}}
+}
+
 // finishBuild completes a build Job and has its pod report the image digest.
 func finishBuild(t *testing.T, c client.Client, jobName, digit string) {
 	t.Helper()
@@ -28,7 +35,7 @@ func finishBuild(t *testing.T, c client.Client, jobName, digit string) {
 	if err := c.Status().Update(context.Background(), &job); err != nil {
 		t.Fatal(err)
 	}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: jobName + "-x", Namespace: testNamespace, Labels: map[string]string{"job-name": jobName}}}
+	pod := jobPod(&job)
 	if err := c.Create(context.Background(), pod); err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +73,27 @@ func servingSourceApplication(t *testing.T) (client.Client, *WorkloadReconciler,
 		t.Fatalf("the first build must be serving: %#v", stored.Status)
 	}
 	return c, reconciler, source
+}
+
+// Kubernetes says that a Job fails before its pod has stopped, and on a node that
+// is gone nothing else follows.
+func TestApplicationImageBuildOnALostNodeFails(t *testing.T) {
+	source := &kiongav1.SourceSpec{Git: "https://github.com/acme/billing.git", Ref: "main"}
+	c := testClient(testScheme(t), application("billing", kiongav1.WorkloadSpec{Source: source, Visibility: kiongav1.VisibilityInternal}))
+	reconciler := applicationReconciler(c, false)
+	reconcileOnce(t, reconciler, "billing")
+	var job batchv1.Job
+	get(t, c, BuildJobName("billing", SourceHash(source, "")), &job)
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Message: "Job was active longer than specified deadline"}}
+	if err := c.Status().Update(context.Background(), &job); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, reconciler, "billing")
+	var stored kiongav1.KiongaApplication
+	get(t, c, "billing", &stored)
+	if build := stored.Status.LastBuild; build.Phase != "Failed" || build.Message != "the build failed: Job was active longer than specified deadline" || stored.Status.Phase != "Failed" {
+		t.Fatalf("status: %#v, build %#v", stored.Status, build)
+	}
 }
 
 func podTemplate(t *testing.T, c client.Client) corev1.PodTemplateSpec {

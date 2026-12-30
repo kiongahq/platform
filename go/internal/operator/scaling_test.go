@@ -62,14 +62,15 @@ func TestRouteServiceNameFitsDNSLabel(t *testing.T) {
 
 func TestDetectCapabilities(t *testing.T) {
 	discovery := &fakediscovery.FakeDiscovery{Fake: &clienttesting.Fake{}}
-	if got, err := DetectCapabilities(discovery); err != nil || got.KEDAHTTP || got.KServe {
+	if got, err := DetectCapabilities(discovery); err != nil || got.KEDAHTTP || got.KServe || got.ImageBuilds {
 		t.Fatalf("empty cluster: %+v %v", got, err)
 	}
 	discovery.Resources = []*metav1.APIResourceList{
 		{GroupVersion: "http.keda.sh/v1alpha1", APIResources: []metav1.APIResource{{Name: "httpscaledobjects", Kind: "HTTPScaledObject"}}},
 		{GroupVersion: "serving.kserve.io/v1beta1", APIResources: []metav1.APIResource{{Name: "inferenceservices", Kind: "InferenceService"}}},
+		{GroupVersion: "kionga.dev/v1alpha1", APIResources: []metav1.APIResource{{Name: "kiongaimagebuilds", Kind: "KiongaImageBuild"}}},
 	}
-	if got, err := DetectCapabilities(discovery); err != nil || !got.KEDAHTTP || !got.KServe {
+	if got, err := DetectCapabilities(discovery); err != nil || !got.KEDAHTTP || !got.KServe || !got.ImageBuilds {
 		t.Fatalf("full cluster: %+v %v", got, err)
 	}
 }

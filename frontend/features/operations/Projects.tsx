@@ -1,4 +1,5 @@
 "use client";
+import { opensWorkspace } from "@/lib/types";
 import { GitHubRepositoryPicker } from "@/components/console/GitHubConnection";
 import { FileTree } from "@/components/ui/FileTree";
 import { Select } from "@/components/ui/Select";
@@ -26,7 +27,13 @@ import {
   type OperationsProps,
   type RecordData,
 } from "./shared";
+import { ownerLabel } from "./Pipelines";
 
+/** The stored record without the command, which has its own panel, and with the owner by name. */
+const projectRecord = ({ scaffold_command: _command, repository: _repository, ...record }: RecordData, identity: OperationsProps["identity"]) => ({
+  ...record,
+  owner_subject: ownerLabel(record.owner_subject, identity),
+});
 const scratchProject: RecordData = {
   id: "none", name: "Start from scratch", description: "An open project with no generated files or prescribed framework. Add your own code in a workspace or connect an existing repository.",
   frameworks: [], accelerators: ["cpu", "single-gpu", "multi-gpu"], recommended_profile: "starter", required_services: [],
@@ -122,7 +129,12 @@ function RequiredServices({ names, identity, workspaces }: { names: string[]; id
   );
 }
 
+/** The list, or one project. Each project has a page of its own, so its plan, command,
+ * dialogs, messages and late answers leave with it. */
 export function Projects(props: OperationsProps) {
+  return <ProjectPage key={props.resource} {...props} />;
+}
+function ProjectPage(props: OperationsProps) {
   const { identity, project, resource, onNavigate } = props;
   const query = useResource("/api/v1/projects"),
     templates = useResource("/api/v1/project-templates"),
@@ -139,7 +151,15 @@ export function Projects(props: OperationsProps) {
   const jobs = useResource(
     resource ? `/api/v1/projects/${encode(resource)}/scaffold-jobs` : null,
   );
-  const action = useAction(query.reload);
+  const action = useAction(
+    () => {
+      query.reload();
+      // A scaffold that starts after its dialog was closed still shows here.
+      jobs.reload();
+    },
+    // The open dialog. What was asked elsewhere opens nothing here.
+    plan ? "plan" : repo ? "repository" : creating ? "new" : "",
+  );
   const entry =
     selected.data || items(query.data).find((item) => item.id === resource);
   const required: string[] | undefined = items(templates.data).find((item) => item.id === entry?.template)?.required_services;
@@ -242,6 +262,7 @@ export function Projects(props: OperationsProps) {
       ) : (
         <State
           loading={selected.loading}
+          data={selected.data}
           error={selected.error}
           retry={selected.reload}
         >
@@ -257,7 +278,7 @@ export function Projects(props: OperationsProps) {
                 </div>
                 <div className="button-row">
                   {["workbench", "ide"]
-                    .filter((tool) => has(identity, tool))
+                    .filter((tool) => opensWorkspace(identity, tool))
                     .map((tool) => {
                       const state = items(workspaces.data).find(
                         (item) => item.id === tool,
@@ -316,7 +337,7 @@ export function Projects(props: OperationsProps) {
               <section className="panel">
                 <h3>Project record</h3>
                 <p>Status ready means that this record was saved.</p>
-                <Facts value={Object.fromEntries(Object.entries(entry).filter(([key])=>!["scaffold_command","repository"].includes(key)))} />
+                <Facts value={projectRecord(entry, identity)} />
               </section>
               {entry.scaffold_command && (
                 <section className="panel">
@@ -343,24 +364,23 @@ export function Projects(props: OperationsProps) {
                       disabled={
                         !can(identity, "projects_write") ||
                         action.busy ||
-                        !(has(identity, "workbench") || has(identity, "ide"))
+                        !["workbench", "ide"].some((tool) => opensWorkspace(identity, tool))
                       }
                       onClick={() =>
-                        void action
-                          .run(
-                            () =>
-                              request<RecordData>(
-                                `/api/v1/projects/${encode(entry.id)}/scaffold-plan`,
-                              ),
-                            "Scaffold plan loaded.",
-                          )
-                          .then(setPlan)
-                          .catch(() => {})
+                        void action.read(
+                          () =>
+                            request<RecordData>(
+                              `/api/v1/projects/${encode(entry.id)}/scaffold-plan`,
+                            ),
+                          "scaffold",
+                          setPlan,
+                        )
                       }
                     >
                       Run in workspace
                     </button>
                   </div>
+                  {action.feedbackAt("scaffold")}
                   {job && (
                     <>
                       <div className="scaffold-result stack">
@@ -414,6 +434,7 @@ export function Projects(props: OperationsProps) {
         <Modal title="New project" onClose={() => setCreating(false)}>
           <State
             loading={template?.id !== "none" && templates.loading}
+            data={templates.data}
             error={template?.id !== "none" ? templates.error : undefined}
             retry={templates.reload}
           >
@@ -528,8 +549,12 @@ export function Projects(props: OperationsProps) {
                         },
                       },
                     );
+                    // The page header and the account hold project lists as well.
+                    window.dispatchEvent(new window.Event("kionga:refresh"));
+                    return created;
+                  }}
+                  onDone={(created) => {
                     setCreating(false);
-                    query.reload();
                     onNavigate("projects", created.id);
                   }}
                 />
@@ -571,11 +596,11 @@ export function Projects(props: OperationsProps) {
                 method: "PUT",
                 body: value,
               });
-              setRepo(null);
               setRepoSaved(repo.id);
               selected.reload();
               query.reload();
             }}
+            onDone={() => setRepo(null)}
           />
         </Modal>
       )}
@@ -615,16 +640,18 @@ export function Projects(props: OperationsProps) {
                       },
                     ),
                   "Scaffold started.",
+                  "plan",
+                  (value) => {
+                    setJob(value);
+                    setPlan(null);
+                  },
                 )
-                .then((value) => {
-                  setJob(value);
-                  setPlan(null);
-                })
                 .catch(() => {})
             }
           >
             Run command
           </button>
+          {action.feedbackAt("plan")}
         </Modal>
       )}
     </>

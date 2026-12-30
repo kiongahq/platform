@@ -1,10 +1,14 @@
 package agentgraph
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Issue severities. Errors block running and publishing; warnings do not.
@@ -39,25 +43,42 @@ func Runnable(issues []Issue) bool {
 }
 
 // NodeLabels returns how messages name a node: by the label the author sees
-// on the canvas. The ID is added when two nodes share a label, and stands
-// alone when there is no label.
+// on the canvas. The ID stands alone when there is no label, and is added when
+// that would also name another node: "Search" can be the name of two nodes, and
+// "Search (s1)" the name of a third. Labels are compared as somebody sees them.
 func NodeLabels(nodes []Node) func(id string) string {
-	names, uses := map[string]string{}, map[string]int{}
+	labels, named := map[string]string{}, map[string]bool{}
 	for _, node := range nodes {
-		name := strings.TrimSpace(node.Name)
-		names[node.ID] = name
-		uses[name]++
-	}
-	return func(id string) string {
-		name := names[id]
-		switch {
-		case name == "":
-			return id
-		case uses[name] > 1:
-			return name + " (" + id + ")"
+		labels[node.ID] = node.ID
+		if visible(node.Name) != "" {
+			labels[node.ID] = strings.TrimSpace(node.Name)
 		}
-		return name
 	}
+	for again := true; again; {
+		again = false
+		uses := map[string]int{}
+		for _, label := range labels {
+			uses[visible(label)]++
+		}
+		for id, label := range labels {
+			if uses[visible(label)] > 1 && !named[id] {
+				labels[id], named[id], again = label+" ("+id+")", true, true
+			}
+		}
+	}
+	return func(id string) string { return cmp.Or(labels[id], id) }
+}
+
+// visible is what a page shows of a text: several spaces are one, and characters
+// such as a zero-width space are nothing. An accent can be stored on its own or
+// with its letter (NFC).
+func visible(text string) string {
+	return norm.NFC.String(strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
+			return -1
+		}
+		return r
+	}, text)), " "))
 }
 
 // settingName puts a setting's label inside a sentence, keeping acronyms.

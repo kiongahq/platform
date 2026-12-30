@@ -247,6 +247,12 @@ reference, so deleting the custom resource deletes them.
   are rejected. Rootless BuildKit needs unconfined seccomp and
   AppArmor profiles, so Pod Security `baseline` and `restricted` reject the
   build pod.
+- **Image builds** (`image_build_controller.go`). A `KiongaImageBuild` is one
+  immutable build of an image that any workload can run, from Git (with an
+  optional token Secret) or an inline Dockerfile. It uses the build Job of
+  source builds, records its start before creating the Job so it never runs
+  twice, and is limited by `KIONGA_IMAGE_BUILD_CONCURRENCY`. See
+  [docs/image-builds.md](docs/image-builds.md).
 - **Model deployments** (`modeldeployment_controller.go`). MLflow's
   `get-download-uri` resolves the version to an `s3://` URI. `runs:/`,
   MLflow 3 `models:/m-...` and `mlflow-artifacts:/` (through

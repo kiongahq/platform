@@ -374,8 +374,120 @@ func TestDesignerDoesNotDiscloseStorageErrors(t *testing.T) {
 
 	// An evaluation whose runs cannot be saved keeps the reason of each case.
 	s.api = New(failingWrites{s.repo, designRunKind}, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ok")}})
-	result, _ := json.Marshal(s.evaluate(design.ID, `{"cases":[{"id":"greets","input":"hello","expected":{}}]}`))
+	evaluation := s.evaluate(design.ID, `{"cases":[{"id":"greets","input":"hello","expected":{"calls":["model"]}},{"id":"free","input":"hello","expected":{}}]}`)
+	if evaluation.ToolAccuracy == nil || *evaluation.ToolAccuracy != 0 || evaluation.FailureReasons["missing_call"] != 1 || evaluation.Cases[1].ToolAccuracy != nil {
+		t.Errorf("a run that did not start has calls: %+v", evaluation)
+	}
+	result, _ := json.Marshal(evaluation)
 	if !strings.Contains(string(result), "run_failed: "+runNotStarted) || strings.Contains(string(result), "10.0.0.7") {
 		t.Errorf("evaluation: %s", result)
+	}
+	if !strings.Contains(string(result), `"p95_latency_ms":null`) {
+		t.Errorf("a run that did not start has a latency: %s", result)
+	}
+}
+
+// A cost of 0 means that nothing was priced, so a small cost must not become 0.
+func TestATinyCostIsKept(t *testing.T) {
+	const tiny = 0.0000004
+	evaluation := agentEvaluation{Cases: []evaluationCase{{Status: "succeeded", Usage: designRunUsage{CostUSD: tiny}}, {Status: "succeeded"}}}
+	if evaluation.summarize(); evaluation.CostUSD != tiny {
+		t.Errorf("the evaluation: %v", evaluation.CostUSD)
+	}
+	sum := 0.0
+	for _, usd := range []float64{0.1, 0.2, tiny} { // added as the server does, not by the compiler
+		sum += usd
+	}
+	if got := totalCost(sum); sum == 0.3000004 || got != 0.3000004 {
+		t.Errorf("a sum of %v: %v", sum, got)
+	}
+
+	s := newStudio(t)
+	run := designRun{ID: "agr-tiny", ProjectID: "prj-demo", DesignID: s.create(runnableDesign).ID, Status: "succeeded", CreatedAt: time.Now().UTC(), Usage: designRunUsage{CostUSD: tiny}}
+	if _, err := store.UpdateDoc(s.repo, designRunKind, run.ID, func(designRun, bool) (designRun, error) { return run, nil }, "", "test"); err != nil {
+		t.Fatal(err)
+	}
+	overview := decodeInto[struct {
+		Runs    int     `json:"runs"`
+		CostUSD float64 `json:"cost_usd"`
+	}](t, s.do("GET", "/api/v1/agent-designs/overview?project_id=prj-demo", ""))
+	if overview.Runs != 1 || overview.CostUSD != tiny {
+		t.Errorf("the overview: %+v", overview)
+	}
+
+	agent, err := s.repo.DeployAgent(api.DeployAgentRequest{ProjectID: "prj-demo", Name: "tiny", Version: "1", Image: "registry.example/agent:1", GraphModule: "agent:build", LLMBackend: "mock"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.repo.RecordTrace(api.RecordTraceRequest{AgentID: agent.ID, SessionID: "s", Status: "succeeded", CostUSD: tiny}); err != nil {
+		t.Fatal(err)
+	}
+	operations := decodeInto[struct {
+		Totals opsBucket   `json:"totals"`
+		Series []opsBucket `json:"series"`
+	}](t, s.do("GET", "/api/v1/agents/"+agent.ID+"/operations?hours=6", ""))
+	if operations.Totals.CostUSD != tiny || len(operations.Series) != 24 || operations.Series[23].CostUSD != tiny {
+		t.Errorf("the operations: %+v", operations)
+	}
+}
+
+// An earlier release rounded the figures that it stored. They are measured again,
+// and whether the evaluation passed stays as it was decided.
+func TestAnEvaluationFromAnEarlierReleaseShowsWhatItsCasesGive(t *testing.T) {
+	s := newStudio(t)
+	const tiny = 0.0000004
+	design, share, rounded := s.create(runnableDesign), 2.0/3, 0.6667
+	score := map[string]judgeScore{"tone": {Score: 0.69999}}
+	stored := func(id, status string) agentEvaluation {
+		return agentEvaluation{ID: id, ProjectID: "prj-demo", DesignID: design.ID, Status: status, Gate: 0.5, PassRate: 0.9, Passed: true, CreatedAt: time.Now().UTC(),
+			P95LatencyMS: pointer(3), JudgeScores: map[string]float64{"tone": 0.7}, ToolAccuracy: &rounded, Cases: []evaluationCase{
+				{fixtureCase: fixtureCase{ID: "a"}, RunID: "agr-1", Status: "succeeded", Passed: true, DurationMS: 640, Judge: score, ToolAccuracy: &share, Usage: designRunUsage{CostUSD: tiny, InputTokens: 7, OutputTokens: 2}},
+				{fixtureCase: fixtureCase{ID: "b"}, Status: "failed", Failures: []string{"run_failed: x"}}}}
+	}
+	for id, status := range map[string]string{"age-old": "completed", "age-running": "running"} {
+		if _, err := store.UpdateDoc(s.repo, agentEvaluationKind, id, func(agentEvaluation, bool) (agentEvaluation, error) { return stored(id, status), nil }, "", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(where string, got agentEvaluation) {
+		t.Helper()
+		if got.CostUSD != tiny || got.InputTokens != 7 || got.OutputTokens != 2 || got.CaseCount != 2 || got.Completed != 2 || got.P95LatencyMS == nil || *got.P95LatencyMS != 640 ||
+			got.JudgeScores["tone"] != 0.6999 || got.ToolAccuracy == nil || *got.ToolAccuracy != 0.6666 {
+			t.Errorf("%s: %+v", where, got)
+		}
+		if got.PassRate != 0.9 || !got.Passed {
+			t.Errorf("%s decided again whether the evaluation passed: %+v", where, got)
+		}
+	}
+	list := decodeInto[struct {
+		Items []agentEvaluation `json:"items"`
+	}](t, s.do("GET", "/api/v1/agent-designs/"+design.ID+"/evaluations", ""))
+	if len(list.Items) != 2 {
+		t.Fatalf("%+v", list)
+	}
+	for _, item := range list.Items {
+		check("the list", item)
+	}
+	check("the evaluation", decodeInto[agentEvaluation](t, s.do("GET", "/api/v1/agent-evaluations/age-old", "")))
+	check("a cancelled one", decodeInto[agentEvaluation](t, s.do("POST", "/api/v1/agent-evaluations/age-running/cancel", "")))
+	check("a finished one that is cancelled", decodeInto[agentEvaluation](t, s.do("POST", "/api/v1/agent-evaluations/age-old/cancel", "")))
+	check("a reviewed one", decodeInto[agentEvaluation](t, s.do("POST", "/api/v1/agent-evaluations/age-old/cases/a/review", `{"status":"accepted"}`)))
+}
+
+func TestEvaluationMeasuresOnlyRunsThatStarted(t *testing.T) {
+	refused, instant, slow := evaluationCase{Status: "failed"}, evaluationCase{Status: "succeeded", RunID: "agr-1"}, evaluationCase{Status: "succeeded", RunID: "agr-2", DurationMS: 640}
+	for name, test := range map[string]struct {
+		cases []evaluationCase
+		want  *int64
+	}{
+		"none started":         {[]evaluationCase{refused, {Status: "pending"}}, nil},
+		"faster than measured": {[]evaluationCase{refused, instant}, pointer(0)},
+		"one of two started":   {[]evaluationCase{refused, slow}, pointer(640)},
+	} {
+		evaluation := agentEvaluation{Cases: test.cases}
+		evaluation.summarize()
+		if got := evaluation.P95LatencyMS; (got == nil) != (test.want == nil) || got != nil && *got != *test.want {
+			t.Errorf("%s: %v, want %v", name, got, test.want)
+		}
 	}
 }

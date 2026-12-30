@@ -10,6 +10,9 @@ export default (phase) =>
   phase === PHASE_DEVELOPMENT_SERVER
     ? {
         ...shared,
+        // Compression holds back the event streams that pass through here, so
+        // a live run, log or approval would show nothing.
+        compress: false,
         async rewrites() {
           const gateway =
             process.env.KIONGA_GATEWAY_URL || "http://127.0.0.1:8080";

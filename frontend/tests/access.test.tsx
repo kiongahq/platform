@@ -51,7 +51,7 @@ async function explain(answer: any) {
   await waitFor(() => assert.ok(view.getByRole("option", { name: "storage:Read" })));
   fireEvent.change(view.getByLabelText("Resource"), { target: { value: "kionga:storage/bucket/finance-private" } });
   fireEvent.click(view.getByRole("button", { name: "Explain access" }));
-  await waitFor(() => assert.ok(view.getByRole("heading", { name: "Decision" })));
+  await waitFor(() => assert.ok(view.getByRole("heading", { name: /^Decision for / })));
   return view;
 }
 

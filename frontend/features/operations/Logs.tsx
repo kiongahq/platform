@@ -1,12 +1,15 @@
 "use client";
 import {Select} from "@/components/ui/Select";
+import { TabPanel, Tabs } from "@/components/ui/Tabs";
 import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
+import { isRefusal } from "@/lib/refusal";
 import { DesignerActivity, RagActivity, TeamActivity } from "./AgentActivity";
 import { has, State, Table, type OperationsProps, type RecordData } from "./shared";
 const pageLines = 200, mostLines = 1000; // the gateway returns up to 1,000
 // The lines before a sequence number, or the newest ones when end is 0.
 type Range = { end: number; limit: number };
+const ended = "The live tail ended. Retry reads the logs and starts it again.";
 // Keyed by project, filters and window. A change drops the lines, the paging
 // position, the live cursor and every reply still on its way, all at once.
 function LogLines({
@@ -25,16 +28,18 @@ function LogLines({
   const [lines, setLines] = useState<RecordData[]>([]),
     [before, setBefore] = useState(0),
     [range, setRange] = useState<Range>({ end: 0, limit: pageLines }),
-    [loading, setLoading] = useState(false),
+    [busy, setBusy] = useState<"" | "read" | "refresh">(""),
     [loaded, setLoaded] = useState(false),
-    [error, setError] = useState("");
-  // Counts the reads, so that the live tail opens again after each one.
-  const [pages, setPages] = useState(0);
+    [error, setError] = useState(""),
+    // What is wrong with the live tail, for as long as this one is open.
+    [trouble, setTrouble] = useState("");
+  // The live tail starts behind this line.
   const newest = useRef(0);
-  const stopTail = useRef(() => {});
-  const reading = useRef<AbortSignal>(undefined);
-  // An answer from before a later read is out of date.
-  const reads = useRef(0);
+  // The one read that is on its way. It says what this person may read at its
+  // moment, so nothing else brings lines meanwhile: a new read takes its place,
+  // and the live tail closes when it starts and opens at its end.
+  const reading = useRef<AbortController>(undefined);
+  const atEnd = range.end === 0;
   function params(extra: RecordData = {}) {
     const { window: time, ...values } = filters;
     const query = new URLSearchParams(
@@ -52,103 +57,92 @@ function LogLines({
       query.set("since", new Date(Date.now() - duration[time]).toISOString());
     return query;
   }
-  async function load(wanted: Range, signal?: AbortSignal, past = 0) {
-    setLoading(true);
-    setError("");
-    // Lines still on their way were allowed before this read, and perhaps not
-    // after it. The tail starts again behind what is read, so none is lost.
-    stopTail.current();
-    reads.current++;
+  /** Shows what read brings, in the place of all lines. */
+  async function show(
+    kind: "read" | "refresh",
+    read: (ask: (range: Range) => Promise<RecordData>) => Promise<{ page: RecordData; range: Range; top?: number }>,
+  ) {
+    reading.current?.abort();
+    const { signal } = (reading.current = new AbortController());
+    setBusy(kind);
+    if (kind === "read") setError("");
     try {
-      // One request reads every line that is shown, also to add earlier ones.
-      // Access or the time window may have changed, and one reply is checked
-      // at one moment. past is where the lines on the page began.
-      const read = (range: Range) => request<RecordData>(
-        `/api/v1/logs?${params({ order: "desc", limit: range.limit, before: range.end || undefined })}`,
-        { signal },
+      const { page, range, top = 0 } = await read((range) =>
+        request<RecordData>(
+          `/api/v1/logs?${params({ order: "desc", limit: range.limit, before: range.end || undefined })}`,
+          { signal },
+        ),
       );
-      let next = wanted;
-      let page = await read(next);
-      if (past && page.next_before >= past) {
-        // So many lines came in that this reply holds nothing earlier.
-        next = { end: past, limit: mostLines };
-        page = await read(next);
-      }
-      if (signal?.aborted) return;
-      const found = [...(page.items || [])].reverse();
-      // Someone may have turned the tail off and on during the read.
-      stopTail.current();
-      setRange(next);
-      setBefore(page.next_before || 0);
-      setLines(found);
+      if (signal.aborted) return;
+      const found: RecordData[] = [...(page.items || [])].reverse(),
+        kept = found.filter((line) => line.sequence >= top);
+      setError("");
+      setRange(range);
+      // Lines left out here come next, also those that were withheld until now.
+      setBefore(kept.length < found.length ? top : page.next_before || 0);
+      setLines(kept);
+      setLoaded(true);
       // A page can hold only lines that this person may not read. The tail then
       // starts at its end, so that it does not repeat earlier lines.
-      if (!next.end)
+      if (!range.end)
         newest.current = found.at(-1)?.sequence || Math.max(newest.current, (page.next_before || 1) - 1);
-      setLoaded(true);
-      setPages((count) => count + 1);
-    } catch (error) {
-      if (!signal?.aborted) {
-        setError((error as Error).message);
-        // Lines from before a failed read may no longer be permitted.
-        setLines([]);
-        setBefore(0);
-        setLoaded(false);
-      }
+    } catch (failure) {
+      // The next refresh makes up for one that fails, unless it was refused.
+      if (signal.aborted || (kind === "refresh" && !isRefusal(failure))) return;
+      setError((failure as Error).message);
+      // The lines may no longer be permitted.
+      setLines([]);
+      setBefore(0);
+      setLoaded(false);
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal.aborted) setBusy("");
     }
   }
-  // Up to the most lines of one request, earlier ones are added. After that,
-  // the lines before the shown ones take their place.
-  const earlier = (): Range => range.limit < mostLines
-    ? { end: range.end, limit: Math.min(mostLines, Math.max(range.limit, lines.length) + pageLines) }
-    : { end: before, limit: mostLines };
-  const atEnd = range.end === 0;
+  const showNewest = () =>
+    show("read", async (ask) => {
+      const range = { end: 0, limit: pageLines };
+      return { page: await ask(range), range };
+    });
+  // One request reads every line that is shown, also to add earlier ones. Access
+  // or the time window may have changed, and one reply is checked at one moment.
+  // After the most lines of one request, the ones before them take their place.
+  const showEarlier = () =>
+    show("read", async (ask) => {
+      let next = range.limit < mostLines
+        ? { end: range.end, limit: Math.min(mostLines, Math.max(range.limit, lines.length) + pageLines) }
+        : { end: before, limit: mostLines };
+      let page = await ask(next);
+      if (page.next_before >= before) {
+        // So many lines came in that this reply holds nothing earlier.
+        next = { end: before, limit: mostLines };
+        page = await ask(next);
+      }
+      return { page, range: next };
+    });
   useEffect(() => {
-    const controller = new AbortController();
-    reading.current = controller.signal;
-    void load({ end: 0, limit: pageLines }, controller.signal);
-    return () => controller.abort();
+    void showNewest();
+    return () => reading.current?.abort();
   }, [revision]);
   // Adds the lines that arrived since. The place in the list, the filters and the
-  // earlier lines stay. The next refresh makes up for one that fails.
-  const opened = useRef(false);
+  // earlier lines stay. One that comes during a read waits for its end. A tail that
+  // ended brings nothing, so this goes on in its place and opens the next one.
+  const asked = useRef(refresh);
   useEffect(() => {
-    if (!opened.current || live || !atEnd || loading) {
-      opened.current = true;
-      return;
-    }
-    const signal = reading.current,
-      turn = reads.current;
-    const outdated = () => signal?.aborted || turn !== reads.current;
-    // One request reads the shown lines again too, because access may have changed.
-    const limit = Math.min(mostLines, lines.length + pageLines);
-    request<RecordData>(`/api/v1/logs?${params({ order: "desc", limit })}`, { signal })
-      .then((page) => {
-        if (outdated()) return;
-        const found: RecordData[] = [...(page.items || [])].reverse(),
-          top = lines[0]?.sequence || 0,
-          kept = found.filter((line) => line.sequence >= top);
-        // With more new lines than one reply holds, the list starts at its first line.
-        setBefore(top && kept.length < found.length ? before : page.next_before || 0);
-        setLines(kept);
-        newest.current = found.at(-1)?.sequence || Math.max(newest.current, (page.next_before || 1) - 1);
-      })
-      .catch(() => {});
-  }, [refresh]);
+    if (asked.current === refresh || (live && trouble !== ended) || !atEnd || busy) return;
+    asked.current = refresh;
+    void show("refresh", async (ask) => {
+      const limit = Math.min(mostLines, lines.length + pageLines);
+      // With more new lines than one reply holds, the list starts at its first line.
+      return { page: await ask({ end: 0, limit }), range, top: lines[0]?.sequence };
+    });
+  }, [refresh, live, atEnd, busy, trouble]);
   // The first page sets the cursor, so the tail opens after it.
   useEffect(() => {
-    if (!live || !loaded || !atEnd) return;
+    if (!live || !loaded || !atEnd || busy) return;
     const stream = new EventSource(
       `/api/v1/logs/stream?${params({ after: newest.current })}`,
     );
     let stopped = false;
-    const stop = () => {
-      stopped = true;
-      stream.close();
-    };
-    stopTail.current = stop;
     stream.addEventListener("logs", (event) => {
       if (stopped) return;
       try {
@@ -162,18 +156,26 @@ function LogLines({
         });
         newest.current = next.at(-1)?.sequence || newest.current;
       } catch {
-        setError("A log update could not be read.");
+        setTrouble("A log update could not be read.");
       }
     });
-    stream.onerror = () => { if (!stopped) setError("Live tail is reconnecting."); };
-    stream.onopen = () => { if (!stopped) setError(""); };
-    return stop;
-  }, [live, loaded, atEnd, pages]);
+    // The browser connects again after a lost connection, not after a refusal.
+    stream.onerror = () => {
+      if (!stopped) setTrouble(stream.readyState === EventSource.CLOSED ? ended : "Live tail is reconnecting.");
+    };
+    stream.onopen = () => { if (!stopped) setTrouble(""); };
+    return () => {
+      stopped = true;
+      stream.close();
+      setTrouble("");
+    };
+  }, [live, loaded, atEnd, busy]);
   return (
     <>
       <State
-        error={error}
-        loading={loading && !lines.length}
+        error={error || trouble}
+        data={lines.length ? lines : undefined}
+        loading={busy === "read"}
         retry={retry}
       >
         <div className="logs" role="log" aria-live="polite" tabIndex={0}>
@@ -196,17 +198,17 @@ function LogLines({
       </State>
       <div className="button-row">
         {before > 0 && (
-          <button disabled={loading} onClick={() => void load(earlier(), reading.current, before)}>
+          <button disabled={busy === "read"} onClick={() => void showEarlier()}>
             Load earlier lines
           </button>
         )}
         {!atEnd && (
-          <button disabled={loading} onClick={() => void load({ end: 0, limit: pageLines }, reading.current)}>
+          <button disabled={busy === "read"} onClick={() => void showNewest()}>
             Show newest lines
           </button>
         )}
         <p role="status">
-          {lines.length} lines shown. Live tail {!live ? "off" : atEnd ? "on" : "paused while earlier lines are shown"}.
+          {lines.length} lines shown. Live tail {!live ? "off" : !atEnd ? "paused while earlier lines are shown" : error && !loaded ? "waits until the lines load" : trouble === ended ? "stopped" : "on"}.
         </p>
       </div>
     </>
@@ -231,7 +233,8 @@ export function Logs({
       severity: "",
       source: "",
       q: "",
-      window: "1h",
+      // The logs of one run are read in full: it may have ended long ago.
+      window: run ? "" : "1h",
     }),
     [live, setLive] = useState(false),
     [revision, setRevision] = useState(0);
@@ -244,6 +247,7 @@ export function Logs({
       const query = new URLSearchParams(location.search);
       setFilters((old) => ({
         ...old,
+        ...(query.get("run_id") && { window: "" }),
         ...Object.fromEntries(
           ["run_id", "node", "severity", "source", "q", "window"]
             .filter((key) => query.has(key))
@@ -255,6 +259,14 @@ export function Logs({
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, []);
+  // On the Logs page the Refresh button in the header reloads the lines. The
+  // logs of one run stand in a dialog over the header and have their own button.
+  useEffect(() => {
+    if (run) return;
+    const refresh = () => setRevision((value) => value + 1);
+    window.addEventListener("kionga:refresh", refresh);
+    return () => window.removeEventListener("kionga:refresh", refresh);
+  }, [run]);
   const change = (field: string, value: string) => {
     setFilters((old) => ({ ...old, [field]: value }));
     const url = new URL(location.href);
@@ -338,9 +350,11 @@ export function Logs({
           />
           Live tail
         </label>
-        <button onClick={() => setRevision((value) => value + 1)}>
-          Refresh
-        </button>
+        {run && (
+          <button onClick={() => setRevision((value) => value + 1)}>
+            Refresh logs
+          </button>
+        )}
       </div>
       <LogLines
         key={JSON.stringify(filters)}
@@ -363,10 +377,7 @@ export function ConsoleLogs({ identity, project, onNavigate }: OperationsProps) 
   ];
   // A grant can end while its tab is open.
   const active = sources.some(([key]) => key === chosen) ? chosen : "service";
-  return <>
-    {sources.length > 1 && <div className="tabs" aria-label="Log source">
-      {sources.map(([key, label]) => <button key={key} aria-pressed={active === key} onClick={() => setChosen(key)}>{label}</button>)}
-    </div>}
+  const panes = <>
     {active === "service" && <>
       {sources.length > 1 && <p>Service logs cover pipeline runs. Agent teams, the designer and RAGs keep their own records in the other tabs.</p>}
       <Logs project={project} />
@@ -374,5 +385,10 @@ export function ConsoleLogs({ identity, project, onNavigate }: OperationsProps) 
     {active === "teams" && <TeamActivity project={project} onNavigate={onNavigate}/>}
     {active === "designer" && <DesignerActivity project={project} onNavigate={onNavigate}/>}
     {active === "rags" && <RagActivity project={project} onNavigate={onNavigate}/>}
+  </>;
+  if (sources.length < 2) return panes;
+  return <>
+    <Tabs label="Log source" panel="logs-panel" tabs={sources.map(([key, label]) => [key, label])} value={active} onChange={setChosen}/>
+    <TabPanel id="logs-panel" value={active}>{panes}</TabPanel>
   </>;
 }

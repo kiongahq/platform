@@ -191,6 +191,7 @@ export function InfrastructureConnectionDialog({
           );
           onSaved(checked);
         }}
+        onDone={onClose}
       >
         <ConnectionChanges changes={changes}>
           Your entries are still in the form. Save again only if they should

@@ -5,7 +5,7 @@ import React from "react";
 import { act, render, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
 import { applicationFormValues, applicationRequest } from "../features/operations/Applications";
-import { functionTriggerOptions } from "../features/operations/Resources";
+import { functionTriggerOptions, modelReadiness } from "../features/operations/Resources";
 import { ownerLabel, slowStart } from "../features/operations/Pipelines";
 import { SetupGuide } from "../features/operations/Platform";
 import { addressHelp, InfrastructureConnectionDialog } from "../features/operations/InfrastructureConnectionDialog";
@@ -595,7 +595,7 @@ test("the seeded sample run is never shown as a success", async () => {
 test("the built-in training pipeline offers no inputs that it would ignore", async () => {
   setup({
     "/api/v1/pipelines/runs": [],
-    "/api/v1/pipelines/definitions": { items: [{ id: "d1", name: "Own flow", version: "1", project_id: "p1", jobs: [] }] },
+    "/api/v1/pipelines/definitions": { items: [{ id: "d1", name: "Own flow", version: "1", project_id: "p1", jobs: [], overridable: { parallelism: true } }] },
     "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
     "POST /api/v1/pipelines/preflight": { allowed: true, checks: [] },
   });
@@ -1304,6 +1304,21 @@ test("overview omits system health and platform actions for a restricted project
 });
 
 const failedPipelines = { projects: 1, pipeline_status: "unhealthy", missing_connections: ["Experiment Tracker", "Object Store"] };
+test("overview offers the reusable agent starter only to accounts that can create agents", async () => {
+  const fixtures = { "/api/v1/dashboard?project_id=p1": { projects: 1 }, "/api/v1/team-runs": { items: [] } };
+  setup(fixtures);
+  const opened: string[][] = [];
+  const builder = { ...identity, permissions: { agents_write: true } };
+  const view = app("overview", { identity: builder, onNavigate: (...target: string[]) => opened.push(target) });
+  fireEvent.click(await view.findByRole("button", { name: "Create an agent" }));
+  assert.deepEqual(opened, [["agent-definitions", "start"]]);
+  cleanup();
+  setup(fixtures);
+  const reader = app("overview");
+  await reader.findByText("Recent team runs");
+  assert.equal(reader.queryAllByRole("button", { name: "Create an agent" }).length, 0);
+});
+
 test("failed pipeline connections retain actionable setup guidance", async () => {
   setup({ "/api/v1/dashboard?project_id=p1": failedPipelines });
   const view = app("overview", { identity: { ...identity, permissions: { connections_write: true }, services: ["overview", "platform"] } });
@@ -1425,7 +1440,10 @@ test("functions without a runtime give each person their next step", async () =>
   setup(fixtures);
   const gone: string[] = [];
   const view = app("functions", { identity: manager, onNavigate: (name: string) => gone.push(name) });
-  fireEvent.click(await view.findByRole("button", { name: "Connect OpenFaaS" }));
+  const connect = await view.findByRole("button", { name: "Connect OpenFaaS" });
+  assert.equal(connect.closest("p"), null, "the button is a part of the sentence");
+  assert.equal(connect.parentElement!.className, "button-row");
+  fireEvent.click(connect);
   assert.deepEqual(gone, ["platform"]);
   cleanup();
   setup(fixtures);
@@ -1485,4 +1503,70 @@ test("a project shows the real state of the services its template needs", async 
   setup({ ...fixtures, "/api/v1/components": { __status: 503, body: { error: "unavailable", message: "Could not be read." } } });
   const failed = app("projects", { identity: admin, resource: "p1" });
   await waitFor(() => assert.equal(state(failed, "pipelines"), "Its state could not be read. Try again."));
+});
+
+const HUB_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+test("the register dialog names the model and says that nothing is downloaded or served", async () => {
+  setup({
+    "/api/v1/models": { items: [] },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+  });
+  const search = globalThis.fetch;
+  globalThis.fetch = async (input, options) => String(input).includes("huggingface")
+    ? new Response(JSON.stringify({ items: [{ id: "org/tiny-model", tags: [] }] }), { status: 200, headers: { "Content-Type": "application/json" } })
+    : search(input, options);
+  const view = app("models");
+  fireEvent.click(view.getByRole("button", { name: "Search models" }));
+  fireEvent.click(await view.findByRole("button", { name: "Register in project" }));
+  const dialog = view.getByRole("dialog", { name: "Register org/tiny-model" });
+  assert.match(dialog.textContent!, /downloads no weights and starts no model server/);
+  assert.match(dialog.textContent!, /saves the exact commit/i);
+});
+
+test("the registry shortens a commit and separates registration, weights and serving", async () => {
+  setup({
+    "/api/v1/models": { items: [
+      { id: "hub", project_id: "p1", name: "org/tiny-model", version: HUB_COMMIT, stage: "candidate", artifact_uri: `hf://org/tiny-model@${HUB_COMMIT}`, gate_status: "needs_evaluation", deployment_status: "not_deployed" },
+      { id: "own", project_id: "p1", name: "churn", version: "3", stage: "production", artifact_uri: "s3://models/churn", gate_status: "passed", deployment_status: "serving" },
+    ] },
+    "/api/v1/project-options": { items: [{ id: "p1", name: "Project one" }] },
+  });
+  // As in the console, the address decides which model is open. Without it, a click
+  // that comes before the effect for the loaded list is undone by that effect.
+  function Routed() {
+    const [resource, setResource] = React.useState("");
+    return <OperationsView view="models" identity={identity} project="p1" resource={resource} onNavigate={(_view, id = "") => setResource(id)} />;
+  }
+  const view = render(<Routed />);
+  const name = await view.findByRole("button", { name: "org/tiny-model v0123456789ab" });
+  assert.equal(name.title, `org/tiny-model v${HUB_COMMIT}`);
+  const row = name.closest("tr")!.textContent!;
+  assert.match(row, /On Hugging Face, not downloaded by Kionga/);
+  assert.match(row, /not deployed/);
+  assert.match(row, /needs evaluation/);
+  fireEvent.click(name);
+  const text = (await view.findByRole("dialog", { name: "org/tiny-model v0123456789ab" })).textContent!;
+  assert.match(text, /Registering did not download them/);
+  assert.match(text, /No model server runs for this version/);
+  assert.ok(text.includes(HUB_COMMIT), "the full commit stays available");
+  assert.match(modelReadiness({ artifact_uri: "s3://models/churn", deployment_status: "serving" }).serving, /Reported ready/);
+  assert.equal(modelReadiness({ deployment_status: "rolled_back" }).serving, "Rolled back");
+});
+
+test("the project record uses plain labels and shows the owner by name", async () => {
+  const project = { id: "p1", name: "Churn", namespace: "churn", owner_subject: "admin", requested_profile: "team", status: "active", scaffold_command: "kionga scaffold churn" };
+  setup({
+    "/api/v1/projects": [project],
+    "/api/v1/projects/p1": project,
+    "/api/v1/project-templates": { items: [] },
+    "/api/v1/workspaces": { items: [] },
+    "/api/v1/projects/p1/scaffold-jobs": { items: [] },
+  });
+  const view = app("projects", { resource: "p1" });
+  const record = (await view.findByRole("heading", { name: "Project record" })).closest("section")!;
+  const facts = Object.fromEntries(Array.from(record.querySelectorAll("dt")).map((term) => [term.textContent, term.nextElementSibling?.textContent]));
+  assert.equal(facts.Owner, "admin@example.com");
+  assert.equal(facts["Requested allocation"], "team");
+  assert.equal(facts.status, "active");
+  assert.doesNotMatch(Object.keys(facts).join(" "), /_|owner subject|requested profile/);
 });

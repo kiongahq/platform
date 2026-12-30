@@ -12,7 +12,7 @@ the platform console, developer workspaces, API reference and engineering blog.
 - `components/landing/`: animated project flow and interactive local workspace samples.
 - `components/blog/`: searchable listing and validated React article rendering.
 - `components/studio/`: editorial workflows and the direct Tiptap editor.
-- `hooks/`, `lib/`: cancellable API loading, types and editorial conversion.
+- `hooks/`, `lib/`: cancellable API loading, plain labels for gateway values, types and editorial conversion.
 - `public/`: self-hosted fonts, images and licensed vendor assets.
 
 ## Build and run
@@ -62,6 +62,19 @@ The Go gateway remains authoritative for authentication, API authorization and
 workspace isolation. Frontend routing does not intercept API, auth, media or
 workspace proxy endpoints. Effects cancel requests and release subscriptions
 when a page unmounts. Unsaved editors protect navigation and browser exit.
+
+## Console menu
+
+On a wide screen the menu has its own column, so it never covers search or the
+page. With a mouse, **Keep menu open** can be switched off. The menu then shows
+icons and opens over the page while the pointer or keyboard focus is on it.
+Dragging the edge below 112 pixels keeps the icons. The browser remembers both
+choices. On narrow screens the menu is a drawer. **My access** and **Settings**
+stay visible below the scrolling groups, and an edge shadow shows that there is
+more to scroll.
+
+The logo opens Overview. For an account without that service it opens the first
+page in the menu that the account can use, or **My access** when there is none.
 
 ## System health in the console
 

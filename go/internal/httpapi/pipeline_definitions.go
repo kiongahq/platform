@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/kiongahq/platform/internal/pipelinespec"
 	"github.com/kiongahq/platform/internal/policy"
@@ -242,7 +241,7 @@ func (s *Server) setTriggerPaused(w http.ResponseWriter, r *http.Request) {
 	}
 	req := definitionRequest(definition)
 	req.Triggers[index].Paused = action == "pause"
-	req.Message = "Schedule " + map[string]string{"pause": "paused", "resume": "resumed"}[action] + " at " + time.Now().UTC().Format(time.RFC3339)
+	req.Message = "Schedule " + map[string]string{"pause": "paused", "resume": "resumed"}[action]
 	s.saveDefinition(w, r, req)
 }
 

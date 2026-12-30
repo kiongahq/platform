@@ -47,5 +47,7 @@ export function useQuery<T>(path: string | null, { lockOnReload = false } = {}) 
       });
     return () => controller.abort();
   }, [path, revision]);
-  return { ...state, reload, refetch: reload };
+  // Until the effect above has run, the state still belongs to the previous path.
+  const current = state.path === path ? state : { path, loading: !!path };
+  return { ...(current as typeof state), reload, refetch: reload };
 }

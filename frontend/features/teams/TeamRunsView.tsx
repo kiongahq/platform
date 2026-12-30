@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
@@ -8,23 +8,25 @@ import { runsApi, TEAMS_PATH } from "./api";
 import { RunView } from "./RunView";
 import { isTerminalRun, tokens } from "./runState";
 import { formatTime, NOT_REPORTED, searchParam, setSearchParam } from "./shared";
-import { StartRunDialog } from "./TeamsView";
-import type { List, Team, TeamRun } from "./types";
+import { StartRunDialog, type RunDrafts } from "./TeamsView";
+import type { List, RunListPage, Team } from "./types";
 
 const VIEW = "team-runs";
 export function TeamRunsView(props: ViewProps) {
   const { identity, project, resource, onNavigate } = props;
-  if (resource) return <RunView id={resource} identity={identity} onBack={() => onNavigate(VIEW)} />;
+  if (resource) return <RunView key={resource} id={resource} identity={identity} onBack={() => onNavigate(VIEW)} />;
   return <RunList {...props} />;
 }
 function RunList({ identity, project, onNavigate }: ViewProps) {
   const writable = identity.permissions.agents_write === true;
   const [team, setTeam] = useState(() => searchParam("team")),
     [starting, setStarting] = useState(false);
+  const runDrafts = useRef<RunDrafts>(new Map());
   const teams = useQuery<List<Team>>(TEAMS_PATH),
-    runs = useQuery<List<TeamRun>>(runsApi.listPath(team));
+    runs = useQuery<RunListPage>(runsApi.listPath(team));
   const teamRows = (teams.data?.items || []).filter((item) => !project || item.project_id === project);
   const rows = (runs.data?.items || []).filter((item) => !project || !item.project_id || item.project_id === project);
+  const hidden = (runs.data?.hidden || []).filter((item) => !project || item.project_id === project).reduce((sum, item) => sum + item.count, 0);
   const names = new Map((teams.data?.items || []).map((item) => [item.id, item.name]));
   const active = rows.some((row) => !isTerminalRun(row));
   useEffect(() => {
@@ -61,6 +63,11 @@ function RunList({ identity, project, onNavigate }: ViewProps) {
         )}
       </div>
       <DataState loading={runs.loading && !runs.data} error={runs.error} onRetry={runs.reload}>
+        {hidden > 0 && (
+          <p className="team-banner" id="team-runs-hidden">
+            {hidden === 1 ? "1 run is hidden because it uses" : `${hidden} runs are hidden because they use`} knowledge you cannot search, or that was removed. Ask an administrator for knowledge search access.
+          </p>
+        )}
         {rows.length ? (
           <ResourceTable
             rows={rows}
@@ -79,12 +86,12 @@ function RunList({ identity, project, onNavigate }: ViewProps) {
           />
         ) : (
           <div className="empty-state">
-            <h2>No runs yet</h2>
-            <p>{writable ? "Start a run from a team to see its workers here." : "No team has been run in this project."}</p>
+            <h2>{hidden ? "No runs you can open" : "No runs yet"}</h2>
+            <p>{hidden ? "Every run in this view uses knowledge you cannot search, or that was removed." : writable ? "Start a run from a team to see its workers here." : "No team has been run in this project."}</p>
           </div>
         )}
       </DataState>
-      {starting && <StartRunDialog teams={teamRows} onClose={() => setStarting(false)} onStarted={(id) => onNavigate(VIEW, id)} />}
+      {starting && <StartRunDialog teams={teamRows} kept={runDrafts.current} onClose={() => setStarting(false)} onStarted={(id) => onNavigate(VIEW, id)} />}
     </section>
   );
 }

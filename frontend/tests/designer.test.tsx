@@ -84,3 +84,32 @@ test("deploy confirmation can be dismissed without sending a deployment request"
   assert.equal(view.queryByRole("dialog"),null);
   assert.deepEqual(writes,[]);
 });
+
+test("a new studio action clears the error of the last one, on every tab that saves", async () => {
+  const nodeFormData = globalThis.FormData;
+  globalThis.FormData = window.FormData as unknown as typeof FormData;
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    if (init?.method === "PUT" && path.endsWith("/fixtures")) return Response.json({message:"Test cases refused."},{status:422});
+    if (init?.method === "POST" && path.endsWith("/evaluations")) return Response.json({id:"age-1",status:"running"});
+    if (init?.method === "POST" && path.endsWith("/publish")) return Response.json({version:3});
+    return Response.json({items:[]});
+  };
+  const view = render(<DesignStudio draft={design} dirty={false} writable validation={null}
+    onValidate={async()=>{}} onIssueNode={()=>{}} onSettingsChange={()=>{}} onOutputChange={()=>{}} onNodeStatus={()=>{}}/>);
+  const fail = async () => {
+    fireEvent.click(view.getByRole("tab",{name:"Tests"}));
+    const save = await view.findByRole("button",{name:"Save test cases"}) as HTMLButtonElement;
+    await waitFor(()=>assert.equal(save.disabled,false,"the saved cases have loaded"));
+    fireEvent.click(save);
+    await view.findByText("Test cases refused.");
+  };
+  for (const [tab, button, done] of [["Evaluations","Run evaluation","Evaluation started."],["Versions","Publish version",/Published v3|Nothing new to publish|published as version 3/]] as const) {
+    await fail();
+    fireEvent.click(view.getByRole("tab",{name:tab}));
+    fireEvent.click(await view.findByRole("button",{name:button}));
+    await view.findByText(done);
+    assert.equal(!!view.queryByText("Test cases refused."),false,tab);
+  }
+  globalThis.FormData = nodeFormData;
+});

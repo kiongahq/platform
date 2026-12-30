@@ -257,6 +257,16 @@ that searched a RAG needs a token with the services for both.
 configuration, queries, model generation and specific knowledge bases.
 The console uses the same Langflow service assignment as knowledge bases.
 
+## Images
+
+[Image builds](image-builds.md) follow applications. The `images` service opens
+the Images page and its API for a provisioned user, limited to their projects.
+Creating, building, cancelling and deleting need the `images_write` permission,
+which administrators, operators, engineers and users with the service hold;
+viewers and service accounts read only. An administrator must
+add the service to existing users. Like applications, images have no
+actions of their own in the policy catalogue.
+
 ## Resource actions
 
 Use `GET /api/v1/iam/catalog` for the action list and examples. A direct
@@ -338,6 +348,14 @@ own error stays in the gateway log. When Prefect ends a run after accepting
 it, the run says so in the gateway's own words, which anyone who may read the
 run can read. Prefect's message is neither stored nor logged. See
 [Pipeline runs](pipeline-runs.md).
+own error stays in the gateway log.
+"Check run" also asks Prefect whether a pipeline runner is polling for work. It
+warns when none is, because the run would only wait. The warning never blocks a
+run, and it cannot tell whether the runner can start containers. Prefect is
+asked only when every other check passes. Somebody whom a policy keeps from
+this run learns nothing about the engine: "Check run" then shows the refusal
+that submission would give. A project that does not exist gets the same answer
+as one that is not assigned to the caller.
 On Compose, ownership is checked immediately before each OpenFaaS call, not
 held during it. A function deleted and redeployed by another project in that
 instant would receive the call; Kubernetes also checks the workload's

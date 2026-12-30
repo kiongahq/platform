@@ -10,6 +10,7 @@ import {
   has,
   items,
   Modal,
+  projectNames,
   State,
   Status,
   Table,
@@ -29,14 +30,26 @@ import {
   versioned,
 } from "./InfrastructureConnectionDialog";
 /** Whether new operations use this connection. The gateway takes the one of its
- * service that was activated last; earlier ones keep their activation time. */
+ * service that was activated last. Earlier ones keep their activation time. */
 export const isActiveRuntime = (row: RecordData, connections: RecordData[]) =>
-  Boolean(row.activated_at) &&
-  !connections.some(
-    (other) =>
-      other.type === row.type &&
-      Date.parse(other.activated_at || "") > Date.parse(row.activated_at),
-  );
+  connections
+    .filter((item) => item.type === row.type && item.activated_at)
+    .reduce<RecordData | undefined>(
+      (best, item) =>
+        best && !isLater(item.activated_at, best.activated_at) ? best : item,
+      undefined,
+    )?.id === row.id;
+/** Compares gateway times, which carry more digits than Date keeps. */
+function isLater(a: string, b: string) {
+  const digits = (time: string) =>
+    (/\.(\d+)/.exec(time)?.[1] || "").padEnd(9, "0");
+  return (
+    Date.parse(a) - Date.parse(b) || Number(digits(a)) - Number(digits(b))
+  ) > 0;
+}
+/** A check can finish after its dialog was closed, so its result says what it is about. */
+const named = (checked: RecordData, text: string) =>
+  checked.name ? `${checked.name}: ${text}` : text;
 /** Passes a finished check on. A failed one is thrown, so that it is shown as
  * an error and not as a completed action. */
 function passed(checked: RecordData): RecordData {
@@ -157,6 +170,7 @@ export function Platform({ identity }: OperationsProps) {
     storage = useResource(
       admin(identity) ? "/api/v1/admin/storage-connections" : null,
     ),
+    projects = useResource(admin(identity) ? "/api/v1/project-options" : null),
     providers = useResource(
       admin(identity) ? "/api/v1/admin/feature-store-providers" : null,
     );
@@ -172,6 +186,7 @@ export function Platform({ identity }: OperationsProps) {
     [featureDialog, setFeatureDialog] = useState<{
       connection: RecordData | null;
     } | null>(null);
+  const projectName = projectNames(projects.data);
   const manage = can(identity, "connections_write");
   const reload = () => {
     components.reload();
@@ -183,8 +198,8 @@ export function Platform({ identity }: OperationsProps) {
   const action = useAction(reload);
   // The result of a check is stored whether it passed or not, so the tables
   // are read again in both cases.
-  const report = (check: () => Promise<RecordData>, message: string) =>
-    action.run(async () => passed(await check()), message).catch((failure) => {
+  const report = (check: () => Promise<RecordData>, message: string, place?: string) =>
+    action.run(async () => passed(await check()), message, place).catch((failure) => {
       reload();
       throw failure;
     });
@@ -231,6 +246,7 @@ export function Platform({ identity }: OperationsProps) {
         <State {...connections} retry={connections.reload}>
           <Table
             rows={items(connections.data)}
+            note={(row) => action.feedbackAt(row.id)}
             columns={[
               {
                 key: "name",
@@ -277,8 +293,9 @@ export function Platform({ identity }: OperationsProps) {
                           { method: "POST", body: {} },
                         ),
                       "Connection checked.",
+                      row.id,
                     )
-                      .then(setDetail)
+                      .then((value) => setDetail((open) => open ?? value))
                       .catch(() => {})
                   }
                 >
@@ -296,6 +313,7 @@ export function Platform({ identity }: OperationsProps) {
                               { method: "POST", body: {} },
                             ),
                           "Runtime activated for new operations.",
+                          row.id,
                         )
                         .catch(() => {})
                     }
@@ -361,6 +379,7 @@ export function Platform({ identity }: OperationsProps) {
             <State {...stores} retry={stores.reload}>
               <Table
                 rows={items(stores.data)}
+                note={(row) => action.feedbackAt("store:" + row.id)}
                 columns={[
                   { key: "name", label: "Store" },
                   { key: "provider", label: "Provider" },
@@ -369,7 +388,8 @@ export function Platform({ identity }: OperationsProps) {
                     key: "allowed_projects",
                     label: "Projects",
                     render: (row) =>
-                      (row.allowed_projects || []).join(", ") || "All projects",
+                      (row.allowed_projects || []).map(projectName).join(", ") ||
+                      "All projects",
                   },
                   {
                     key: "health",
@@ -404,8 +424,9 @@ export function Platform({ identity }: OperationsProps) {
                               { method: "POST", body: {} },
                             ),
                           "Store checked.",
+                          "store:" + row.id,
                         )
-                          .then(setDetail)
+                          .then((value) => setDetail((open) => open ?? value))
                           .catch(() => {})
                       }
                     >
@@ -429,6 +450,7 @@ export function Platform({ identity }: OperationsProps) {
                                     { method: "DELETE" },
                                   ),
                                 "Feature store removed.",
+                                "store:" + row.id,
                               )
                               .catch(() => {});
                         }}
@@ -451,6 +473,7 @@ export function Platform({ identity }: OperationsProps) {
             <State {...storage} retry={storage.reload}>
               <Table
                 rows={items(storage.data)}
+                note={(row) => action.feedbackAt("storage:" + row.id)}
                 columns={[
                   { key: "name", label: "Connection" },
                   { key: "endpoint", label: "Endpoint" },
@@ -485,8 +508,9 @@ export function Platform({ identity }: OperationsProps) {
                               { method: "POST", body: {} },
                             ),
                           "Storage checked.",
+                          "storage:" + row.id,
                         )
-                          .then(setDetail)
+                          .then((value) => setDetail((open) => open ?? value))
                           .catch(() => {})
                       }
                     >
@@ -509,6 +533,7 @@ export function Platform({ identity }: OperationsProps) {
                                   { method: "DELETE" },
                                 ),
                               "Storage connection removed.",
+                              "storage:" + row.id,
                             )
                             .catch(() => {});
                       }}
@@ -539,10 +564,9 @@ export function Platform({ identity }: OperationsProps) {
           onClose={() => setConnectionDialog(null)}
           onRefused={reload}
           onSaved={(checked) => {
-            setConnectionDialog(null);
             report(
               async () => checked,
-              checked.message || "Connection checked.",
+              named(checked, checked.message || "Connection checked."),
             ).catch(() => {});
           }}
         />
@@ -553,10 +577,9 @@ export function Platform({ identity }: OperationsProps) {
           providers={items(providers.data)}
           onClose={() => setFeatureDialog(null)}
           onSaved={(checked) => {
-            setFeatureDialog(null);
             report(
               async () => checked,
-              checked.health?.detail || "Store checked.",
+              named(checked, checked.health?.detail || "Store checked."),
             ).catch(() => {});
           }}
         />
@@ -566,10 +589,9 @@ export function Platform({ identity }: OperationsProps) {
           connection={storageDialog.connection}
           onClose={() => setStorageDialog(null)}
           onSaved={(checked) => {
-            setStorageDialog(null);
             report(
               async () => checked,
-              checked.health?.detail || checked.message || "Connection checked.",
+              named(checked, checked.health?.detail || checked.message || "Connection checked."),
             ).catch(() => {});
           }}
         />

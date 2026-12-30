@@ -1,4 +1,5 @@
 // Pure derivations for the run view. No I/O, so each state transition is directly testable.
+import { valueLabel } from "@/lib/labels";
 import type {
   Approval,
   RunEvent,
@@ -102,7 +103,7 @@ export function formatDuration(milliseconds: number) {
 export const activeTime = (worker: TeamWorker) =>
   typeof worker.active_millis === "number" ? formatDuration(worker.active_millis) : null;
 export const issueText = (code?: string, message?: string) =>
-  [code, message].filter(Boolean).join(": ");
+  [code && valueLabel(code), message].filter(Boolean).join(": ");
 export const workerIssue = (worker?: TeamWorker | null) =>
   issueText(worker?.last_error, worker?.last_error_message);
 const SANDBOX_UNAVAILABLE = "sandbox_unavailable";
@@ -160,7 +161,7 @@ export const eventPreview = (event: RunEvent) =>
   event.message_preview ||
   event.output_preview ||
   event.input_preview ||
-  (event.error ? `${event.error.code}: ${event.error.message}` : "");
+  issueText(event.error?.code, event.error?.message);
 /** Where a pending approval came from. The event log names the worker and tool. */
 export function approvalOrigin(approval: Approval, events: RunEvent[]) {
   const event = events.find((item) => item.approval_id === approval.id);
@@ -213,6 +214,18 @@ export function transcriptEntries(transcript: TranscriptMessage[] = []): Transcr
   return entries;
 }
 /** Shows JSON results as indented JSON; everything else stays exactly as received. */
+/** The report text of a finish call, or nothing when its arguments hold anything else. */
+export function submittedReport(call?: ToolCall) {
+  const args = call?.name === "finish" ? call.arguments : undefined;
+  if (!args || typeof args !== "object" || Object.keys(args).join() !== "report") return undefined;
+  const { report } = args as { report: unknown };
+  return typeof report === "string" ? report : undefined;
+}
+/** A checked attempt is exactly one model turn, so attempt N is the Nth assistant message. */
+export const attemptReports = (transcript: TranscriptMessage[] = []) =>
+  transcript
+    .filter((message) => message.role === "assistant")
+    .map((message) => (message.tool_calls?.length === 1 ? submittedReport(message.tool_calls[0]) : undefined));
 export function codeView(value: unknown): { language: "json" | "text"; source: string } {
   if (typeof value !== "string")
     return { language: "json", source: JSON.stringify(value ?? null, null, 2) ?? "null" };

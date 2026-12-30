@@ -17,25 +17,31 @@ const locations: Record<string, string> = {
 /** What a location answer means. An answer this console does not know is not a success. */
 export const locationText = (state?: string) => locations[state || ""] || locations.unverified;
 
-/** Checks one dataset's location on request, and browses its files. */
-export function DatasetActions({ dataset }: { dataset: Entity }) {
-  const [status, setStatus] = useState(""), [busy, setBusy] = useState(false), [open, setOpen] = useState(false);
-  async function check() {
-    setBusy(true);
-    setStatus("Checking storage…");
+/** Checks each dataset's location on request. The table shows the answer under the row. */
+export function useDatasetChecks() {
+  const [found, setFound] = useState<Record<string, { text: string; state?: "busy" | "failed" }>>({});
+  async function check(id: string) {
+    const say = (text: string, state?: "busy" | "failed") => setFound((old) => ({ ...old, [id]: { text, state } }));
+    say("Checking storage…", "busy");
     try {
-      const location = await request<Entity>(`/api/v1/datasets/${encodeURIComponent(dataset.id)}/location`);
-      setStatus(locationText(location?.state));
+      const location = await request<Entity>(`/api/v1/datasets/${encodeURIComponent(id)}/location`);
+      say(locationText(location?.state), ["readable", "listed", "empty"].includes(location?.state) ? undefined : "failed");
     } catch (failure) {
-      setStatus(errorMessage(failure));
-    } finally {
-      setBusy(false);
+      say(errorMessage(failure), "failed");
     }
   }
+  return {
+    button: (dataset: Entity) => <button aria-label={`Check location of ${dataset.name}`} disabled={found[dataset.id]?.state === "busy"}
+      onClick={() => void check(dataset.id)}>Check location</button>,
+    note: (id: string) => found[id] && <p role="status" className={`feedback${found[id].state === "failed" ? " error" : ""}`}>{found[id].text}</p>,
+  };
+}
+
+/** Browses the files of one dataset. */
+export function DatasetActions({ dataset }: { dataset: Entity }) {
+  const [open, setOpen] = useState(false);
   return <>
-    <button aria-label={`Check location of ${dataset.name}`} disabled={busy} onClick={check}>Check location</button>
     <button aria-label={`Browse files in ${dataset.name}`} onClick={() => setOpen(true)}>Browse files</button>
-    <span role="status">{status}</span>
     {open && <Modal title={`Files in ${dataset.name}`} onClose={() => setOpen(false)}><DatasetFiles dataset={dataset} /></Modal>}
   </>;
 }

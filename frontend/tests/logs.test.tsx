@@ -39,9 +39,11 @@ function open(replies: Record<string, unknown>, { project = "p1", services = ["p
     onNavigate={(view, id) => opened.push(view + ":" + id)}/>;
   // Every commit is checked, including one that a later update replaces at once.
   const view = render(element(services), { wrapper: ({ children }) => <Profiler id="logs" onRender={onCommit}>{children}</Profiler> });
-  const tab = (name: string) => fireEvent.click(view.getByRole("button", { name }));
+  const tab = (name: string) => fireEvent.click(view.getByRole("tab", { name }));
   return { view, calls, opened, tab, grant: (granted: string[]) => view.rerender(element(granted)), show: (next: string) => view.rerender(element(services, next)) };
 }
+/** The Refresh button in the page header. */
+const refreshPage = () => act(() => { window.dispatchEvent(new window.Event("kionga:refresh")); });
 const event = (seq: number) => ({ seq, type: "tool.finished", agent: "worker", ts: "2026-01-01T00:00:00Z", status: "succeeded",
   input_preview: "PRIVATE PROMPT", output_preview: "PRIVATE SOURCE", message_preview: "PRIVATE MESSAGE" });
 const teamRun = (id: string, project_id = "p1") => ({ id, project_id, team_id: "t", status: "succeeded", created_at: "2026-01-01T00:00:00Z", input: "PRIVATE PROMPT" });
@@ -76,13 +78,21 @@ test("designer activity lists runs and judge scores of the selected project with
     ...noLogs,
     "/api/v1/agent-designs": { items: [{ id: "d-other", name: "Elsewhere", project_id: "p2" }, { id: "d1", name: "Helper", project_id: "p1", graph: "PRIVATE PROMPT" }] },
     "/api/v1/agent-designs/d1/runs": { items: [{ id: "agr-1", status: "succeeded", revision: 3, created_at: "2026-01-01T00:00:00Z", duration_ms: 1500,
-      usage: { input_tokens: 12, output_tokens: 34, cost_usd: 0.002 }, input: "PRIVATE PROMPT", output: "PRIVATE REPLY", error: "PRIVATE ERROR" }] },
+      usage: { input_tokens: 12, output_tokens: 34, cost_usd: 0.002 }, input: "PRIVATE PROMPT", output: "PRIVATE REPLY", error: "PRIVATE ERROR" },
+      { id: "agr-2", status: "succeeded", revision: 3, version_id: "agv-2", usage: { input_tokens: 0, output_tokens: 0, cost_usd: 0 } }, { id: "agr-3", status: "failed", revision: 1, version_id: "agv-gone" }] },
+    "/api/v1/agent-designs/d1/versions": { items: [{ id: "agv-2", version: 2, notes: "PRIVATE NOTES" }] },
     "/api/v1/agent-designs/d1/evaluations": { items: [{ id: "age-1", status: "completed", revision: 3, case_count: 2, completed: 2, pass_rate: 0.5,
       judge: { model: "judge-model" }, judge_scores: { task_completion: 0.82 }, created_at: "2026-01-01T00:00:00Z", failure_reasons: { "PRIVATE REASON": 1 } }] },
   });
   tab("Designer activity");
   await view.findByText("agr-1");
   await view.findByText("task completion 82%");
+  await view.findByText("Published version 2");
+  const ran = (id: string) => view.getByText(id).closest("tr")!.textContent;
+  assert.match(ran("agr-1")!, /Revision 3/);
+  assert.match(ran("agr-3")!, /Published version(?! \d)/);
+  assert.match(ran("agr-2")!, /Not measuredNot measured$/);
+  assert.doesNotMatch(ran("agr-2")!, /\$0/);
   for (const text of ["12 / 34", "1.5 s", "$0.0020", "judge-model", "50%", "2 of 2"]) view.getByText(text);
   assert.doesNotMatch(document.body.textContent || "", /PRIVATE|Elsewhere/);
   assert.equal(calls.some(path => path.includes("d-other")), false);
@@ -126,7 +136,7 @@ test("tabs follow service grants and close when a grant ends", async () => {
   tab("Agent team events");
   await view.findByText("No team runs in this project.");
   grant(["pipelines"]);
-  assert.ok(!view.queryByRole("button", { name: "Agent team events" }));
+  assert.ok(!view.queryByRole("tab", { name: "Agent team events" }));
   await view.findByText(/0 lines shown/);
   assert.equal(calls.some(path => path.includes("agent-designs") || path.includes("rags")), false);
 });
@@ -147,7 +157,7 @@ test("a failed read removes old service log lines and earlier lines never mix wi
   await act(async () => release({ body: { items: [line(1, "earlier line")] } }));
   assert.ok(!view.queryByText("earlier line"));
   mode = "denied";
-  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  refreshPage();
   await view.findByText("project not found");
   await waitFor(() => view.getByText(/0 lines shown/));
 });
@@ -162,7 +172,7 @@ test("a reply from before a refresh never replaces the lines after it", async ()
     : { body: { items: [line(5, `read ${reads}`)], next_before: 5 } } });
   await view.findByText("read 1");
   fireEvent.click(view.getByRole("button", { name: "Load earlier lines" }));
-  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  refreshPage();
   await view.findByText("read 3");
   await act(async () => release({ body: { items: [line(1, "no longer permitted")] } }));
   assert.ok(!view.queryByText("no longer permitted"));
@@ -213,7 +223,7 @@ test("a new filter or project drops lines, paging and the live cursor at once", 
   // A refresh starts the tail again behind its page, so a line that comes in
   // between is read once more, with the access of now.
   Tail.all[1].send(line(10, "live line"));
-  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  refreshPage();
   await waitFor(() => assert.equal(waiting.length, 4));
   assert.ok(Tail.all[1].closed);
   await reply(3, line(9, "current line"));
@@ -239,7 +249,7 @@ test("a refresh drops lines that the new page no longer holds", async () => {
   await view.findByText("pipeline B, live");
   // Access to pipeline B ends. The gateway still answers, without its lines.
   items = [line(50, "pipeline A")];
-  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  refreshPage();
   // Allowed when the gateway sent it, but delivered only now.
   Tail.all[0].send(line(53, "pipeline B, delayed"));
   await view.findByText(/1 lines shown/);
@@ -249,7 +259,7 @@ test("a refresh drops lines that the new page no longer holds", async () => {
   view.getByText("pipeline A");
   assert.ok(!view.queryByText(/pipeline B/));
   items = [];
-  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  refreshPage();
   await view.findByText(/0 lines shown/);
   // Nothing may be read, so the cursor stays where it was.
   await waitFor(() => assert.equal(Tail.all.length, 3));
@@ -401,7 +411,7 @@ test("the live tail returns after a failed read and ignores one opened during a 
   const live = view.getByLabelText("Live tail");
   fireEvent.click(live);
   await waitFor(() => assert.equal(Tail.all.length, 1));
-  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  refreshPage();
   await reply({ status: 503, body: { message: "Try later" } });
   await view.findByText("Try later");
   assert.ok(Tail.all[0].closed);
@@ -410,15 +420,15 @@ test("the live tail returns after a failed read and ignores one opened during a 
   await reply({ body: { items: [line(5, "first")] } });
   await waitFor(() => assert.equal(Tail.all.length, 2));
 
-  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  refreshPage();
   fireEvent.click(live);
   fireEvent.click(live);
-  assert.equal(Tail.all.length, 3);
-  Tail.all[2].send(line(6, "during"));
+  assert.equal(Tail.all.length, 2); // none opens before the read ends
   await reply({ body: { items: [line(5, "first")] } });
-  Tail.all[2].send(line(7, "late"));
+  await waitFor(() => assert.equal(Tail.all.length, 3));
+  Tail.all[1].send(line(6, "during"));
   assert.deepEqual(shown(), ["first"]);
-  await waitFor(() => assert.deepEqual(Tail.all.map(tail => tail.closed), [true, true, true, false]));
+  assert.deepEqual(Tail.all.map(tail => tail.closed), [true, true, false]);
 });
 
 test("results of one design never show under another", async () => {

@@ -256,6 +256,25 @@ func (p Prefect) CreateFlowRun(ctx context.Context, flowName, deploymentName, ru
 	return flowRun.ID, nil
 }
 
+// RunnerConnected reports whether a runner asks Prefect for runs of a deployment.
+// Prefect calls a deployment READY from the first time a runner polls it until about
+// a minute after the last one. known is false when Prefect does not say. A deployment
+// that no runner ever registered is a *StatusError with status 404.
+func (p Prefect) RunnerConnected(ctx context.Context, flowName, deploymentName string) (connected, known bool, err error) {
+	var deployment struct {
+		Status string `json:"status"`
+	}
+	path := "/api/deployments/name/" + url.PathEscape(flowName) + "/" + url.PathEscape(deploymentName)
+	if err := p.client.JSON(ctx, http.MethodGet, path, nil, &deployment); err != nil {
+		var refused integrationHTTPError
+		if errors.As(err, &refused) {
+			return false, false, &StatusError{Status: refused.status}
+		}
+		return false, false, err
+	}
+	return deployment.Status == "READY", deployment.Status == "READY" || deployment.Status == "NOT_READY", nil
+}
+
 // CancelFlowRun requests cancellation of a running flow run.
 func (p Prefect) CancelFlowRun(ctx context.Context, flowRunID string) error {
 	payload := map[string]any{"state": map[string]any{"type": "CANCELLING", "name": "Cancelling"}}

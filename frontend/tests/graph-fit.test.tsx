@@ -198,16 +198,16 @@ test("a selected connection is removed with the button and the Delete key, and u
   await waitFor(() => assert.equal(button.disabled, false));
   assert.ok((await line()).classList.contains("selected"));
   fireEvent.click(button);
-  assert.match(summary()!, /2 nodes \/ 0 connections/);
+  assert.match(summary()!, /2 nodes, 0 connections /);
   assert.equal(button.disabled, true);
   assert.equal(document.activeElement, canvas, "the canvas lost its keyboard shortcuts");
   fireEvent.keyDown(canvas, { key: "z", ctrlKey: true });
-  assert.match(summary()!, /2 nodes \/ 1 connections/);
+  assert.match(summary()!, /2 nodes, 1 connection /);
 
   fireEvent.keyDown(await line(), { key: "Enter" });
   await waitFor(() => assert.equal(button.disabled, false));
   fireEvent.keyDown(await line(), { key: "Delete" });
-  assert.match(summary()!, /2 nodes \/ 0 connections/);
+  assert.match(summary()!, /2 nodes, 0 connections /);
   fireEvent.click(view.getByRole("button", { name: "Undo" }));
 
   // Selecting a node drops the connection, so Delete never removes both.

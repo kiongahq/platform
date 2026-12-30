@@ -81,6 +81,12 @@ func TestAllowedMatrix(t *testing.T) {
 		{RoleViewer, http.MethodGet, "/api/v1/applications", true},
 		{RoleViewer, http.MethodPost, "/api/v1/applications/billing/redeploy", false},
 		{RoleService, http.MethodPost, "/api/v1/applications", false},
+		{RoleEngineer, http.MethodPost, "/api/v1/images", true},
+		{RoleEngineer, http.MethodPost, "/api/v1/images/trainer-1/builds", true},
+		{RoleViewer, http.MethodGet, "/api/v1/images/trainer-1/builds/b/logs", true},
+		{RoleViewer, http.MethodPost, "/api/v1/images/trainer-1/builds", false},
+		{RoleViewer, http.MethodPost, "/api/v1/images/trainer-1/builds/b/cancel", false},
+		{RoleService, http.MethodPost, "/api/v1/images", false},
 		{RoleEngineer, http.MethodPost, "/api/v1/connections", false},
 		{RoleEngineer, http.MethodPost, "/api/v1/datasets/ds-1/files", true},
 		{RoleViewer, http.MethodPost, "/api/v1/datasets/ds-1/files", false},
@@ -203,6 +209,17 @@ func TestRBACInternalToken(t *testing.T) {
 	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("wrong token must fall back to local viewer and be denied, got %d", recorder.Code)
+	}
+}
+
+func TestImagesServiceGatesProvisionedUsers(t *testing.T) {
+	user := Principal{Roles: []string{RoleUser}, Provisioned: true, Services: []string{"applications", "functions"}}
+	if Allowed(user, http.MethodPost, "/api/v1/images") || Allowed(user, http.MethodGet, "/api/v1/images/x/builds/y/logs") || Permissions(user)["images_write"] {
+		t.Fatal("a user without the images service must not reach images")
+	}
+	user.Services = append(user.Services, "images")
+	if !Allowed(user, http.MethodPost, "/api/v1/images") || !Permissions(user)["images_write"] {
+		t.Fatal("the images service grants image writes")
 	}
 }
 

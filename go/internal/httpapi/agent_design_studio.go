@@ -8,10 +8,12 @@ import (
 	"io"
 	"log"
 	"math"
+	"math/big"
 	"net/http"
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -176,7 +178,7 @@ func (s *Server) validationResult(r *http.Request, projectID string, graph agent
 
 // validateUnsavedDesign checks a canvas that has not been saved yet.
 func (s *Server) validateUnsavedDesign(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, maxGraphBytes)
 	var req validateDesignRequest
 	if err := decode(r, &req); err != nil {
 		writeDecodeError(w, err)
@@ -198,7 +200,7 @@ func (s *Server) validateDesign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "design not found")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, maxGraphBytes)
 	var req validateDesignRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, 400, "invalid_request", err.Error())
@@ -440,6 +442,20 @@ type publishRefusal struct {
 
 func (e *publishRefusal) Error() string { return e.message }
 
+// missedGate never shows the share as the limit that it missed: it rounds down,
+// and the limit keeps its digits.
+func missedGate(passRate, gate float64) string {
+	return fmt.Sprintf("The evaluation passed %v%% of cases; the gate requires %s%%.", math.Floor(passRate*1000)/10, inPercent(gate))
+}
+
+// inPercent keeps every digit of a limit, so that 0.8000000000001 is not 80%.
+func inPercent(limit float64) string {
+	value, _ := new(big.Rat).SetString(strconv.FormatFloat(limit, 'g', -1, 64))
+	value.Mul(value, big.NewRat(100, 1))
+	digits, _ := value.FloatPrec()
+	return value.FloatString(digits)
+}
+
 // passingEvaluation returns what a version records of the evaluation that
 // approved it, or a refusal. The evaluation stays while the transaction is
 // open: retention deletes evaluations in a transaction of the same design.
@@ -459,7 +475,7 @@ func passingEvaluation(tx store.DesignTx, item agentVersion, id string) (*versio
 	case result.missedFormat():
 		return nil, failed(missedFormatMessage)
 	case !result.Passed:
-		return nil, failed(fmt.Sprintf("The evaluation passed %.0f%% of cases; the gate requires %.0f%%.", result.PassRate*100, result.Gate*100))
+		return nil, failed(missedGate(result.PassRate, result.Gate))
 	}
 	return &versionEvaluation{ID: result.ID, PassRate: result.PassRate, Cases: len(result.Cases), Gate: result.Gate, Passed: true}, nil
 }
@@ -766,7 +782,7 @@ func (s *Server) designerOverview(w http.ResponseWriter, r *http.Request) {
 			deployments++
 		}
 	}
-	runs, succeeded := 0, 0
+	runs, ended, succeeded := 0, 0, 0
 	cost := 0.0
 	durations := []int64{}
 	for _, run := range store.ListDocs[designRun](s.store, designRunKind) {
@@ -778,19 +794,24 @@ func (s *Server) designerOverview(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		runs++
+		cost += run.Usage.CostUSD
+		// A person stopped this run, so it says nothing about the agent.
+		if run.Status == "cancelled" {
+			continue
+		}
+		ended++
 		if run.Status == "succeeded" {
 			succeeded++
 		}
-		cost += run.Usage.CostUSD
 		durations = append(durations, run.DurationMS)
 	}
 	var successRate, p95 any
-	if runs > 0 {
-		successRate = float64(succeeded) / float64(runs)
+	if ended > 0 {
+		successRate = float64(succeeded) / float64(ended)
 		p95 = percentile(durations, 0.95)
 	}
 	writeJSON(w, 200, map[string]any{"window_hours": hours, "designs": designs, "versions": versions, "deployments": deployments,
-		"runs": runs, "success_rate": successRate, "p95_latency_ms": p95, "cost_usd": math.Round(cost*1e6) / 1e6, "deployment_blocker": designDeploymentBlocker()})
+		"runs": runs, "success_rate": successRate, "p95_latency_ms": p95, "cost_usd": totalCost(cost), "deployment_blocker": designDeploymentBlocker()})
 }
 
 // percentile uses the nearest-rank method.

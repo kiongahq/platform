@@ -5,6 +5,7 @@ import React from "react";
 import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { OperationsView } from "../features/operations/OperationsView";
 import { USER_ROLES, DEFAULT_USER_ROLE } from "../features/operations/userRoles";
+import { serviceLabel } from "../lib/navigation";
 import type { Identity } from "../lib/types";
 
 // The roles the gateway accepts for a person (go/internal/store UserRoles). Spelled
@@ -145,7 +146,7 @@ test("services stay unticked until the administrator asks for the usual ones", a
   setup([], { "/api/v1/admin/resource-profiles": { items: [], default_services: ["overview", "projects"] } });
   const view = app();
   fireEvent.click(await view.findByRole("button", { name: "Provision user" }));
-  const box = (name: string) => view.getByLabelText(name) as HTMLInputElement;
+  const box = (name: string) => view.getByLabelText(serviceLabel(name)) as HTMLInputElement;
   await view.findByRole("button", { name: /Tick the usual services/ });
   assert.equal(box("overview").checked, false);
   fireEvent.click(box("models"));

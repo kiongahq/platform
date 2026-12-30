@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,10 +10,13 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/integrations"
 	"github.com/kiongahq/platform/internal/pipelinespec"
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
@@ -118,6 +122,10 @@ func missingEngine(principal auth.Principal, runtime string) string {
 func (s *Server) preflight(a *authorizer, req api.SubmitPipelineRequest) PreflightResult {
 	principal := a.principal
 	result := PreflightResult{Allowed: true, Parameters: map[string]any{}, PolicyDecision: "role-baseline:" + strings.Join(principal.Roles, ",")}
+	if req.ProjectID == "" {
+		result.add("project", "fail", "Choose a project.")
+		return result
+	}
 	allowed, err := reachableProjects(context.Background(), s.store, principal)
 	if err != nil && !allowed[req.ProjectID] {
 		result.unread("project access", "The platform could not read your projects.", err)
@@ -126,7 +134,15 @@ func (s *Server) preflight(a *authorizer, req api.SubmitPipelineRequest) Preflig
 		result.add("project access", "fail", "This project is not assigned to you.")
 		return result
 	}
-	result.add("project access", "pass", "You can run pipelines in this project.")
+	// Administrators may open every project, also one that is not there.
+	if _, err := s.store.Project(req.ProjectID); errors.Is(err, store.ErrNotFound) {
+		result.add("project", "fail", "This project does not exist.")
+		return result
+	} else if err != nil {
+		result.add("project", "fail", "The project could not be read. Try again.")
+		return result
+	}
+	result.add("project access", "pass", "You can open this project.")
 	if err := s.enforceRunQuota(principal); errors.Is(err, store.ErrUnavailable) {
 		result.unread("concurrent runs", "The platform could not count your active runs.", err)
 	} else if err != nil {
@@ -448,14 +464,73 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 	}
 	a := s.authorizerFor(r)
 	result := s.preflight(a, req)
+	// The engine is not the business of somebody whom a policy keeps from this run.
+	refuse := func(name string, deny *policy.Decision) {
+		result.Checks = slices.DeleteFunc(result.Checks, func(check PreflightCheck) bool { return check.Name == "engine" })
+		result.add(name, "fail", deny.Reason)
+	}
 	if deny := a.deniedFunction(req.ProjectID, result.Nodes); deny != nil {
-		result.add("function access", "fail", deny.Reason)
+		refuse("function access", deny)
+	}
+	if result.Checks[0].Status == "fail" {
+		// Without the project there is nothing to decide about.
+	} else if deny := a.deniedRun(req); deny != nil {
+		refuse("pipeline access", deny)
+	} else if result.Allowed {
+		s.checkRunner(r.Context(), req, &result)
 	}
 	if result.unavailable != nil {
 		log.Printf("preflight failed: %q", result.unavailable.Error())
 	}
 	result.Definition = nil
 	writeJSON(w, http.StatusOK, result)
+}
+
+// deniedRun is the first decision that keeps a person from submitting req.
+// Submission makes the same checks.
+func (a *authorizer) deniedRun(req api.SubmitPipelineRequest) *policy.Decision {
+	resource := policy.PipelineResource(req.ProjectID, cmp.Or(req.DefinitionID, req.Name))
+	for _, action := range append([]string{policy.PipelineRun}, overrideActions(req.Overrides)...) {
+		if decision := a.check(action, resource); !decision.Allowed {
+			return &decision
+		}
+	}
+	return nil
+}
+
+// runnerCheckTimeout bounds the question to the engine, so a summary never hangs on it.
+var runnerCheckTimeout = 3 * time.Second
+
+// checkRunner asks the engine whether a runner is there to do the work. An engine
+// that is only configured accepts a run and leaves it waiting. The answer can change
+// at any moment, so it warns and never refuses: submission does not ask.
+func (s *Server) checkRunner(ctx context.Context, req api.SubmitPipelineRequest, result *PreflightResult) {
+	at := slices.IndexFunc(result.Checks, func(check PreflightCheck) bool { return check.Name == "engine" && check.Status == "pass" })
+	functions := result.Definition != nil && result.Definition.ExecutionMode == "functions"
+	if at < 0 || functions || (req.DefinitionID != "" && kubernetesExecutorEnabled()) || !s.prefectConfigured() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, runnerCheckTimeout)
+	defer cancel()
+	connected, known, err := s.prefectClient().RunnerConnected(ctx, prefectFlow(req.DefinitionID), "kionga")
+	check := &result.Checks[at]
+	var refused *integrations.StatusError
+	switch {
+	case errors.As(err, &refused) && refused.Status == http.StatusNotFound:
+		check.Status, check.Message = "warn", "The pipeline engine does not know this kind of run, so the run would fail. Start the pipeline runner, which registers it."
+	case err != nil:
+		// The engine's error can carry its internal URL; keep it in the log.
+		log.Printf("preflight: asking the engine for its runner failed: %v", err)
+		check.Status, check.Message = "warn", "The pipeline engine did not answer, so the run may not start. Check the Platform page."
+	case !known:
+		check.Message = "The pipeline engine is configured. It does not say whether a runner is connected."
+	case !connected:
+		check.Status, check.Message = "warn", "No pipeline runner is asking for work, so the run would wait until one does. Start the pipeline runner."
+	case req.DefinitionID != "":
+		check.Message = "A pipeline runner is connected. Whether it can start containers shows only when the run starts."
+	default:
+		check.Message = "A pipeline runner is connected."
+	}
 }
 
 // unownedFunctions lists the function jobs whose name the registry does not

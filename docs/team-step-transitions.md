@@ -288,14 +288,39 @@ criteria and a passing score above zero and at most one (default 0.8).
 Budget above the sum of member token limits across steps plus 216,000 per
 judged step. This covers three possible judge calls at 72,000 each.
 
+A plan is written for the members you saw. The console sends the team's
+`team_revision` with it, and the gateway answers `409 team_changed` if someone
+saved the team since. The console then loads the team again. It keeps your steps
+if the members are the same and clears them if not. API clients can send the
+field too. Without it, the plan runs with the team as saved.
+
 For a synthetic trial, start with a blank task on an adaptive team and
 choose **Use example steps and criteria**. The example requests a draft
 and a revised label after rejection. Model behavior can vary. Choose
 **Start run** and follow **Report checks** for schema and judge decisions,
-repair attempts and verification. The gateway permits up to two repairs
+repair attempts and the outcome. A step without a judge ends with **Format
+checked**. That means the required fields were present, and nothing reviewed
+the answer. A judged step ends with **Format and judge checks passed**. The
+gateway permits up to two repairs
 for failed checks. Exhaustion fails the run. Messages and manual resume
 are locked. The plan applies to this run only. The event history gives
 pass or fail decisions and does not expose numeric model scores.
+
+The run page draws every run as a live graph above the **Workers** table.
+Swarms show each member, adaptive teams show each started worker and the
+members not used, and checked plans show each step with the check it last
+passed or failed. The graph uses the run, worker and event responses described
+here. Each station is a button with its name and state as text. The same counts
+appear in a sentence above the drawing, and lines do not move when the device
+asks for reduced motion. Graphs show at most 16 stations, current work first.
+Step dependencies are not drawn, because the run response does not return the
+plan.
+
+**Report checks** also shows what each attempt submitted, as labelled fields.
+Long values stay closed until opened. An attempt that repeats the report before
+it says so instead. The page reads the reports from the redacted worker
+transcripts, under the same access checks. An attempt without a valid report
+shows none. The judge's criteria are not shown.
 
 ### Start a checked run through the API
 

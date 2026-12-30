@@ -39,7 +39,7 @@ test('native agent studio: template to published version', async ({page}, testIn
   await page.getByRole('tabpanel').screenshot({path: screenshotPath(testInfo, 'agent-studio-trace-panel'), style: DOC_CAPTURE});
 
   await page.getByRole('button', {name: 'Save last run as test case', exact: true}).click();
-  await expect(page.locator('[data-design-panel="tests"]')).toBeVisible();
+  await expect(page.getByRole('tabpanel', {name: 'Tests', exact: true})).toBeVisible();
   await page.getByRole('button', {name: 'Save test cases', exact: true}).click();
   await expect(page.locator('.designer-studio').getByRole('status').filter({hasText: 'Test cases saved.'})).toHaveText('Test cases saved.');
 

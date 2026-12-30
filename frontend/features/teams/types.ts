@@ -188,3 +188,5 @@ export type ProjectResource = {
   description?: string;
 };
 export type List<T> = { items?: T[] };
+/** Runs left out because this account cannot search knowledge they use. A count for each project, never which runs. */
+export type RunListPage = List<TeamRun> & { hidden?: { project_id: string; count: number }[] };

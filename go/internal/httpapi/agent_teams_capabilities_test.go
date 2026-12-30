@@ -251,3 +251,41 @@ func TestHealingExampleQuotesTheRealRepairMessages(t *testing.T) {
 		}
 	}
 }
+
+// A plan runs only with the team that its author saw.
+func TestPlanNeedsTheTeamItWasWrittenFor(t *testing.T) {
+	h := newTeamHarness(t, store.New())
+	t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_URL", "http://127.0.0.1:1")
+	t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_TOKEN", "")
+	t.Setenv("KIONGA_TEAM_REPORTS", "true")
+	if _, err := h.repository.UpsertUserAccess(h.starter.Subject, api.UpsertUserAccessRequest{Role: auth.RoleAdmin}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	member := h.definition("writer", nil)
+	id := h.team([]string{member}, func(body map[string]any) { body["orchestration"] = "adaptive" })
+	start := func(key string, revision any, status int) string {
+		request := checkedRequest(id, member, key, "Name it.", "")
+		if revision != nil {
+			request["team_revision"] = revision
+		}
+		return string(h.api("POST", "/api/v1/team-runs", mustJSON(t, request), status))
+	}
+	start("first", 1, 202)
+	editor := h.definition("editor", nil) // outside the update, which holds the store
+	if _, err := store.UpdateDoc(h.repository, agentTeamKind, id, func(team agentTeamDoc, _ bool) (agentTeamDoc, error) {
+		team.Revision++
+		team.Content.Members = append(team.Content.Members, editor)
+		return team, nil
+	}, "agent_team.updated", "someone-else"); err != nil {
+		t.Fatal(err)
+	}
+	if refused := start("second", 1, 409); !strings.Contains(refused, "team_changed") {
+		t.Fatal(refused)
+	}
+	if runs := store.ListDocs[team.Run](h.repository, teamRunKind); len(runs) != 1 {
+		t.Fatalf("a refused plan stored a run: %d", len(runs))
+	}
+	start("second", 2, 202)  // the refusal does not use up the key
+	start("first", 1, 200)   // a retry of an admitted plan still finds its run
+	start("third", nil, 202) // a client that does not send the field
+}

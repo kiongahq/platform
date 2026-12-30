@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -59,7 +58,7 @@ type agentEvaluation struct {
 	Completed        int                `json:"completed"`
 	PassRate         float64            `json:"pass_rate"`
 	Passed           bool               `json:"passed"`
-	P95LatencyMS     int64              `json:"p95_latency_ms"`
+	P95LatencyMS     *int64             `json:"p95_latency_ms"` // null when no case has run
 	CostUSD          float64            `json:"cost_usd"`
 	InputTokens      int                `json:"input_tokens"`
 	OutputTokens     int                `json:"output_tokens"`
@@ -142,30 +141,16 @@ func (e *agentEvaluation) missedFormat() bool {
 	return e.OutputRequirement != nil && !slices.ContainsFunc(e.Cases, func(item evaluationCase) bool { return item.Status == "succeeded" })
 }
 
-// summarize recomputes aggregate metrics from the case results.
+// summarize recomputes aggregate metrics from the case results, and decides
+// whether the evaluation passed.
 func (e *agentEvaluation) summarize() {
-	e.CaseCount, e.Completed, e.CostUSD, e.InputTokens, e.OutputTokens = len(e.Cases), 0, 0, 0, 0
-	e.FailureReasons = map[string]int{}
+	e.measure()
 	passed := 0
-	durations := []int64{}
 	for _, item := range e.Cases {
-		if item.Status == "pending" {
-			continue
-		}
-		e.Completed++
-		if item.Passed {
+		if item.Status != "pending" && item.Passed {
 			passed++
 		}
-		durations = append(durations, item.DurationMS)
-		e.CostUSD += item.Usage.CostUSD
-		e.InputTokens += item.Usage.InputTokens
-		e.OutputTokens += item.Usage.OutputTokens
-		for _, failure := range item.Failures {
-			reason, _, _ := strings.Cut(failure, ":")
-			e.FailureReasons[reason]++
-		}
 	}
-	e.CostUSD = math.Round(e.CostUSD*1e6) / 1e6
 	e.PassRate = 0
 	if len(e.Cases) > 0 {
 		e.PassRate = float64(passed) / float64(len(e.Cases))
@@ -174,7 +159,34 @@ func (e *agentEvaluation) summarize() {
 	if e.Status == "completed" && e.missedFormat() {
 		e.Passed, e.Error = false, missedFormatMessage
 	}
-	e.P95LatencyMS = percentile(durations, 0.95)
+}
+
+// measure recomputes what the cases took and scored. A stored evaluation is
+// measured again when it is read, because an earlier release rounded these
+// figures. Whether it passed stays as it was decided.
+func (e *agentEvaluation) measure() {
+	e.CaseCount, e.Completed, e.CostUSD, e.InputTokens, e.OutputTokens = len(e.Cases), 0, 0, 0, 0
+	e.FailureReasons = map[string]int{}
+	durations := []int64{}
+	for _, item := range e.Cases {
+		if item.Status == "pending" {
+			continue
+		}
+		e.Completed++
+		// A run that did not start took no time that could be measured.
+		if item.RunID != "" {
+			durations = append(durations, item.DurationMS)
+		}
+		e.CostUSD += item.Usage.CostUSD
+		e.InputTokens += item.Usage.InputTokens
+		e.OutputTokens += item.Usage.OutputTokens
+		for _, failure := range item.Failures {
+			reason, _, _ := strings.Cut(failure, ":")
+			e.FailureReasons[reason]++
+		}
+	}
+	e.CostUSD = totalCost(e.CostUSD)
+	_, e.P95LatencyMS, _ = percentiles(durations)
 	e.summarizeJudging()
 }
 
@@ -296,9 +308,12 @@ func (s *Server) executeEvaluation(ctx context.Context, caller runCaller, design
 			} else {
 				log.Printf("agent evaluation %s: %v", evaluation.ID, err)
 			}
-			// A run that started keeps its link and its cost.
-			result.RunID, result.Usage = run.ID, run.Usage
-			result.Status, result.Failures = "failed", []string{"run_failed: " + message}
+			// A run that started keeps its link, its time and its cost.
+			result.RunID, result.DurationMS, result.Usage = run.ID, run.DurationMS, run.Usage
+			// One that did not start made none of the calls that the case requires.
+			accuracy, missing := scoreCalls(item.Expected.Calls, run)
+			result.Status, result.ToolAccuracy = "failed", accuracy
+			result.Failures = append([]string{"run_failed: " + message}, missing...)
 		} else {
 			result.RunID, result.Status, result.Output, result.DurationMS, result.Usage = run.ID, run.Status, truncateRunes(run.Output, 4000), run.DurationMS, run.Usage
 			result.Failures = scoreCase(item.fixtureCase, run)
@@ -428,6 +443,7 @@ func (s *Server) designEvaluations(w http.ResponseWriter, r *http.Request) {
 		if !readable(item.ProjectID, item.LocalKnowledge) {
 			continue
 		}
+		item.measure()
 		item.Cases = nil
 		items = append(items, evaluationView{agentEvaluation: item, CoversCurrent: item.covers(hash, design.Output)})
 	}
@@ -454,6 +470,7 @@ func (s *Server) storedEvaluation(r *http.Request) (agentEvaluation, bool) {
 	if err != nil || !projectAllowed(s.store, principal(r), item.ProjectID) {
 		return agentEvaluation{}, false
 	}
+	item.measure()
 	return item, true
 }
 
@@ -493,6 +510,7 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 202, map[string]string{"id": updated.ID, "status": updated.Status})
 		return
 	}
+	updated.measure()
 	writeJSON(w, 202, updated)
 }
 

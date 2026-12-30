@@ -2,7 +2,7 @@ import './setup-dom';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import React from 'react';
-import { render, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import { CaptureFlowForm, LangflowView } from '../features/langflow/LangflowView';
 import { agentContractPayload, buildAgentDeployment, DeployAgentForm, AgentOperations } from '../features/agents/AgentsView';
 Object.assign(globalThis,{FormData:window.FormData,self:window});
@@ -29,7 +29,7 @@ test('deployment payload whitelists Go DTO fields and reserves capacity at maxim
 test('framework selection retains entered fields and deployment posts registered tool names',async()=>{
  const calls=api();let deployed=false;const view=render(<DeployAgentForm identity={identity} project="p1" projects={projects} tools={[{name:'search',description:'Lookup'}]} existing={[]} onDeployed={()=>{deployed=true}}/>);
  fireEvent.change(view.getByLabelText('Name'),{target:{value:'Support'}});fireEvent.change(view.getByLabelText('Image'),{target:{value:'registry/support:1'}});fireEvent.change(view.getByLabelText('Framework'),{target:{value:'agno'}});assert.equal((view.getByLabelText('Name') as HTMLInputElement).value,'Support');
- fireEvent.click(view.getByRole('checkbox',{name:/search/}));fireEvent.click(view.getByRole('button',{name:'Deploy agent'}));await waitFor(()=>assert.equal(deployed,true));assert.equal(calls[0].body.graph_module,'agents.framework_examples:build_agno');assert.deepEqual(calls[0].body.tools,['search']);assert.deepEqual(calls[0].body.autoscaling,{min_replicas:1,max_replicas:1});assert.deepEqual(calls[0].body.scaling,{metric:'requests',target:100});assert.equal('min_replicas' in calls[0].body,false);
+ fireEvent.click(view.getByRole('checkbox',{name:/search/}));fireEvent.click(view.getByRole('button',{name:'Deploy agent'}));await waitFor(()=>assert.equal(deployed,true));const posted=calls.filter(call=>call.method==='POST');assert.equal(posted.length,1);assert.equal(posted[0].body.graph_module,'agents.framework_examples:build_agno');assert.deepEqual(posted[0].body.tools,['search']);assert.deepEqual(posted[0].body.autoscaling,{min_replicas:1,max_replicas:1});assert.deepEqual(posted[0].body.scaling,{metric:'requests',target:100});assert.equal('min_replicas' in posted[0].body,false);
 });
 test('NOOA guidance says the runtime keeps it disabled with no opt-in flag',()=>{
  api();const view=render(<DeployAgentForm identity={identity} project="p1" projects={projects} tools={[]} existing={[]} onDeployed={()=>{}}/>);
@@ -38,7 +38,7 @@ test('NOOA guidance says the runtime keeps it disabled with no opt-in flag',()=>
 });
 test('operations renders recorded series, unavailable latency and exact canary control',async()=>{
  const calls=api({'/api/v1/agents/a1/operations?hours=24':{totals:{requests:7,errors:1,p95_ms:null,input_tokens:35,output_tokens:12,cost_usd:0.012},success_rate:6/7,series:[{start:'2026-11-01T01:00:00Z',requests:7,errors:1,p95_ms:null,input_tokens:35,output_tokens:12,cost_usd:0.012}],siblings:[],timeline:[],recent_traces:[]}});
- const view=render(<AgentOperations agent={{id:'a1',name:'Support',canary_weight:10}} writable/>);await waitFor(()=>assert.equal(view.getAllByRole('img').length,4));assert.ok(view.getAllByText('Unavailable').length);assert.ok(view.getByText('$0.0120'));fireEvent.change(view.getByLabelText('Canary weight (%)'),{target:{value:'35'}});fireEvent.click(view.getByRole('button',{name:'Update canary traffic'}));await waitFor(()=>assert.ok(calls.some(call=>call.method==='PUT')));assert.deepEqual(calls.find(call=>call.method==='PUT'),{url:'/api/v1/agents/a1/traffic',method:'PUT',body:{canary_weight:35}});
+ const view=render(<AgentOperations agent={{id:'a1',name:'Support',canary_weight:10}} writable/>);await waitFor(()=>assert.equal(view.getAllByRole('img').length,3));assert.ok(within(view.getByText('Latency (ms)').closest('figure')!).getByText('Not measured in this window.'));assert.ok(view.getAllByText('Unavailable').length);assert.equal(view.getAllByText('$0.0120').length,2);fireEvent.change(view.getByLabelText('Canary weight (%)'),{target:{value:'35'}});fireEvent.click(view.getByRole('button',{name:'Update canary traffic'}));await waitFor(()=>assert.ok(calls.some(call=>call.method==='PUT')));assert.deepEqual(calls.find(call=>call.method==='PUT'),{url:'/api/v1/agents/a1/traffic',method:'PUT',body:{canary_weight:35}});
 });
 test('API and pgvector registrations use gateway DTO names without collection or base_url',async()=>{
  const calls=api({'/api/v1/langflow-workspaces':{mode:'local',items:[{id:'local',name:'Local canvas',state:'configured'}]},'/api/v1/project-options':{items:projects}});const view=render(<LangflowView view="langflow" identity={identity} project="p1" resource="" onNavigate={()=>{}}/>);await waitFor(()=>assert.ok(view.getByText('Local canvas')));

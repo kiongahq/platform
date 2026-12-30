@@ -315,7 +315,13 @@ export const GraphCanvas = forwardRef<
           setReady(true);
         }}
         onMoveEnd={(_, viewport) => onZoom?.(viewport.zoom)}
-        onNodeClick={(_, node) => onSelect?.([node.id])}
+        onNodeClick={(event, node) =>
+          onSelect?.(
+            event.shiftKey || event.metaKey || event.ctrlKey
+              ? [...new Set([...nodes.filter((n) => n.selected).map((n) => n.id), node.id])]
+              : [node.id],
+          )
+        }
         onPaneClick={() => {
           onSelect?.([]);
           onSelectEdges?.([]);
@@ -374,7 +380,9 @@ export const GraphCanvas = forwardRef<
         }
         panOnDrag
         selectionOnDrag={false}
-        preventScrolling
+        // The wheel scrolls the page or dialog, which is often longer than the
+        // window. Pinching, or Ctrl with the wheel, still zooms.
+        preventScrolling={false}
       >
         <Background
           variant={BackgroundVariant.Dots}
@@ -386,7 +394,6 @@ export const GraphCanvas = forwardRef<
         <MiniMap
           style={minimapSize}
           pannable
-          zoomable
           nodeColor="var(--color-accent-wash)"
           nodeStrokeColor="var(--color-accent-deep)"
           maskColor="var(--color-overlay)"

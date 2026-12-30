@@ -5,12 +5,16 @@ import { APIError, errorMessage } from "@/lib/api";
 import { items, type Entity } from "@/lib/types";
 import { useQuery } from "@/hooks/useQuery";
 import { Feedback, Modal } from "@/features/shared/View";
+import { reportLateFailure, useOnScreen } from "@/lib/lateFailure";
 import type { FieldErrors } from "./validation";
 
 export const formatTime = (value?: string) => {
   const parsed = value ? new Date(value) : null;
   return parsed && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleString() : "Not reported";
 };
+/** Generated IDs can hold a 64-character hash. The full ID stays in the title. */
+export const ShortId = ({ id }: { id: string }) =>
+  id.length > 24 ? <span className="team-mono" title={id}>{id.slice(0, 15)}…{id.slice(-3)}</span> : <span className="team-mono">{id}</span>;
 export const NOT_REPORTED = "Not reported";
 export const searchParam = (key: string) =>
   new URLSearchParams(window.location.search).get(key) || "";
@@ -20,6 +24,17 @@ export function setSearchParam(key: string, value: string) {
   if (value) url.searchParams.set(key, value);
   else url.searchParams.delete(key);
   window.history.replaceState(window.history.state, "", url);
+}
+/** What a page says about one item. The page stays while its items change, so the text
+ * leaves with the item. A new item says `at` which address it is saved under. */
+export function useItemNotice(item: string) {
+  const [note, setNote] = useState({ on: item, at: item, text: "" });
+  useEffect(
+    () => setNote((old) => (old.at === item ? old : { on: item, at: item, text: "" })),
+    [item],
+  );
+  const say = (text: string, at = item) => setNote({ on: item, at, text });
+  return [note.at === item || note.on === item ? note.text : "", say] as const;
 }
 type FieldProps = {
   id: string;
@@ -209,7 +224,8 @@ export function ConfirmDialog({
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    onScreen = useOnScreen();
   return (
     <Modal title={title} onClose={onClose}>
       {children}
@@ -227,8 +243,10 @@ export function ConfirmDialog({
             setError("");
             try {
               await onConfirm();
-              onClose();
+              // It may have been closed already, and another item opened since.
+              if (onScreen.current) onClose();
             } catch (failure) {
+              if (!onScreen.current) reportLateFailure(failure);
               setError(errorMessage(failure));
               setBusy(false);
             }
