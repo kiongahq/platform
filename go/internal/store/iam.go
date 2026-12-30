@@ -338,5 +338,5 @@ func AttachedBindings(docs Documents, subject string) ([]string, []policy.Bindin
 // damaged names the record, so an operator can find and repair it. Until then it
 // may hold a denial for anyone.
 func damaged(doc Document, err error) error {
-	return unavailable(fmt.Errorf("the stored %s %q is damaged: %w", doc.Kind, doc.ID, err))
+	return unavailable(fmt.Errorf("the stored %s %q is %w: %w", doc.Kind, doc.ID, ErrDamaged, err))
 }

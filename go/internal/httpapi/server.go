@@ -689,7 +689,7 @@ func (s *Server) runs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.ownerLabelsFor(r).runs(s.authorizerFor(r).visibleRuns(s.store.Runs())))
 }
 func (s *Server) run(w http.ResponseWriter, r *http.Request) {
-	item, err := s.store.Run(r.PathValue("id"))
+	item, err := s.namedRun(r.PathValue("id"))
 	if err == nil {
 		var visible bool
 		if item, visible = s.authorizerFor(r).visibleRun(item); !visible {
@@ -699,12 +699,24 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, s.ownerLabelsFor(r).run(item), err, http.StatusOK)
 }
 
+// namedRun reads a run that a person names. Which flow a damaged record belongs
+// to is unknown, and so is who may know of it. It is missing for everybody, and
+// the log names it for the operator who can repair it.
+func (s *Server) namedRun(id string) (api.PipelineRun, error) {
+	run, err := s.store.Run(id)
+	if errors.Is(err, store.ErrDamaged) {
+		log.Printf("a run was answered as missing: %q", err.Error())
+		return api.PipelineRun{}, store.ErrNotFound
+	}
+	return run, err
+}
+
 // runFor loads a run the caller may read and checks action on it. It writes
 // 404 when the run is missing or unreadable (existence is not disclosed) and
 // 403 with the decision when it is readable but action is denied.
 func (s *Server) runFor(w http.ResponseWriter, r *http.Request, action string) (api.PipelineRun, bool) {
 	a := s.authorizerFor(r)
-	run, err := s.store.Run(r.PathValue("id"))
+	run, err := s.namedRun(r.PathValue("id"))
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeUnavailable(w, "reading a run", err)
 		return run, false

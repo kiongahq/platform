@@ -761,6 +761,19 @@ func (u unreadRun) Run(id string) (api.PipelineRun, error) {
 	return u.Store.Run(id)
 }
 
+// damagedRun reads one run whose record makes no sense.
+type damagedRun struct {
+	*store.Store
+	id string
+}
+
+func (d damagedRun) Run(id string) (api.PipelineRun, error) {
+	if id == d.id {
+		return api.PipelineRun{}, fmt.Errorf("%w: the stored pipeline_run %q is %w", store.ErrUnavailable, id, store.ErrDamaged)
+	}
+	return d.Store.Run(id)
+}
+
 // What a rerun took over is still there for the next one, but never the result of a
 // step without the result that it was made from.
 func TestRerunOfARerunUsesResultsThatBelongTogether(t *testing.T) {
@@ -952,6 +965,28 @@ func TestRerunTellsNothingAboutARunThatTheCallerMayNotRead(t *testing.T) {
 		if _, err := store.Attach(f.repo, id, store.PrincipalUser, "eve", "admin"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Nobody can tell which flow a damaged run belongs to, so it is missing for
+	// everybody, on every route that takes the id of a run.
+	named := func(server *Server, id string) map[string]string {
+		answers := map[string]string{}
+		for route, handle := range map[string]http.HandlerFunc{"open": server.run, "retry": server.retryRun, "cancel": server.cancelRun, "check": server.preflightRun, "start": server.submitPipeline} {
+			method, path := http.MethodPost, "/api/v1/pipelines/runs/"+id+"/"+route
+			if route == "open" {
+				method, path = http.MethodGet, "/api/v1/pipelines/runs/"+id
+			}
+			r := httptest.NewRequest(method, path, strings.NewReader(fmt.Sprintf(`{"project_id":%q,"definition_id":%q,"overrides":{"rerun_from_run_id":%q}}`, f.p1, flow.ID, id)))
+			r.Header.Set("Content-Type", "application/json")
+			r.SetPathValue("id", id)
+			w := httptest.NewRecorder()
+			handle(w, r.WithContext(auth.WithPrincipal(r.Context(), f.person)))
+			answers[route] = strconv.Itoa(w.Code) + " " + w.Body.String()
+		}
+		return answers
+	}
+	broken := &Server{store: damagedRun{f.repo, f.failed.ID}}
+	if answers, missing := named(broken, f.failed.ID), named(broken, "run-not-there"); !reflect.DeepEqual(answers, missing) || !strings.HasPrefix(missing["open"], "404 ") || !strings.HasPrefix(missing["start"], "422 ") {
+		t.Errorf("a damaged run: %v, want %v", answers, missing)
 	}
 	// This flow can be read, the flow of the run that is named cannot.
 	if _, body := ask(check, f.failed.ID, "monday"); !strings.Contains(body, "used a different flow") {
