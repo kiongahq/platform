@@ -152,7 +152,7 @@ test("Edit opens the dialog prefilled, saves through PUT and then re-runs the te
   await waitFor(() => assert.ok(view.getByText("tracking: Connection succeeded again")));
   assert.equal(view.queryByRole("dialog", { name: "Edit connection", hidden: true }), null);
   // The table is read again after the save.
-  assert.ok(calls.filter((c) => c.method === "GET" && c.url === "/api/v1/connections").length > 1);
+  await waitFor(() => assert.ok(calls.filter((c) => c.method === "GET" && c.url === "/api/v1/connections").length > 1, "the table is read again"));
 });
 
 test("an active runtime keeps its service in the dialog and a refusal keeps the dialog open", async () => {
@@ -311,7 +311,8 @@ test("a failed connection is removed only after the person confirms", async () =
   fireEvent.click(dialog.getByRole("button", { name: "Remove connection" }));
   await waitFor(() => assert.ok(view.getByText("Removed mistyped.")));
   assert.deepEqual(writes(calls).map((c) => `${c.method} ${c.url}`), ["DELETE /api/v1/connections/conn-3?version=v-tracking"]);
-  assert.ok(calls.filter((c) => c.url === "/api/v1/connections").length > reads);
+  // The message can stand on the page a moment before the new read starts.
+  await waitFor(() => assert.ok(calls.filter((c) => c.url === "/api/v1/connections").length > reads, "the table is read again"));
 });
 
 test("a connection that somebody repaired meanwhile is shown again and removed only after a new confirmation", async () => {
