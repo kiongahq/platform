@@ -387,8 +387,8 @@ var (
 	// loops matches for TOKEN in, and loopBody what stands behind a b.
 	loops    = regexp.MustCompile(`(?i)\b(?:for|select)\s+["'\\]*(\w+)` + subscripts + `["'\\]*\s+(?:#[^\n]*\n\s*)*in\s`)
 	loopBody = regexp.MustCompile(`\bdo\b|\{`)
-	// commandPart matches a space or a redirection, or else a word.
-	commandPart = regexp.MustCompile(`^(?:[ \t\r]+|\\\n|\d*(?:&>>?|<<<|<<-?|<>|>\||[<>]{1,2}&?)[ \t]*(?:` + shellWord + `)?|(` + shellWord + `))`)
+	// commandPart matches a space, the word <(true), a redirection, or else a word.
+	commandPart = regexp.MustCompile(`^(?:[ \t\r]+|\\\n|([<>]` + inBrackets + `)|\d*(?:&>>?|<<<|<<-?|<>|>\||[<>]{1,2}&?)[ \t]*(?:` + shellWord + `)?|(` + shellWord + `))`)
 	inputs      = regexp.MustCompile(`<\\*<`)
 	settingName = regexp.MustCompile(`^[\w./:][\w./:-]*$`)
 	quotes      = strings.NewReplacer(`$'`, "", `$"`, "", `"`, "", `'`, "")
@@ -419,8 +419,11 @@ func commandWords(text string, each func(name string, start, end int) bool) int 
 		if part == nil {
 			return at
 		}
-		if part[2] >= 0 {
-			name, _, _ := strings.Cut(noQuotes(text[at:at+part[1]]), "[") // TOKEN[0]
+		if part[2] >= 0 || part[4] >= 0 {
+			name := noQuotes(text[at : at+part[1]])
+			if !strings.HasPrefix(name, "-") { // the bracket of -d"[" is its value
+				name, _, _ = strings.Cut(name, "[") // TOKEN[0]
+			}
 			if !each(name, at, at+part[1]) {
 				return at
 			}
@@ -446,11 +449,18 @@ func readName(word string) (name string, argument bool) {
 	}
 	if at := strings.IndexAny(word, "adipC"); at >= 0 {
 		if word[at] == 'a' {
-			return word[at+1:], false
+			name, _, _ = strings.Cut(word[at+1:], "[") // -a'TOKEN[0]'
+			return name, false
 		}
 		return "", at == len(word)-1
 	}
 	return "", false
+}
+
+// tooDeep reports whether commandWords stopped in $( ) with more levels than
+// inBrackets has. The words behind it are unknown.
+func tooDeep(text string, at int) bool {
+	return at > 0 && at < len(text) && text[at] == '(' && text[at-1] == '$'
 }
 
 // secret reports whether the text behind a name is one: not the 77 of max_tokens.
@@ -475,8 +485,8 @@ func setting(text string) int {
 	// value looks for a name in the command at start, and for a word behind it. A
 	// git command needs the word config first, and printf the option -v.
 	value := func(start int, first string) {
-		behind, argument, printf := -1, false, first == "-v"
-		left -= commandWords(text[start:], func(name string, at, end int) bool {
+		behind, argument, printf, git := -1, false, first == "-v", first == "config"
+		read := commandWords(text[start:], func(name string, at, end int) bool {
 			switch {
 			case behind >= 0:
 				from = min(from, start+behind)
@@ -495,17 +505,28 @@ func setting(text string) int {
 				if name, option = strings.CutPrefix(name, "-v"); !option {
 					return false
 				}
+				name, _, _ = strings.Cut(name, "[") // -v'TOKEN[0]'
 				first = ""
 			}
 			next := start + end
 			next += len(text[next:]) - len(strings.TrimLeft(text[next:], spaces))
-			if settingName.MatchString(name) && secret(name, text[next:]) {
-				behind = next - start
+			names := []string{name}
+			if git { // the middle of "service.my [team].password" can be any text
+				key := noQuotes(text[start+at : start+end])
+				names = append(names, key[strings.LastIndexByte(key, '.')+1:])
+			}
+			for _, name := range names {
+				if settingName.MatchString(name) && secret(name, text[next:]) {
+					behind = next - start
+				}
 			}
 			return behind >= 0 || !printf // the other words of printf are its text
 		})
+		left -= read
 		if left < 0 { // too long to read: everything may be a secret
 			from = min(from, start)
+		} else if tooDeep(text[start:], read) {
+			from = min(from, start+read-1)
 		}
 	}
 	if has("config") {
@@ -552,7 +573,7 @@ func setting(text string) int {
 				continue
 			}
 			found, argument := false, false
-			left -= commandWords(text[at[4]:], func(name string, _, _ int) bool {
+			words := commandWords(text[at[4]:], func(name string, _, _ int) bool {
 				if argument {
 					argument = false
 					return true
@@ -561,7 +582,8 @@ func setting(text string) int {
 				found = settingName.MatchString(name) && Key(name)
 				return !found
 			})
-			if found || left < 0 {
+			left -= words
+			if found || left < 0 || tooDeep(text[at[4]:], words) {
 				return input[1]
 			}
 		}

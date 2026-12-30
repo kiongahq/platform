@@ -431,6 +431,36 @@ test("the run list filters by team through the documented query", async () => {
   assert.match(window.location.search, /team=atm-1/);
 });
 
+test("a run starts with the team of the filter, and another one can be chosen", async () => {
+  const teams = [{ ...blankTeam("p1"), id: "atm-1", name: "code-change" }, { ...blankTeam("p1"), id: "atm-2", name: "bug-fixers" }, { ...blankTeam("p2"), id: "atm-3", name: "elsewhere" }];
+  gateway(on("GET", "/api/v1/agent-teams", { items: teams }), on("GET", /^\/api\/v1\/team-runs/, { items: [] }), on("POST", "/api/v1/team-runs", { id: "atr-9" }));
+  const list = () => render(<TeamRunsView identity={writer} view="team-runs" project="p1" resource="" onNavigate={() => {}} />);
+  const open = async (view: ReturnType<typeof list>) => {
+    await view.findByRole("option", { name: "code-change" });
+    fireEvent.click(view.getByRole("button", { name: "Start run" }));
+    const dialog = within(await view.findByRole("dialog", { name: "Start a run" }));
+    return { dialog, choice: dialog.getByLabelText("Team") as HTMLSelectElement };
+  };
+  const view = list();
+  const first = await open(view);
+  assert.equal(first.choice.value, "", "no team is guessed when the list shows all of them");
+  fireEvent.click(first.dialog.getByRole("button", { name: /^Close/ }));
+  fill(view, "Team", "atm-2");
+  const second = await open(view);
+  assert.equal(second.choice.value, "atm-2");
+  fireEvent.change(second.dialog.getByLabelText(/^Task/), { target: { value: "Later" } });
+  fireEvent.click(second.dialog.getByRole("button", { name: /^Close/ }));
+  const again = await open(view);
+  assert.equal((again.dialog.getByLabelText(/^Task/) as HTMLTextAreaElement).value, "Later", "the text typed for this team is kept");
+  fireEvent.change(again.choice, { target: { value: "atm-1" } });
+  fireEvent.change(again.dialog.getByLabelText(/^Task/), { target: { value: "Fix it" } });
+  fireEvent.click(again.dialog.getByRole("button", { name: "Start run" }));
+  await waitFor(() => assert.equal(sent("POST", "/api/v1/team-runs")[0]?.body.team_id, "atm-1"));
+  cleanup();
+  window.history.replaceState(null, "", "/console/team-runs?team=atm-3");
+  assert.equal((await open(list())).choice.value, "", "a team of another project is not offered");
+});
+
 // ---------- Live run
 
 const RUN = "/api/v1/team-runs/atr-1";
