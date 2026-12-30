@@ -387,8 +387,8 @@ var (
 	// loops matches for TOKEN in, and loopBody what stands behind a b.
 	loops    = regexp.MustCompile(`(?i)\b(?:for|select)\s+["'\\]*(\w+)` + subscripts + `["'\\]*\s+(?:#[^\n]*\n\s*)*in\s`)
 	loopBody = regexp.MustCompile(`\bdo\b|\{`)
-	// commandPart matches a space, <(true) or a redirection, or else a word.
-	commandPart = regexp.MustCompile(`^(?:[ \t\r]+|\\\n|[<>]` + inBrackets + `|\d*(?:&>>?|<<<|<<-?|<>|>\||[<>]{1,2}&?)[ \t]*(?:` + shellWord + `)?|(` + shellWord + `))`)
+	// commandPart matches a space, the word <(true), a redirection, or else a word.
+	commandPart = regexp.MustCompile(`^(?:[ \t\r]+|\\\n|([<>]` + inBrackets + `)|\d*(?:&>>?|<<<|<<-?|<>|>\||[<>]{1,2}&?)[ \t]*(?:` + shellWord + `)?|(` + shellWord + `))`)
 	inputs      = regexp.MustCompile(`<\\*<`)
 	settingName = regexp.MustCompile(`^[\w./:][\w./:-]*$`)
 	quotes      = strings.NewReplacer(`$'`, "", `$"`, "", `"`, "", `'`, "")
@@ -419,7 +419,7 @@ func commandWords(text string, each func(name string, start, end int) bool) int 
 		if part == nil {
 			return at
 		}
-		if part[2] >= 0 {
+		if part[2] >= 0 || part[4] >= 0 {
 			name := noQuotes(text[at : at+part[1]])
 			if !strings.HasPrefix(name, "-") { // the bracket of -d"[" is its value
 				name, _, _ = strings.Cut(name, "[") // TOKEN[0]
@@ -508,11 +508,15 @@ func setting(text string) int {
 			}
 			next := start + end
 			next += len(text[next:]) - len(strings.TrimLeft(text[next:], spaces))
-			if git { // the middle of "service.my team.password" can be any text
-				name = name[strings.LastIndexByte(name, '.')+1:]
+			names := []string{name}
+			if git { // the middle of "service.my [team].password" can be any text
+				key := noQuotes(text[start+at : start+end])
+				names = append(names, key[strings.LastIndexByte(key, '.')+1:])
 			}
-			if settingName.MatchString(name) && secret(name, text[next:]) {
-				behind = next - start
+			for _, name := range names {
+				if settingName.MatchString(name) && secret(name, text[next:]) {
+					behind = next - start
+				}
 			}
 			return behind >= 0 || !printf // the other words of printf are its text
 		})

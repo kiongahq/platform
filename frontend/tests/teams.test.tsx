@@ -448,9 +448,13 @@ test("a run starts with the team of the filter, and another one can be chosen", 
   fill(view, "Team", "atm-2");
   const second = await open(view);
   assert.equal(second.choice.value, "atm-2");
-  fireEvent.change(second.choice, { target: { value: "atm-1" } });
-  fireEvent.change(second.dialog.getByLabelText(/^Task/), { target: { value: "Fix it" } });
-  fireEvent.click(second.dialog.getByRole("button", { name: "Start run" }));
+  fireEvent.change(second.dialog.getByLabelText(/^Task/), { target: { value: "Later" } });
+  fireEvent.click(second.dialog.getByRole("button", { name: /^Close/ }));
+  const again = await open(view);
+  assert.equal((again.dialog.getByLabelText(/^Task/) as HTMLTextAreaElement).value, "Later", "the text typed for this team is kept");
+  fireEvent.change(again.choice, { target: { value: "atm-1" } });
+  fireEvent.change(again.dialog.getByLabelText(/^Task/), { target: { value: "Fix it" } });
+  fireEvent.click(again.dialog.getByRole("button", { name: "Start run" }));
   await waitFor(() => assert.equal(sent("POST", "/api/v1/team-runs")[0]?.body.team_id, "atm-1"));
   cleanup();
   window.history.replaceState(null, "", "/console/team-runs?team=atm-3");
