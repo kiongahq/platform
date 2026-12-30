@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/pipelinespec"
+	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
 )
@@ -57,6 +59,15 @@ type PreflightResult struct {
 	ReusedNodes    []string                `json:"reused_nodes,omitempty"`
 	PolicyDecision string                  `json:"policy_decision"`
 	Definition     *api.PipelineDefinition `json:"definition,omitempty"`
+	// unavailable is why a check failed that depends on records which could not
+	// be read. The run may well be allowed, so a submission answers 503.
+	unavailable error
+}
+
+// unread adds a failed check for records that could not be read.
+func (r *PreflightResult) unread(name, message string, err error) {
+	r.unavailable = err
+	r.add(name, "fail", message+" Try again.")
 }
 
 func (r *PreflightResult) add(name, status, message string) {
@@ -80,29 +91,65 @@ func csvEnv(name string) []string {
 	return out
 }
 
+// managesConnections reports whether this person may set up platform services.
+// Setup steps are shown only to them; others are sent to an administrator.
+func managesConnections(value auth.Principal) bool {
+	return auth.Allowed(value, http.MethodPost, "/api/v1/connections")
+}
+
+// missingEngine says that the runtime a run needs is not configured. Only
+// people who may manage connections are told how to configure it.
+func missingEngine(principal auth.Principal, runtime string) string {
+	manages := managesConnections(principal)
+	switch {
+	case runtime == "openfaas" && manages:
+		return "OpenFaaS is not configured (set OPENFAAS_URL or activate an OpenFaaS connection on the Platform page)."
+	case runtime == "openfaas":
+		return "OpenFaaS is not configured. Ask an administrator to connect it."
+	case manages:
+		return "No pipeline engine is configured (set PREFECT_API_URL or activate a Prefect connection on the Platform page)."
+	default:
+		return "No pipeline engine is configured. Ask an administrator to connect one."
+	}
+}
+
 // preflight evaluates a submission against the definition's overridable
 // fields, image rules, quotas and graph semantics. It never mutates state.
-func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineRequest) PreflightResult {
+func (s *Server) preflight(a *authorizer, req api.SubmitPipelineRequest) PreflightResult {
+	principal := a.principal
 	result := PreflightResult{Allowed: true, Parameters: map[string]any{}, PolicyDecision: "role-baseline:" + strings.Join(principal.Roles, ",")}
-	if !projectAllowed(s.store, principal, req.ProjectID) {
+	allowed, err := reachableProjects(context.Background(), s.store, principal)
+	if err != nil && !allowed[req.ProjectID] {
+		result.unread("project access", "The platform could not read your projects.", err)
+		return result
+	} else if allowed != nil && !allowed[req.ProjectID] {
 		result.add("project access", "fail", "This project is not assigned to you.")
 		return result
 	}
 	result.add("project access", "pass", "You can run pipelines in this project.")
-	if err := s.enforceRunQuota(principal); err != nil {
+	if err := s.enforceRunQuota(principal); errors.Is(err, store.ErrUnavailable) {
+		result.unread("concurrent runs", "The platform could not count your active runs.", err)
+	} else if err != nil {
 		result.add("concurrent runs", "fail", err.Error())
 	} else {
 		result.add("concurrent runs", "pass", "Within your concurrent run quota.")
 	}
-	engineReady := s.prefectConfigured() || (req.DefinitionID != "" && kubernetesExecutorEnabled())
+	_, engineReady, engineErr := s.activePrefect()
+	engineReady = engineReady || (req.DefinitionID != "" && kubernetesExecutorEnabled())
 	if req.DefinitionID == "" {
-		if engineReady {
+		if engineErr != nil {
+			result.unread("engine", unreadEngine, engineErr)
+		} else if engineReady {
 			result.add("engine", "pass", "The pipeline engine is configured.")
 		} else {
-			result.add("engine", "fail", "No pipeline engine is configured (set PREFECT_API_URL or activate a Prefect connection on the Platform page).")
+			result.add("engine", "fail", missingEngine(principal, "prefect"))
 		}
 		if req.Overrides != nil {
 			result.add("overrides", "fail", "The built-in training pipeline does not accept overrides; define a flow to configure runs.")
+		}
+		result.add("training data", "warn", "The built-in training pipeline trains on sample data that it generates. It does not read your project's datasets. Define a flow to train on your own data.")
+		if len(req.Parameters) > 0 {
+			result.add("parameters", "warn", "The built-in training pipeline ignores run parameters. They are only recorded with the run.")
 		}
 		for key, value := range req.Parameters {
 			result.Parameters[key] = value
@@ -110,7 +157,10 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		return result
 	}
 	definition, err := s.store.PipelineDefinition(req.DefinitionID)
-	if err != nil || definition.ProjectID != req.ProjectID {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		result.unread("definition", "The platform could not read the flow.", err)
+		return result
+	} else if err != nil || definition.ProjectID != req.ProjectID {
 		result.add("definition", "fail", "The flow does not exist in this project.")
 		return result
 	}
@@ -248,22 +298,50 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 			result.add("node selection", "fail", fmt.Sprintf("Selected node %q does not exist.", name))
 		}
 	}
+	effective := ApplyNodeOverrides(definition.Jobs, &overrides)
 	if overrides.RerunFromRunID != "" {
-		previous, err := s.store.Run(overrides.RerunFromRunID)
+		// Access is decided for the flow and before the run is read, so that no
+		// answer depends on whether a run that the caller may not read exists.
+		access := a.check(policy.PipelineRead, definitionResource(definition))
+		previous, err := api.PipelineRun{}, error(store.ErrNotFound)
+		if access.Allowed {
+			previous, err = s.namedRun(overrides.RerunFromRunID)
+		}
 		switch {
-		case err != nil || previous.ProjectID != req.ProjectID:
+		case access.DecidedBy == decidedUnavailable:
+			result.unread("rerun from failure", "The platform could not check your access to the previous run.", errAccessUnread)
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			result.unread("rerun from failure", "The platform could not read the previous run.", err)
+		// The run can be of another flow, which the caller may not read.
+		case err != nil || previous.ProjectID != req.ProjectID || !a.allowed(policy.PipelineRead, runResource(previous)):
 			result.add("rerun from failure", "fail", "The previous run was not found in this project.")
 		case previous.DefinitionID != definition.ID:
 			result.add("rerun from failure", "fail", "The previous run used a different flow.")
 		case previous.Status != "failed" && previous.Status != "cancelled":
 			result.add("rerun from failure", "fail", "Only failed or cancelled runs can be resumed.")
 		default:
-			result.ReusedNodes = reusableNodes(previous)
-			result.add("rerun from failure", "pass", fmt.Sprintf("%d succeeded node(s) are reused from %s; the rest run again.", len(result.ReusedNodes), previous.ID))
+			finished, changed, err := s.finishedSteps(previous, effective, result.Parameters)
+			var refusal rerunRefusal
+			if errors.As(err, &refusal) {
+				result.add("rerun from failure", "fail", refusal.Error())
+				break
+			}
+			if err != nil {
+				result.unread("rerun from failure", "The platform could not read what the previous run left.", err)
+				break
+			}
+			for name := range finished {
+				result.ReusedNodes = append(result.ReusedNodes, name)
+			}
+			sort.Strings(result.ReusedNodes)
+			message := fmt.Sprintf("%d succeeded node(s) are reused from %s; the rest run again.", len(result.ReusedNodes), previous.ID)
+			if len(changed) > 0 {
+				message += " Changed since that run, themselves or a step before them: " + strings.Join(changed, ", ") + "."
+			}
+			result.add("rerun from failure", "pass", message)
 		}
 	}
 
-	effective := ApplyNodeOverrides(definition.Jobs, &overrides)
 	result.Nodes = effective
 	for _, job := range definition.Jobs {
 		if override, ok := overrides.Nodes[job.Name]; ok {
@@ -275,7 +353,9 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 			}
 		}
 	}
-	if err := enforcePipelineResources(s.store, principal, effective); err != nil {
+	if err := enforcePipelineResources(s.store, principal, effective); errors.Is(err, store.ErrUnavailable) {
+		result.unread("capacity", "The platform could not read your grant.", err)
+	} else if err != nil {
 		result.add("capacity", "fail", err.Error())
 	} else {
 		result.add("capacity", "pass", "The widest parallel stage fits your CPU, memory and GPU grant.")
@@ -296,21 +376,31 @@ func (s *Server) preflight(principal auth.Principal, req api.SubmitPipelineReque
 		switch {
 		case err != nil:
 			log.Printf("preflight: checking function owners for %s failed: %v", definition.ID, err)
-			result.add("functions", "fail", "Could not check which project owns each function. Try again.")
+			result.unread("functions", "The platform could not check which project owns each function.", err)
 		case len(missing) > 0:
 			result.add("functions", "fail", "Not deployed in this project: "+strings.Join(missing, ", ")+". Deploy them here or update the flow.")
 		}
 	}
+	functions := definition.ExecutionMode == "functions"
+	if functions {
+		var runtime functionInvoker
+		runtime, engineErr = s.functionRuntime(definition.ProjectID)
+		engineReady = runtime != nil
+	}
 	switch {
-	case definition.ExecutionMode == "functions" && s.functionRuntime(definition.ProjectID) == nil:
-		result.add("engine", "fail", "OpenFaaS is not configured (set OPENFAAS_URL or activate an OpenFaaS connection on the Platform page).")
-	case definition.ExecutionMode != "functions" && !engineReady:
-		result.add("engine", "fail", "No pipeline engine is configured (set PREFECT_API_URL or activate a Prefect connection on the Platform page).")
+	case engineErr != nil && !engineReady:
+		result.unread("engine", unreadEngine, engineErr)
+	case functions && !engineReady:
+		result.add("engine", "fail", missingEngine(principal, "openfaas"))
+	case !engineReady:
+		result.add("engine", "fail", missingEngine(principal, "prefect"))
 	default:
 		result.add("engine", "pass", "An execution engine is configured for this flow.")
 	}
 	return result
 }
+
+const unreadEngine = "The platform could not read which engine runs this."
 
 func lockReason(locked bool, field string) string {
 	if !locked {
@@ -319,6 +409,10 @@ func lockReason(locked bool, field string) string {
 	return "This flow does not allow " + field + " overrides."
 }
 
+// errAccessUnread stands for a decision that a failed read left open. The
+// failed read itself is in the log.
+var errAccessUnread = errors.New("the caller's access could not be read")
+
 func hasRegistryPrefix(image string, registries []string) bool {
 	for _, registry := range registries {
 		if strings.HasPrefix(image, strings.TrimSuffix(registry, "/")+"/") {
@@ -326,19 +420,6 @@ func hasRegistryPrefix(image string, registries []string) bool {
 		}
 	}
 	return false
-}
-
-// reusableNodes are nodes that succeeded in the previous run; their recorded
-// outputs are passed to the new run instead of re-executing them.
-func reusableNodes(previous api.PipelineRun) []string {
-	var out []string
-	for _, step := range previous.Steps {
-		if step.Status == "succeeded" {
-			out = append(out, step.Name)
-		}
-	}
-	sort.Strings(out)
-	return out
 }
 
 func sortedNames(set map[string]bool) []string {
@@ -365,9 +446,13 @@ func (s *Server) preflightRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	result := s.preflight(principal(r), req)
-	if deny := s.authorizerFor(r).deniedFunction(req.ProjectID, result.Nodes); deny != nil {
+	a := s.authorizerFor(r)
+	result := s.preflight(a, req)
+	if deny := a.deniedFunction(req.ProjectID, result.Nodes); deny != nil {
 		result.add("function access", "fail", deny.Reason)
+	}
+	if result.unavailable != nil {
+		log.Printf("preflight failed: %q", result.unavailable.Error())
 	}
 	result.Definition = nil
 	writeJSON(w, http.StatusOK, result)

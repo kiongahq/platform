@@ -19,9 +19,13 @@ type testEdgeRepository struct {
 	access   api.UserAccess
 	redeemed bool
 	revoked  bool
+	lookup   error
 }
 
 func (r *testEdgeRepository) AccessFor(subject string) (api.UserAccess, error) {
+	if r.lookup != nil {
+		return api.UserAccess{}, r.lookup
+	}
 	if subject != r.access.Subject {
 		return api.UserAccess{}, errors.New("unknown user")
 	}
@@ -97,6 +101,12 @@ func TestWorkspaceHostIsolationAndRevocation(t *testing.T) {
 	if w := request(otherHost, "/workspaces/workbench/lab", "session"); w.Code != 401 {
 		t.Fatal("cross-workspace session accepted")
 	}
+	// A profile that cannot be read refuses the request but keeps the session.
+	repo.lookup = errLookup
+	if w := request(workspaceHost, "/workspaces/workbench/lab", "session"); w.Code != 503 || repo.revoked || strings.Contains(w.Body.String(), errLookup.Error()) {
+		t.Fatalf("unreadable profile: %d, session revoked %v: %s", w.Code, repo.revoked, w.Body.String())
+	}
+	repo.lookup = nil
 	repo.access.Disabled = true
 	if w := request(workspaceHost, "/workspaces/workbench/lab", "session"); w.Code != 403 || !repo.revoked {
 		t.Fatal("revoked user retained access")
@@ -112,9 +122,14 @@ func TestWorkspaceHostAndRedirectValidation(t *testing.T) {
 			t.Fatalf("accepted %q", host)
 		}
 	}
-	for _, next := range []string{"//evil.test", "/workspaces/ide/", "/workspaces/workbench/../console", "https://evil.test"} {
-		if safeWorkspaceNext(next, "workbench") {
-			t.Fatalf("accepted redirect %q", next)
+	for _, next := range []string{"", "//evil.test", "/workspaces/ide/", "/workspaces/workbench", "/workspaces/workbench/../console", "/workspaces/workbench/%2e%2e/console", "/workspaces/workbench/\\\\evil.test", "/workspaces/workbench/#there", "/workspaces/workbench/%zz", "https://evil.test", "https://evil.test/workspaces/workbench/"} {
+		if target, ok := workspaceNext(next, "workbench"); ok || target != "" {
+			t.Fatalf("accepted redirect %q as %q", next, target)
+		}
+	}
+	for _, next := range []string{"/workspaces/workbench/", "/workspaces/workbench/lab/tree/a%20b.ipynb?reset=1&token=x"} {
+		if target, ok := workspaceNext(next, "workbench"); !ok || target != next {
+			t.Fatalf("refused redirect %q: %q", next, target)
 		}
 	}
 }

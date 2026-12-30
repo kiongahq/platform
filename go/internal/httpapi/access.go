@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/kiongahq/platform/internal/auth"
+	"github.com/kiongahq/platform/internal/platform"
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
 	"github.com/kiongahq/platform/pkg/api"
@@ -50,60 +52,73 @@ func projectScoped(value auth.Principal) bool {
 		(slices.Contains(value.Roles, auth.RoleEngineer) || slices.Contains(value.Roles, auth.RoleViewer))
 }
 
+// allowedProjectIDs is reachableProjects for a caller that has no way to report a
+// failed read. A project may then be missing, never one too many. So it can
+// narrow what somebody sees, but must not count what they already use.
 func allowedProjectIDs(repository store.Repository, value auth.Principal) map[string]bool {
+	allowed, _ := reachableProjects(context.Background(), repository, value)
+	return allowed
+}
+
+// reachableProjects returns the projects a principal is limited to, or nil when
+// they may reach every project. With an error, projects can be missing.
+func reachableProjects(ctx context.Context, repository store.Repository, value auth.Principal) (map[string]bool, error) {
 	if value.WorkspaceProjectID != "" {
-		for _, project := range repository.Projects() {
-			if project.ID == value.WorkspaceProjectID && (slices.Contains(value.ProjectIDs, project.ID) || project.OwnerSubject == value.Subject || privileged(value)) {
-				return map[string]bool{project.ID: true}
-			}
+		id := value.WorkspaceProjectID
+		owners, err := repository.ProjectOwners(ctx)
+		if owner, exists := owners[id]; exists && (slices.Contains(value.ProjectIDs, id) || owner == value.Subject || privileged(value)) {
+			return map[string]bool{id: true}, err
 		}
-		return map[string]bool{}
+		return map[string]bool{}, err
 	}
 	if !projectScoped(value) {
-		return nil
+		return nil, nil
 	}
 	allowed := make(map[string]bool, len(value.ProjectIDs))
 	for _, id := range value.ProjectIDs {
 		allowed[id] = true
 	}
 	if value.Credential == "api_token" {
-		return tokenOwnerProjects(repository, value.Subject, allowed)
+		return tokenOwnerProjects(ctx, repository, value, allowed)
 	}
-	for _, project := range repository.Projects() {
-		if project.OwnerSubject == value.Subject {
-			allowed[project.ID] = true
+	return allowed, addOwned(ctx, repository, value.Subject, allowed)
+}
+
+func addOwned(ctx context.Context, repository store.Repository, subject string, projects map[string]bool) error {
+	owners, err := repository.ProjectOwners(ctx)
+	for id, owner := range owners {
+		if owner == subject {
+			projects[id] = true
 		}
 	}
-	return allowed
+	return err
 }
 
 // tokenOwnerProjects narrows the projects frozen into an API token to those
 // its owner can still reach: projects in the owner's current profile or owned
 // by them. Administrators and operators keep the token's own list; owners
-// without a profile (identity-provider administrators) do too.
-func tokenOwnerProjects(repository store.Repository, owner string, scoped map[string]bool) map[string]bool {
+// without a profile (identity-provider administrators) do too, unless the
+// profile was there when the request started.
+func tokenOwnerProjects(ctx context.Context, repository store.Repository, value auth.Principal, scoped map[string]bool) (map[string]bool, error) {
+	owner := value.Subject
 	access, err := repository.AccessFor(owner)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && (access.Role == auth.RoleAdmin || access.Role == auth.RoleOperator)) {
-		return scoped
+	if (errors.Is(err, store.ErrNotFound) && value.OwnerRoles == nil) || (err == nil && (access.Role == auth.RoleAdmin || access.Role == auth.RoleOperator)) {
+		return scoped, nil
 	}
 	if err != nil {
-		return map[string]bool{}
+		return map[string]bool{}, fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
 	current := make(map[string]bool, len(access.ProjectIDs))
 	for _, id := range access.ProjectIDs {
 		current[id] = true
 	}
-	for _, project := range repository.Projects() {
-		if project.OwnerSubject == owner {
-			current[project.ID] = true
-		}
-	}
+	err = addOwned(ctx, repository, owner, current)
 	for id := range scoped {
 		if !current[id] {
 			delete(scoped, id)
 		}
 	}
-	return scoped
+	return scoped, err
 }
 
 func projectAllowed(repository store.Repository, value auth.Principal, projectID string) bool {
@@ -200,10 +215,15 @@ func filterAgents(items []api.Agent, allowed map[string]bool) []api.Agent {
 	return result
 }
 
+// scopedCatalog is the part of a catalog source that one person may discover.
 type scopedCatalog struct {
-	repository store.Repository
+	repository platform.CatalogSource
 	allowed    map[string]bool
 	authz      *authorizer
+}
+
+func scopeCatalog(repository store.Repository, source platform.CatalogSource, a *authorizer) scopedCatalog {
+	return scopedCatalog{source, allowedProjectIDs(repository, a.principal), a}
 }
 
 func (s scopedCatalog) Models() []api.Model {
@@ -223,13 +243,21 @@ func enforceProjectQuota(repository store.Repository, value auth.Principal) erro
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
-	if err != nil || access.Compute.MaxProjects == 0 {
-		return errors.New("no project capacity has been provisioned")
+	const none = "no project capacity has been provisioned"
+	access, err := grantOf(repository, value.Subject, none)
+	if err != nil {
+		return err
+	}
+	if access.Compute.MaxProjects == 0 {
+		return errors.New(none)
+	}
+	owners, err := repository.ProjectOwners(context.Background())
+	if err != nil {
+		return err
 	}
 	owned := 0
-	for _, project := range repository.Projects() {
-		if project.OwnerSubject == value.Subject {
+	for _, owner := range owners {
+		if owner == value.Subject {
 			owned++
 		}
 	}
@@ -293,6 +321,19 @@ type pipelineResourceUsage struct {
 	gpus        int
 }
 
+// grantOf returns the access profile of a person. missing says what they lack
+// without one. A profile that cannot be read is ErrUnavailable, not a refusal.
+func grantOf(repository store.Repository, subject, missing string) (api.UserAccess, error) {
+	access, err := repository.AccessFor(subject)
+	if errors.Is(err, store.ErrNotFound) {
+		return access, errors.New(missing)
+	}
+	if err != nil {
+		return access, fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+	}
+	return access, nil
+}
+
 // enforcePipelineResources evaluates the widest concurrently runnable layer
 // of a DAG. This lets users compose large sequential flows while preventing a
 // branch from requesting more CPU, memory, or accelerators than their grant.
@@ -300,9 +341,9 @@ func enforcePipelineResources(repository store.Repository, value auth.Principal,
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
+	access, err := grantOf(repository, value.Subject, "no compute grant has been provisioned")
 	if err != nil {
-		return errors.New("no compute grant has been provisioned")
+		return err
 	}
 	byName := make(map[string]api.PipelineJob, len(jobs))
 	for _, job := range jobs {
@@ -374,9 +415,9 @@ func enforceFunctionResources(repository store.Repository, value auth.Principal,
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
+	access, err := grantOf(repository, value.Subject, "no compute grant has been provisioned")
 	if err != nil {
-		return errors.New("no compute grant has been provisioned")
+		return err
 	}
 	cpu, err := pipelineQuantity(req.CPU, "cpu")
 	if err != nil {
@@ -395,13 +436,34 @@ func enforceFunctionResources(repository store.Repository, value auth.Principal,
 	return nil
 }
 
+// storedAgentError is about an agent that is already there, not the new one.
+type storedAgentError struct {
+	id  string
+	err error
+}
+
+func (e storedAgentError) Error() string {
+	return "existing agent " + e.id + " has invalid resources: " + e.err.Error()
+}
+func (e storedAgentError) Unwrap() error { return e.err }
+
+// writeOverGrant answers a request that the grant does not cover, or whose use of
+// the grant could not be read.
+func writeOverGrant(w http.ResponseWriter, code string, err error) {
+	if errors.Is(err, store.ErrUnavailable) {
+		writeUnavailable(w, "counting the use of a grant", err)
+		return
+	}
+	writeError(w, http.StatusForbidden, code, err.Error())
+}
+
 func enforceAgentResources(repository store.Repository, value auth.Principal, req api.DeployAgentRequest) error {
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
+	access, err := grantOf(repository, value.Subject, "no compute grant has been provisioned")
 	if err != nil {
-		return errors.New("no compute grant has been provisioned")
+		return err
 	}
 	requested, err := agentCapacity(req.Autoscaling, req.Resources, req.Replicas)
 	if err != nil {
@@ -412,8 +474,16 @@ func enforceAgentResources(repository store.Repository, value auth.Principal, re
 		requested.memoryBytes += agentSidecarMemoryBytes * int64(requested.replicas)
 	}
 	total := requested
-	allowed := allowedProjectIDs(repository, value)
-	for _, agent := range repository.Agents() {
+	// Without the whole list, an agent of the caller would not be counted.
+	allowed, err := reachableProjects(context.Background(), repository, value)
+	if err != nil {
+		return err
+	}
+	agents, err := repository.AgentsContext(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, agent := range agents {
 		// New records are charged to their creator. Legacy records did not carry
 		// ownership, so conservatively charge them when they are in an assigned
 		// project instead of silently allowing a tenant to exceed its grant.
@@ -425,7 +495,7 @@ func enforceAgentResources(repository store.Repository, value auth.Principal, re
 		}
 		used, capacityErr := agentCapacity(agent.Autoscaling, agent.Resources, agent.Replicas)
 		if capacityErr != nil {
-			return fmt.Errorf("existing agent %s has invalid resources: %w", agent.ID, capacityErr)
+			return storedAgentError{agent.ID, capacityErr}
 		}
 		if agent.FlowJSON != "" {
 			used.cpuMilli += agentSidecarCPUMilli * int64(used.replicas)
@@ -536,16 +606,33 @@ func pipelineQuantity(value, kind string) (int64, error) {
 // workloads this process is still stopping, so cancel-and-resubmit cannot
 // exceed the concurrency grant while the old Jobs still hold resources.
 func (s *Server) enforceRunQuota(value auth.Principal) error {
-	repository := s.store
+	return s.runQuota(s.store, value)
+}
+
+// runQuota is enforceRunQuota over the runs and projects of repository.
+func (s *Server) runQuota(repository store.Repository, value auth.Principal) error {
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
-	if err != nil || access.Compute.MaxRuns == 0 {
-		return errors.New("no concurrent run capacity has been provisioned")
+	const none = "no concurrent run capacity has been provisioned"
+	access, err := grantOf(repository, value.Subject, none)
+	if err != nil {
+		return err
 	}
-	active, allowed := 0, allowedProjectIDs(repository, value)
-	for _, run := range repository.Runs() {
+	if access.Compute.MaxRuns == 0 {
+		return errors.New(none)
+	}
+	// Without the whole list, a run of the caller would not be counted.
+	allowed, err := reachableProjects(context.Background(), repository, value)
+	if err != nil {
+		return err
+	}
+	runs, err := repository.RunsContext(context.Background())
+	if err != nil {
+		return err
+	}
+	active := 0
+	for _, run := range runs {
 		if allowed[run.ProjectID] && (run.Status == "queued" || run.Status == "running" || (run.Status == "cancelled" && s.runExecuting(run.ID))) {
 			active++
 		}
@@ -560,12 +647,20 @@ func enforceFunctionQuota(repository store.Repository, value auth.Principal) err
 	if privileged(value) || !slices.Contains(value.Roles, auth.RoleUser) {
 		return nil
 	}
-	access, err := repository.AccessFor(value.Subject)
-	if err != nil || access.Compute.MaxFunctions == 0 {
-		return errors.New("no function capacity has been provisioned")
+	const none = "no function capacity has been provisioned"
+	access, err := grantOf(repository, value.Subject, none)
+	if err != nil {
+		return err
+	}
+	if access.Compute.MaxFunctions == 0 {
+		return errors.New(none)
+	}
+	functions, err := repository.FunctionsContext(context.Background())
+	if err != nil {
+		return err
 	}
 	count := 0
-	for _, function := range repository.Functions() {
+	for _, function := range functions {
 		if function.OwnerSubject == value.Subject {
 			count++
 		}

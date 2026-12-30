@@ -262,7 +262,7 @@ test("Langflow hides Register storage from non-administrators and keeps the othe
   api(langflowRoutes);
   const view = render(<LangflowView view="langflow" identity={admin} project="p1" resource="" onNavigate={() => {}} />);
   await waitFor(() => assert.ok(view.getByText("Local canvas")));
-  view.getByText(/without uploading or verifying files/);
+  view.getByText(/refuses a bucket that does not exist, and uploads nothing/);
   for (const name of ["Register project datasets", "Register knowledge bases", "Register approved api connections", "Register storage"])
     assert.ok(view.getByRole("button", { name }), name);
 });
@@ -294,28 +294,4 @@ test("Langflow registered storage follows the selected project", async () => {
   const all = render(<LangflowView view="langflow" identity={engineer} project="" resource="" onNavigate={() => {}} />);
   await waitFor(() => assert.ok(all.getByText("both")));
   assert.deepEqual(shown(all), ["only-one", "only-two", "both"]);
-});
-
-test("project dataset checks distinguish an empty prefix, an unavailable store and a listing", async () => {
-  const path = "/api/v1/datasets/ds-1/objects";
-  let objects: any[] = [];
-  const calls = api({
-    ...langflowRoutes,
-    "/api/v1/datasets": { items: [{ id: "ds-1", name: "orders", project_id: "p1" }] },
-    [path]: () => ({ objects }),
-  }, { [`GET ${path}`]: 1 });
-  const view = render(<LangflowView view="langflow" identity={engineer} project="p1" resource="datasets" onNavigate={() => {}} />);
-  const check = await view.findByRole("button", { name: "Check location" });
-  assert.equal(document.activeElement?.id, "project-datasets");
-  view.getByText(/storage allocation/);
-  assert.equal(calls.some(c => c.url === path), false);
-  fireEvent.click(check);
-  await view.findByText(/Could not verify/);
-  fireEvent.click(check);
-  await view.findByText(/No objects listed/);
-  objects = [{ key: "orders.csv" }];
-  fireEvent.click(check);
-  await view.findByText(/Objects listed/);
-  assert.equal(view.queryByText("orders.csv"), null);
-  assert.equal(writes(calls).length, 0);
 });

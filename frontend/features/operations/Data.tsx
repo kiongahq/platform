@@ -6,6 +6,7 @@ import { CodeBlock } from "@/components/ui/CodeBlock";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api";
 import {
+  can,
   date,
   Detail,
   encode,
@@ -13,6 +14,7 @@ import {
   has,
   items,
   Modal,
+  NotConfiguredPanel,
   State,
   Status,
   Table,
@@ -245,7 +247,9 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
   const segments = prefix.split("/").filter(Boolean);
   return (
     <>
-      <section className="panel storage-browser">
+      {query.notConfigured ? (
+        <NotConfiguredPanel title="Object storage is not set up" value={query.notConfigured} identity={identity} />
+      ) : <section className="panel storage-browser">
         <header className="page-header">
           <h2>
             <Icon name="bucket" />
@@ -352,7 +356,7 @@ export function Storage({ identity, project, onNavigate }: OperationsProps) {
             </>
           )}
         </State>
-      </section>
+      </section>}
       {has(identity, "models") && (
         <section className="panel">
           <h2>Model endpoints</h2>
@@ -445,7 +449,7 @@ export function Catalog() {
   return (
     <>
       <div className="tabs" aria-label="Catalog kind">
-        {["", "model", "feature", "agent", "tool", "prompt"].map((value) => (
+        {["", "model", "dataset", "feature", "agent", "tool", "prompt"].map((value) => (
           <button
             key={value}
             aria-pressed={kind === value}
@@ -509,8 +513,22 @@ export function Catalog() {
     </>
   );
 }
-export function Realtime() {
-  const query = useResource("/api/v1/realtime");
+export function Realtime({ identity, onNavigate }: OperationsProps) {
+  const query = useResource("/api/v1/realtime"),
+    readiness = useResource(
+      has(identity, "overview") ? "/api/v1/onboarding/readiness" : null,
+    ),
+    workspaces = useResource("/api/v1/workspaces");
+  // A failed request keeps the last answer, which no longer says anything.
+  const kafka = readiness.error
+      ? undefined
+      : items(readiness.data).find((item) => item.key === "events")?.status,
+    tools = items(workspaces.data).filter((item) =>
+      ["workbench", "ide"].includes(item.id),
+    ),
+    terminal = !workspaces.error && tools.some((item) => item.available),
+    blocked = kafka !== "ready" || !terminal,
+    manage = can(identity, "connections_write");
   return (
     <State {...query} retry={query.reload}>
       <div className="stack">
@@ -548,30 +566,72 @@ export function Realtime() {
               ) : (
                 <p className="empty-state">No events processed yet.</p>
               )}
-              <p>
-                Produce demo events from a workspace terminal using the
-                platform’s Kafka event producer.
-              </p>
             </section>
           );
         })}
         <section className="panel">
           <h2>Produce demo events</h2>
-          <p>Run these commands in a JupyterLab or IDE terminal.</p>
-          <CodeBlock>
-            {
-              "python -m realtime.produce --demo fraud --count 5\npython -m realtime.produce --demo callcenter --count 2\npython -m realtime.produce --demo recommendations --count 2"
-            }
-          </CodeBlock>
-          <button
-            onClick={() =>
-              void navigator.clipboard.writeText(
-                "python -m realtime.produce --demo fraud --count 5",
-              )
-            }
-          >
-            Copy fraud command
-          </button>
+          <dl className="facts">
+            <div>
+              <dt>Kafka</dt>
+              <dd>
+                {kafka ? (
+                  <Status value={kafka} />
+                ) : has(identity, "overview") ? (
+                  readiness.error || (readiness.loading ? "Checking…" : "Unknown")
+                ) : (
+                  "Its state is not shown to your account."
+                )}
+              </dd>
+            </div>
+            {workspaces.error && (
+              <div>
+                <dt>Terminals</dt>
+                <dd>{workspaces.error}</dd>
+              </div>
+            )}
+            {!workspaces.error && tools.map((tool) => (
+              <div key={tool.id}>
+                <dt>{tool.name}</dt>
+                <dd>{tool.available ? <Status value="available" /> : tool.message || "Not available"}</dd>
+              </div>
+            ))}
+          </dl>
+          {readiness.loading || workspaces.loading ? null : blocked ? (
+            <>
+              <p>
+                The demos need Kafka and a JupyterLab or IDE terminal. The
+                commands appear here when both are ready.
+              </p>
+              {manage ? (
+                <button onClick={() => onNavigate("platform")}>Set up connections</button>
+              ) : (
+                <p>Ask an administrator for what is missing.</p>
+              )}
+            </>
+          ) : (
+            <>
+              <p>
+                Run these commands in a JupyterLab or IDE terminal. Results
+                appear above when the real-time processor is running. Kionga
+                does not check the processor.
+              </p>
+              <CodeBlock>
+                {
+                  "python -m realtime.produce --demo fraud --count 5\npython -m realtime.produce --demo callcenter --count 2\npython -m realtime.produce --demo recommendations --count 2"
+                }
+              </CodeBlock>
+              <button
+                onClick={() =>
+                  void navigator.clipboard.writeText(
+                    "python -m realtime.produce --demo fraud --count 5",
+                  )
+                }
+              >
+                Copy fraud command
+              </button>
+            </>
+          )}
         </section>
       </div>
     </State>

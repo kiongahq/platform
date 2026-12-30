@@ -81,7 +81,15 @@ func run(ctx context.Context) error {
 	}()
 	dispatcher := integrations.NewDispatcher(client, namespace)
 	worker := integrations.NewLifecycleWorker(consumer, dispatcher)
+	checked := time.Time{}
 	for ctx.Err() == nil {
+		// During an upgrade a worker of the earlier release can still be writing.
+		if time.Since(checked) > 5*time.Minute {
+			checked = time.Now()
+			if err := dispatcher.RemoveLateCopies(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("could not look for late copies of connections, trying again in 5 minutes: %v", err)
+			}
+		}
 		records, err := consumer.Poll(ctx)
 		if err != nil {
 			log.Printf("Kafka poll failed: %v", err)

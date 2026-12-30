@@ -516,7 +516,7 @@ func TestTeamVerificationReportsJudge(t *testing.T) {
 	} {
 		r := turnResponse{Model: "judge", Content: "1", Usage: team.Usage{InputTokens: 10, OutputTokens: 1}}
 		change(&r)
-		if judgeOutcome(j, r, nil) != "judge_unavailable" {
+		if outcome, _ := judgeOutcome(j, r, nil); outcome != "judge_unavailable" {
 			t.Fatal("invalid judge passed")
 		}
 	}

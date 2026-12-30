@@ -111,6 +111,7 @@ export function ActionForm({
   fields,
   initial = {},
   submit = "Save",
+  done = "Saved.",
   onSubmit,
   onCancel,
   id,
@@ -120,6 +121,8 @@ export function ActionForm({
   fields: Field[];
   initial?: Entity;
   submit?: string;
+  /** Shown after a successful submit. Empty when the caller reports the outcome. */
+  done?: string;
   onSubmit: (value: Entity) => Promise<unknown>;
   onCancel?: () => void;
   id?: string;
@@ -157,7 +160,7 @@ export function ActionForm({
       setSuccess("");
       setErrors({});
       await onSubmit(value);
-      setSuccess("Saved.");
+      setSuccess(done);
     } catch (failure) {
       setError(errorMessage(failure));
       if (failure instanceof APIError)
@@ -348,26 +351,26 @@ export function ResourceTable({
       role="region"
       aria-label="Scrollable table"
     >
-      <table className="data-table">
-        <thead>
-          <tr>
+      <table className="data-table record-table" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
             {columns.map((column) => (
-              <th key={column.key} scope="col">
+              <th role="columnheader" key={column.key} scope="col">
                 {column.label}
               </th>
             ))}
             {actions && (
-              <th className="actions-column" scope="col">
+              <th role="columnheader" className="actions-column" scope="col">
                 Actions
               </th>
             )}
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {rows.map((row, i) => (
-            <tr key={row.id || row.name || i}>
+            <tr role="row" key={row.id || row.name || i}>
               {columns.map((column) => (
-                <td key={column.key}>
+                <td role="cell" key={column.key} data-label={column.label}>
                   {column.render
                     ? column.render(row)
                     : typeof row[column.key] === "object"
@@ -376,15 +379,16 @@ export function ResourceTable({
                 </td>
               ))}
               {actions && (
-                <td>
+                <td role="cell" className="record-actions">
                   <div className="button-row">{actions(row)}</div>
                 </td>
               )}
             </tr>
           ))}
           {!rows.length && (
-            <tr>
+            <tr role="row">
               <td
+                role="cell"
                 colSpan={columns.length + (actions ? 1 : 0)}
                 className="empty-state"
               >

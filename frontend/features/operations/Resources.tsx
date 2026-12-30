@@ -5,6 +5,7 @@ import type { List, TeamRun } from "@/features/teams/types";
 import {CodeBlock} from "@/components/ui/CodeBlock";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api";
+import { isSampleRun } from "./Pipelines";
 import {
   can,
   date,
@@ -38,12 +39,15 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
     .sort((a,b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || "")).slice(0,5);
   return (
     <State {...query} retry={query.reload}>
-      {(data?.pipeline_status === "unhealthy" || data?.missing_connections?.includes("Pipeline Engine")) && <section className="panel" style={{marginBottom:"1rem"}} aria-label="Training prerequisites">
+      {(["unhealthy", "inactive"].includes(data?.pipeline_status) || data?.missing_connections?.includes("Pipeline Engine")) && <section className="panel" style={{marginBottom:"1rem"}} aria-label="Training prerequisites">
         <h2>Pipeline training needs setup</h2>
-        <p>Connect Prefect or Kubernetes before starting a training pipeline. Agent trials and checked plans use a separate runner.</p>
-        {data.pipeline_status === "unhealthy" && <p>The pipeline connection has not been verified. Check its address and test it again.</p>}
-        {!!data.missing_connections?.length && <p>Missing platform connections · {data.missing_connections.join(", ")}</p>}
-        {has(identity, "platform") && <button onClick={() => onNavigate("platform")}>Review connections</button>}
+        <p>{can(identity, "connections_write") ? "Connect Prefect or Kubernetes before starting a training pipeline." : "Pipeline training is not available yet. Ask an administrator to connect an engine."} Agent trials and checked plans use a separate runner.</p>
+        {can(identity, "connections_write") && <>
+          {data.pipeline_status === "unhealthy" && <p>The pipeline engine has not passed a check. Test its connection again on Platform. On Kubernetes, also check that the gateway can reach the cluster.</p>}
+          {data.pipeline_status === "inactive" && <p>The pipeline connection passed its check but is not in use. On Platform, select Use for new operations on the Prefect connection.</p>}
+          {!!data.missing_connections?.length && <p>Missing platform connections · {data.missing_connections.join(", ")}</p>}
+          <button onClick={() => onNavigate("platform")}>Review connections</button>
+        </>}
       </section>}
       <div className="stat-row">
         {[
@@ -92,7 +96,8 @@ export function Overview({ identity, project, onNavigate, healthLabel }: Operati
             {
               key: "status",
               label: "Status",
-              render: (row) => <Status value={row.status} />,
+              render: (row) =>
+                isSampleRun(row) ? "Sample" : <Status value={row.status} />,
             },
             {
               key: "created_at",
@@ -144,7 +149,7 @@ export function functionTriggerHelp(data: any): string | undefined {
     : `Not available on this install: ${missing.join(", ")}.`;
 }
 
-export function Functions({ identity, project }: OperationsProps) {
+export function Functions({ identity, project, onNavigate }: OperationsProps) {
   const query = useResource("/api/v1/functions"),
     projects = useResource("/api/v1/project-options");
   const [deploy, setDeploy] = useState(false),
@@ -180,6 +185,19 @@ export function Functions({ identity, project }: OperationsProps) {
               ? "Connected"
               : "Not configured"}
         </p>
+        {query.data?.configured === false && (
+          <p>
+            {can(identity, "connections_write") ? (
+              <>
+                To deploy functions, add an OpenFaaS connection, test it, then
+                select Use for new operations.{" "}
+                <button onClick={() => onNavigate("platform")}>Connect OpenFaaS</button>
+              </>
+            ) : (
+              "Functions cannot be deployed yet. Ask an administrator to connect OpenFaaS."
+            )}
+          </p>
+        )}
         <Table
           rows={rows}
           columns={[
@@ -507,14 +525,20 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
             ]}
             actions={(row) =>
               row.artifact_uri?.startsWith("hf://") ? (
-                <button
-                  onClick={() => {
-                    setNotebookProject(row.project_id || project);
-                    setNotebook(code(row));
-                  }}
-                >
-                  Download / notebook
-                </button>
+                <>
+                  <button
+                    onClick={() => {
+                      setNotebookProject(row.project_id || project);
+                      setNotebook(code(row));
+                    }}
+                  >
+                    Download / notebook
+                  </button>
+                  <small>
+                    No Deploy: the model server loads MLflow models, not Hugging
+                    Face repositories.
+                  </small>
+                </>
               ) : (
                 <>
                   {["promote", "deploy", "rollback"].map((operation) => (
@@ -609,14 +633,18 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
           columns={[
             { key: "id", label: "Repository" },
             { key: "pipeline_tag", label: "Task" },
-            { key: "downloads", label: "Downloads" },
+            {
+              key: "downloads",
+              label: "Downloads",
+              render: (row) => Number(row.downloads || 0).toLocaleString(),
+            },
             {
               key: "tags",
               label: "License",
               render: (row) =>
-                (row.tags || []).find((tag: string) =>
-                  tag.startsWith("license:"),
-                ) || "Review model card",
+                (row.tags || [])
+                  .find((tag: string) => tag.startsWith("license:"))
+                  ?.slice("license:".length) || "Not stated. Review the model card.",
             },
           ]}
           actions={(row) => (

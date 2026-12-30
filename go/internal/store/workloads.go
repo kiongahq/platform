@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"github.com/kiongahq/platform/internal/pipelinespec"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -19,8 +21,15 @@ var (
 	resourceQuantity = regexp.MustCompile(`^[1-9][0-9]*(m|Mi|Gi)?$`)
 	functionName     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	agentGraphModule = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$`)
-	agentVersion     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+	// A name of labels with dots between them. A label has up to 63 characters
+	// and no hyphen at its ends. Names in every script are allowed, and the
+	// underscores of container names.
+	gitHostName  = regexp.MustCompile(`^` + gitHostLabel + `(?:\.` + gitHostLabel + `)*$`)
+	gitHostZone  = regexp.MustCompile(`^[A-Za-z0-9._-]*$`)
+	agentVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 )
+
+const gitHostLabel = `[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_-]{0,61}[\p{L}\p{M}\p{N}_])?`
 
 // AgentLLMBackends is the one list of model backends an agent may use. The
 // validation below reads it, and a test compares it with the options the console
@@ -247,42 +256,145 @@ func NormalizeAgentRecord(agent *api.Agent) {
 	}
 }
 
+// gitHosts are the public hosts whose address layout is known. A repository
+// there has at least two path parts, its owner and its name. Only GitLab allows
+// more, for groups inside groups.
+var gitHosts = map[string]struct {
+	provider string
+	nested   bool
+}{
+	"github.com":        {provider: "github"},
+	"www.github.com":    {provider: "github"},
+	"bitbucket.org":     {provider: "bitbucket"},
+	"www.bitbucket.org": {provider: "bitbucket"},
+	"gitlab.com":        {provider: "gitlab", nested: true},
+	"www.gitlab.com":    {provider: "gitlab", nested: true},
+}
+
+const gitAddressExample = "such as https://github.com/owner/name"
+
+// gitHost returns the host as gitHosts spells it, without the dot that may end
+// a full DNS name, or "" when it is neither a host name nor an IP address.
+// Only an IPv6 address stands in brackets, and it always does.
+func gitHost(host string, inBrackets bool) string {
+	if inBrackets {
+		address, err := netip.ParseAddr(host)
+		// ParseAddr takes any text for the zone, as in fe80::1%eth0.
+		if err != nil || !address.Is6() || !gitHostZone.MatchString(address.Zone()) {
+			return ""
+		}
+		return strings.ToLower(host)
+	}
+	host = strings.TrimSuffix(host, ".")
+	if len(host) > 253 || !gitHostName.MatchString(host) {
+		return ""
+	}
+	// Only A to Z: strings.ToLower makes a plain i of "İ" and a plain k of the
+	// Kelvin sign, and then another host has the name of a known one.
+	return strings.Map(func(letter rune) rune {
+		if letter >= 'A' && letter <= 'Z' {
+			return letter + 'a' - 'A'
+		}
+		return letter
+	}, host)
+}
+
+// gitBranchName follows the rules of "git check-ref-format --branch", but for the
+// control characters U+0080 to U+009F. Git allows those and nobody can see them.
+func gitBranchName(name string) bool {
+	if name == "HEAD" || strings.HasPrefix(name, "-") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "@{") ||
+		strings.ContainsAny(name, " ~^:?*[\\") || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+// validateGitRepository checks the form of the address only. It contacts no
+// host, so a repository that does not exist, or is private, is accepted. The
+// result says that it was saved now.
 func validateGitRepository(req api.SetProjectRepositoryRequest) (api.GitRepository, error) {
-	raw := strings.TrimSpace(req.URL)
+	raw := strings.TrimRight(strings.TrimSpace(req.URL), "/")
 	if raw == "" {
 		return api.GitRepository{}, errors.New("repository URL is required")
 	}
-	provider := "git"
-	if strings.HasPrefix(raw, "git@") {
-		if !strings.Contains(raw, ":") || strings.ContainsAny(raw, "\n\r\t ") {
-			return api.GitRepository{}, errors.New("invalid SSH repository URL")
+	if strings.Contains(raw, "\\") || strings.ContainsFunc(raw, unicode.IsSpace) || strings.ContainsFunc(raw, unicode.IsControl) {
+		return api.GitRepository{}, errors.New("repository URL must not contain spaces, backslashes or control characters")
+	}
+	var host, path string
+	address, ssh := strings.CutPrefix(raw, "git@")
+	if ssh {
+		address, inBrackets := strings.CutPrefix(address, "[")
+		if inBrackets {
+			host, path, _ = strings.Cut(address, "]:")
+		} else {
+			host, path, _ = strings.Cut(address, ":")
+		}
+		if host = gitHost(host, inBrackets); host == "" || path == "" || strings.ContainsAny(path, "?#") {
+			return api.GitRepository{}, errors.New("invalid SSH repository URL, use a form such as git@github.com:owner/name.git")
 		}
 	} else {
 		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-			return api.GitRepository{}, errors.New("repository URL must use HTTPS or the git@host:path SSH form")
+		if err == nil {
+			host = gitHost(parsed.Hostname(), strings.HasPrefix(parsed.Host, "["))
+			// url.Parse accepts any digits as a port, and none after a colon.
+			port := parsed.Port()
+			if number, bad := strconv.ParseUint(port, 10, 16); port != "" && (bad != nil || number == 0) || strings.HasSuffix(parsed.Host, ":") {
+				host = ""
+			}
+		}
+		if err != nil || parsed.Scheme != "https" || host == "" {
+			return api.GitRepository{}, errors.New("repository URL must be a full HTTPS address, " + gitAddressExample + ", or the git@host:path SSH form")
 		}
 		if parsed.User != nil {
 			return api.GitRepository{}, errors.New("repository credentials must not be embedded in the URL")
 		}
+		if parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(raw, "#") {
+			return api.GitRepository{}, errors.New("repository URL must not contain ? or #, use the address of the repository itself, " + gitAddressExample)
+		}
+		// An escaped space can be part of a name. An escaped control character cannot.
+		if path = parsed.Path; strings.ContainsFunc(path, unicode.IsControl) {
+			return api.GitRepository{}, errors.New("repository URL must not contain control characters")
+		}
 	}
-	lower := strings.ToLower(raw)
-	switch {
-	case strings.Contains(lower, "github.com"):
-		provider = "github"
-	case strings.Contains(lower, "gitlab.com"):
-		provider = "gitlab"
-	case strings.Contains(lower, "bitbucket.org"):
-		provider = "bitbucket"
+	if _, known := gitHosts[host]; ssh && !known {
+		// On a server of one's own, git@host:./name.git is a path from the home folder.
+		path = strings.TrimPrefix(path, "./")
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, part := range parts {
+		// On a server of one's own, team/name/.git is the repository in a working copy.
+		if _, known := gitHosts[host]; !known && i > 0 && i == len(parts)-1 && part == ".git" {
+			continue
+		}
+		if name := strings.TrimSuffix(part, ".git"); name == "" || name == "." || name == ".." {
+			return api.GitRepository{}, errors.New("repository URL does not name a repository, use an address " + gitAddressExample)
+		}
+	}
+	provider := "git"
+	if known, ok := gitHosts[host]; ok {
+		provider = known.provider
+		if len(parts) < 2 {
+			return api.GitRepository{}, errors.New("repository URL must name the owner and the repository, " + gitAddressExample)
+		}
+		// A page inside a repository, such as /owner/name/tree/main, cannot be cloned.
+		if len(parts) > 2 && (!known.nested || slices.Contains(parts, "-")) {
+			return api.GitRepository{}, errors.New("repository URL points to a page inside a repository, use the address of the repository itself, " + gitAddressExample)
+		}
 	}
 	branch := strings.TrimSpace(req.DefaultBranch)
 	if branch == "" {
 		branch = "main"
 	}
-	if strings.ContainsAny(branch, " ~^:?*[\\") || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
+	if !gitBranchName(branch) {
 		return api.GitRepository{}, errors.New("invalid default branch")
 	}
-	return api.GitRepository{URL: raw, Provider: provider, DefaultBranch: branch, LastCommit: strings.TrimSpace(req.LastCommit)}, nil
+	now := time.Now().UTC()
+	return api.GitRepository{URL: raw, Provider: provider, DefaultBranch: branch, LastCommit: strings.TrimSpace(req.LastCommit), SyncedAt: &now}, nil
 }
 
 func (s *Store) Project(projectID string) (api.Project, error) {
@@ -305,8 +417,6 @@ func (s *Store) SetProjectRepository(projectID string, req api.SetProjectReposit
 	defer s.mu.Unlock()
 	for i := range s.data.Projects {
 		if s.data.Projects[i].ID == projectID {
-			now := time.Now().UTC()
-			repository.SyncedAt = &now
 			s.data.Projects[i].Repository = &repository
 			s.record("project.repository_updated", "project", projectID, actor, map[string]any{"provider": repository.Provider})
 			return s.data.Projects[i], s.persist()
@@ -396,11 +506,20 @@ func stepsFromDefinition(definition api.PipelineDefinition) []api.PipelineStep {
 	return steps
 }
 
+// dispatchSteps are steps the gateway adds to a run that could not be handed to
+// its engine. No engine ever reports them.
+var dispatchSteps = map[string]bool{"submit-to-engine": true, "load-definition": true, "orchestrator": true}
+
+// resetSteps keeps what a step is and drops how it went, so a retry does not
+// show the previous run's messages and times. Dispatch steps are left out: a
+// retry holding one could never finish.
 func resetSteps(previous []api.PipelineStep) []api.PipelineStep {
-	steps := make([]api.PipelineStep, len(previous))
-	copy(steps, previous)
-	for i := range steps {
-		steps[i].Status, steps[i].Progress = "pending", 0
+	steps := make([]api.PipelineStep, 0, len(previous))
+	for _, step := range previous {
+		if dispatchSteps[step.Name] && step.Image == "" {
+			continue
+		}
+		steps = append(steps, api.PipelineStep{Name: step.Name, Status: "pending", Image: step.Image, DependsOn: append([]string(nil), step.DependsOn...), Kind: step.Kind, Attempts: step.Attempts})
 	}
 	return steps
 }
@@ -472,8 +591,6 @@ func (p *Postgres) SetProjectRepository(projectID string, req api.SetProjectRepo
 	if err != nil {
 		return project, err
 	}
-	now := time.Now().UTC()
-	repository.SyncedAt = &now
 	project.Repository = &repository
 	return project, p.write("project", project.ID, project, "project.repository_updated", actor, map[string]any{"provider": repository.Provider})
 }
@@ -485,8 +602,8 @@ func (p *Postgres) UpsertPipelineDefinition(definitionID string, req api.UpsertP
 	if err != nil {
 		return api.PipelineDefinition{}, err
 	}
-	if !p.exists("project", req.ProjectID) {
-		return api.PipelineDefinition{}, ErrNotFound
+	if err := p.mustExist("project", req.ProjectID); err != nil {
+		return api.PipelineDefinition{}, err
 	}
 	if definitionID == "" {
 		for _, existing := range p.PipelineDefinitions() {
@@ -526,8 +643,8 @@ func (p *Postgres) UpsertFunction(req api.DeployFunctionRequest, owner, actor st
 	if err := ValidateFunctionRequest(req); err != nil {
 		return api.Function{}, err
 	}
-	if !p.exists("project", req.ProjectID) {
-		return api.Function{}, ErrNotFound
+	if err := p.mustExist("project", req.ProjectID); err != nil {
+		return api.Function{}, err
 	}
 	now := time.Now().UTC()
 	for _, fn := range p.Functions() {

@@ -24,6 +24,7 @@ import {
   type RecordData,
   type Field,
 } from "./shared";
+import { AccessDecision } from "./AccessDecision";
 import { USER_ROLES, USER_ROLE_HELP } from "./userRoles";
 const userFields: Field[] = [
   { name: "subject", label: "Account subject", required: true },
@@ -41,9 +42,10 @@ const userFields: Field[] = [
     type: "multiselect",
     options: services.map(option),
   },
-  { name: "project_ids", label: "Assigned project IDs" },
+  { name: "project_ids", label: "Assigned projects", type: "multiselect" },
   { name: "storage_gb", label: "Storage GB", type: "number", min: 0 },
-  { name: "buckets", label: "Granted buckets" },
+  { name: "buckets", label: "Granted buckets", type: "multiselect" },
+  { name: "other_buckets", label: "Other buckets" },
   { name: "vcpus", label: "vCPU", type: "number", min: 0 },
   { name: "memory_gb", label: "Memory GB", type: "number", min: 0 },
   { name: "gpus", label: "GPUs", type: "number", min: 0 },
@@ -65,14 +67,55 @@ const userFields: Field[] = [
   },
   { name: "disabled", label: "Suspend account", type: "checkbox" },
 ];
+function accessSaved(subject: string, body: RecordData) {
+  const who =
+    body.email && body.email !== subject ? `${body.email} (${subject})` : subject;
+  const services = body.services?.length
+    ? `services ${body.services.join(", ")}`
+    : "no services";
+  return `Access saved for ${who}: role ${body.role}, ${services}, ${body.disabled ? "suspended" : "active"}.`;
+}
 export function Access({ identity }: OperationsProps) {
   const users = useResource("/api/v1/admin/users"),
     requests = useResource("/api/v1/admin/access-requests"),
-    profiles = useResource("/api/v1/admin/resource-profiles");
+    profiles = useResource("/api/v1/admin/resource-profiles"),
+    projects = useResource("/api/v1/project-options"),
+    buckets = useResource("/api/v1/storage/buckets");
+  const listedBuckets: string[] = (buckets.data?.buckets || []).map(
+    (item: RecordData) => item.name,
+  );
+  /** Fills in what the pickers offer. Values already assigned stay offered. */
+  function pickers(field: Field, assigned: string[]): Field[] {
+    if (field.name === "services" && profiles.data?.default_services?.length)
+      return [{
+        ...field,
+        help: "Nothing is ticked for you. Assign only what this person needs.",
+        suggestion: { label: "Tick the usual services for a new account", values: profiles.data.default_services },
+      }];
+    if (field.name === "project_ids") {
+      const known = items(projects.data);
+      return [{
+        ...field,
+        options: [
+          ...known.map((item) => ({ value: item.id, label: `${item.name} (${item.id})` })),
+          ...assigned.filter((id) => !known.some((item) => item.id === id)).map(option),
+        ],
+        help: projects.error || (known.length ? undefined : "There are no projects yet."),
+      }];
+    }
+    if (field.name === "buckets")
+      return listedBuckets.length ? [{ ...field, options: listedBuckets.map(option) }] : [];
+    if (field.name === "other_buckets")
+      return [listedBuckets.length
+        ? { ...field, help: "Buckets that are not in the list. Separate names with commas." }
+        : { ...field, label: "Granted buckets", help: "No buckets can be listed now, so type their names. Separate names with commas." }];
+    return [field];
+  }
   const [tab, setTab] = useState("users"),
     [edit, setEdit] = useState<RecordData | null>(null),
     [profile, setProfile] = useState("custom"),
-    [reject, setReject] = useState<RecordData | null>(null);
+    [reject, setReject] = useState<RecordData | null>(null),
+    [saved, setSaved] = useState("");
   const action = useAction(() => {
     users.reload();
     requests.reload();
@@ -93,6 +136,7 @@ export function Access({ identity }: OperationsProps) {
     return () => window.removeEventListener("popstate", read);
   }, []);
   function open(entry: RecordData) {
+    setSaved("");
     setEdit(entry);
     setProfile(entry.compute?.profile || "starter");
   }
@@ -119,6 +163,11 @@ export function Access({ identity }: OperationsProps) {
         )}
       </div>
       {action.feedback}
+      {saved && (
+        <p className="feedback" role="status">
+          {saved}
+        </p>
+      )}
       {tab === "users" ? (
         <>
           <section className="panel">
@@ -163,7 +212,12 @@ export function Access({ identity }: OperationsProps) {
                     key: "disabled",
                     label: "Status",
                     render: (row) => (
-                      <Status value={row.disabled ? "suspended" : "active"} />
+                      <>
+                        <Status value={row.disabled ? "suspended" : "active"} />
+                        {!row.disabled && row.sign_in === "no_password" && (
+                          <small>No password set, so nobody can sign in</small>
+                        )}
+                      </>
                     ),
                   },
                 ]}
@@ -181,6 +235,7 @@ export function Access({ identity }: OperationsProps) {
                         )
                           void action
                             .run(async () => {
+                              setSaved("");
                               await request(
                                 `/api/v1/admin/users/${encode(row.subject)}`,
                                 { method: "DELETE" },
@@ -277,6 +332,8 @@ export function Access({ identity }: OperationsProps) {
                 ))}
             </Select>
           </label>
+          {/* The form keeps its first values, so it waits for the bucket list. */}
+          <State loading={buckets.loading && !buckets.data}>
           {(() => {
             const preset = items(profiles.data).find(
               (row) => row.name === profile,
@@ -290,8 +347,9 @@ export function Access({ identity }: OperationsProps) {
               email: edit.email || "",
               role: edit.role || "user",
               services: edit.services || [],
-              project_ids: (edit.project_ids || []).join(", "),
-              buckets: (edit.storage?.buckets || []).join(", "),
+              project_ids: edit.project_ids || [],
+              buckets: (edit.storage?.buckets || []).filter((name: string) => listedBuckets.includes(name)),
+              other_buckets: (edit.storage?.buckets || []).filter((name: string) => !listedBuckets.includes(name)).join(", "),
               storage_gb:
                 profile === "custom"
                   ? edit.storage?.size_gb || 0
@@ -315,6 +373,7 @@ export function Access({ identity }: OperationsProps) {
                       field.name !== "local_password" ||
                       (identity.local_accounts ?? identity.mode === "local"),
                   )
+                  .flatMap((field) => pickers(field, edit.project_ids || []))
                   .map((field) => ({
                     ...field,
                     readOnly:
@@ -343,10 +402,10 @@ export function Access({ identity }: OperationsProps) {
                     email: value.email,
                     role: value.role,
                     services: value.services,
-                    project_ids: csv(value.project_ids),
+                    project_ids: value.project_ids,
                     storage: {
                       size_gb: value.storage_gb,
-                      buckets: csv(value.buckets),
+                      buckets: [...new Set([...value.buckets, ...csv(value.other_buckets)])],
                     },
                     compute: {
                       profile,
@@ -365,15 +424,23 @@ export function Access({ identity }: OperationsProps) {
                     method: "PUT",
                     body,
                   });
-                  if (value.local_password)
+                  // The access is stored from here on, also when a later step fails.
+                  const done = [accessSaved(subject, body)];
+                  users.reload();
+                  const failed = (step: string) => (error: Error) => {
+                    throw new Error(`${done.join(" ")} ${step} ${error.message}`);
+                  };
+                  if (value.local_password) {
                     await request(
                       `/api/v1/admin/users/${encode(subject)}/local-password`,
                       {
                         method: "PUT",
                         body: { password: value.local_password },
                       },
-                    );
-                  if (edit.request_id)
+                    ).catch(failed("The password was not set:"));
+                    done.push("Password set.");
+                  }
+                  if (edit.request_id) {
                     await request(
                       `/api/v1/admin/access-requests/${encode(edit.request_id)}`,
                       {
@@ -383,7 +450,10 @@ export function Access({ identity }: OperationsProps) {
                           note: "Provisioned through the admin console",
                         },
                       },
-                    );
+                    ).catch(failed("The access request was not approved:"));
+                    done.push("Access request approved.");
+                  }
+                  setSaved(done.join(" "));
                   setEdit(null);
                   users.reload();
                   requests.reload();
@@ -391,6 +461,7 @@ export function Access({ identity }: OperationsProps) {
               />
             );
           })()}
+          </State>
         </Modal>
       )}
       {reject && (
@@ -433,12 +504,17 @@ function IAM({ tab }: { tab: string }) {
     [history, setHistory] = useState<RecordData[] | null>(null),
     [selectedPolicy, setSelectedPolicy] = useState<RecordData | null>(null),
     [explanation, setExplanation] = useState<RecordData | null>(null),
-    [effective, setEffective] = useState<RecordData | null>(null);
+    [effective, setEffective] = useState<RecordData | null>(null),
+    [askedAction, setAskedAction] = useState("");
   const action = useAction(() => {
     groups.reload();
     policies.reload();
     attachments.reload();
   });
+  const actions: RecordData[] = catalog.data?.actions || [];
+  // The form starts with the first action.
+  const asked =
+    actions.find((item) => item.action === askedAction) || actions[0];
   return (
     <>
       {action.feedback}
@@ -685,7 +761,8 @@ function IAM({ tab }: { tab: string }) {
           <h2>Access simulator</h2>
           <p>
             Evaluate an action and resource using effective role, group and
-            policy bindings.
+            policy bindings, and the limits outside the policies: assigned
+            services and projects, granted buckets and quotas.
           </p>
           <Form
             fields={[
@@ -694,18 +771,17 @@ function IAM({ tab }: { tab: string }) {
                 label: "Action",
                 type: "select",
                 required: true,
-                options: (catalog.data?.actions || []).map(
-                  (item: RecordData) => ({
-                    value: item.action,
-                    label: item.action,
-                  }),
-                ),
+                options: actions.map((item) => ({
+                  value: item.action,
+                  label: item.action,
+                })),
+                help: asked?.description,
               },
               {
                 name: "resource",
                 label: "Resource",
                 required: true,
-                placeholder: "kionga:project/project-id/pipeline/pipeline-id",
+                help: asked?.resource && `Written as ${asked.resource}`,
               },
               {
                 name: "principal",
@@ -724,6 +800,7 @@ function IAM({ tab }: { tab: string }) {
               },
             ]}
             submit="Explain access"
+            onChange={(value) => setAskedAction(value.action)}
             onSubmit={async (value) => {
               const query = new URLSearchParams(
                 Object.entries(value)
@@ -744,9 +821,7 @@ function IAM({ tab }: { tab: string }) {
           {explanation && (
             <>
               <h3>Decision</h3>
-              <Status
-                value={explanation.decision?.allowed ? "Allowed" : "Denied"}
-              />
+              <AccessDecision value={explanation} />
               <Facts value={explanation} />
               <h3>Effective policies</h3>
               <Detail value={effective} />

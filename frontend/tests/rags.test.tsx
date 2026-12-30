@@ -18,10 +18,10 @@ const item: Rag = {
   project_id:"p", id:"a", knowledge_base_ids:["kb"], revision:1, name:"Help", chunks:0,
   settings: defaults, sources: [], status:"empty",
 };
-function setup({viewer = false, saved = false, resource = ""} = {}) {
+function setup({viewer = false, saved = false, resource = "", model = false} = {}) {
   const data: Library = {
-    defaults, embedding_available:false, model_available:false,
-    items: saved ? [{...item}] : [], bases: [
+    defaults, embedding_available:false, model_available:model,
+    items: saved ? [{...item, ...(model && {chunks:1, status:"ready" as const, sources:[{id:"doc",knowledge_base_id:"kb",name:"Hours",revision:1,status:"ready" as const,chunks:1}], settings:{...defaults, mode:"model" as const}})}] : [], bases: [
       {...base, id:"hidden", name:"Other project", project_id:"other"},
       {...base, id:"remote", name:"Manual", backend:"qdrant"},
       ...(saved ? [base] : []),
@@ -52,7 +52,7 @@ function setup({viewer = false, saved = false, resource = ""} = {}) {
     if (url === "/api/v1/rags/a/sources" || url === "/api/v1/rags/a/sources/doc") {
       if (method === "DELETE") {r.sources = []; r.status = "empty"; return new Response(null,{status:204});}
       if (body.text === "invalid") return json({message:"No readable text"},422);
-      r.sources = [{id:"doc",knowledge_base_id:"kb",name:body.name,revision:(body.revision || 0)+1,status:"ready",chunks:1}];
+      r.sources = [{id:"doc",knowledge_base_id:"kb",name:body.name,revision:(body.revision || 0)+1,status:"ready",chunks:1,...(/\.csv$/.test(body.name) ? {note:"Indexed as plain text, without column names, because it is not valid CSV."} : {})}];
       r.status = "ready"; r.chunks = 1;
       return json(r);
     }
@@ -62,8 +62,13 @@ function setup({viewer = false, saved = false, resource = ""} = {}) {
     if (url === "/api/v1/rags/a/preview") return json({status:"preview",system:body.settings.system_prompt,user:"Rendered question"});
     if (url === "/api/v1/rags/a/query") {
       if (body.question === "forbidden") return json({message:"Guardrail denied request"},403);
+      if (body.question === "uncovered") return json({status:"no_evidence",answer:"",citations:[{source_id:"doc",source_name:"harbor.md",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.185}]});
+      if (body.question === "heading") return json({status:"answered",answer:"## Refunds [7]\n\nWithin 21 days. [1]\n\nOpen on Monday [2]",citations:[
+        {source_id:"doc",source_name:"Refunds",knowledge_base_id:"kb",text:"Café 😀 Within 21 days.\n\n## Refunds [7]\n\nWithin 21 days. Keep the receipt.",revision:1,chunk:1,score:.9,quote:{start:24,end:55}},
+        {source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:2,score:.8,quote:{start:0,end:14}}]});
+      if (body.question === "older gateway") return json({status:"answered",answer:"Monday [1]",citations:[{source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.9}]});
       if (body.question === "unknown") return json({status:"no_evidence"});
-      return json({status:"answered",answer:"Monday [1]",citations:[{source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.9}]});
+      return json({status:"answered",answer:"Monday [1]",citations:[{source_id:"doc",source_name:"Hours",knowledge_base_id:"kb",text:"Open on Monday",revision:1,chunk:1,score:.9,quote:{start:8,end:14}}]});
     }
     if (url === "/api/v1/rags/a" && method === "DELETE") {data.items = [];return new Response(null,{status:204});}
     if (url.endsWith("/reindex")) return json(r);
@@ -109,13 +114,16 @@ test("RAG editor scopes knowledge, previews draft roles and queries only the sav
   assert.deepEqual(calls.find(c => c.method === "PUT")?.body.settings.blocked_terms,["secret","forbidden"]);
   assert.deepEqual(calls.find(c => c.url.endsWith("/query"))?.body,{question:"When?"});
   await find("Monday [1]");
-  await click("Show evidence [1]");
+  await find(/quotes the closest sentence or line of each passage/);
+  view.getByRole("heading",{name:"Evidence"});
+  fireEvent.click(view.getByText(/^\[1\] Hours/));
   const passage = view.container.querySelector("blockquote");
   assert.equal(passage?.textContent,"Open on Monday");
   assert.equal(passage?.querySelector("mark")?.textContent,"Monday");
   assert.equal(passage?.closest("details")?.open,true);
   fill("Question","unknown"); await click("Ask RAG");
-  await find(/No matching evidence/);
+  await find(/No passage reached the minimum score/);
+  assert.ok(!view.queryByText("Closest passages"));
   fill("Question","forbidden"); await click("Ask RAG");
   await find("Guardrail denied request");
   assert.equal(view.queryByText("Monday [1]"),null);
@@ -132,6 +140,34 @@ test("RAG editor scopes knowledge, previews draft roles and queries only the sav
   await click("Reindex"); await click("Remove"); await click("Delete RAG");
   await find("New RAG");
   assert.equal(calls.filter(c => c.method === "DELETE").length,2);
+});
+
+test("an answer of the model says that it is one quote", async () => {
+  const {view, fill, click, find} = setup({saved:true, resource:"a", model:true});
+  await waitFor(() => assert.ok(view.getByLabelText("Question")));
+  fill("Question","When?"); await click("Ask RAG");
+  await find(/one quote from one passage\. Ask each part of a longer question on its own/);
+  assert.equal(view.queryByText(/closest sentence or line/),null);
+});
+
+test("progress and errors of a question show beside it, those of a save at the top", async () => {
+  const {view, fill, click, find} = setup({saved:true, resource:"a", model:true});
+  const inTest = (node: Element) => !!node.closest(".panel")?.querySelector("h3")?.textContent?.includes("Test retrieval");
+  await waitFor(() => assert.ok(view.getByLabelText("Question")));
+  const reply = globalThis.fetch;
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  globalThis.fetch = async (input, options) => { if (String(input).endsWith("/query")) await held; return reply(input, options); };
+  fill("Question","forbidden"); await click("Ask RAG");
+  const bar = await view.findByRole("progressbar",{name:"Retrieving evidence…"});
+  assert.equal(inTest(bar),true);
+  assert.equal(view.getAllByRole("progressbar").length,1);
+  release();
+  assert.equal(inTest(await find("Guardrail denied request")),true);
+  assert.equal(view.getAllByText("Guardrail denied request").length,1);
+  fill("RAG name",""); await click("Save & reindex");
+  assert.equal(inTest(await find(/enter a name and choose/)),false);
+  assert.equal(view.queryByText("Guardrail denied request"),null);
 });
 
 test("read-only users cannot create, modify, test or remove a RAG", async () => {
@@ -202,4 +238,94 @@ test("saved RAG links reopen the editor and clear the resource on return", async
   assert.equal(new URL(window.location.href).searchParams.get("resource"),"a");
   await click("All RAGs");
   assert.equal(new URL(window.location.href).searchParams.has("resource"),false);
+});
+
+test("evidence highlights a quote that spans a heading and the text below it", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  fill("Source name","Refunds"); fill("Source text","Refund policy");
+  await click("Add & index");
+  await find(/revision 1 · ready/);
+  fill("Question","heading"); await click("Ask RAG");
+  assert.equal((await view.findAllByText(/^\[1\]/)).length,1);
+  const marks = [...view.container.querySelectorAll("blockquote mark")].map(mark => mark.textContent);
+  assert.deepEqual(marks,["## Refunds [7]\n\nWithin 21 days.","Open on Monday"]);
+  // An older gateway does not say which part it quoted.
+  fill("Question","older gateway"); await click("Ask RAG");
+  await find("Monday [1]");
+  assert.equal(view.container.querySelector("blockquote")?.textContent,"Open on Monday");
+  assert.equal(view.container.querySelectorAll("mark").length,0);
+});
+
+test("a source says how its CSV was indexed and an empty file shows an error", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  const input = view.getByLabelText("Text, Markdown, CSV or Word file");
+  for (const name of ["Empty.docx","empty.md"]) {
+    fireEvent.change(input,{target:{files:[Object.assign(new window.File([],name), {arrayBuffer: async () => new ArrayBuffer(0)})]}});
+    await find("This file is empty. Choose a file with text in it.");
+    assert.equal(view.getByRole("button",{name:"Add & index"}).matches(":disabled"),true);
+    await waitFor(() => assert.equal(input.matches(":disabled"),false));
+    fill("Source name","x"); await click("Cancel source");
+    assert.ok(!view.queryByText(/This file is empty/));
+  }
+  fill("Source name","plans.csv"); fill("Source text","a,b");
+  await click("Add & index");
+  await find("Indexed as plain text, without column names, because it is not valid CSV.");
+});
+
+test("a Word file is sent to the gateway unread and other binary files are refused", async () => {
+  const {view,calls,click,find} = setup({saved:true});
+  await click("Open Help");
+  const input = view.getByLabelText("Text, Markdown, CSV or Word file");
+  const file = (bytes:number[], name:string) => Object.assign(new window.File([],name), {arrayBuffer: async () => new Uint8Array(bytes).buffer});
+  fireEvent.change(input,{target:{files:[file([37,80,68,70],"report.pdf")]}});
+  await find(/or a Word \.docx file up to 2 MiB/);
+  assert.equal(view.getByRole("button",{name:"Add & index"}).matches(":disabled"),true);
+  fireEvent.change(input,{target:{files:[file([80,75,3,4,255,0],"Refunds.docx")]}});
+  await waitFor(() => assert.equal((view.getByLabelText("Source name") as HTMLInputElement).value,"Refunds.docx"));
+  assert.equal(view.getByLabelText("Source text").matches(":disabled"),true);
+  await click("Add & index");
+  await find(/revision 1 · ready/);
+  assert.deepEqual(calls.find(c => c.url.endsWith("/sources"))?.body,{knowledge_base_id:"kb",name:"Refunds.docx",file:"UEsDBP8A"});
+  await waitFor(() => assert.equal(view.getByLabelText("Source text").matches(":disabled"),false));
+});
+
+test("passages that do not answer the question are not reported as a low score", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  fill("Source name","Hours"); fill("Source text","Open on Monday");
+  await click("Add & index");
+  await find(/revision 1 · ready · 1 chunk$/);
+  await find(/· 1 local chunk$/);
+  fill("Question","uncovered"); await click("Ask RAG");
+  await find(/The sources found do not answer this question/);
+  view.getByRole("heading",{name:"Closest passages"});
+  view.getByText("[1] harbor.md · 0.185");
+  assert.ok(!view.queryByText(/minimum score\./));
+});
+
+test("each passage has one control", async () => {
+  const {view,fill,click,find} = setup({saved:true});
+  await click("Open Help");
+  fill("Source name","Hours"); fill("Source text","Open on Monday");
+  await click("Add & index");
+  await find(/revision 1 · ready/);
+  fill("Question","When?"); await click("Ask RAG");
+  await find("Monday [1]");
+  assert.equal(view.container.querySelectorAll("details blockquote").length,1);
+  assert.ok(!view.queryByRole("button",{name:/evidence/i}));
+});
+
+test("deleting sits apart from testing and base rows and selects share one style", async () => {
+  const {view,click} = setup({saved:true});
+  await click("Open Help");
+  const section = view.getByRole("region",{name:"Delete this RAG"});
+  const remove = view.getByRole("button",{name:"Delete RAG"});
+  assert.ok(section.contains(remove) && remove.closest(".button-row"));
+  assert.ok(!section.contains(view.getByLabelText("Question")));
+  for (const label of ["Project","Answer mode","Local knowledge base"])
+    assert.ok(view.getByLabelText(label).closest(".select-control"),label);
+  const rows = [...view.container.querySelectorAll(".rag-option")].filter(row => row.textContent?.includes("·"));
+  assert.ok(rows.length && rows.every(row => row.parentElement?.className === "rag-base"));
 });

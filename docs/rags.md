@@ -10,7 +10,7 @@ attached policies still apply.
    **Create RAG**. A local base groups uploads by project. Each RAG has
    its own documents and index. Reusing the base name or ID does not
    import another RAG's documents.
-3. Add a UTF-8 text, Markdown or CSV file, or paste `The Aurora ferry departs at 07:45.`
+3. Add a UTF-8 text, Markdown or CSV file or a Word `.docx` file, or paste `The Aurora ferry departs at 07:45.`
    under `timetable.md`. Choose **Add & index**. Wait for the source to
    show its revision, chunk count and status. Uncheck **Include in retrieval**
    to keep the source but remove its index.
@@ -29,8 +29,47 @@ The gateway uses the existing document store (memory, file or PostgreSQL).
 No model, vector server, API key or package download is needed for local
 extraction in a built installation. Volatile stores lose their data at restart.
 The parser strips a UTF-8 BOM and splits on whitespace, retaining original
-passage text. Markdown and CSV are indexed as literal text. CSV headers are not mapped to individual fields and formulas never execute. There is no URL fetch, PDF,
+passage text. Markdown is indexed as literal text. There is no URL fetch, PDF,
 HTML renderer, OCR, executable attachment or filesystem path import.
+
+**CSV.** A source whose name ends in `.csv` is indexed by row. Each row becomes
+one line with its column names, such as `Plan: Basic; Price: 10`, and a passage
+holds whole rows only. Citations show this form, not the original line. An
+empty cell is written as `Refund policy: (empty)`, so its column can still be
+found. Rows without any value are left out, and line breaks and repeated spaces
+inside a cell become one space. The first row must hold unique, nonempty names
+that are not numbers, and every row needs the same number of fields. The gateway
+parses the file with commas, semicolons and tabs and keeps the separator that
+gives the most columns. If two give the same number, the comma wins. A file that
+does not fit these rules, or that grows beyond 256 KiB with the names repeated,
+is indexed as literal text instead. The source shows which of the two happened
+and why, in `note` in the API. The gateway cannot tell a first row of data from
+a header when it contains only words. Formulas are never evaluated. An existing
+CSV source changes to rows the next time its RAG is saved or reindexed.
+
+**Word.** The gateway extracts the body text of a `.docx` file and stores that
+text, not the file. Paragraphs become lines and table cells are separated by
+`|`. Headers, footers, notes, comments, images and deleted text are left out.
+Where the file holds several versions of one item (alternate content), the first
+version with text counts, and nothing of the ones before it.
+Text formatted as hidden is kept. The older `.doc` format, macro-enabled
+documents and any file that contains a macro part (`vbaProject.bin`, or a part
+declared as one) are refused, and so is a content list with repeated or prefixed
+type or part names. A part that hides macros under another name and
+type is not detected, but it is never opened. The main part must be a Word
+document with a body. A file can have up to 2 MiB, 1,000 archive entries,
+counted before the archive is opened, and 256 KiB of extracted text.
+
+Two XML parts are read: the content list and the main text. Each can expand to
+100 times its packed size. That size is the one the file declares, but never
+more than the bytes that follow in the file. A part may always expand to 64 KiB,
+so a very small part can exceed 100 times, and never to more than 8 MiB. One tag
+together with the text up to the next tag, or one comment, can have 64 KiB, and
+a tag 100 attributes. Elements can nest 100 levels deep. A document type
+declaration is refused, and links and external references are never followed.
+Each gateway process reads two Word files at a time. Another upload gets status 503 with
+`Retry-After` and can be sent again. A rejected file leaves the previous
+revision unchanged.
 
 The gateway builds sparse, L2-normalized term-frequency vectors over
 case-folded Unicode words, omitting common English stop words. It scans
@@ -42,9 +81,23 @@ texts, can produce long single tokens with poor recall. Use segmented
 input or evaluate a configured external index for those languages.
 An unbroken token over 16 KiB cannot fit in a passage and fails indexing.
 Extractive mode quotes a sentence or line with the most distinct query terms
-in each passage. Ties favor the first match, except that a longer match or
-a number takes precedence over a one- or two-word heading without numbers. Read the full citations for exceptions
-and neighboring context. Choose **Show evidence** to open the source passage with the matching quote highlighted. Extractive mode does not run a language model or interpret prompt edits.
+in each passage. Ties favor the first match, except that a fact takes
+precedence over a heading. A heading is a Markdown heading, a line that ends
+with a colon, or one or two words without a number. `Refunds: never.` and
+`Refund: 30 days.` carry a value, so they count as facts. If a heading or a line
+that stops without punctuation is still the best match, the quote continues
+to the end of the next sentence or line. This includes a one-word answer such as
+`Never.` below `Refund policy`. A complete two-word sentence such as `Office closed.`
+looks like a heading and also brings the next sentence with it.
+The method does not understand meaning. It misses a fact that uses other
+words than the question, sits further below its heading, or has an equal
+number of matching words but comes second. `TestExtractionTable` lists examples of both.
+Each citation that the answer quotes has `quote` with the `start` and `end` of
+the quoted part, counted in Unicode characters of `text`. The console highlights
+that part. Without the field it shows the passage with no highlight. If a model
+quotes words that occur more than once in a passage, the first place is marked.
+Read the full citations for exceptions
+and neighboring context. Open a passage under **Evidence** to see the matching quote highlighted. Extractive mode does not run a language model or interpret prompt edits.
 
 | Setting | Default | Range |
 | --- | --- | --- |
@@ -208,6 +261,9 @@ POST /api/v1/rags/<rag-id>/query
 {"question":"When does the Aurora ferry depart?"}
 ```
 
+To add a Word file, send its Base64 content as `file` instead of `text`, with a
+`name` that ends in `.docx`.
+
 Use the returned IDs rather than labels.
 
 - `GET /api/v1/rags` lists visible configurations, bases, defaults and
@@ -216,7 +272,7 @@ Use the returned IDs rather than labels.
 - `PUT /{id}` replaces the creation fields plus the current `revision`.
   Include the full `settings` object to keep custom values. A stale
   revision returns 409. Project identity is immutable.
-- `PUT /{id}/sources/{source}` replaces `name` and `text` using the source
+- `PUT /{id}/sources/{source}` replaces `name` and `text` (or `file`) using the source
   `revision`. Append `/selection` to PUT `enabled` and `revision`.
   `POST /{id}/reindex` with `{}` rebuilds the current local index.
   Check the returned summary even on 2xx. A saved but unindexable source
@@ -225,12 +281,16 @@ Use the returned IDs rather than labels.
 - `POST /{id}/preview` optionally accepts full draft `settings`.
   `POST /{id}/query` accepts only `question`. Inspect `status`, `answer`,
   `revision` and ordered `citations`. Empty or irrelevant evidence returns
-  `no_evidence` and an empty answer. Invalid input returns 400/422,
+  `no_evidence` and an empty answer. If `citations` is empty, no passage reached
+  the minimum score. If it lists passages, the model found no answer in them. Invalid input returns 400/422,
   unavailable dependencies 503, blocked requests 403 and hidden objects 404.
 - `DELETE /{id}/sources/{source}` removes its text and vectors. Remove
   local sources before deselecting their base. `DELETE /{id}` removes
   the RAG, its local sources and indexes. `DELETE /bases/{id}` removes
   an unused local base. Shared external data is untouched.
+
+**Console → Logs → RAG indexes** lists the state of each index. The gateway does
+not record the questions asked of a RAG.
 
 The gateway stores source text, settings and vectors in the project
 document store. Apply normal database, volume, access and backup
@@ -238,6 +298,52 @@ protections. Deletion does not purge backups or third-party logs. The
 gateway records mutation IDs and actions, not request bodies. Configure
 provider and reverse proxy logging separately. Do not put credentials
 in prompts, source text or names.
+
+## Use a local index in the agent designer
+
+The **Knowledge base** list of a designer knowledge node shows the local indexes
+you may search, named after the base and the RAG, next to the project's Qdrant and
+pgvector bases. An index appears once every included source in its RAG is indexed.
+If the list is empty, create a RAG, add a source and reopen the designer.
+
+The access rules are the ones [agent teams use](reusable-agent-starter.md#delegate-a-project-knowledge-search).
+You need project access and the RAG read, query, generate and knowledge-use
+permissions when you validate, publish and run the design. A run searches with
+your current access, and the gateway checks it again after each search. Only
+included sources are searched, and saved retrieval settings and blocked terms
+apply. The RAG prompt templates are not used. A search query can have 1 to 4000
+characters, so shorten the node's **Search query** if users send longer messages.
+
+Run records, event streams, evaluations and approval requests can quote what was
+found. They are visible only to people who may search every local index the design
+or its nested flows use. Losing that access, or removing the index, hides them. You
+can still cancel a run you can no longer read. Live text is checked before every piece
+is sent, so an open stream ends as soon as access is lost or cannot be checked. An
+evaluation starts only when every nested version can be read, because those versions
+decide who may see its replies.
+
+A published version that searches a local index runs in the designer but cannot be
+deployed. Anyone allowed to call a deployed agent, or to read its traces, would see
+passages without having the RAG permissions.
+
+The designer runner must support text search. With an older `agent-runtime` the run
+fails with `knowledge base not found` and returns no passages. Update the runner
+first, then the gateway.
+
+For the API, `GET /api/v1/knowledge-bases?for=agents` lists local indexes with
+`"backend": "local"`. Put the opaque ID in the node's `knowledge_base` setting exactly
+as listed. A resource ID with spaces around it is refused when you validate, run,
+evaluate, publish or deploy. If an older design has one, choose the resource again and
+save. If a published version has one, publish the design again. The same ID works in
+`POST /api/v1/knowledge-bases/{id}/search`:
+
+| Base | Body |
+| --- | --- |
+| `local` | `{"query": "When does the ferry depart?", "limit": 4}` |
+| `qdrant` or `pgvector` | `{"vector": [0.1, 0.2], "limit": 4}` with the base's dimensions |
+
+The wrong kind of body returns 422. The list without `for=agents` still holds only
+vector bases, because its clients read `dimensions` and send vectors.
 
 ## Reproduce the local verification
 

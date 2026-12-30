@@ -12,7 +12,7 @@ import {
   type ReactNode,
   type FormEvent,
 } from "react";
-import { request } from "@/lib/api";
+import { APIError, request } from "@/lib/api";
 import type { Identity } from "@/lib/types";
 export type RecordData = Record<string, any>;
 export type OperationsProps = {
@@ -65,25 +65,50 @@ export const scoped = (data: RecordData[], project: string) =>
   project
     ? data.filter((item) => item.project_id === project || item.id === project)
     : data;
+/** The gateway's 409 answer for a feature that this install has not set up. */
+export type NotConfigured = { message: string; steps: string[] };
+const notConfigured = (error: unknown): NotConfigured | undefined =>
+  error instanceof APIError && error.status === 409 && error.code === "not_configured"
+    ? { message: error.message, steps: error.body.steps || [] }
+    : undefined;
 export function useResource<T = any>(path: string | null) {
   const [revision, refresh] = useState(0);
   const [state, setState] = useState<{
     data?: T;
     error: string;
+    /** HTTP status of a failed request; undefined when no answer came. */
+    status?: number;
     loading: boolean;
-  }>({ error: "", loading: !!path });
+    notConfigured?: NotConfigured;
+    /** Completed requests. Changes even when the same answer comes twice. */
+    answers: number;
+  }>({ error: "", loading: !!path, answers: 0 });
   useEffect(() => {
     if (!path) {
-      setState({ error: "", loading: false });
+      setState({ error: "", loading: false, answers: 0 });
       return;
     }
     const controller = new AbortController();
-    setState((old) => ({ ...old, error: "", loading: true }));
+    setState((old) => ({ ...old, error: "", status: undefined, loading: true }));
     request<T>(path, { signal: controller.signal })
-      .then((data) => setState({ data, error: "", loading: false }))
+      .then((data) =>
+        setState((old) => ({
+          data,
+          error: "",
+          loading: false,
+          answers: old.answers + 1,
+        })),
+      )
       .catch((error) => {
         if (!controller.signal.aborted)
-          setState((old) => ({ ...old, error: error.message, loading: false }));
+          setState((old) => ({
+            ...old,
+            error: error.message,
+            status: error instanceof APIError ? error.status : undefined,
+            loading: false,
+            notConfigured: notConfigured(error),
+            answers: old.answers + 1,
+          }));
       });
     return () => controller.abort();
   }, [path, revision]);
@@ -122,6 +147,58 @@ export function State({
     );
   if (empty) return <p className="empty-state">No records found.</p>;
   return <>{children}</>;
+}
+/** A feature that is not set up. Only people who can set it up get the steps. */
+export function NotConfiguredPanel({
+  title,
+  value,
+  identity,
+  onCheck,
+  guide,
+}: {
+  title: string;
+  value: NotConfigured;
+  identity: Identity;
+  /** Reads the state again, for somebody who has just set it up. */
+  onCheck?: () => void;
+  /** Where the steps are documented. */
+  guide?: { href: string; label: string };
+}) {
+  const titleId = useId();
+  return (
+    <section className="panel" aria-labelledby={titleId}>
+      <h2 id={titleId}>{title}</h2>
+      <p>{value.message}</p>
+      {!can(identity, "connections_write") ? (
+        <p>Ask an administrator to set this up.</p>
+      ) : (
+        value.steps.length > 0 && (
+          <>
+            <p>To set this up:</p>
+            <ol>
+              {value.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+            {guide && (
+              <p>
+                The setup is documented in the{" "}
+                <a href={guide.href} target="_blank" rel="noopener noreferrer">
+                  {guide.label}
+                </a>
+                .
+              </p>
+            )}
+          </>
+        )
+      )}
+      {onCheck && (
+        <button type="button" onClick={onCheck}>
+          Check again
+        </button>
+      )}
+    </section>
+  );
 }
 export function Status({ value }: { value: unknown }) {
   return (
@@ -242,10 +319,13 @@ export type Field = {
     | "multiselect";
   required?: boolean;
   options?: { value: string; label: string; disabled?: boolean }[];
-  help?: string;
+  /** Text, or a function of the current values for text that depends on them. */
+  help?: string | ((values: RecordData) => string | undefined);
   min?: number;
   max?: number;
   readOnly?: boolean;
+  /** For multiselect: values that one click adds to the selection. */
+  suggestion?: { label: string; values: string[] };
   placeholder?: string;
   rows?: number;
 };
@@ -286,6 +366,17 @@ export function Form({
     setValues(next);
     onChange?.(next);
   };
+  const helpFor = (field: Field) =>
+    typeof field.help === "function" ? field.help(values) : field.help;
+  // The help sits inside the label, so name the input by the label text alone
+  // and give the help as its description.
+  const describe = (field: Field) =>
+    helpFor(field)
+      ? {
+          "aria-labelledby": `${formId}-${field.name}-label`,
+          "aria-describedby": `${formId}-${field.name}-help`,
+        }
+      : {};
   async function save(event: FormEvent) {
     event.preventDefault();
     setError("");
@@ -330,11 +421,27 @@ export function Form({
                 placeholder={field.placeholder}
                 onChange={(event) => update(field.name, event.target.value)}
               />
-              {field.help && <small>{field.help}</small>}
+              {helpFor(field) && <small>{helpFor(field)}</small>}
             </div>
           ) : field.type === "multiselect" ? (
             <fieldset key={field.name} className="field full">
               <legend>{field.label}</legend>
+              {field.suggestion && (
+                <button
+                  type="button"
+                  disabled={field.readOnly}
+                  onClick={() =>
+                    update(field.name, [
+                      ...new Set([
+                        ...(values[field.name] || []),
+                        ...field.suggestion!.values,
+                      ]),
+                    ])
+                  }
+                >
+                  {field.suggestion.label}
+                </button>
+              )}
               <div className="checkbox-list">
                 {field.options?.map((option) => (
                   <label key={option.value}>
@@ -361,16 +468,17 @@ export function Form({
                   </label>
                 ))}
               </div>
-              {field.help && <small>{field.help}</small>}
+              {helpFor(field) && <small>{helpFor(field)}</small>}
             </fieldset>
           ) : (
             <label
               className={field.type === "textarea" ? "field full" : "field"}
               key={field.name}
             >
-              <span>{field.label}</span>
+              <span id={`${formId}-${field.name}-label`}>{field.label}</span>
               {field.type === "select" ? (
                 <Select
+                  {...describe(field)}
                   name={field.name}
                   value={values[field.name] ?? ""}
                   required={field.required}
@@ -389,6 +497,7 @@ export function Form({
                 </Select>
               ) : field.type === "textarea" ? (
                 <textarea
+                  {...describe(field)}
                   name={field.name}
                   rows={field.rows || 5}
                   value={values[field.name] ?? ""}
@@ -400,6 +509,7 @@ export function Form({
                 />
               ) : field.type === "checkbox" ? (
                 <input
+                  {...describe(field)}
                   type="checkbox"
                   name={field.name}
                   checked={!!values[field.name]}
@@ -407,6 +517,7 @@ export function Form({
                 />
               ) : (
                 <input
+                  {...describe(field)}
                   type={field.type || "text"}
                   name={field.name}
                   value={values[field.name] ?? ""}
@@ -421,7 +532,11 @@ export function Form({
                   onChange={(event) => update(field.name, event.target.value)}
                 />
               )}{" "}
-              {field.help && <small>{field.help}</small>}
+              {helpFor(field) && (
+                <small id={`${formId}-${field.name}-help`}>
+                  {helpFor(field)}
+                </small>
+              )}
             </label>
           ),
         )}
@@ -486,20 +601,20 @@ export function Table({
       role="region"
       aria-label="Scrollable table"
     >
-      <table className="data-table">
-        <thead>
-          <tr>
+      <table className="data-table record-table" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
             {columns.map((column) => (
-              <th key={column.key}>{column.label}</th>
+              <th role="columnheader" key={column.key}>{column.label}</th>
             ))}
-            {actions && <th className="actions-column">Actions</th>}
+            {actions && <th role="columnheader" className="actions-column">Actions</th>}
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {rows.map((row, index) => (
-            <tr key={keys[index]}>
+            <tr role="row" key={keys[index]}>
               {columns.map((column) => (
-                <td key={column.key}>
+                <td role="cell" key={column.key} data-label={column.label}>
                   {column.render ? (
                     column.render(row)
                   ) : typeof row[column.key] === "string" &&
@@ -518,15 +633,16 @@ export function Table({
                 </td>
               ))}
               {actions && (
-                <td>
+                <td role="cell" className="record-actions">
                   <div className="button-row">{actions(row)}</div>
                 </td>
               )}
             </tr>
           ))}
           {!rows.length && (
-            <tr>
+            <tr role="row">
               <td
+                role="cell"
                 colSpan={columns.length + (actions ? 1 : 0)}
                 className="empty-state"
               >

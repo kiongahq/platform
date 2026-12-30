@@ -32,6 +32,16 @@ func Connections(t *testing.T, repository store.Repository) {
 		t.Fatalf("connection %s is not listed", id)
 		return api.Connection{}
 	}
+	// update edits the record as it is now.
+	update := func(id string, req api.CreateConnectionRequest, verified bool, actor string) (api.Connection, error) {
+		version := ""
+		for _, item := range repository.Connections() {
+			if item.ID == id {
+				version = store.ConnectionVersion(item)
+			}
+		}
+		return repository.UpdateConnection(id, version, req, verified, actor)
+	}
 	first, err := repository.CreateConnection(request("tracking"), "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -50,16 +60,16 @@ func Connections(t *testing.T, repository store.Repository) {
 		{Name: "x-" + suffix, Endpoint: "http://x", SecretRef: "none"},
 		{Name: "x-" + suffix, Type: "mlflow", Endpoint: "http://x"},
 	} {
-		if _, err := repository.UpdateConnection(first.ID, invalid, false, "admin"); err == nil || errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
+		if _, err := update(first.ID, invalid, false, "admin"); err == nil || errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("invalid update %+v: %v", invalid, err)
 		}
 	}
-	if _, err := repository.UpdateConnection("conn-missing-"+suffix, request("other"), false, "admin"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := update("conn-missing-"+suffix, request("other"), false, "admin"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing connection: %v", err)
 	}
 	// A rename cannot take another connection's name, whatever the case.
 	taken := request("EVENTS")
-	if _, err := repository.UpdateConnection(first.ID, taken, false, "admin"); !errors.Is(err, store.ErrConflict) {
+	if _, err := update(first.ID, taken, false, "admin"); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("rename to a used name: %v", err)
 	}
 	if got := find(first.ID); got.Name != first.Name {
@@ -71,7 +81,7 @@ func Connections(t *testing.T, repository store.Repository) {
 		t.Fatal(err)
 	}
 	renamed := request("Tracking")
-	updated, err := repository.UpdateConnection(first.ID, renamed, false, "operator")
+	updated, err := update(first.ID, renamed, false, "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +91,7 @@ func Connections(t *testing.T, repository store.Repository) {
 	// A new target is unchecked: back to pending until it is tested.
 	moved := renamed
 	moved.Endpoint, moved.SecretRef = "http://mlflow-2:5000", "env:KIONGA_PLATFORM_SECRET_MLFLOW"
-	updated, err = repository.UpdateConnection(first.ID, moved, false, "operator")
+	updated, err = update(first.ID, moved, false, "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,6 +100,18 @@ func Connections(t *testing.T, repository store.Repository) {
 	}
 	if got := find(first.ID); got.Endpoint != moved.Endpoint || got.Status != "pending" {
 		t.Fatalf("target change not stored: %+v", got)
+	}
+	// An edit of a record that changed since it was read, or of one read
+	// without a version, overwrites nothing. A used name does not hide that.
+	overwrite := request("EVENTS")
+	overwrite.Endpoint = "http://overwritten:5000"
+	for _, version := range []string{"", store.ConnectionVersion(first), store.ConnectionVersion(second)} {
+		if _, err := repository.UpdateConnection(first.ID, version, overwrite, true, "admin"); !errors.Is(err, store.ErrConnectionChanged) {
+			t.Fatalf("edit with version %q: %v", version, err)
+		}
+	}
+	if got := find(first.ID); store.ConnectionVersion(got) != store.ConnectionVersion(updated) {
+		t.Fatalf("a refused edit changed the connection: %+v", got)
 	}
 	audited := false
 	for _, event := range repository.Audit() {
@@ -142,12 +164,12 @@ func Connections(t *testing.T, repository store.Repository) {
 	}
 	retyped := runtime
 	retyped.Type = "openfaas"
-	if _, err := repository.UpdateConnection(created.ID, retyped, true, "admin"); !errors.Is(err, store.ErrConnectionTypeLocked) {
+	if _, err := update(created.ID, retyped, true, "admin"); !errors.Is(err, store.ErrConnectionTypeLocked) {
 		t.Fatalf("activated connection changed service: %v", err)
 	}
 	repointed := runtime
 	repointed.Endpoint = "http://prefect-2:4200/api"
-	if _, err := repository.UpdateConnection(created.ID, repointed, false, "admin"); !errors.Is(err, store.ErrConnectionUnverified) {
+	if _, err := update(created.ID, repointed, false, "admin"); !errors.Is(err, store.ErrConnectionUnverified) {
 		t.Fatalf("activated connection took an unverified target: %v", err)
 	}
 	if got := find(created.ID); got.Endpoint != runtime.Endpoint || got.Type != "prefect" || got.ActivatedAt == nil {
@@ -155,11 +177,11 @@ func Connections(t *testing.T, repository store.Repository) {
 	}
 	label := runtime
 	label.Name = "runtime-renamed-" + suffix
-	if got, err := repository.UpdateConnection(created.ID, label, false, "admin"); err != nil || got.ActivatedAt == nil || got.Status != "healthy" {
+	if got, err := update(created.ID, label, false, "admin"); err != nil || got.ActivatedAt == nil || got.Status != "healthy" {
 		t.Fatalf("rename of the active runtime: %+v %v", got, err)
 	}
 	repointed.Name = label.Name
-	got, err := repository.UpdateConnection(created.ID, repointed, true, "admin")
+	got, err := update(created.ID, repointed, true, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,8 +234,20 @@ func Connections(t *testing.T, repository store.Repository) {
 			t.Fatal(err)
 		}
 	}
+	// Edits of one record that all read the same version: the first one wins,
+	// and the others learn that the record changed.
+	read := others[0]
 	if won := race(func(i int) error {
-		_, err := repository.UpdateConnection(others[i].ID, request("Wanted"), false, "admin")
+		_, err := repository.UpdateConnection(read.ID, store.ConnectionVersion(read), request(fmt.Sprintf("edited-%d", i)), false, "admin")
+		if errors.Is(err, store.ErrConnectionChanged) {
+			return store.ErrConflict
+		}
+		return err
+	}); won != 1 {
+		t.Fatalf("%d concurrent edits of one version were saved", won)
+	}
+	if won := race(func(i int) error {
+		_, err := update(others[i].ID, request("Wanted"), false, "admin")
 		return err
 	}); won != 1 {
 		t.Fatalf("%d concurrent renames took the same name", won)

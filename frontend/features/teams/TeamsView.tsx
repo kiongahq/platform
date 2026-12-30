@@ -9,6 +9,7 @@ import { DataState, Feedback, Modal, ResourceTable, type ViewProps } from "@/fea
 import { definitionsApi, DEFINITIONS_PATH, runsApi, teamsApi, TEAMS_PATH } from "./api";
 import { PersonaEditor } from "./PersonaEditor";
 import { MemberDiscovery } from "./AgentCapabilities";
+import { blocked, delegationBlocked, useCapabilities } from "./capabilities";
 import { CheckedSteps } from "./CheckedSteps";
 import { checkedPlan, initialSteps, validateRunSize, type DraftStep } from "./checkedPlan";
 import { Orchestration } from "./Orchestration";
@@ -235,6 +236,13 @@ export function StartRunDialog({
   const [checked, setChecked] = useState(false);
   const [steps, setSteps] = useState<DraftStep[]>([]);
   const definitions = useQuery<List<AgentDefinition>>(checked ? DEFINITIONS_PATH : null);
+  const capabilities = useCapabilities();
+  const planBlocked = blocked(capabilities?.checked_plans);
+  // The answer can arrive after someone already chose judging.
+  const judgeBlocked = steps.some(step => step.judge) ? blocked(capabilities?.judge) : "";
+  const startBlocked = checked
+    ? planBlocked || (judgeBlocked && judgeBlocked + " Turn off judging in each step to start.")
+    : delegationBlocked(capabilities);
   const drafts = useRef(new Map<string, { input: string; checked: boolean; steps: DraftStep[] }>());
   // A retry after a lost response must keep the same key, even after switching teams.
   const key = useRef(`ui-${crypto.randomUUID()}`);
@@ -248,8 +256,9 @@ export function StartRunDialog({
         noValidate
         onSubmit={async (event) => {
           event.preventDefault();
-          if (busy || memberDataPending) return;
+          if (busy) return;
           if (!teamId || !selectedTeam) return setError("Select a team.");
+          if (memberDataPending || startBlocked) return;
           if (!input.trim()) return setError("Enter the task for this team.");
           setBusy(true);
           setError("");
@@ -299,16 +308,19 @@ export function StartRunDialog({
           <textarea id="team-run-input" rows={checked ? 3 : 6} required value={input} disabled={busy} onChange={(event) => setInput(event.target.value)} />
         </div>
         {selectedTeam && <label>
-          <input type="checkbox" checked={checked} disabled={busy} onChange={event => {
+          <input type="checkbox" checked={checked} disabled={busy || (!checked && !!planBlocked)} onChange={event => {
             setChecked(event.target.checked);
             setSideEffects(false);
             setError("");
             if (!steps.length) setSteps(initialSteps(selectedTeam));
           }}/> Checked plan with automatic healing
         </label>}
+        {selectedTeam && startBlocked
+          ? <p className="team-banner" id="team-run-blocked">{startBlocked}</p>
+          : selectedTeam && planBlocked && <p className="team-muted">{planBlocked}</p>}
         {checked && selectedTeam ? (
           <DataState loading={definitions.loading && !definitions.data} error={definitions.error} onRetry={definitions.reload}>
-            <CheckedSteps team={selectedTeam} steps={steps} members={definitions.data?.items || []} busy={busy} change={setSteps}
+            <CheckedSteps judge={capabilities?.judge} team={selectedTeam} steps={steps} members={definitions.data?.items || []} busy={busy} change={setSteps}
               sample={() => {
                 if (!input.trim()) setInput("Write the draft label. If you receive feedback that it failed verification, submit the revised label.");
                 setSteps([{...steps[0], fields: "answer", judge: true, threshold: "0.8",
@@ -331,7 +343,7 @@ export function StartRunDialog({
         <Feedback error={error} />
         <div className="button-row">
           <button type="button" onClick={onClose} disabled={busy}>Cancel</button>
-          <button className="primary" type="submit" disabled={busy || memberDataPending}>{busy ? "Starting…" : "Start run"}</button>
+          <button className="primary" type="submit" aria-describedby={selectedTeam && startBlocked ? "team-run-blocked" : undefined} disabled={busy || memberDataPending || (!!selectedTeam && !!startBlocked)}>{busy ? "Starting…" : "Start run"}</button>
         </div>
       </form>
     </Modal>
@@ -421,6 +433,7 @@ export function TeamForm({
     }
   }
   const disabled = !writable || busy;
+  const runBlocked = delegationBlocked(useCapabilities());
   return (
     <>
     <form className="action-form team-editor" id="agent-team-form" onSubmit={save} noValidate aria-busy={busy}>
@@ -453,6 +466,7 @@ export function TeamForm({
         <ProjectField id="team-project_id" value={draft.project_id || ""} error={errors.project_id} disabled={disabled || !!saved.id} onChange={(value) => change({ project_id: value, members: [] })} />
         <TextField id="team-name" label="Name" required mono value={draft.name} error={errors.name} disabled={disabled} onChange={(value) => change({ name: value })} />
         <TextField id="team-description" label="Description" multiline rows={2} value={draft.description} error={errors.description} disabled={disabled} onChange={(value) => change({ description: value })} />
+        {runBlocked && <p className="team-banner field-wide">You can save this team. {runBlocked}</p>}
         <Orchestration team={draft} members={candidates} disabled={disabled} change={orchestration => change({ orchestration })} />
         <PersonaEditor coordinator disabled={disabled} errors={errors} value={draft.coordinator.persona}
           onChange={persona => change({ coordinator: { ...draft.coordinator, persona } })} />

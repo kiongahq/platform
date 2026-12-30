@@ -117,7 +117,7 @@ func (s *Server) saveDefinition(w http.ResponseWriter, r *http.Request, req api.
 		return
 	}
 	if err := enforcePipelineResources(s.store, principal(r), req.Jobs); err != nil {
-		writeError(w, http.StatusForbidden, "resource_not_provisioned", err.Error())
+		writeOverGrant(w, "resource_not_provisioned", err)
 		return
 	}
 	registered := map[string]bool{}
@@ -212,6 +212,10 @@ func (s *Server) rollbackDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	revision, err := store.PipelineRevision(s.store, definition.ID, number)
+	if errors.Is(err, store.ErrUnavailable) {
+		writeUnavailable(w, "reading a revision", err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "revision not found")
 		return

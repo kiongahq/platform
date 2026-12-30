@@ -99,3 +99,48 @@ func TestAgentDesignSavesDisconnectedDraftNodes(t *testing.T) {
 		t.Fatalf("draft graph: %#v", design)
 	}
 }
+
+// The console reads the connections of what it saved, so none must be a list too.
+func TestDesignWithoutConnectionsAnswersWithAnEmptyList(t *testing.T) {
+	server, repo := accessServer(t)
+	_, err := repo.UpsertUserAccess("user-1", api.UpsertUserAccessRequest{Email: "user@example.com", Role: "user", Services: []string{"agents"}, ProjectIDs: []string{"prj-demo"}, Storage: api.StorageGrant{SizeGB: 10}, Compute: api.ComputeGrant{VCPUs: 2, MemoryGB: 4, MaxVMs: 1, MaxProjects: 1, MaxRuns: 1}}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loose := strings.Replace(validDesign, `{"from":"input","to":"output"}`, "", 1)
+	if loose == validDesign {
+		t.Fatal("the design still has its connection")
+	}
+	send := func(method, path, body string, code, lists int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, designRequest(method, path, body, auth.RoleUser))
+		if answer := w.Body.String(); w.Code != code || strings.Count(answer, `"edges":[]`) != lists || strings.Contains(answer, `"edges":null`) {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, answer)
+		}
+		return w.Body.String()
+	}
+	var item agentDesign
+	if err := json.Unmarshal([]byte(send("POST", "/api/v1/agent-designs", loose, 201, 1)), &item); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/agent-designs/" + item.ID
+	// The second save keeps the first revision in the history.
+	send("PUT", path, strings.Replace(loose, `"revision":0`, `"revision":1`, 1), 200, 2)
+	send("GET", path, "", 200, 2)
+	send("GET", "/api/v1/agent-designs", "", 200, 2)
+}
+
+func TestDesignSaveIssuesNameNodesByTheirLabels(t *testing.T) {
+	req := saveDesignRequest{Name: "Labels", Nodes: []designNode{
+		{ID: "input", Kind: "input", Name: "Question"},
+		{ID: "retrieve", Kind: "knowledge", Name: "Search knowledge", X: -1},
+		{ID: "output", Kind: "output", Name: "Reply"},
+	}, Edges: []designEdge{{From: "input", To: "retrieve", FromPort: "nope"}, {From: "retrieve", To: "output"}, {From: "retrieve", To: "output"}}}
+	issues := strings.Join(validateAgentDesign(req), "\n")
+	for _, want := range []string{"Search knowledge is outside the canvas.", `Question has no output named "nope".`, "The connection from Search knowledge to Reply is duplicated."} {
+		if !strings.Contains(issues, want) {
+			t.Errorf("missing %q in:\n%s", want, issues)
+		}
+	}
+}

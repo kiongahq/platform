@@ -406,7 +406,7 @@ func (s *Server) internalCall(ctx context.Context, starter auth.Principal, handl
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	request, err := http.NewRequestWithContext(auth.WithPrincipal(ctx, starter), method, target, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(inBackground(auth.WithPrincipal(ctx, starter)), method, target, bytes.NewReader(body))
 	if err != nil {
 		return toolFailure(agentteam.ErrInvalidArguments, "The request could not be built.")
 	}

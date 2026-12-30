@@ -23,16 +23,12 @@ test('saving a graph preserves edits made while the request is pending and handl
  assert.match(view.container.querySelector('#design-revision')?.textContent||'',/unsaved/i);
 });
 
-import {DesignStudio, validExtraction} from "../features/designer/DesignStudio";
-test("structured extraction distinguishes plain text, incomplete objects and valid JSON",()=>{
- assert.equal(validExtraction("Amina"),false);
- assert.equal(validExtraction('{"name":"Amina"}'),false);
- assert.equal(validExtraction('{"name":"Amina","order_number":12,"action":null}'),true);
-});
+import {DesignStudio} from "../features/designer/DesignStudio";
 
-test("first save keeps the graph selected while its list reloads with an empty route prop", async () => {
+test("the first save keeps the graph on the canvas while the address changes before the list refreshes", async () => {
   let saved = false;
-  let refreshed = false;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
   globalThis.fetch = async (input, init) => {
     const path = String(input);
     if (path === "/api/v1/agent-designs" && init?.method === "POST") {
@@ -40,22 +36,32 @@ test("first save keeps the graph selected while its list reloads with an empty r
       return Response.json(design);
     }
     if (path === "/api/v1/agent-designs") {
-      refreshed = saved;
-      return Response.json({items: saved ? [design] : []});
+      if (!saved) return Response.json({items: []});
+      await held;
+      return Response.json({items: [design]});
     }
     if (path.endsWith("/templates")) return Response.json({items:[{id:"sample", name:design.name,graph:design}]});
     if (path.endsWith("/project-options")) return Response.json({items:[{id:"p1",name:"Project"}]});
     if (path.endsWith("/components")) return Response.json({components:[]});
     return Response.json({items:[]});
   };
-  const view = render(<AgentDesigner identity={identity} view="agent-designer" project="p1" resource="" onNavigate={()=>{}}/>);
+  const page = (resource: string) => <AgentDesigner identity={identity} view="agent-designer" project="p1" resource={resource} onNavigate={()=>{}}/>;
+  const view = render(page(""));
+  const shown = () => {
+    assert.equal((view.getByLabelText("Name") as HTMLInputElement).value, design.name);
+    assert.ok(view.container.querySelector('[data-design-select="prompt"]'), "the graph left the canvas");
+  };
   await view.findByRole("option", {name:"Original"});
   fireEvent.change(view.container.querySelector("#design-template")!,{target:{value:"sample"}});
   fireEvent.click(view.getByRole("button",{name:"Save revision"}));
   await view.findByText("Saved revision 1.");
-  await waitFor(()=>assert.ok(refreshed));
-  assert.equal((view.getByLabelText("Name") as HTMLInputElement).value,design.name);
-  assert.ok(view.container.querySelector('[data-design-select="prompt"]'));
+  // The router reports the new address at once; the list is still the old one.
+  view.rerender(page("d1"));
+  shown();
+  await act(async () => release());
+  await view.findByRole("option", {name:"Original revision 1"});
+  shown();
+  assert.equal(view.container.querySelector("#design-revision")?.textContent, "Revision 1");
 });
 
 test("deploy confirmation can be dismissed without sending a deployment request", async () => {
@@ -70,7 +76,7 @@ test("deploy confirmation can be dismissed without sending a deployment request"
     close(this: HTMLDialogElement) { this.open = false; },
   });
   const view = render(<DesignStudio draft={design} dirty={false} writable validation={null}
-    onValidate={async()=>{}} onIssueNode={()=>{}} onSettingsChange={()=>{}} onNodeStatus={()=>{}}/>);
+    onValidate={async()=>{}} onIssueNode={()=>{}} onSettingsChange={()=>{}} onOutputChange={()=>{}} onNodeStatus={()=>{}}/>);
   fireEvent.click(view.getByRole("tab",{name:"Versions"}));
   fireEvent.click(await view.findByRole("button",{name:"Deploy"}));
   await view.findByRole("dialog",{name:"Deploy version 1?"});

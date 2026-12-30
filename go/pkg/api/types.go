@@ -98,6 +98,9 @@ type CreateAPITokenRequest struct {
 	Services      []string `json:"services"`
 	ProjectIDs    []string `json:"project_ids,omitempty"`
 	ExpiresInDays int      `json:"expires_in_days"`
+	// OwnerHasProfile is set by the gateway when the caller had an access
+	// profile. The key is refused if that profile is gone when it is stored.
+	OwnerHasProfile bool `json:"-"`
 }
 
 type CreatedAPIToken struct {
@@ -192,15 +195,24 @@ type SetProjectRepositoryRequest struct {
 	LastCommit    string `json:"last_commit,omitempty"`
 }
 
+// TriggerSample marks a run that was seeded as an example. Nothing executed.
+const TriggerSample = "sample"
+
 type PipelineRun struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"project_id"`
-	Name        string    `json:"name"`
-	Status      string    `json:"status"`
-	Progress    int       `json:"progress"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	ParentRunID string    `json:"parent_run_id,omitempty"`
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"`
+	Progress  int       `json:"progress"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// EndedAt is when the run succeeded, failed or was cancelled. Runs that
+	// ended before the gateway recorded it have none.
+	EndedAt *time.Time `json:"ended_at,omitempty"`
+	// EndReason says, in the gateway's own words, why a run ended when no step
+	// report ended it: a person cancelled it or the engine finished it.
+	EndReason   string `json:"end_reason,omitempty"`
+	ParentRunID string `json:"parent_run_id,omitempty"`
 	// EngineRunID links the control-plane run to the execution engine's run
 	// (the Prefect flow run id on Compose; empty when the gateway runs nodes
 	// as Kubernetes Jobs itself).
@@ -210,7 +222,8 @@ type PipelineRun struct {
 	Parameters    map[string]any `json:"parameters,omitempty"`
 	Steps         []PipelineStep `json:"steps"`
 	Logs          []RunLog       `json:"logs,omitempty"`
-	// Trigger records how the run started: manual, schedule, api, event or retry.
+	// Trigger records how the run started: manual, schedule, api, event or
+	// retry. TriggerSample marks a seeded record.
 	Trigger string `json:"trigger,omitempty"`
 	// ScheduledFor is the schedule slot a scheduled run fills.
 	ScheduledFor *time.Time `json:"scheduled_for,omitempty"`
@@ -283,6 +296,12 @@ type PipelineStep struct {
 	WorkloadKind string `json:"workload_kind,omitempty"`
 	WorkloadID   string `json:"workload_id,omitempty"`
 	ImageDigest  string `json:"image_digest,omitempty"`
+	// ReportedAt is when the latest accepted report happened, by the
+	// reporter's clock. Older reports are refused.
+	ReportedAt *time.Time `json:"reported_at,omitempty"`
+	// Unreported marks an end the gateway wrote because the run ended without
+	// a result for this step. A real report replaces it.
+	Unreported bool `json:"unreported,omitempty"`
 }
 
 type RunLog struct {
@@ -619,6 +638,8 @@ type Readiness struct {
 	Percent int             `json:"percent"`
 	Ready   bool            `json:"ready"`
 	Items   []ReadinessItem `json:"items"`
+	// Runtime is kubernetes or compose, so clients can show matching setup steps.
+	Runtime string `json:"runtime,omitempty"`
 }
 
 type AgentSession struct {

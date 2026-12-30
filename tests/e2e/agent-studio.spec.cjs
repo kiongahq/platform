@@ -1,4 +1,4 @@
-const {test, expect, ADMIN, signIn, screenshotPath, assertLayout} = require('./fixtures.cjs');
+const {test, expect, ADMIN, signIn, chooseProject, screenshotPath, assertLayout} = require('./fixtures.cjs');
 
 // Guide screenshots hide the fixed console chrome that would overlay a panel.
 const DOC_CAPTURE = '.app-bar, .skip-link { visibility: hidden !important; }';
@@ -15,6 +15,7 @@ test('native agent studio: template to published version', async ({page}, testIn
   await page.locator('#design-template').selectOption('customer-support');
   await expect(page.locator('.design-node')).toHaveCount(7);
   await page.getByRole('button', {name: 'Fit graph', exact: true}).click();
+  await chooseProject(page);
   await page.locator('#design-name').fill(`studio-e2e-${Date.now()}`);
   await page.locator('#design-save').click();
   await expect(page.locator('#design-message')).toContainText('Saved revision 1.');

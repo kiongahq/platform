@@ -206,6 +206,7 @@ func (r *recordingSignInState) RedeemOnce(ctx context.Context, purpose, id strin
 // a newline in any of them cannot forge a second line.
 func TestApplicationTicketLogLinesCannotBeForged(t *testing.T) {
 	h := newSSOHarness(t)
+	signAppToken(appToken{}) // without a key of its own, the first one signed writes a line
 	var logged bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logged)

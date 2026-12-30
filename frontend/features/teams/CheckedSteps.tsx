@@ -1,18 +1,22 @@
 import { Select } from "@/components/ui/Select";
-import type { Team, AgentDefinition, RunEvent, TeamRun } from "./types";
+import type { CheckFailure, Team, AgentDefinition, RunEvent, TeamRun } from "./types";
 import { isTerminalRun } from "./runState";
 import { eligible, newStep, type DraftStep } from "./checkedPlan";
+import { blocked, type Capability } from "./capabilities";
 
-export function CheckedSteps({team, members, steps, change, sample, busy}: {
+export function CheckedSteps({team, members, steps, change, sample, busy, judge}: {
+  judge?: Capability;
   team: Team; members: AgentDefinition[]; steps: DraftStep[]; change: (steps: DraftStep[]) => void;
   sample: () => void; busy: boolean;
 }) {
   const swarm = team.orchestration === "swarm";
+  const noJudge = blocked(judge);
   const roster = team.members.map(id => members.find(m => m.id === id && m.project_id === team.project_id));
   return <>
     {swarm && <p className="team-muted">Swarm members work independently, one step per member in team order.</p>}
+    {noJudge && <p className="team-muted" id="no-judge">{noJudge}</p>}
     <p className="team-muted">Each report must match its required fields. A failed check allows up to two repairs, then the run fails. No tools, workspaces, side effects or manual messages. The plan locks when you start.</p>
-    {!swarm && steps.length === 1 && !steps[0].task && !steps[0].rubric && steps[0].fields === "answer" && !steps[0].judge &&
+    {!swarm && steps.length === 1 && !steps[0].task && !steps[0].rubric && steps[0].fields === "answer" && !steps[0].judge && !noJudge &&
       <button type="button" disabled={busy} onClick={sample}>Use example steps and criteria</button>}
     {steps.map((step, index) => {
       const patch = (value: Partial<DraftStep>) => change(steps.map(s => s === step ? {...s, ...value} : s));
@@ -39,7 +43,7 @@ export function CheckedSteps({team, members, steps, change, sample, busy}: {
           <input id={step.id+"-fields"} value={step.fields} onChange={e => patch({fields:e.target.value})}/>
           <small>Separate up to 32 names with commas. The report must contain exactly these fields.</small>
         </div>
-        <label><input type="checkbox" checked={step.judge} onChange={e => patch({judge:e.target.checked})}/> Judge this report</label>
+        <label><input type="checkbox" checked={step.judge} disabled={!!noJudge && !step.judge} aria-describedby={noJudge ? "no-judge" : undefined} onChange={e => patch({judge:e.target.checked})}/> Judge this report</label>
         {step.judge && <>
           <div className="field">
             <label htmlFor={step.id+"-rubric"}>Judge criteria</label>
@@ -73,7 +77,38 @@ function describe(event: RunEvent) {
   }
 }
 
-export function CheckProgress({events, status, judgments}: {judgments?: TeamRun["judgments"]; events: RunEvent[]; status: TeamRun["status"]}) {
+const failureText: Record<string, string> = {
+  no_report: "The agent did not submit a report.",
+  wrapper_text: "The report repeated internal message markers, so it was refused.",
+  schema_mismatch: "The report did not contain exactly the required text fields.",
+  below_threshold: "The judge scored this report below the passing score.",
+  repeated_report: "The agent sent the same report the judge had already rejected.",
+  no_budget: "Too few tokens were left to ask the judge. Raise the team's token limit.",
+  no_time: "Too little time was left to ask the judge. Raise the time limit.",
+  judge_missing: "No judge model is set up.",
+  judge_timeout: "The judge did not answer in time.",
+  judge_unreachable: "The judge could not be reached.",
+  judge_busy: "The judge was busy.",
+  judge_input_too_large: "The task, criteria and report were too long for the judge. Shorten them and start another run.",
+  judge_bad_response: "The judge's runner answered with an error or an unreadable reply.",
+  judge_error: "The judge's model reported an error.",
+  judge_model_mismatch: "A different model answered than the configured judge.",
+  judge_no_score: "The judge replied without a usable score.",
+  judge_usage_invalid: "The judge's token usage was missing or over its limit.",
+  interrupted: "The call was interrupted before its result was confirmed. It was not repeated.",
+  rate_limited: "The agent runner was busy.",
+  unexpected_tool: "The model called a tool that checked plans do not allow.",
+  budget_exceeded: "The step ran out of tokens or time.",
+};
+
+/** A missing score is a problem with the judge. It says nothing about the answer. */
+function explain(failure: CheckFailure) {
+  const text = failureText[failure.reason || ""] || failureText[failure.outcome] ||
+    (failure.check === "worker" ? "The agent's model returned no usable reply." : "This check did not pass.");
+  return failure.check === "judge" && failure.outcome !== "check_failed" ? text + " The answer was not scored." : text;
+}
+
+export function CheckProgress({events, status, judgments, failures}: {failures?: CheckFailure[]; judgments?: TeamRun["judgments"]; events: RunEvent[]; status: TeamRun["status"]}) {
   const ended = isTerminalRun({ status });
   const rows = new Map<string, RunEvent[]>();
   for (const event of events) {
@@ -83,7 +118,12 @@ export function CheckProgress({events, status, judgments}: {judgments?: TeamRun[
     rows.get(key)!.push(event);
   }
   const scores = new Map((judgments || []).map(j => [j.step + " · Attempt " + j.attempt, j]));
-  for (const key of scores.keys()) if (!rows.has(key)) rows.set(key, []);
+  const reasons = new Map<string, string[]>();
+  for (const failure of failures || []) {
+    const key = failure.step + " · Attempt " + failure.attempt;
+    reasons.set(key, [...(reasons.get(key) || []), explain(failure)]);
+  }
+  for (const key of [...scores.keys(), ...reasons.keys()]) if (!rows.has(key)) rows.set(key, []);
   return <section className="panel" aria-label="Report checks">
     <h2>Report checks</h2>
     <small>Passing checks does not guarantee factual accuracy. Pending or interrupted judge calls can include a token reservation.</small>
@@ -92,7 +132,7 @@ export function CheckProgress({events, status, judgments}: {judgments?: TeamRun[
       {Array.from(rows, ([key, history]) => {
         const j = scores.get(key);
         const judged = !!j || history.some(e => e.type === "step.check_passed" && e.check_index === 1);
-        const errors = new Set(history.flatMap(e => e.error ? [e.error.message + " (" + e.error.code + ")"] : []));
+        const errors = new Set(reasons.get(key) || history.flatMap(e => e.error ? [e.error.message + " (" + e.error.code + ")"] : []));
         return <div key={key}>
         <strong>{key}</strong>
         <p>{history.map(e => e.type === "step.verified" && !judged ? "Format checked" : describe(e)).join(" → ")}</p>

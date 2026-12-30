@@ -24,7 +24,7 @@ import {
   type Edge,
   type ReactFlowInstance,
 } from "@xyflow/react";
-import { clampToVisible } from "./graphBounds";
+import { clampToVisible, freePosition, type GraphRect } from "./graphBounds";
 export type CanvasNode = {
   id: string;
   x: number;
@@ -42,8 +42,19 @@ export type CanvasEdge = {
   port?: string;
   label?: string;
   status?: string;
+  selected?: boolean;
 };
-export type GraphCanvasHandle = { fit: () => void };
+export type GraphCanvasHandle = {
+  fit: () => void;
+  /** Moves the canvas to one card, large enough to read. */
+  show: (id: string) => void;
+  /** Free space for a new card in the part of the canvas that is on screen. */
+  place: () => { x: number; y: number };
+};
+// A card that is not measured yet: the width comes from CSS, the height is that of most cards.
+const cardSize = { width: 200, height: 140 };
+// The minimap draws itself at this size. Setting it in CSS alone crops the drawing.
+const minimapSize = { width: 140, height: 90 };
 type FlowNode = Node<{
   content: ReactNode;
   inputs: boolean;
@@ -81,6 +92,8 @@ export const GraphCanvas = forwardRef<
     zoom?: number;
     onZoom?: (zoom: number) => void;
     onSelect?: (ids: string[]) => void;
+    /** Leave out where connections cannot be changed. They are then not selectable. */
+    onSelectEdges?: (ids: string[]) => void;
     onPositions?: (positions: Record<string, { x: number; y: number }>) => void;
     onDragStart?: () => void;
     onConnect?: (from: string, to: string, port: string) => void;
@@ -99,6 +112,7 @@ export const GraphCanvas = forwardRef<
     zoom,
     onZoom,
     onSelect,
+    onSelectEdges,
     onPositions,
     onDragStart,
     onConnect,
@@ -138,6 +152,8 @@ export const GraphCanvas = forwardRef<
       edges.map((edge) => ({
         id: edge.id,
         className: edge.status === "running" ? "design-edge edge-active" : "design-edge",
+        selected: edge.selected,
+        selectable: !!onSelectEdges,
         source: edge.from,
         target: edge.to,
         sourceHandle: edge.port,
@@ -147,16 +163,17 @@ export const GraphCanvas = forwardRef<
         labelStyle: { fill: "var(--color-ink)" },
         labelBgStyle: { fill: "var(--color-paper)" },
         style: {
-          stroke:
-            edge.status === "succeeded"
+          stroke: edge.selected
+            ? "var(--color-accent)"
+            : edge.status === "succeeded"
               ? "var(--color-success)"
               : edge.status === "failed"
                 ? "var(--color-danger)"
                 : "var(--color-muted)",
-          strokeWidth: 1.5,
+          strokeWidth: edge.selected ? 3 : 1.5,
         },
       })),
-    [edges],
+    [edges, !onSelectEdges],
   );
   const surface = useRef<HTMLDivElement>(null);
   const keepVisible = (id: string, position: { x: number; y: number }) => {
@@ -172,12 +189,72 @@ export const GraphCanvas = forwardRef<
       { x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y },
     );
   };
+  const place = (fit: () => void) => {
+    const flow = api.current;
+    const inGraph = (box: { left: number; top: number; right: number; bottom: number }): GraphRect => {
+      const start = flow!.screenToFlowPosition({ x: box.left, y: box.top }, { snapToGrid: false });
+      const end = flow!.screenToFlowPosition({ x: box.right, y: box.bottom }, { snapToGrid: false });
+      return { x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y };
+    };
+    const cards = nodes.map((node) => ({ x: node.x, y: node.y, ...(sizes[node.id] || cardSize) }));
+    const box = surface.current?.getBoundingClientRect();
+    if (flow && box?.width) {
+      // The page can be scrolled so that only a part of the canvas is on screen.
+      const onScreen = {
+        left: Math.max(box.left, 0),
+        top: Math.max(box.top, 0),
+        right: Math.min(box.right, window.innerWidth),
+        bottom: Math.min(box.bottom, window.innerHeight),
+      };
+      const controls = [...surface.current!.querySelectorAll(".react-flow__minimap, .react-flow__controls")]
+        .map((element) => element.getBoundingClientRect())
+        .filter((control) => control.width > 0)
+        .map(inGraph);
+      const free = [onScreen, box]
+        .filter((area) => area.right > area.left && area.bottom > area.top)
+        .map((area) => freePosition(inGraph(area), cardSize, [...cards, ...controls]))
+        .find(Boolean);
+      if (free) return free;
+    }
+    // Everything in view is taken: use the row below the graph and show it.
+    fit();
+    return {
+      x: cards.length ? Math.max(0, Math.min(...cards.map((card) => card.x))) : 80,
+      y: cards.length ? Math.ceil((Math.max(...cards.map((card) => card.y + card.height)) + 20) / 20) * 20 : 80,
+    };
+  };
+  // Fit once every card has a size. React Flow's own first fit runs as soon as
+  // one card reports a size, which leaves the rest of the graph out of view.
+  const [ready, setReady] = useState(false);
+  const [fitRequest, setFitRequest] = useState(1);
+  const fitted = useRef(0);
+  const empty = nodes.length === 0;
+  const measured = !empty && nodes.every((node) => sizes[node.id]);
+  useEffect(() => {
+    if (!ready || !measured || fitted.current === fitRequest) return;
+    fitted.current = fitRequest;
+    void api.current?.fitView({ padding: 0.22, maxZoom: 1 });
+  }, [ready, measured, fitRequest]);
+  // An empty canvas has nothing to fit. It must not keep the zoom of the graph
+  // before it, or the first component would appear at that size.
+  useEffect(() => {
+    if (ready && empty) void api.current?.setViewport({ x: 0, y: 0, zoom: 1 });
+  }, [ready, empty]);
   useImperativeHandle(
     ref,
-    () => ({
-      fit: () => void api.current?.fitView({ padding: 0.22, maxZoom: 1 }),
-    }),
-    [],
+    () => {
+      const fit = () => setFitRequest((request) => request + 1);
+      const show = (id: string) => {
+        const node = nodes.find((item) => item.id === id);
+        if (!node || !api.current) return;
+        const { width, height } = sizes[id] || cardSize;
+        void api.current.setCenter(node.x + width / 2, node.y + height / 2, {
+          zoom: Math.max(api.current.getZoom(), 0.8),
+        });
+      };
+      return { fit, show, place: () => place(fit) };
+    },
+    [nodes, sizes],
   );
   useEffect(() => {
     if (
@@ -223,8 +300,6 @@ export const GraphCanvas = forwardRef<
         deleteKeyCode={null}
         minZoom={0.2}
         maxZoom={2}
-        fitView
-        fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
         snapToGrid={snap}
         snapGrid={[20, 20]}
         nodeExtent={[
@@ -237,10 +312,22 @@ export const GraphCanvas = forwardRef<
         ]}
         onInit={(instance) => {
           api.current = instance;
+          setReady(true);
         }}
         onMoveEnd={(_, viewport) => onZoom?.(viewport.zoom)}
         onNodeClick={(_, node) => onSelect?.([node.id])}
-        onPaneClick={() => onSelect?.([])}
+        onPaneClick={() => {
+          onSelect?.([]);
+          onSelectEdges?.([]);
+        }}
+        onEdgesChange={(changes) => {
+          const selection = changes.filter((change) => change.type === "select");
+          if (!selection.length) return;
+          const next = new Set(edges.filter((edge) => edge.selected).map((edge) => edge.id));
+          for (const change of selection)
+            change.selected ? next.add(change.id) : next.delete(change.id);
+          onSelectEdges?.([...next]);
+        }}
         onNodeContextMenu={(event, node) => {
           event.preventDefault();
           onContext?.(event, node.id);
@@ -297,6 +384,7 @@ export const GraphCanvas = forwardRef<
         />
         <Controls showInteractive={false} />
         <MiniMap
+          style={minimapSize}
           pannable
           zoomable
           nodeColor="var(--color-accent-wash)"

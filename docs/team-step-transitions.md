@@ -340,6 +340,14 @@ judge rubric. An identical report rejected by the judge remains rejected
 on retry even if its later score improves. View per-attempt scores, thresholds,
 outcomes and reported tokens in the run detail response under `judgments`.
 
+The same response lists attempts that did not pass under `check_failures`, with
+the step, attempt, check (`format`, `judge` or `worker`), outcome and a fixed
+reason category. `below_threshold` and `repeated_report` are rejections. Reasons
+such as `judge_timeout`, `judge_busy` and `judge_no_score` mean that no usable
+score exists. Those runs end with `verification_unavailable` instead of
+`verification_failed`, and they are not repaired. Categories never quote the
+rubric, the report or a provider message. Workers never receive them.
+
 A failed schema or sub-threshold score queues up to two in-place repairs.
 Inspect `GET /api/v1/team-runs/{id}/events` for plan.set, step.started,
 step.verifying, step.check_passed, step.verify_failed, step.repairing,
@@ -365,6 +373,24 @@ Set `KIONGA_TEAM_RUNNER_FINISH_ONLY=true` on a gateway whose runner only support
 the finish tool and scoring. New ordinary team runs return HTTP 409 before any
 worker starts. Select a checked plan or use a saved agent trial. Existing run
 records remain accessible. This switch does not enable checked plans by itself.
+Without any configured runner, new ordinary runs return HTTP 503.
+
+`GET /api/v1/team-runs/capabilities` tells a signed-in person what the gateway
+already knows, before they submit a task. The console uses it in the team
+editor, the start dialog and the agent test box.
+
+| Field | `configured` | `unavailable` reasons |
+|---|---|---|
+| `trials` | A runner address is set. | `runner_missing` |
+| `delegation` | Never reported. | `runner_missing`, `finish_only` |
+| `checked_plans` | Reports are on and the caller has an access profile. | `runner_missing`, `reports_disabled`, `profile_required` |
+| `judge` | A judge model other than `mock` is set, with a credential if it has its own runner. | `judge_missing`, `judge_credential_missing` |
+
+`unknown` means that only a run can show whether the runner supports the
+feature. `delegation` is `unknown` unless the gateway would refuse the run.
+`configured` is a statement about settings. It does not prove that a model
+answers. The response has no address, model name or credential, and the gateway
+makes no runner call to build it. Admission applies the same rules again.
 
 System health probes the configured runner at `GET /healthz` with a one-second
 timeout and no credentials. An HTTP 200 JSON response with `status` set to

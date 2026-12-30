@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -100,6 +101,11 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 	if p.Mode == SignupOff || principal.Subject == "" {
 		return SignupSkipped, nil
 	}
+	// The profile would be stored under another subject than the one that
+	// signed in, which may be somebody else's.
+	if principal.Subject != store.CanonicalSubject(principal.Subject) {
+		return SignupSkipped, errSubjectSpelling
+	}
 	// A directory group already granted a role above user: a stored profile
 	// would replace it (the RBAC resolver prefers stored profiles) and demote
 	// the person. A plain user role still needs a profile for services.
@@ -108,14 +114,20 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 			return SignupSkipped, nil
 		}
 	}
-	for _, existing := range repository.UserAccess() {
-		if existing.Subject == principal.Subject {
-			return SignupSkipped, nil
-		}
+	// Only a certain "no profile" goes on: open sign-up writes a profile, and
+	// would restore a suspended account whose profile could not be read.
+	if _, err := repository.AccessFor(principal.Subject); err == nil {
+		return SignupSkipped, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return SignupSkipped, err
 	}
 	// Any earlier request, pending or rejected, means the person already
 	// signed up once; a rejection is not undone by signing in again.
-	if len(repository.AccessRequestsFor(principal.Subject)) > 0 {
+	requests, err := repository.AccessRequestsFor(principal.Subject)
+	if err != nil {
+		return SignupSkipped, err
+	}
+	if len(requests) > 0 {
 		return SignupSkipped, nil
 	}
 	if !p.allowedEmail(principal) {
@@ -139,7 +151,17 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 		_, err := repository.UpsertUserAccess(principal.Subject, api.UpsertUserAccessRequest{
 			Email: principal.Email, Role: auth.RoleUser, Services: p.Services,
 			Compute: api.ComputeGrant{Profile: p.Profile},
-		}, "signup:"+source)
+		}, "signup:"+source, func(profiles store.StoredProfiles) error {
+			// An administrator may have decided on this person since the
+			// profile was looked up above.
+			if slices.ContainsFunc(profiles.Access, func(access api.UserAccess) bool { return access.Subject == principal.Subject }) {
+				return errAlreadyProvisioned
+			}
+			return administratorCheck(profileChange{target: principal.Subject, removes: true, signedInAsUser: true})(profiles)
+		})
+		if errors.Is(err, errAlreadyProvisioned) {
+			return SignupSkipped, nil
+		}
 		if err != nil {
 			return SignupSkipped, err
 		}
@@ -147,6 +169,10 @@ func (p SignupPolicy) SignUp(repository store.Repository, principal auth.Princip
 	}
 	return SignupSkipped, nil
 }
+
+var errSubjectSpelling = errors.New("the identity provider's subject starts or ends with a space")
+
+var errAlreadyProvisioned = errors.New("this person already has an access profile")
 
 // OnLogin adapts the policy to auth.SessionConfig.OnLogin.
 func (p SignupPolicy) OnLogin(repository store.Repository) func(context.Context, auth.Principal) {

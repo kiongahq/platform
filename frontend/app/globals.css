@@ -106,7 +106,7 @@ form { display: grid; gap: var(--space-4); } fieldset { min-width: 0; border: 1p
 table, .data-table, .table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
 th, td { border-bottom: 1px solid var(--color-rule); padding: var(--space-3); vertical-align: middle; }
 th { background: var(--color-paper-2); color: var(--color-muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
-tbody tr:hover { background: var(--color-accent-wash); } td .button-row { margin: 0; } td small { display: block; }
+tbody tr:hover { background: var(--color-accent-wash); } td .button-row { margin: 0; } td small { display: block; } td .cell-break { min-width: 190px; overflow-wrap: anywhere; }
 .status { display: inline-flex; align-items: center; gap: var(--space-1); font-size: 13px; color: var(--color-muted); }
 .status.success, .status.ready, .status.published, .status.succeeded { color: var(--color-success); } .status.error, .status.failed { color: var(--color-danger); } .status.warning, .status.pending, .status.draft { color: var(--color-warning); }
 .feedback, .view-feedback, .notice { padding: var(--space-3) var(--space-4); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-paper-2); margin-block: var(--space-4); }
@@ -122,12 +122,13 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 
 .login-page { min-height: 100dvh; padding: var(--space-8); display: grid; align-content: center; }
 .login-page > .wordmark { position: absolute; top: var(--space-6); left: var(--space-8); }
+.not-found { width: min(560px,100%); margin: auto; }
 .login-shell { width: min(960px,100%); margin: auto; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); border: 1px solid var(--color-rule); background: var(--color-key-face); border-radius: var(--radius-card); }
 .login-copy { padding: var(--space-12); background: var(--color-paper-2); border-right: 1px solid var(--color-rule); } .login-copy h1 { font-size: 44px; }
 .login-card { padding: var(--space-12); } .login-card h2 { margin-top: 0; } .sso-options { display: grid; gap: var(--space-3); margin-bottom: var(--space-5); } .login-divider { font-size: 13px; color: var(--color-muted); }
 .workspace-page { height: 100dvh; display: flex; flex-direction: column; }
 .workspace-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--color-rule); background: var(--color-paper-2); }
-.workspace-leading, .workspace-actions, .workspace-switcher { display: flex; align-items: center; gap: var(--space-4); } .workspace-actions { margin-left: auto; } .workspace-title { display: grid; } .workspace-title small { color: var(--color-muted); } .workspace-switcher label { white-space: nowrap; font-size: 13px; }
+.workspace-leading, .workspace-actions, .workspace-switcher { display: flex; align-items: center; gap: var(--space-4); } .workspace-actions { margin-left: auto; } .workspace-title { display: grid; } .workspace-title h1 { margin: 0; font-family: inherit; font-size: inherit; line-height: inherit; letter-spacing: inherit; } .workspace-title small { color: var(--color-muted); } .workspace-switcher label { white-space: nowrap; font-size: 13px; }
 .workspace-frame { width: 100%; flex: 1; min-height: 0; border: 0; background: var(--color-paper); } .workspace-loading { padding: var(--space-8); } .workspace-message { margin-bottom: var(--space-4); }
 .api-intro { max-width: 740px; margin-bottom: var(--space-8); } .api-meta { display: flex; gap: var(--space-5); flex-wrap: wrap; font-size: 13px; color: var(--color-muted); }
 .operation { border-top: 1px solid var(--color-rule); padding: var(--space-5) 0; } .operation summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; font-weight: 500; } .operation .method { width: 62px; color: var(--color-accent); font-size: 13px; } .operation .description { margin-top: var(--space-4); } .operation .request-url { display: block; margin-block: var(--space-4); }
@@ -142,7 +143,7 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
 /* Application composition helpers. */
 .nav-group { display: grid; gap: var(--space-1); } .sidebar-nav { display: grid; gap: var(--space-4); } .project-filter { width: min(300px,100%); }
-.action-form { display: grid; gap: var(--space-4); } .field-wide { grid-column: 1 / -1; } .loading-state { color: var(--color-muted); padding: var(--space-5); } .resource-detail { display: grid; gap: var(--space-5); }
+.action-form { display: grid; gap: var(--space-4); } .field-wide { grid-column: 1 / -1; } .loading-state { color: var(--color-muted); padding: var(--space-5); } .resource-detail { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--space-5); }
 .studio-editor-grid { display: grid; grid-template-columns: minmax(0,1fr) 320px; gap: var(--space-6); align-items: start; } .studio-canvas { min-width: 0; } .studio-details { display: grid; gap: var(--space-4); } .studio-main { min-width: 0; }
 @media (max-width: 960px) { .studio-editor-grid { grid-template-columns: minmax(0,1fr); } }
 /* Navigation and editing workbenches. */
@@ -205,7 +206,11 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 @media (prefers-reduced-motion: reduce) {
   .nav-auto .app-sidebar, .nav-auto .app-sidebar span, .nav-auto .nav-group-label, .studio-toolbar button::after { transition: none; }
 }
-@media (max-width: 1200px) { .graph-workbench { grid-template-columns: 160px minmax(0,1fr); } .graph-inspector { grid-column: 1 / -1; } }
+@media (max-width: 1200px) { .graph-workbench { grid-template-columns: 160px minmax(0,1fr); } }
+/* The settings of a node stand right under the canvas, beside the longer list of components. */
+@media (width > 640px) and (width <= 1200px) { .agent-graph-workspace:not(.designer-expanded) > .graph-workbench { grid-template-rows: auto 1fr; }.agent-graph-workspace:not(.designer-expanded) .graph-palette { grid-row: 1 / span 2; }.agent-graph-workspace:not(.designer-expanded) .graph-inspector { grid-column: 2; } }
+/* A short panel must not make the page shorter, or the tabs move away under the pointer. */
+.designer-studio > [role=tabpanel] { min-height: calc(100dvh - 80px); }
 @media (max-width: 960px) {
   .mobile-menu { display: inline-flex; }
   .app-shell:not(.studio-shell) .app-sidebar { display: none; position: fixed; top: 60px; bottom: 0; left: 0; width: min(var(--sidebar-panel, 320px),calc(100% - 32px)); height: calc(100dvh - 60px); z-index: 80; box-shadow: var(--shadow-key); }
@@ -238,8 +243,8 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 .resource-list { display: grid; gap: var(--space-4); } .resource-list > article { border-bottom: 1px solid var(--color-rule); padding-block: var(--space-4); }
 .text-button { min-height: 28px; padding: var(--space-1) 0; border: 0; background: var(--color-clear); box-shadow: none; color: var(--color-accent); text-align: left; }
 .logs { max-height: 65dvh; overflow: auto; border: 1px solid var(--color-rule); border-radius: var(--radius-card); }
-.status[data-state="ready"], .status[data-state="published"], .status[data-state="succeeded"], .status.status-ready, .status.status-succeeded, .status.status-published { color: var(--color-success); }
-.status[data-state="failed"], .status[data-state="error"], .status.status-failed, .status.status-error { color: var(--color-danger); }
+.status[data-state="ready"], .status[data-state="published"], .status[data-state="succeeded"], .status.status-ready, .status.status-healthy, .status.status-succeeded, .status.status-published { color: var(--color-success); }
+.status[data-state="failed"], .status[data-state="error"], .status.status-failed, .status.status-error, .status.status-unhealthy { color: var(--color-danger); }
 .status[data-state="pending"], .status[data-state="draft"], .status.status-pending, .status.status-draft, .status.status-scheduled { color: var(--color-warning); }
 .execution-graph { border: 1px solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-paper-2); }
 .execution-graph .graph-node { display: grid; gap: var(--space-1); justify-items: start; color: var(--color-ink); }
@@ -270,32 +275,39 @@ label:has(> input[type="checkbox"]) > input, label:has(> input[type="radio"]) > 
   #agent-designer .graph-palette { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-2); }
   #agent-designer .graph-palette .field { grid-column: 1 / -1; }
   #agent-designer .graph-palette button { font-size: 13px; padding: var(--space-2); }
-  .table-wrap table th:first-child, .table-wrap table td:first-child, .table-scroll table th:first-child, .table-scroll table td:first-child { position: sticky; left: 0; background: var(--color-paper); z-index: 1; max-width: 140px; overflow-wrap: anywhere; }
 }
 
 @media (min-width: 961px) {
   .app-shell:not(.studio-shell) .sidebar-nav { min-height: 0; overflow-y: auto; flex: 1; }
   .app-shell:not(.studio-shell) .workspace-links { flex-shrink: 0; }
 }
-@media (max-width: 640px) {
-  .table-wrap td:last-child:has(button), .table-scroll td:last-child:has(button) { position: sticky; right: 0; background: var(--color-paper); z-index: 1; }
-  .table-wrap td:last-child .button-row, .table-scroll td:last-child .button-row { max-width: 140px; }
-}
 
 button, .button, .button-link { white-space: nowrap; }
-.component-picker { display: grid; gap: var(--space-2); padding-block: var(--space-3); }
+/* A long name wraps inside its button. Kept on one line it would widen the list into the gap before the canvas. */
+.component-picker { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--space-2); padding-block: var(--space-3); }
+.component-picker button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
 @media (max-width: 640px) {
   #agent-designer .graph-palette { display: block; }
   #agent-designer .component-picker { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   #agent-designer .component-picker .field { grid-column: 1 / -1; }
-  .table-wrap table th:first-child, .table-wrap table td:first-child, .table-scroll table th:first-child, .table-scroll table td:first-child { min-width: 140px; }
-  .table-wrap td:last-child:has(button), .table-scroll td:last-child:has(button) { min-width: 144px; }
-  .table-wrap td:last-child .button-row, .table-scroll td:last-child .button-row { min-width: 120px; max-width: 160px; }
 }
 
 .graph-minimap rect { fill: var(--color-rule-2); stroke: var(--color-muted); }
 .graph-minimap rect.selected { fill: var(--color-accent); }
-@media (max-width: 640px) { th.actions-column { position: sticky; right: 0; z-index: 2; min-width: 144px; } }
+/* Facts fit two to a line on a phone. The overview uses the same row for buttons, which need the width. */
+@media (max-width: 640px) { dl.stat-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-3) var(--space-4); overflow-wrap: anywhere; } }
+/* On a phone a record is a card with one labelled line per column, so no value hides behind another
+   column. The markup states the table roles, because display: block removes them. */
+@media (max-width: 640px) {
+  .record-table, .record-table > tbody, .record-table > tbody > tr, .record-table > tbody > tr > td { display: block; }
+  .record-table > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .record-table > tbody > tr { padding-block: var(--space-3); border-bottom: 1px solid var(--color-rule); }
+  .record-table > tbody > tr > td { position: relative; min-height: 28px; padding: var(--space-1) 0 var(--space-1) 112px; border: 0; overflow-wrap: anywhere; }
+  .record-table > tbody > tr > td::before { content: attr(data-label); content: attr(data-label) / ""; position: absolute; left: 0; top: 6px; width: 100px; color: var(--color-muted); font-size: 12px; }
+  .record-table > tbody > tr > td.record-actions { padding: var(--space-2) 0 0; }
+  .record-table > tbody > tr > td.empty-state { padding: var(--space-4) 0; }
+  .record-table > tbody > tr > td.record-actions::before, .record-table > tbody > tr > td.empty-state::before { content: none; }
+}
 
 /* Public technical workbench: characters carry the flow; sample outputs derive from user inputs. */
 
@@ -311,6 +323,7 @@ button, .button, .button-link { white-space: nowrap; }
 .app-sidebar nav a .material-icon { color: var(--color-muted); width: 18px; height: 18px; flex-basis: 18px; }
 .app-sidebar nav [aria-current="page"] .material-icon { color: var(--color-accent); }
 .workspace-links a { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3); color: var(--color-ink-2); text-decoration: none; }
+.workspace-links small { color: var(--color-muted); }
 .workspace-links .material-icon { width: 18px; height: 18px; flex-basis: 18px; color: var(--color-muted); }
 .resource-search-trigger { width: min(380px,50%); justify-content: flex-start; font-weight: 400; color: var(--color-muted); box-shadow: none; background: var(--color-key-face); }
 .resource-search-trigger kbd { margin-left: auto; font-size: 12px; }
@@ -473,8 +486,8 @@ button, .button, .button-link { white-space: nowrap; }
 .select-list li[data-group]::before { content: attr(data-group) " / "; color: var(--color-ink-2); margin-right: var(--space-1); }
 /* Graph editors share a dotted, pannable work area with real connection handles. */
 .flow-surface { width: 100%; height: 560px; min-height: 360px; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); overflow: hidden; background: var(--color-paper-2); --xy-background-color-default: var(--color-paper-2); --xy-node-color: var(--color-ink); --xy-controls-button-background-color-default: var(--color-key-face); --xy-controls-button-background-color-hover-default: var(--color-accent-wash); --xy-controls-button-color-default: var(--color-ink); --xy-edge-label-color: var(--color-ink); }
-.flow-surface .react-flow__node-card { width: 200px; }.flow-surface .react-flow__handle { width: 12px; height: 12px; border: 2px solid var(--color-key-face); background: var(--color-accent-deep); z-index: 5; }.flow-surface .react-flow__controls-button { border-radius: 0; box-shadow: none; min-height: 32px; width: 32px; padding: var(--space-2); }.flow-surface .react-flow__minimap { width: 140px; height: 90px; border: 1px solid var(--color-rule); background: var(--color-key-face); }
-.agent-flow-surface { width: 100%; min-width: 0; }.graph-canvas-scroll { max-height: none; overflow: hidden; border: 0; }.design-node-card { position: relative; width: 200px; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); background: var(--color-key-face); color: var(--color-ink); box-shadow: var(--shadow-card); padding: var(--space-3); }.design-node-card.selected { outline: 2px solid var(--color-accent); }.design-node-card .graph-node-body { min-height: 64px; cursor: grab; touch-action: none; }.design-node-card .graph-node-body:active { cursor: grabbing; }.design-node-card .graph-input { left: var(--space-1); top: auto; bottom: var(--space-2); font-size: 11px; min-height: 24px; padding: var(--space-1); }.design-node-card .graph-ports { padding-left: var(--space-6); }.design-node-card .graph-ports button { min-height: 24px; padding: var(--space-1); font-size: 11px; box-shadow: none; }
+.flow-surface .react-flow__node-card { width: 200px; }.flow-surface .react-flow__handle { width: 12px; height: 12px; border: 2px solid var(--color-key-face); background: var(--color-accent-deep); z-index: 5; }.flow-surface .react-flow__controls-button { border-radius: 0; box-shadow: none; min-height: 32px; width: 32px; padding: var(--space-2); }.flow-surface .react-flow__minimap { border: 1px solid var(--color-rule); background: var(--color-key-face); }
+.agent-flow-surface { width: 100%; min-width: 0; }.graph-canvas-scroll { max-height: none; overflow: hidden; border: 0; }.design-node-card { position: relative; width: 200px; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); background: var(--color-key-face); color: var(--color-ink); box-shadow: var(--shadow-card); padding: var(--space-3); }.design-node-card.selected { outline: 2px solid var(--color-accent); }.design-node-card .graph-node-body { min-height: 64px; cursor: grab; touch-action: none; }.design-node-card .graph-node-body:active { cursor: grabbing; }.design-node-card .graph-input { left: var(--space-1); top: auto; bottom: var(--space-2); font-size: 11px; min-height: 24px; padding: var(--space-1); }.design-node-card .graph-ports { padding-left: var(--space-6); min-height: 28px; /* the row of the In label, also without output ports */ }.design-node-card .graph-ports button { min-height: 24px; padding: var(--space-1); font-size: 11px; box-shadow: none; }
 .designer-expanded .graph-workbench { grid-template-columns: 190px minmax(0,1fr) 320px; }.node-context-menu { position: fixed; z-index: 150; width: 220px; padding: var(--space-1); border: 1px solid var(--color-rule-2); background: var(--color-key-face); box-shadow: var(--shadow-card); border-radius: var(--radius-input); }.node-context-menu button { display: flex; width: 100%; justify-content: flex-start; border: 0; background: var(--color-clear); box-shadow: none; }.node-context-menu button:hover { background: var(--color-accent-wash); transform: none; }
 @media (max-width: 900px) { .designer-expanded .graph-workbench { grid-template-columns: minmax(0,1fr); }.flow-surface { height: 480px; }.designer-expanded .flow-surface { height: 70dvh; } }
 .execution-graph .flow-surface { height: 380px; }.flow-surface .graph-node.execution-node { position: relative; top: auto; left: auto; width: 200px; min-height: 96px; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); text-align: left; transform: none; }.execution-node-status { display: flex; align-items: center; gap: var(--space-2); color: var(--color-muted); font-size: 12px; }.execution-node-status .material-icon { width: 16px; height: 16px; }.state-succeeded .execution-node-status { color: var(--color-success); }.state-failed .execution-node-status { color: var(--color-danger); }.flow-surface .execution-node.state-failed { border-color: var(--color-danger); }.graph-help { color: var(--color-muted); font-size: 12px; margin-block: var(--space-3); }
@@ -483,6 +496,14 @@ button, .button, .button-link { white-space: nowrap; }
 .github-connection > * + *, .repository-picker > * + * { margin-top: var(--space-4); }.repository-picker { padding-bottom: var(--space-5); margin-bottom: var(--space-5); border-bottom: 1px solid var(--color-rule); }.repository-list { max-height: 360px; overflow: auto; border: 1px solid var(--color-rule); border-radius: var(--radius-input); }.repository-list > label { display: flex; gap: var(--space-3); align-items: center; padding: var(--space-3); border-bottom: 1px solid var(--color-rule); }.repository-list > label > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }.repository-list small { display: block; color: var(--color-muted); font-size: 12px; }.repository-list input[type=checkbox] { flex: 0 0 16px; width: 16px; }
 .access-guide { margin-bottom: var(--space-5); }.access-guide > summary { cursor: pointer; font-weight: 500; }.access-guide > .stack { margin-top: var(--space-5); }.access-guide li + li { margin-top: var(--space-3); }.access-guide p { max-width: 75ch; }
 #pipeline-definition-form > section, #pipeline-definition-form > .panel { margin-top: var(--space-6); }
+/* The status row keeps the height of a one-line message, so saving never moves the canvas. */
+.designer-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-height: 56px; margin-block: var(--space-3); }.designer-status p { margin: 0; }.designer-status .feedback { padding-block: var(--space-2); }
+/* The playground shows the graph beside the conversation, because the canvas is a screen away. */
+.approval-request { overflow-wrap: anywhere; border-color: var(--color-accent); }.approval-request h3, .approval-request h4 { margin: 0 0 var(--space-3); }.approval-request form { margin-block: var(--space-4); }.approval-request fieldset { display: flex; flex-wrap: wrap; gap: var(--space-5); }
+.approval-text { white-space: pre-wrap; margin-bottom: var(--space-4); padding: var(--space-4); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-paper); }
+.playground-live { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: var(--space-5); align-items: start; }
+@media (max-width: 900px) { .playground-live { grid-template-columns: minmax(0,1fr); }.playground-live > .execution-graph { order: -1; } }
+.run-node.graph-node { min-height: 72px; }.run-node.run-running, .run-node.run-waiting, .run-node.run-retrying { border-color: var(--color-accent); outline: 2px solid var(--color-accent); }.run-node.run-succeeded { border-color: var(--color-success); }.run-node.run-failed { border-color: var(--color-danger); }.run-node.run-skipped { opacity: .55; }
 /* Expanded mode dedicates the viewport to graph work instead of enlarging page metadata. */
 .agent-graph-workspace.designer-expanded { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; overflow: hidden; background: var(--color-paper); padding: var(--space-4); }
 .agent-graph-workspace.designer-expanded > .toolbar { flex: 0 0 auto; margin: 0 0 var(--space-4); }.agent-graph-workspace.designer-expanded > .graph-workbench { flex: 1; min-height: 0; overflow: auto; align-items: stretch; }
@@ -563,6 +584,7 @@ button, .button, .button-link { white-space: nowrap; }
 .team-approval .button-row { margin-top: 0; }
 .team-report { margin-block: var(--space-5); }
 .team-report h2 { margin-top: 0; }
+#team-run-no-source { margin: var(--space-4) 0 0; padding-top: var(--space-3); border-top: 1px solid var(--color-rule); }
 #team-workers td small { color: var(--color-muted); }
 .status[data-state="running"], .status[data-state="queued"] { color: var(--color-accent); }
 .status[data-state="waiting_retry"], .status[data-state="waiting_approval"], .status[data-state="cancelling"] { color: var(--color-warning); }
@@ -579,12 +601,7 @@ button, .button, .button-link { white-space: nowrap; }
 .team-send .button-row { margin-top: 0; }
 .team-event-log { margin-top: var(--space-5); }
 @media (max-width: 960px) { .team-run-grid { grid-template-columns: minmax(0, 1fr); } }
-.team-worker-compact { display: none; }
-#team-workers td:nth-child(6) .team-text { display: block; min-width: 200px; }
-@media (max-width: 640px) {
-  #team-workers th:nth-child(n+3):nth-child(-n+6), #team-workers td:nth-child(n+3):nth-child(-n+6) { display: none; }
-  #team-workers .team-worker-compact { display: grid; gap: var(--space-1); margin-top: var(--space-1); }
-}
+@media (min-width: 641px) { #team-workers td:nth-child(6) .team-text { display: block; min-width: 200px; } }
 @media (max-width: 640px) { .team-git-row { grid-template-columns: minmax(0, 1fr); } .team-git-row > button { margin-top: 0; justify-self: start; } }
 .team-setup-notes h3 { margin: 0 0 var(--space-1); font-size: 14px; font-weight: 500; }
 .team-setup-notes ul { margin: 0; padding-left: var(--space-5); color: var(--color-muted); font-size: 14px; }
@@ -601,9 +618,12 @@ button, .button, .button-link { white-space: nowrap; }
 .rag-view summary { cursor: pointer; color: var(--color-accent); }
 .rag-view progress { width: 100%; accent-color: var(--color-accent); }
 .rag-source { display: grid; gap: var(--space-2); border-top: 1px solid var(--color-rule); padding-top: var(--space-3); }
+.rag-base { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 44px; }
+.rag-base .rag-option { flex: 1; min-width: 0; margin: 0; }
 .rag-option, .rag-inline { display: flex; align-items: center; gap: var(--space-2); }
 .rag-option input { width: auto; min-height: auto; }
 .rag-inline { align-items: end; flex-wrap: wrap; }
+.rag-card { flex-wrap: nowrap; align-items: center; } .rag-card > div { flex: 1; min-width: 0; } .rag-card > button { flex: none; }
 .rag-inline .field { flex: 1 1 180px; }
 @media (max-width: 1100px) { .rag-layout { grid-template-columns: minmax(0, 1fr); } }
 

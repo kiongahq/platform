@@ -13,13 +13,14 @@ import (
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/policy"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 func init() {
 	summary := func(text string) map[string]any { return map[string]any{"summary": text} }
 	for path, item := range map[string]map[string]any{
 		"/api/v1/iam/catalog":                                 {"get": summary("Action catalog, resource formats, condition keys and profiles")},
-		"/api/v1/iam/explain":                                 {"get": summary("Explain whether a principal may perform an action on a resource (self, or anyone for administrators)")},
+		"/api/v1/iam/explain":                                 {"get": summary("Explain whether a principal may perform an action on a resource: the policy decision, and the limits outside the policies on each route that uses it (self, or anyone for administrators)")},
 		"/api/v1/iam/effective":                               {"get": summary("Every policy that applies to a principal and, per action, the resources allowed and denied")},
 		"/api/v1/admin/iam/groups":                            {"get": summary("List groups"), "post": summary("Create a group")},
 		"/api/v1/admin/iam/groups/{id}":                       {"get": summary("Read a group"), "put": summary("Replace a group's name, description and members"), "delete": summary("Delete a group without attachments")},
@@ -58,14 +59,6 @@ func writeFieldIssues(w http.ResponseWriter, issues policy.Issues) {
 	writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "validation_error", "message": issues.Error(), "details": issues})
 }
 
-func profileNames() []string {
-	out := []string{}
-	for _, profile := range store.ResourceProfiles() {
-		out = append(out, profile.Name)
-	}
-	return out
-}
-
 // ---- catalog, explain, effective --------------------------------------------
 
 func (s *Server) iamCatalog(w http.ResponseWriter, _ *http.Request) {
@@ -81,6 +74,7 @@ func (s *Server) iamCatalog(w http.ResponseWriter, _ *http.Request) {
 			{"pattern": "kionga:project/<project>/agent/<id>", "example": policy.AgentResource("prj-demo", "agt-1")},
 			{"pattern": "kionga:project/<project>/function/<name>", "example": policy.FunctionResource("prj-demo", "score")},
 			{"pattern": "kionga:storage/bucket/<bucket>", "example": policy.BucketResource("training")},
+			{"pattern": "kionga:project/<project>/dataset-bucket/<bucket>", "example": policy.DatasetBucketResource("prj-demo", "training")},
 			{"pattern": "kionga:catalog/<kind>/<name>", "example": policy.CatalogResource("model", "churn-classifier")},
 			{"pattern": "kionga:feature/<name>", "example": policy.FeatureResource("customer-features")},
 			{"pattern": "kionga:user/<subject>", "example": policy.UserResource("alice")},
@@ -95,29 +89,35 @@ func (s *Server) iamCatalog(w http.ResponseWriter, _ *http.Request) {
 			{"key": "resource_tags", "description": "Project tags must all match: template, framework, accelerator, profile, owner."},
 			{"key": "resource_profile", "description": "request.resource_profile must be one of these profiles."},
 		},
-		"profiles": profileNames(),
+		"profiles": store.ResourceProfileNames(),
 	})
 }
 
 // principalForSubject reconstructs another subject's principal from their
 // access profile. Roles that come only from an identity provider's token
-// are not visible here; the bootstrap local administrator is.
-func (s *Server) principalForSubject(subject string) (auth.Principal, string) {
-	if access, err := s.store.AccessFor(subject); err == nil {
-		return auth.Principal{Subject: subject, Email: access.Email, Roles: []string{access.Role}, Services: access.Services, ProjectIDs: access.ProjectIDs, Disabled: access.Disabled, Provisioned: true}, "profile"
+// are not visible here; the bootstrap local administrator is. A profile that
+// could not be read is an error, never "no profile".
+func (s *Server) principalForSubject(subject string) (auth.Principal, string, error) {
+	access, err := s.store.AccessFor(subject)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return auth.Principal{}, "", err
+	}
+	if err == nil {
+		return auth.Principal{Subject: subject, Email: access.Email, Roles: []string{access.Role}, Services: access.Services, ProjectIDs: access.ProjectIDs, Disabled: access.Disabled, Provisioned: true}, "profile", nil
 	}
 	if localAccountsEnabled() && subject == bootstrapUsername() {
 		role := os.Getenv("KIONGA_LOCAL_ROLE")
 		if role == "" {
 			role = auth.RoleAdmin
 		}
-		return auth.Principal{Subject: subject, Roles: []string{role}}, "bootstrap"
+		return auth.Principal{Subject: subject, Roles: []string{role}}, "bootstrap", nil
 	}
-	return auth.Principal{Subject: subject, Roles: []string{auth.RoleUser}}, "unprovisioned"
+	return auth.Principal{Subject: subject, Roles: []string{auth.RoleUser}}, "unprovisioned", nil
 }
 
+// bootstrapUsername is the subject of the local bootstrap account.
 func bootstrapUsername() string {
-	if name := os.Getenv("KIONGA_LOCAL_USERNAME"); name != "" {
+	if name := store.CanonicalSubject(os.Getenv("KIONGA_LOCAL_USERNAME")); name != "" {
 		return name
 	}
 	return "admin"
@@ -125,33 +125,44 @@ func bootstrapUsername() string {
 
 // subjectAuthorizer resolves the principal an IAM read asks about. Callers
 // may always ask about themselves; asking about anyone else needs
-// policy:Read on that user.
+// policy:Read on that user. The caller is the viewer of the result.
 func (s *Server) subjectAuthorizer(w http.ResponseWriter, r *http.Request, base policy.Context) (*authorizer, string, bool) {
-	caller := principal(r)
-	target := strings.TrimSpace(r.URL.Query().Get("principal"))
+	caller, viewer := principal(r), s.authorizerFor(r)
+	target := store.CanonicalSubject(r.URL.Query().Get("principal"))
 	if target == "" || target == caller.Subject {
-		return newAuthorizer(s.store, caller, base), "session", true
+		a := newAuthorizer(s.store, caller, base)
+		a.viewer = viewer
+		return a, "session", true
 	}
-	if decision := s.authorizerFor(r).check(policy.PolicyRead, policy.UserResource(target)); !decision.Allowed {
+	if decision := viewer.check(policy.PolicyRead, policy.UserResource(target)); !decision.Allowed {
 		decision.Reason = "Only administrators can explain another principal's access. " + decision.Reason
 		writeDenied(w, decision)
 		return nil, "", false
 	}
-	value, source := s.principalForSubject(target)
-	return newAuthorizer(s.store, value, base), source, true
+	value, source, err := s.principalForSubject(target)
+	if err != nil {
+		writeUnavailable(w, "reading an access profile", err)
+		return nil, "", false
+	}
+	a := newAuthorizer(s.store, value, base)
+	a.viewer = viewer
+	return a, source, true
 }
 
 func principalSummary(a *authorizer, source string) map[string]any {
 	p := a.principal
 	return map[string]any{
 		"subject": p.Subject, "roles": p.Roles, "groups": a.groups, "services": p.Services,
-		"project_scope": projectScope(a.store, p), "disabled": p.Disabled, "provisioned": p.Provisioned, "source": source,
+		"project_scope": a.scope, "disabled": p.Disabled, "provisioned": p.Provisioned, "source": source,
 	}
 }
 
 // iamExplain answers "may principal do action on resource, and why?". The
 // optional ip, at (RFC 3339) and resource_profile parameters simulate the
-// request context; they default to the caller's real context.
+// request context; they default to the caller's real context. "decision" is
+// the answer of the policies, "access" adds the limits outside them. What
+// the caller may be told goes by their real request, never by these
+// parameters.
 func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	var issues policy.Issues
@@ -164,6 +175,8 @@ func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 		issues = append(issues, policy.Issue{Field: "resource", Message: "resource is required, for example " + policy.ProjectResource("prj-demo")})
 	} else if err := policy.ValidResource(resource); err != nil {
 		issues = append(issues, policy.Issue{Field: "resource", Message: err.Error()})
+	} else if resource = routeResource(resource); resource == policy.UserResource("") {
+		issues = append(issues, policy.Issue{Field: "resource", Message: "the user name is empty"})
 	}
 	ctx := requestContext(r)
 	if ip := strings.TrimSpace(query.Get("ip")); ip != "" {
@@ -177,8 +190,8 @@ func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 		ctx.Time = parsed.UTC()
 	}
 	if profile := strings.TrimSpace(query.Get("resource_profile")); profile != "" {
-		if !slices.Contains(profileNames(), profile) {
-			issues = append(issues, policy.Issue{Field: "resource_profile", Message: "unknown resource profile; use one of " + strings.Join(profileNames(), ", ")})
+		if !slices.Contains(store.ResourceProfileNames(), profile) {
+			issues = append(issues, policy.Issue{Field: "resource_profile", Message: "unknown resource profile; use one of " + strings.Join(store.ResourceProfileNames(), ", ")})
 		}
 		ctx.ResourceProfile = profile
 	}
@@ -190,7 +203,14 @@ func (s *Server) iamExplain(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"principal": principalSummary(a, source), "decision": a.check(action, resource)})
+	if !policy.AsksAbout(action, resource) {
+		// No route asks this, so nothing is read for it, tags included.
+		a.tags[taggedProjectID(resource)] = map[string]string{}
+	}
+	decision := a.check(action, resource)
+	answer := s.answerAccess(a.viewer, a, action, resource, decision)
+	answer.Note = strings.TrimSpace(answer.Note + " " + a.tagsNote())
+	writeJSON(w, http.StatusOK, map[string]any{"principal": principalSummary(a, source), "decision": decision, "access": answer})
 }
 
 // iamEffective lists every policy that applies to a principal and, per
@@ -310,7 +330,12 @@ func (s *Server) iamSaveGroup(w http.ResponseWriter, r *http.Request) {
 	// Adding a member hands them every policy attached to the group, so the
 	// actor must already hold what those policies grant.
 	if !create {
-		if escalations, decision := s.escalations(caller, s.groupPolicies(id)); len(escalations) > 0 {
+		attached, err := s.groupPolicies(id)
+		if err != nil {
+			writeUnavailable(w, "reading a group's policies", err)
+			return
+		}
+		if escalations, decision := s.escalations(caller, attached); len(escalations) > 0 {
 			writeEscalation(w, escalations, decision)
 			return
 		}
@@ -335,14 +360,23 @@ func (s *Server) iamDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) groupPolicies(groupID string) []policy.Policy {
-	out := []policy.Policy{}
-	for _, attachment := range store.AttachmentsFor(s.store, store.PrincipalGroup, groupID) {
-		if p, err := store.GetDoc[policy.Policy](s.store, store.PolicyKind, attachment.PolicyID); err == nil {
-			out = append(out, p)
-		}
+func (s *Server) groupPolicies(groupID string) ([]policy.Policy, error) {
+	attachments, err := store.AttachmentsFor(s.store, store.PrincipalGroup, groupID)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := []policy.Policy{}
+	for _, attachment := range attachments {
+		p, err := store.GetDoc[policy.Policy](s.store, store.PolicyKind, attachment.PolicyID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // ---- policies -------------------------------------------------------------------
@@ -403,7 +437,7 @@ func (s *Server) iamSavePolicy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p := policy.Policy{ID: id, Name: req.Name, Description: req.Description, Statements: req.Statements}
-	issues := policy.Normalize(&p, profileNames())
+	issues := policy.Normalize(&p, store.ResourceProfileNames())
 	switch {
 	case policy.ReservedID(id):
 		issues = append(policy.Issues{{Field: "id", Message: "the kionga- prefix is reserved for built-in role baselines, which cannot be changed"}}, issues...)
@@ -426,7 +460,12 @@ func (s *Server) iamSavePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	// Editing an attached policy changes what its principals hold, so it is
 	// held to the same anti-escalation rule as attaching it.
-	if len(store.AttachmentsForPolicy(s.store, id)) > 0 {
+	attachments, err := store.AttachmentsForPolicy(s.store, id)
+	if err != nil {
+		writeUnavailable(w, "reading a policy's attachments", err)
+		return
+	}
+	if len(attachments) > 0 {
 		if escalations, decision := s.escalations(caller, []policy.Policy{p}); len(escalations) > 0 {
 			writeEscalation(w, escalations, decision)
 			return
@@ -492,11 +531,14 @@ func (s *Server) iamAttachments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	// Spelled as iamAttach stores them.
+	policyID, principalType := strings.TrimSpace(query.Get("policy_id")), query.Get("principal_type")
+	principalID := store.CanonicalSubject(query.Get("principal_id"))
 	items := []store.PolicyAttachment{}
 	for _, item := range store.Attachments(s.store) {
-		if (query.Get("policy_id") == "" || item.PolicyID == query.Get("policy_id")) &&
-			(query.Get("principal_type") == "" || item.PrincipalType == query.Get("principal_type")) &&
-			(query.Get("principal_id") == "" || item.PrincipalID == query.Get("principal_id")) {
+		if (policyID == "" || item.PolicyID == policyID) &&
+			(principalType == "" || item.PrincipalType == principalType) &&
+			(principalID == "" || item.PrincipalID == principalID) {
 			items = append(items, item)
 		}
 	}
@@ -509,7 +551,7 @@ func (s *Server) iamAttach(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	req.PolicyID, req.PrincipalID = strings.TrimSpace(req.PolicyID), strings.TrimSpace(req.PrincipalID)
+	req.PolicyID, req.PrincipalID = strings.TrimSpace(req.PolicyID), store.CanonicalSubject(req.PrincipalID)
 	var issues policy.Issues
 	var target policy.Policy
 	if _, managed := builtIn(req.PolicyID); managed {
@@ -521,7 +563,10 @@ func (s *Server) iamAttach(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.PrincipalType {
 	case store.PrincipalUser:
-		if _, err := s.store.AccessFor(req.PrincipalID); err != nil {
+		if _, err := s.store.AccessFor(req.PrincipalID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeUnavailable(w, "reading an access profile", err)
+			return
+		} else if err != nil {
 			issues = append(issues, policy.Issue{Field: "principal_id", Message: "no provisioned user has this subject; provision the user first"})
 		}
 	case store.PrincipalGroup:
@@ -612,29 +657,147 @@ func writeEscalation(w http.ResponseWriter, issues policy.Issues, decision polic
 // errLastAdmin reports a change that would leave no enabled administrator.
 var errLastAdmin = errors.New("this is the last enabled administrator; promote another administrator first")
 
-// wouldRemoveLastAdmin reports whether demoting, suspending or deleting
-// target leaves no enabled administrator. The acting administrator and,
-// in local sign-in mode, the unprovisioned bootstrap administrator count.
-func (s *Server) wouldRemoveLastAdmin(r *http.Request, target string) bool {
-	current, err := s.store.AccessFor(target)
-	if err != nil || current.Role != auth.RoleAdmin || current.Disabled {
-		return false
-	}
-	caller := principal(r)
-	if caller.Subject != target && slices.Contains(caller.Roles, auth.RoleAdmin) && !caller.Disabled {
-		return false
-	}
-	for _, access := range s.store.UserAccess() {
-		if access.Subject != target && access.Role == auth.RoleAdmin && !access.Disabled {
-			return false
-		}
-	}
-	if localAccountsEnabled() && target != bootstrapUsername() {
-		if _, err := s.store.AccessFor(bootstrapUsername()); err != nil {
-			if role := os.Getenv("KIONGA_LOCAL_ROLE"); role == "" || role == auth.RoleAdmin {
-				return false
+// errMaybeLastAdmin reports the same about someone whose role only the
+// identity provider knows.
+var errMaybeLastAdmin = errors.New("no administrator with an access profile would remain, and this person has no profile, so they may be an administrator through the identity provider; give someone an administrator profile first")
+
+// errLastLogin reports a change after which every administrator that is left
+// has no way to sign in.
+var errLastLogin = errors.New("no administrator who can sign in would remain; first make sure that another administrator has a local password")
+
+// profileChange is a change to an access profile, or the removal of a local
+// password, that is about to be written.
+type profileChange struct {
+	caller auth.Principal
+	// target is whose profile changes, spelled as the store does.
+	target string
+	// removes says that target will not be an enabled administrator
+	// afterwards.
+	removes bool
+	// removesPassword says that target loses their local password and keeps
+	// their profile.
+	removesPassword bool
+	// signedInAsUser says that the identity provider has just signed target in
+	// without making them an administrator.
+	signedInAsUser bool
+}
+
+// administratorCheck decides on a change to an access profile, or on the
+// removal of a local password, while no other such change can be made.
+//
+// It refuses a caller whose own access changed after they signed in: of two
+// administrators who take each other's access away, the second no longer has
+// the access they are using.
+//
+// It then refuses to take the administrator role away from anyone while the
+// gateway knows no administrator who keeps it, unless it knows that target is
+// not one. Who asks makes no difference. These are known administrators, all
+// as stored now:
+//   - everyone with an enabled administrator profile;
+//   - the local bootstrap administrator while they have no profile, since
+//     their role then comes from the gateway's settings;
+//   - the caller while they have no profile, if their sign-in makes them an
+//     administrator. An identity-provider administrator is only known to the
+//     gateway while they are making a request.
+//
+// With single sign-on, anyone without a profile may therefore be an
+// administrator that the gateway does not know.
+//
+// Without single sign-on a password is the only way in. An administrator then
+// remains only if they also have a local password. The bootstrap account signs
+// in with the password from the settings, so it needs no other. With single
+// sign-on the identity provider signs people in, whatever passwords are
+// stored, so a password does not matter and may always be removed.
+//
+// A profile that does not decode is neither: it makes nobody an
+// administrator, and nobody someone without a profile.
+func administratorCheck(change profileChange) store.AccessCheck {
+	return func(profiles store.StoredProfiles) error {
+		stored := map[string]api.UserAccess{}
+		for _, access := range profiles.Access {
+			// The first record of a subject is the one that sign-in finds.
+			if _, seen := stored[access.Subject]; !seen {
+				stored[access.Subject] = access
 			}
 		}
+		unreadable := func(subject string) bool { return slices.Contains(profiles.Unreadable, subject) }
+		caller, target := change.caller, change.target
+		if unreadable(caller.Subject) || unreadable(target) {
+			return store.ErrUnavailable
+		}
+		own, provisioned := stored[caller.Subject]
+		if provisioned && (own.Disabled || !slices.Contains(caller.Roles, own.Role)) || !provisioned && caller.Provisioned {
+			return store.ErrAccessWithdrawn
+		}
+		if !change.removes && !change.removesPassword {
+			return nil
+		}
+		administrator := func(subject string) bool {
+			if access, ok := stored[subject]; ok {
+				return access.Role == auth.RoleAdmin && !access.Disabled
+			}
+			if unreadable(subject) {
+				return false
+			}
+			if subject == bootstrapUsername() && bootstrapIsAdministrator() {
+				return true
+			}
+			return subject != "" && subject == caller.Subject && slices.Contains(caller.Roles, auth.RoleAdmin) && !caller.Disabled
+		}
+		singleSignOn := os.Getenv("OIDC_ISSUER") != ""
+		canSignIn := func(subject string) bool {
+			return singleSignOn || subject == bootstrapUsername() || slices.Contains(profiles.Passwords, subject)
+		}
+		refused := errLastAdmin
+		switch {
+		case change.removesPassword:
+			// These people do not sign in with it, or are no administrators.
+			if singleSignOn || target == bootstrapUsername() || !administrator(target) || !canSignIn(target) {
+				return nil
+			}
+			refused = errLastLogin
+		case !administrator(target):
+			_, hasProfile := stored[target]
+			if hasProfile || change.signedInAsUser || !singleSignOn {
+				return nil
+			}
+			refused = errMaybeLastAdmin
+		}
+		others := []string{bootstrapUsername(), caller.Subject}
+		for subject := range stored {
+			others = append(others, subject)
+		}
+		for _, subject := range others {
+			if subject == target || !administrator(subject) {
+				continue
+			}
+			if canSignIn(subject) {
+				return nil
+			}
+			refused = errLastLogin
+		}
+		return refused
 	}
-	return true
+}
+
+// bootstrapIsAdministrator reports whether the local bootstrap account can
+// sign in as an administrator while it has no profile. Next to single sign-on
+// it exists only with a password of its own.
+func bootstrapIsAdministrator() bool {
+	role := os.Getenv("KIONGA_LOCAL_ROLE")
+	return localAccountsEnabled() && (role == "" || role == auth.RoleAdmin) &&
+		(os.Getenv("OIDC_ISSUER") == "" || os.Getenv("KIONGA_LOCAL_PASSWORD") != "")
+}
+
+// writeAccessError answers a change to an access profile that was refused or
+// failed.
+func writeAccessError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errLastAdmin), errors.Is(err, errMaybeLastAdmin), errors.Is(err, errLastLogin):
+		writeError(w, http.StatusConflict, "last_admin", err.Error())
+	case errors.Is(err, store.ErrAccessWithdrawn):
+		writeError(w, http.StatusForbidden, "access_withdrawn", err.Error())
+	default:
+		writeMutation(w, struct{}{}, err, http.StatusOK)
+	}
 }

@@ -9,6 +9,26 @@ import {
   type RecordData,
 } from "@/features/operations/shared";
 /** Account credentials stay server-side; imports use the normal, authorized project APIs. */
+/** "owner/name" of a repository on GitHub, the same for every address of it: the
+ * gateway also accepts the SSH form, www., a dot after the host, the default port,
+ * escaped letters in HTTPS addresses and more than one slash before the owner.
+ * Empty for any other address: GitHub lists none of those, so none can match. */
+export function githubName(address: string) {
+  try {
+    const ssh = /^git@([^:/]+):(.*)$/.exec(address.trim());
+    const url = new URL(ssh ? `https://${ssh[1]}/` : address.trim());
+    // The host as it is written. URL reads "ｇithub.com" as github.com, the gateway
+    // and SSH do not.
+    const host = ssh ? ssh[1] : /^https?:\/\/(?:[^/@]*@)?([^/:]+)/i.exec(address.trim())?.[1] || "";
+    if (url.port || !/^(www\.)?github\.com\.?$/i.test(host)) return "";
+    // SSH sends the path as it is written, so %6D is no letter there.
+    const path = ssh ? ssh[2] : decodeURIComponent(url.pathname);
+    return path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 export function GitHubConnection({ canImport }: { canImport: boolean }) {
   const account = useResource<RecordData>("/api/v1/settings/github");
   const repositories = useResource(
@@ -50,18 +70,12 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
       const existing = await request<RecordData[] | { items: RecordData[] }>(
         "/api/v1/projects",
       );
-      const normalize = (value: string) =>
-        value
-          .replace(/\/$/, "")
-          .replace(/\.git$/, "")
-          .toLowerCase();
       for (const repository of repositories.data?.items || []) {
         if (!selected.includes(repository.id)) continue;
         try {
+          const name = githubName(repository.html_url);
           const project = items(existing).find(
-            (item) =>
-              normalize(item.repository?.url || "") ===
-              normalize(repository.html_url),
+            (item) => name && githubName(item.repository?.url || "") === name,
           );
           if (project)
             await request(
@@ -69,7 +83,10 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
               {
                 method: "PUT",
                 body: {
-                  url: repository.html_url,
+                  // Whoever saved the SSH address clones with it.
+                  url: project.repository.url.startsWith("git@")
+                    ? project.repository.url
+                    : repository.html_url,
                   default_branch: repository.default_branch,
                 },
               },

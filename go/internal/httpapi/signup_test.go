@@ -59,11 +59,11 @@ func TestApprovalSignupFilesOneRequest(t *testing.T) {
 	if err != nil || outcome != SignupRequested {
 		t.Fatalf("first sign-in = %s, %v; want requested", outcome, err)
 	}
-	requests := repository.AccessRequestsFor("CgNuZXcSBmdpdGh1Yg")
+	requests, _ := repository.AccessRequestsFor("CgNuZXcSBmdpdGh1Yg")
 	if len(requests) != 1 || requests[0].Status != "pending" || requests[0].Reason != "Signed up with github" || requests[0].Email != "new@example.com" {
 		t.Fatalf("requests = %+v", requests)
 	}
-	if len(repository.UserAccess()) != 0 {
+	if profiles, _ := repository.UserAccess(); len(profiles) != 0 {
 		t.Fatal("approval mode must not grant anything before review")
 	}
 	// Every later sign-in is a no-op, including after a rejection.
@@ -73,7 +73,8 @@ func TestApprovalSignupFilesOneRequest(t *testing.T) {
 	if _, err := repository.ReviewAccessRequest(requests[0].ID, api.ReviewAccessRequest{Status: "rejected"}, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if outcome, _ := policy.SignUp(repository, newcomer("github")); outcome != SignupSkipped || len(repository.AccessRequestsFor("CgNuZXcSBmdpdGh1Yg")) != 1 {
+	outcome, _ = policy.SignUp(repository, newcomer("github"))
+	if requests, _ := repository.AccessRequestsFor("CgNuZXcSBmdpdGh1Yg"); outcome != SignupSkipped || len(requests) != 1 {
 		t.Fatalf("a rejected person signing in again must not re-file: %s", outcome)
 	}
 }
@@ -123,7 +124,9 @@ func TestSignupSkipsDirectoryRolesAndOffMode(t *testing.T) {
 			t.Errorf("%s: %s, %v; want skipped", name, outcome, err)
 		}
 	}
-	if len(repository.UserAccess()) != 0 || len(repository.AccessRequests()) != 0 {
+	profiles, _ := repository.UserAccess()
+	requests, _ := repository.AccessRequests()
+	if len(profiles) != 0 || len(requests) != 0 {
 		t.Fatal("skipped sign-ups must not write anything")
 	}
 }

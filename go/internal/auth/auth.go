@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/kiongahq/platform/internal/store"
 )
 
 // Platform roles, most to least privileged. "service" is the machine identity
@@ -51,6 +53,12 @@ type Principal struct {
 	Disabled           bool
 	Provisioned        bool
 	Credential         string
+	// OwnerRoles are the current roles of the person who owns an API token,
+	// set when they have an access profile. Allowed and the role baselines
+	// use them as an upper limit; they never add to what the token may do.
+	OwnerRoles []string
+	// TokenID is the verified API token's record, set only for that credential.
+	TokenID string
 }
 
 type contextKey struct{}
@@ -185,15 +193,38 @@ func RBAC(next http.Handler) http.Handler {
 	return RBACWithResolver(next, nil)
 }
 
-// AccessResolver returns the administrator-managed access profile for a
-// subject. A missing profile is deny-by-default for normal users.
-type AccessResolver func(string) (roles, services, projectIDs []string, disabled bool, ok bool)
+// AccessResolver returns the administrator-managed access profile of a
+// principal's subject. A missing profile is deny-by-default for normal users.
+// ok is false only when the subject certainly has no profile; a profile that
+// could not be read is an error, and the request is refused.
+type AccessResolver func(Principal) (roles, services, projectIDs []string, disabled bool, ok bool, err error)
+
+// ErrTokenWithdrawn is what an AccessResolver returns for an API token that was
+// revoked, together with its owner's profile, after the request presented it.
+var ErrTokenWithdrawn = errors.New("the API token was revoked")
+
+func denyUnresolved(w http.ResponseWriter, err error) {
+	w.Header().Set("Cache-Control", "no-store")
+	if errors.Is(err, ErrTokenWithdrawn) {
+		deny(w, http.StatusUnauthorized, "invalid API token")
+		return
+	}
+	log.Printf("access: checking the caller's access failed, refusing the request: %q", err.Error())
+	deny(w, http.StatusServiceUnavailable, "could not check your access, try again")
+}
 
 func RBACWithResolver(next http.Handler, resolve AccessResolver) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		if (!strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/workspaces/")) || path == "/api/v1/health" || path == "/api/v1/ready" || path == "/api/v1/site" || path == "/api/openapi.json" {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if publicRead(r.Method, path) {
+			// Open to everyone, so nobody's access is looked up and a failed
+			// lookup cannot close it. The role of whoever sent the request is
+			// unchecked here and must not reach the handler.
+			next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), Principal{})))
 			return
 		}
 		principal, ok := PrincipalFrom(r.Context())
@@ -212,11 +243,16 @@ func RBACWithResolver(next http.Handler, resolve AccessResolver) http.Handler {
 		}
 		if resolve != nil && principal.Credential == "api_token" {
 			// A token never outlives or outreaches its owner: re-read the
-			// owner's profile on every request so suspension and removed
-			// services apply immediately. Owners without a profile are
-			// identity-provider administrators; their token keeps its own
-			// scopes (removing a profile revokes the subject's tokens).
-			if roles, services, _, disabled, found := resolve(principal.Subject); found {
+			// owner's profile on every request so suspension, removed
+			// services and a changed role apply immediately. Owners without a
+			// profile are identity-provider administrators; their token keeps
+			// its own scopes (removing a profile revokes the subject's tokens).
+			roles, services, _, disabled, found, err := resolve(principal)
+			if err != nil {
+				denyUnresolved(w, err)
+				return
+			}
+			if found {
 				if disabled {
 					deny(w, http.StatusForbidden, "the owner of this API token is suspended")
 					return
@@ -224,11 +260,18 @@ func RBACWithResolver(next http.Handler, resolve AccessResolver) http.Handler {
 				if !slices.Contains(roles, RoleAdmin) && !slices.Contains(roles, RoleOperator) {
 					principal.Services = intersect(principal.Services, services)
 				}
+				// Never nil here: a profile that names no role permits nothing.
+				principal.OwnerRoles = append([]string{}, roles...)
 				r = r.WithContext(WithPrincipal(r.Context(), principal))
 			}
 		}
 		if resolve != nil && principal.Subject != "" && !hasRole(principal, RoleService) && principal.Credential != "api_token" {
-			if roles, services, projectIDs, disabled, found := resolve(principal.Subject); found {
+			roles, services, projectIDs, disabled, found, err := resolve(principal)
+			if err != nil {
+				denyUnresolved(w, err)
+				return
+			}
+			if found {
 				principal.Roles, principal.Services, principal.ProjectIDs = roles, services, projectIDs
 				principal.Disabled, principal.Provisioned = disabled, true
 				r = r.WithContext(WithPrincipal(r.Context(), principal))
@@ -282,6 +325,12 @@ func (v *Verifier) verifyClaims(ctx context.Context, raw string) (*Claims, error
 	}, options...)
 	if err != nil || !token.Valid {
 		return nil, errors.New("token validation failed")
+	}
+	// Profiles are stored without surrounding spaces. Such a subject would
+	// never be found suspended, and must not be taken for the person whose
+	// name is left when the spaces go.
+	if claims.Subject != store.CanonicalSubject(claims.Subject) {
+		return nil, errors.New("subject starts or ends with a space")
 	}
 	if v.config.SingleTenantIssuer && claims.Tenant == "" {
 		claims.Tenant = v.config.Tenant
@@ -397,7 +446,7 @@ func (v *Verifier) refresh(ctx context.Context) error {
 var engineerWrite = []string{
 	"/api/v1/projects", "/api/v1/pipelines", "/api/v1/models", "/api/v1/agents", "/api/v1/agent-designs", "/api/v1/agent-versions", "/api/v1/agent-evaluations", "/api/v1/agent-approvals", "/api/v1/agent-definitions", "/api/v1/agent-teams", "/api/v1/team-runs", "/api/v1/langflow-workspaces", "/api/v1/langflow-snapshots", "/api/v1/knowledge-bases", "/api/v1/rags", "/api/v1/agent-api-connections",
 	"/api/v1/tools", "/api/v1/features", "/api/v1/traces", "/api/v1/functions", "/api/v1/applications",
-	"/api/v1/realtime",
+	"/api/v1/realtime", "/api/v1/datasets",
 }
 
 // serviceWrite lists the reporting paths in-platform services need: session
@@ -410,12 +459,21 @@ var serviceWrite = []string{
 var userWrite = []string{
 	"/api/v1/projects", "/api/v1/pipelines", "/api/v1/models", "/api/v1/agent-designs", "/api/v1/agent-versions", "/api/v1/agent-evaluations", "/api/v1/agent-approvals", "/api/v1/agent-definitions", "/api/v1/agent-teams", "/api/v1/team-runs", "/api/v1/agents", "/api/v1/langflow-workspaces", "/api/v1/knowledge-bases", "/api/v1/rags", "/api/v1/agent-api-connections",
 	"/api/v1/tools", "/api/v1/features", "/api/v1/traces", "/api/v1/functions", "/api/v1/applications",
-	"/api/v1/realtime",
+	"/api/v1/realtime", "/api/v1/datasets",
 }
 
 func Allowed(principal Principal, method, path string) bool {
 	if principal.Disabled {
 		return false
+	}
+	if principal.OwnerRoles != nil {
+		// An API token needs both its own scopes and its owner's role to
+		// allow the request.
+		owner := principal
+		owner.Roles, owner.OwnerRoles = principal.OwnerRoles, nil
+		if !Allowed(owner, method, path) {
+			return false
+		}
 	}
 	if (strings.HasPrefix(path, "/api/v1/rags") || strings.HasPrefix(path, "/api/v1/agent-designs") || strings.HasPrefix(path, "/api/v1/agent-versions") || strings.HasPrefix(path, "/api/v1/agent-evaluations") || strings.HasPrefix(path, "/api/v1/agent-approvals") || strings.HasPrefix(path, "/api/v1/agent-definitions") || strings.HasPrefix(path, "/api/v1/agent-teams") || strings.HasPrefix(path, "/api/v1/team-runs")) && hasRole(principal, RoleService) {
 		return false
@@ -443,7 +501,7 @@ func Allowed(principal Principal, method, path string) bool {
 	if strings.HasPrefix(path, "/api/v1/editorial/") {
 		return principal.Subject != "" && !hasRole(principal, RoleService) && principal.Credential != "api_token"
 	}
-	if method == http.MethodGet && (path == "/api/v1/blogs" || strings.HasPrefix(path, "/api/v1/blogs/")) {
+	if publicRead(method, path) {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/v1/settings/") {
@@ -490,6 +548,11 @@ func Allowed(principal Principal, method, path string) bool {
 	return false
 }
 
+// publicRead reports the API reads that need no identity: published articles.
+func publicRead(method, path string) bool {
+	return method == http.MethodGet && (path == "/api/v1/blogs" || strings.HasPrefix(path, "/api/v1/blogs/"))
+}
+
 func machineReportingPath(path string) bool {
 	return path == "/api/v1/traces" ||
 		(strings.HasPrefix(path, "/api/v1/pipelines/runs/") && (strings.HasSuffix(path, "/steps") || strings.HasSuffix(path, "/logs"))) ||
@@ -517,6 +580,9 @@ func hasService(services []string, expected string) bool {
 	}
 	return false
 }
+
+// ServiceForPath names the service a user needs for a path, "" when none.
+func ServiceForPath(path string) string { return serviceForPath(path) }
 
 func serviceForPath(path string) string {
 	switch {

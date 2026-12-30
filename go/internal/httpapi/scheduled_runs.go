@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"time"
@@ -37,17 +38,19 @@ func ownerPrincipal(data store.Repository, owner string) (auth.Principal, error)
 	if owner == "" {
 		return auth.Principal{}, errors.New("schedule has no owner; save the definition again to claim it")
 	}
-	if access, err := data.AccessFor(owner); err == nil {
+	access, err := data.AccessFor(owner)
+	if err == nil {
 		if access.Disabled {
 			return auth.Principal{}, errors.New("schedule owner " + owner + " is suspended")
 		}
 		return auth.Principal{Subject: owner, Roles: []string{access.Role}, Services: access.Services, ProjectIDs: access.ProjectIDs, Provisioned: true}, nil
 	}
-	bootstrap := os.Getenv("KIONGA_LOCAL_USERNAME")
-	if bootstrap == "" {
-		bootstrap = "admin"
+	if !errors.Is(err, store.ErrNotFound) {
+		// The profile may suspend or limit the owner, so nobody else's access
+		// stands in for it, least of all the local administrator's.
+		return auth.Principal{}, fmt.Errorf("%w: the access of schedule owner %s: %w", store.ErrUnavailable, owner, err)
 	}
-	if localAccountsEnabled() && owner == bootstrap {
+	if localAccountsEnabled() && owner == bootstrapUsername() {
 		role := os.Getenv("KIONGA_LOCAL_ROLE")
 		if role == "" {
 			role = auth.RoleAdmin

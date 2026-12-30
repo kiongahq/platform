@@ -1,13 +1,16 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -59,6 +62,9 @@ type agentVersion struct {
 	Evaluation      *versionEvaluation `json:"evaluation,omitempty"`
 	// Subflows embeds every nested version, pinned at publish time.
 	Subflows map[string]resolvedFlow `json:"subflows,omitempty"`
+	// Output is the reply rule version runs and evaluations check. It is not
+	// part of the artifact contract, so deployVersion leaves it out.
+	Output *outputRequirement `json:"output,omitempty"`
 }
 
 type fixtureCase struct {
@@ -91,7 +97,14 @@ func (s *Server) designerComponents(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) designerTemplates(w http.ResponseWriter, _ *http.Request) {
-	items := agentgraph.Templates()
+	type starter struct {
+		agentgraph.Template
+		Output *outputRequirement `json:"output,omitempty"`
+	}
+	items := []starter{}
+	for _, item := range agentgraph.Templates() {
+		items = append(items, starter{Template: item, Output: templateOutputs[item.ID]})
+	}
 	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 }
 
@@ -121,11 +134,19 @@ func (s *Server) resourceCheckerFor(value auth.Principal, projectID string) agen
 				}
 			}
 		case "knowledge_base":
+			if localGrant.MatchString(id) {
+				_, _, ok := s.localKnowledge(value, projectID, id)
+				return ok
+			}
 			base, err := store.GetDoc[knowledgeBase](s.store, knowledgeKind, id)
 			return err == nil && base.ProjectID == projectID
 		case "dataset":
 			dataset, err := store.GetDoc[projectDataset](s.store, datasetKind, id)
-			return err == nil && dataset.ProjectID == projectID
+			if err != nil || dataset.ProjectID != projectID {
+				return false
+			}
+			visible, _ := s.datasetAccess(newAuthorizer(s.store, value, policy.Context{Time: time.Now().UTC(), Background: true}), dataset)
+			return visible
 		case "connection":
 			connection, err := store.GetDoc[agentAPIConnection](s.store, agentConnectionKind, id)
 			return err == nil && connection.ProjectID == projectID
@@ -197,7 +218,11 @@ func (s *Server) designVersions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "design not found")
 		return
 	}
-	items := versionsOf(s.store, design.ID)
+	items, err := versionsOf(s.store, design.ID)
+	if err != nil {
+		writeUnreadable(w, "versions_unavailable", "The published versions of this design could not be read. Try again.", err)
+		return
+	}
 	deployments := map[string][]api.Agent{}
 	for _, agent := range s.authorizerFor(r).visibleAgents(filterAgents(s.store.Agents(), allowedProjectIDs(s.store, principal(r)))) {
 		if agent.GraphModule == nativeGraphModule && agent.SnapshotID != "" {
@@ -247,15 +272,66 @@ func (s *Server) projectVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
 }
 
-func versionsOf(docs store.Documents, designID string) []agentVersion {
-	items := []agentVersion{}
-	for _, item := range store.ListDocs[agentVersion](docs, agentVersionKind) {
-		if item.DesignID == designID {
-			items = append(items, item)
-		}
+// allDocuments is the store, or a transaction in it.
+type allDocuments interface {
+	AllDocuments(kind string) ([]json.RawMessage, error)
+}
+
+// docsOfDesign returns every document of a kind that belongs to a design, or
+// an error when one may be missing, so that a failed read is never taken for
+// "none". A damaged document of another design does not matter here.
+func docsOfDesign[T any](docs allDocuments, kind, designID string) ([]T, error) {
+	rows, err := docs.AllDocuments(kind)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Version > items[j].Version })
-	return items
+	items := []T{}
+	for _, raw := range rows {
+		var owner struct {
+			DesignID string `json:"design_id"`
+		}
+		if err := json.Unmarshal(raw, &owner); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", kind, err)
+		}
+		if owner.DesignID != designID {
+			continue
+		}
+		var item T
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, fmt.Errorf("decode %s of %s: %w", kind, designID, err)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// writeUnreadable reports a failed read as retryable. The cause goes to the
+// log, not to the caller.
+func writeUnreadable(w http.ResponseWriter, code, message string, err error) {
+	log.Printf("agent designer: %s: %v", code, err)
+	writeError(w, http.StatusServiceUnavailable, code, message)
+}
+
+// writeStoreFailure reports a change that could not be saved. The cause goes
+// to the log, not to the caller.
+func writeStoreFailure(w http.ResponseWriter, code, message string, err error) {
+	log.Printf("agent designer: %s: %v", code, err)
+	writeError(w, http.StatusInternalServerError, code, message)
+}
+
+// versionsOf returns every version of a design, the highest number first.
+func versionsOf(docs allDocuments, designID string) ([]agentVersion, error) {
+	items, err := docsOfDesign[agentVersion](docs, agentVersionKind, designID)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Version != items[j].Version {
+			return items[i].Version > items[j].Version
+		}
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+	return items, nil
 }
 
 func (s *Server) ownedVersion(r *http.Request) (agentVersion, bool) {
@@ -324,53 +400,122 @@ func (s *Server) publishDesign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "publish_failed", err.Error())
 		return
 	}
-	var evaluation *versionEvaluation
-	if req.EvaluationID != "" {
-		result, err := store.GetDoc[agentEvaluation](s.store, agentEvaluationKind, req.EvaluationID)
-		if err != nil || result.DesignID != design.ID {
-			writeError(w, 404, "not_found", "evaluation not found")
-			return
-		}
-		if result.Status != "completed" || result.ContentSHA256 != hash {
-			writeError(w, 422, "quality_gate_failed", "The evaluation must be completed and must have evaluated exactly this graph.")
-			return
-		}
-		if !result.Passed {
-			writeError(w, 422, "quality_gate_failed", fmt.Sprintf("The evaluation passed %.0f%% of cases; the gate requires %.0f%%.", result.PassRate*100, result.Gate*100))
-			return
-		}
-		evaluation = &versionEvaluation{ID: result.ID, PassRate: result.PassRate, Cases: len(result.Cases), Gate: result.Gate, Passed: true}
-	}
-	for _, existing := range versionsOf(s.store, design.ID) {
-		// The same graph can be published later with a passing evaluation.
-		// Preserve immutable artifacts and deduplicate retries of the same gate.
-		if existing.ContentSHA256 == hash && (evaluation == nil || (existing.Evaluation != nil && existing.Evaluation.ID == evaluation.ID)) {
-			writeJSON(w, 200, existing)
-			return
-		}
-	}
-	id, err := newOpaqueID("agv-")
-	if err != nil {
-		writeError(w, 500, "publish_failed", err.Error())
-		return
-	}
-	next := 1
-	if existing := versionsOf(s.store, design.ID); len(existing) > 0 {
-		next = existing[0].Version + 1
-	}
-	item := agentVersion{ArtifactVersion: 1, ID: id, DesignID: design.ID, ProjectID: design.ProjectID, Version: next, ContentSHA256: hash,
+	item := agentVersion{ArtifactVersion: 1, DesignID: design.ID, ProjectID: design.ProjectID, ContentSHA256: hash,
 		RegistryVersion: agentgraph.Default().Version, Graph: graph, SourceRevision: revision, Author: principal(r).Subject,
-		CreatedAt: time.Now().UTC(), Notes: strings.TrimSpace(req.Notes), Runtime: versionRuntime{GraphModule: nativeGraphModule, Image: nativeAgentImage()}, Evaluation: evaluation}
+		CreatedAt: time.Now().UTC(), Notes: strings.TrimSpace(req.Notes), Runtime: versionRuntime{GraphModule: nativeGraphModule, Image: nativeAgentImage()}, Output: design.Output}
 	if len(flows) > 0 {
 		item.Subflows = flows
 	}
-	saved, err := store.UpdateDoc(s.store, agentVersionKind, id, func(_ agentVersion, exists bool) (agentVersion, error) {
-		if exists {
-			return agentVersion{}, store.ErrConflict
+	ctx, cancel := context.WithTimeout(r.Context(), designStoreTimeout)
+	defer cancel()
+	saved, created, err := s.storeVersion(ctx, item, req.EvaluationID, actor(r))
+	var refused *publishRefusal
+	switch {
+	case err == nil && created:
+		writeJSON(w, 201, saved)
+	case err == nil:
+		writeJSON(w, 200, saved)
+	case errors.As(err, &refused):
+		writeError(w, refused.status, refused.code, refused.message)
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, 409, "conflict", err.Error())
+	case errors.Is(err, store.ErrCommitUncertain):
+		writeUnreadable(w, "publish_unconfirmed", "The version may or may not have been saved. Publish again: if it was saved, you get that version.", err)
+	default:
+		writeUnreadable(w, "versions_unavailable", "The versions of this design could not be read or saved, so nothing was published. Try again.", err)
+	}
+}
+
+// designStoreTimeout bounds how long publishing and retention wait for the
+// store, including for each other. PostgreSQL gets up to five seconds more to
+// undo a transaction that failed. Together that is below the server's write
+// timeout, so the caller still gets the answer.
+const designStoreTimeout = 10 * time.Second
+
+// publishRefusal says why an evaluation cannot vouch for a version.
+type publishRefusal struct {
+	status        int
+	code, message string
+}
+
+func (e *publishRefusal) Error() string { return e.message }
+
+// passingEvaluation returns what a version records of the evaluation that
+// approved it, or a refusal. The evaluation stays while the transaction is
+// open: retention deletes evaluations in a transaction of the same design.
+func passingEvaluation(tx store.DesignTx, item agentVersion, id string) (*versionEvaluation, error) {
+	raw, err := tx.GetDocument(agentEvaluationKind, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	var result agentEvaluation
+	if err != nil || json.Unmarshal(raw, &result) != nil || result.DesignID != item.DesignID {
+		return nil, &publishRefusal{404, "not_found", "evaluation not found"}
+	}
+	failed := func(message string) error { return &publishRefusal{422, "quality_gate_failed", message} }
+	switch {
+	case result.Status != "completed" || !result.covers(item.ContentSHA256, item.Output):
+		return nil, failed("The evaluation must be completed and must have evaluated exactly this graph and its required output.")
+	case result.missedFormat():
+		return nil, failed(missedFormatMessage)
+	case !result.Passed:
+		return nil, failed(fmt.Sprintf("The evaluation passed %.0f%% of cases; the gate requires %.0f%%.", result.PassRate*100, result.Gate*100))
+	}
+	return &versionEvaluation{ID: result.ID, PassRate: result.PassRate, Cases: len(result.Cases), Gate: result.Gate, Passed: true}, nil
+}
+
+// storeVersion saves item as the design's next version, or returns the
+// version that already holds the same behavior and evaluation. The checks of
+// the evaluation, the choice of the number and the write are one transaction
+// of the design. A gateway of an earlier release does not take part in it, so
+// the ID also comes from the design and the version number: of two publishes
+// racing for one number, one is stored; the other looks again. Older versions
+// have random IDs that cannot collide, so nothing is saved unless every
+// version was read.
+func (s *Server) storeVersion(ctx context.Context, item agentVersion, evaluationID, actorName string) (saved agentVersion, created bool, err error) {
+	err = s.store.WithDesign(ctx, item.DesignID, func(tx store.DesignTx) error {
+		if evaluationID != "" {
+			evaluation, err := passingEvaluation(tx, item, evaluationID)
+			if err != nil {
+				return err
+			}
+			item.Evaluation = evaluation
 		}
-		return item, nil
-	}, "agent_version.published", actor(r))
-	writeMutation(w, saved, err, 201)
+		for attempt := 0; attempt < 10; attempt++ {
+			versions, err := versionsOf(tx, item.DesignID)
+			if err != nil {
+				return err
+			}
+			item.Version = 1
+			if len(versions) > 0 {
+				item.Version = versions[0].Version + 1
+			}
+			// The same graph can be published later with a passing evaluation.
+			// Published versions never change, so that is a new version; a retry
+			// with the same evaluation is not. The lowest number that matches
+			// wins, so a request gets the same answer after later versions exist.
+			for _, existing := range slices.Backward(versions) {
+				if existing.ContentSHA256 == item.ContentSHA256 && existing.Output.equal(item.Output) &&
+					(item.Evaluation == nil || (existing.Evaluation != nil && existing.Evaluation.ID == item.Evaluation.ID)) {
+					saved = existing
+					return nil
+				}
+			}
+			item.ID = "agv-" + hashToken(fmt.Sprintf("%s v%d", item.DesignID, item.Version))[:24]
+			saved, err = store.UpdateDoc(tx, agentVersionKind, item.ID, func(_ agentVersion, exists bool) (agentVersion, error) {
+				if exists {
+					return agentVersion{}, store.ErrConflict
+				}
+				return item, nil
+			}, "agent_version.published", actorName)
+			if !errors.Is(err, store.ErrConflict) {
+				created = err == nil
+				return err
+			}
+		}
+		return store.ErrConflict
+	})
+	return saved, created, err
 }
 
 func designDeploymentBlocker() string {
@@ -396,9 +541,9 @@ type deployVersionRequest struct {
 	RequireEvaluation bool                `json:"require_evaluation"`
 }
 
-// deployVersion creates a managed agent from an immutable version. Deploying
-// an earlier version is the rollback path; canary weights use the existing
-// agent traffic API.
+// deployVersion creates a managed agent from an immutable version. Every
+// deployment is a new agent with its own ID: deploying an earlier version
+// neither replaces a running agent nor moves its callers.
 func (s *Server) deployVersion(w http.ResponseWriter, r *http.Request) {
 	version, ok := s.ownedVersion(r)
 	if !ok {
@@ -438,6 +583,13 @@ func (s *Server) deployVersion(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, map[string]any{"error": "graph_not_runnable", "message": "A resource this version uses is no longer available to the project.", "issues": issues})
 		return
 	}
+	if len(localRefs(version.Graph, flowGraphs(version.Subflows))) > 0 {
+		// Everyone who can call a deployed agent reads its replies and traces,
+		// including people who may not search the index it quotes.
+		writeError(w, 422, "local_knowledge_not_deployable", "This version searches a local knowledge index, and a deployed agent would show its passages to people who may not search it. Run the version in the designer, or use a Qdrant or pgvector knowledge base.")
+		return
+	}
+	version.Output = nil // not in the artifact contract; see agent_design_output.go
 	artifact, err := json.Marshal(version)
 	if err != nil {
 		writeError(w, 500, "deploy_failed", err.Error())
@@ -454,7 +606,7 @@ func (s *Server) deployVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := enforceAgentResources(s.store, principal(r), request); err != nil {
-		writeError(w, 403, "resource_not_provisioned", err.Error())
+		writeOverGrant(w, "resource_not_provisioned", err)
 		return
 	}
 	if !s.requireResource(w, r, policy.AgentDeploy, policy.AgentResource(request.ProjectID, "*")) {
@@ -488,7 +640,7 @@ func (s *Server) runVersion(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	req.StopAfter = ""
+	req.StopAfter, req.output = "", version.Output
 	run, status, err := s.startDesignRun(r, design, version.Graph, version.SourceRevision, req, "version", version.ID, "")
 	if err != nil {
 		writeRunError(w, status, err)
@@ -541,7 +693,11 @@ func (s *Server) saveDesignFixtures(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "revision_conflict", "Test cases changed elsewhere; reload before saving.")
 		return
 	}
-	writeMutation(w, saved, err, 200)
+	if err != nil {
+		writeStoreFailure(w, "save_failed", "The test cases could not be saved. Try again.", err)
+		return
+	}
+	writeJSON(w, 200, saved)
 }
 
 func validateFixtureCases(cases []fixtureCase) []string {
@@ -634,7 +790,7 @@ func (s *Server) designerOverview(w http.ResponseWriter, r *http.Request) {
 		p95 = percentile(durations, 0.95)
 	}
 	writeJSON(w, 200, map[string]any{"window_hours": hours, "designs": designs, "versions": versions, "deployments": deployments,
-		"runs": runs, "success_rate": successRate, "p95_latency_ms": p95, "cost_usd": math.Round(cost*1e6) / 1e6})
+		"runs": runs, "success_rate": successRate, "p95_latency_ms": p95, "cost_usd": math.Round(cost*1e6) / 1e6, "deployment_blocker": designDeploymentBlocker()})
 }
 
 // percentile uses the nearest-rank method.

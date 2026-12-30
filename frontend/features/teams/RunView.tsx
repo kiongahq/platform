@@ -24,6 +24,10 @@ import {
   issueText,
   messageFeed,
   messageTargets,
+  messagesClosed,
+  resultLabel,
+  runEnds,
+  noSourceRead,
   sandboxNotice,
   tokens,
   transcriptEntries,
@@ -49,6 +53,19 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
     [notice, setNotice] = useState(""),
     [selected, setSelected] = useState(() => searchParam("worker"));
   const actionEpoch = useRef(0);
+  // Nothing else draws a finished run again, and it can no longer be resumed once its time is up.
+  const ends = runEnds(run),
+    [checkedAt, setCheckedAt] = useState(0);
+  useEffect(() => {
+    const left = ends - Date.now();
+    if (!(left > 0)) return;
+    const timer = setTimeout(() => {
+      setCheckedAt(Date.now());
+      if (Date.now() < ends) return;
+      setDialog((open) => (open?.action === "resume" ? null : open));
+    }, left + 1);
+    return () => clearTimeout(timer);
+  }, [ends, checkedAt]);
   useEffect(() => {
     if (!run) {
       actionEpoch.current++;
@@ -91,7 +108,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
             <RunSummary run={run} workers={workers} />
             {ordinary && run.status === "succeeded" && workers.length === 1 && workers[0].id === run.coordinator_id &&
               <p className="team-banner">Only the coordinator ran. No team member received a task. Check that your model and runner support delegation.</p>}
-            {checked && <CheckProgress judgments={run.judgments} status={run.status} events={events} />}
+            {checked && <CheckProgress failures={run.check_failures} judgments={run.judgments} status={run.status} events={events} />}
             {writable && (canCancel(run) || (ordinary && canResume(run, workers))) && (
               <div className="button-row" id="team-run-actions">
                 {canCancel(run) && <button type="button" className="danger" id="team-run-cancel" onClick={() => setDialog({ action: "cancel" })}>Cancel run</button>}
@@ -104,6 +121,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
                 <h2 id="team-run-report-title">Final report</h2>
                 {coordinator?.display_name && <span className="persona-identity"><Portrait shape={coordinator.avatar} />{coordinator.display_name}</span>}
                 <ReportBody text={report} />
+                {live.connection === "finished" && noSourceRead(run, events) && <p className="team-muted" id="team-run-no-source">No agent read a source in this run. The report rests on the task and on what the model already knows. Check its facts before you use them.</p>}
                 <Speak text={report} voice={coordinator?.voice} avatar={coordinator?.avatar} label="Listen to final report" />
               </section>
             )}
@@ -142,6 +160,7 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
         <ConfirmDialog
           title="Cancel this run"
           confirm="Cancel run"
+          dismiss="Keep running"
           danger
           onClose={() => setDialog(current => current === dialog ? null : current)}
           onConfirm={async () => {
@@ -159,8 +178,11 @@ export function RunView({ id, identity, onBack, pollMs }: { id: string; identity
         <ConfirmDialog
           title="Resume failed workers"
           confirm="Resume"
+          dismiss="Not now"
           onClose={() => setDialog(current => current === dialog ? null : current)}
           onConfirm={async () => {
+            // The computer may have slept past the end of the run.
+            if (!canResume(run, workers)) throw new Error("This run can no longer be resumed. Start a new run to continue.");
             const epoch = actionEpoch.current;
             await runsApi.resume(id);
             if (epoch !== actionEpoch.current) return;
@@ -189,16 +211,6 @@ function RunSummary({ run, workers }: { run: TeamRun; workers: TeamWorker[] }) {
     </dl>
   );
 }
-/** At phone width the metric columns collapse into this line, so nothing needs sideways scrolling. */
-function WorkerCompact({ worker }: { worker: TeamWorker }) {
-  const issue = workerIssue(worker);
-  return (
-    <small className="team-worker-compact">
-      Turns {worker.turns ?? NOT_REPORTED}, tokens {tokens(worker.usage)?.toLocaleString("en") ?? NOT_REPORTED}, time {activeTime(worker) ?? NOT_REPORTED}
-      {issue && <span className="team-text">{issue}</span>}
-    </small>
-  );
-}
 function WorkerTable({ workers, selected, onSelect }: { workers: TeamWorker[]; selected?: string; onSelect: (id: string) => void }) {
   return (
     <div id="team-workers">
@@ -206,7 +218,7 @@ function WorkerTable({ workers, selected, onSelect }: { workers: TeamWorker[]; s
         rows={workers}
         columns={[
           { key: "agent", label: "Worker", render: (row) => <><span className="team-mono">{row.agent}</span>{row.role === "coordinator" && <small>Coordinator</small>}</> },
-          { key: "status", label: "Status", render: (row) => <><Status value={row.status} />{row.status === "waiting_retry" && row.next_attempt_at && <small>Next attempt {formatTime(row.next_attempt_at)}</small>}<WorkerCompact worker={row as TeamWorker} /></> },
+          { key: "status", label: "Status", render: (row) => <><Status value={row.status} />{row.status === "waiting_retry" && row.next_attempt_at && <small>Next attempt {formatTime(row.next_attempt_at)}</small>}</> },
           { key: "turns", label: "Turns", render: (row) => row.turns ?? NOT_REPORTED },
           { key: "tokens", label: "Tokens", render: (row) => tokens(row.usage)?.toLocaleString("en") ?? NOT_REPORTED },
           { key: "time", label: "Time", render: (row) => activeTime(row as TeamWorker) ?? NOT_REPORTED },
@@ -350,7 +362,7 @@ function Transcript({ runId, worker, events, persona, running }: { running: bool
               {entry.result === undefined ? (
                 <p className="team-muted">No result yet.</p>
               ) : (
-                <CodeBlock language={codeView(entry.result).language} format={false} filename={entry.call.status === "error" ? "Error (redacted)" : "Result (redacted)"}>{codeView(entry.result).source}</CodeBlock>
+                <CodeBlock language={codeView(entry.result).language} format={false} filename={resultLabel(entry.result, entry.call.status === "error")}>{codeView(entry.result).source}</CodeBlock>
               )}
             </li>
           ),
@@ -398,6 +410,9 @@ function SendMessage({ run, workers, writable, onSent }: { run: TeamRun; workers
   if (!writable) return null;
   const target = targets.some((worker) => worker.id === to) ? to : targets[0]?.id || "";
   const open = canMessage(run) && !!target;
+  const closed = messagesClosed(run, workers);
+  // Fields that nobody can use only invite a try. Text that was not sent stays, so that it can be copied.
+  if (closed && !text.trim()) return <section className="team-send" id="team-send-message"><h2>Send a message</h2><p className="team-muted">{closed}</p></section>;
   return (
     <form
       className="action-form team-send"
@@ -422,7 +437,7 @@ function SendMessage({ run, workers, writable, onSent }: { run: TeamRun; workers
       }}
     >
       <h2>Send a message</h2>
-      {!open && <p className="team-muted">{run.status === "running" ? "No worker can receive a message." : "This run is not accepting messages."}</p>}
+      {closed && <p className="team-muted">{closed}</p>}
       <div className="field">
         <label htmlFor="team-message-to">To</label>
         <Select id="team-message-to" value={target} disabled={!open || busy} onChange={(event) => setTo(event.target.value)}>
@@ -435,7 +450,7 @@ function SendMessage({ run, workers, writable, onSent }: { run: TeamRun; workers
       </div>
       <div className="field">
         <label htmlFor="team-message-text">Message</label>
-        <textarea id="team-message-text" rows={3} value={text} disabled={!open || busy} onChange={(event) => setText(event.target.value)} />
+        <textarea id="team-message-text" rows={3} value={text} readOnly={!open} disabled={busy} onChange={(event) => setText(event.target.value)} />
       </div>
       <Feedback error={error} message={sent} />
       <div className="button-row">

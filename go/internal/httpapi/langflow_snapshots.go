@@ -485,7 +485,7 @@ func (s *Server) publishLangflowSnapshot(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := enforceAgentResources(s.store, principal(r), request); err != nil {
-		writeError(w, 403, "resource_not_provisioned", err.Error())
+		writeOverGrant(w, "resource_not_provisioned", err)
 		return
 	}
 	if !s.requireResource(w, r, policy.AgentDeploy, policy.AgentResource(request.ProjectID, "*")) {

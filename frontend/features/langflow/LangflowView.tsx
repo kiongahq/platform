@@ -16,6 +16,7 @@ import {
   type Field,
 } from "@/features/shared/View";
 import { StorageConnectionDialog } from "@/features/operations/StorageConnectionDialog";
+import { DatasetActions, WithheldDatasets, locationText } from "./DatasetFiles";
 export function LangflowView({ identity, project, resource, onNavigate }: ViewProps) {
   useEffect(() => {
     if (resource === "datasets") document.getElementById("project-datasets")?.focus();
@@ -483,26 +484,6 @@ function LangflowResources({
     </>
   );
 }
-function DatasetCheck({ id }: { id: string }) {
-  const [status, setStatus] = useState("");
-  async function check() {
-    setStatus("Checking storage…");
-    try {
-      const listing = await request<Entity>(`/api/v1/datasets/${encodeURIComponent(id)}/objects`);
-      if (listing?.objects?.length) setStatus("Objects listed. File contents have not been checked.");
-      else if (listing?.prefixes?.length) setStatus("Subfolders listed. Files have not been checked.");
-      else if (Array.isArray(listing?.objects) || Array.isArray(listing?.prefixes)) setStatus("No objects listed. Check the bucket and prefix.");
-      else throw new Error();
-    } catch {
-      setStatus("Could not verify this location. Check storage setup, bucket access and prefix.");
-    }
-  }
-  return <>
-    <button disabled={status === "Checking storage…"} onClick={check}>Check location</button>
-    <span role="status">{status}</span>
-  </>;
-}
-
 function ResourceSection({
   spec,
   project,
@@ -516,7 +497,7 @@ function ResourceSection({
 }) {
   const query = useQuery<Entity>(spec.path),
     [open, setOpen] = useState(false), [backend, setBackend] = useState("qdrant"),
-    [storageOpen, setStorageOpen] = useState(false);
+    [storageOpen, setStorageOpen] = useState(false), [notice, setNotice] = useState("");
   return (
     <section>
       <header className="toolbar">
@@ -530,9 +511,10 @@ function ResourceSection({
       </header>
       {spec.key === "datasets" && (
         <p>{admin
-          ? "Registration saves a bucket and prefix without uploading or verifying files. Use Check location to list what is there."
-          : "An administrator registers datasets. Project users also need a storage allocation and access to the dataset bucket."}</p>
+          ? "Registration saves a bucket and prefix. It refuses a bucket that does not exist, and uploads nothing. Use Check location to see whether files can be read, and Browse files to import a CSV file."
+          : "An administrator registers datasets. Project users also need a storage allocation and access to the dataset bucket. Importing files needs its own permission."}</p>
       )}
+      <Feedback message={notice} />
       <DataState
         loading={query.loading}
         error={query.error}
@@ -554,10 +536,11 @@ function ResourceSection({
             { key: "description", label: "Description" },
           ]}
           actions={(item) => <>
-            {spec.key === "datasets" && <DatasetCheck key={item.id} id={item.id} />}
+            {spec.key === "datasets" && <DatasetActions key={item.id} dataset={item} />}
             <Detail value={item} />
           </>}
         />
+        {spec.key === "datasets" && <WithheldDatasets data={query.data} project={project} />}
       </DataState>
       {storageOpen && (
         <StorageConnectionDialog
@@ -593,7 +576,8 @@ function ResourceSection({
               delete body.endpoint;
               delete body.secret_ref;
             }
-            await request(spec.admin, { method: "POST", body });
+            const saved = await request<Entity>(spec.admin, { method: "POST", body });
+            setNotice(spec.key === "datasets" ? `Registered ${saved?.name || "the dataset"}. ${locationText(saved?.location?.state)}` : "");
             setOpen(false);
             query.reload();
           }}

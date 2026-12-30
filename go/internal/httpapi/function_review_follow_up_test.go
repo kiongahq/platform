@@ -157,7 +157,7 @@ func TestFunctionPipelineRetriesWhenOwnershipCannotBeChecked(t *testing.T) {
 
 	watch.failures.Store(10)
 	preflight := callAs(server.preflightRun, "root", []string{auth.RoleAdmin}, "POST", "/api/v1/pipelines/preflight", `{"project_id":"`+f.p1+`","definition_id":"`+definition.ID+`"}`, nil)
-	if !strings.Contains(preflight.Body.String(), "Could not check which project owns") || strings.Contains(preflight.Body.String(), "Not deployed in this project") {
+	if !strings.Contains(preflight.Body.String(), "could not check which project owns each function. Try again.") || strings.Contains(preflight.Body.String(), "Not deployed in this project") {
 		t.Fatalf("preflight must report an unknown owner, not a missing function: %d %s", preflight.Code, preflight.Body.String())
 	}
 }

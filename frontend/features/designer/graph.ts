@@ -33,6 +33,8 @@ export type GraphDraft = {
   nodes: GraphNode[];
   edges: GraphEdge[];
   settings?: Entity;
+  /** What a finished reply must look like. Left out, any text is accepted. */
+  output?: { format: "json"; required_keys?: string[] };
   schema_version?: number;
   [key: string]: any;
 };
@@ -78,6 +80,7 @@ export function graphPayload(draft: GraphDraft) {
     })),
     edges: draft.edges,
     ...(draft.settings ? { settings: draft.settings } : {}),
+    ...(draft.output ? { output: draft.output } : {}),
   };
 }
 export function reachable(from: string, to: string, edges: GraphEdge[]) {
@@ -131,6 +134,37 @@ export function graphIssues(draft: GraphDraft) {
     draft.nodes.some((n) => !n.name.trim()) ? "Give every node a name." : "",
   ].filter(Boolean);
 }
+/** The parts of a draft that validation checks, as text to compare. */
+export function checkedGraph(draft: GraphDraft) {
+  const { project_id, nodes, edges, settings } = graphPayload(draft);
+  return JSON.stringify([project_id, nodes, edges, settings]);
+}
+/** Tells whether two drafts are one graph. The gateway completes a graph that it
+ * saves, with default settings and ports for example, and sorts its fields. What
+ * comes back is still the graph that was sent, so that pair is remembered here.
+ * Nothing else that looks alike counts as the same. */
+export function graphIdentity() {
+  const sent = new Map<string, string>();
+  const of = (draft: GraphDraft) => {
+    const text = checkedGraph(draft);
+    return sent.get(text) ?? text;
+  };
+  return {
+    of,
+    saved(before: GraphDraft, after: GraphDraft) {
+      const graph = of(before);
+      sent.set(checkedGraph(after), graph);
+    },
+  };
+}
+/** Says whether a graph can run, using only a validation of exactly that graph. */
+export function runState(validation: Entity | null, current: boolean) {
+  if (!validation) return "Validate it to see whether it can run.";
+  if (!current) return "It changed since the last validation. Validate it again to see whether it can run.";
+  if (validation.runnable) return "It can run.";
+  const errors = (validation.issues || []).filter((issue: Entity) => issue.severity === "error").length;
+  return `It cannot run yet${errors ? `: ${errors} ${errors === 1 ? "problem" : "problems"} listed under Validation` : ""}.`;
+}
 export function fromGraph(
   value: Entity,
   project: string,
@@ -143,6 +177,7 @@ export function fromGraph(
     description: graph.description || "",
     schema_version: graph.schema_version,
     settings: graph.settings,
+    output: graph.output,
     nodes: (graph.nodes || []).map((node: Entity, i: number) => ({
       ...node,
       config: node.config || {},

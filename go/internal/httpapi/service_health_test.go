@@ -81,6 +81,12 @@ func TestServiceHealth(t *testing.T) {
 		checkBuiltin("unavailable")
 		cancelled, stop := context.WithCancel(context.Background())
 		stop()
+		if _, err := db.UpdateDocumentContext(cancelled, featureStoreHealthKind, "late", func(json.RawMessage) (any, error) { return map[string]string{}, nil }, "", ""); !errors.Is(err, context.Canceled) {
+			t.Fatalf("a write after its deadline: %v", err)
+		}
+		if _, err := db.GetDocument(featureStoreHealthKind, "late"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a late write was stored: %v", err)
+		}
 		if _, err := db.GetDocumentContext(cancelled, featureStoreHealthKind, builtinStoreID); !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled lookup: %v", err)
 		}

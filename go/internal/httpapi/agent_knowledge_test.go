@@ -12,6 +12,7 @@ import (
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/rag"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 func TestTeamKnowledgeLocal(t *testing.T) {
@@ -59,6 +60,18 @@ func TestTeamKnowledgeLocal(t *testing.T) {
 	r = r.WithContext(auth.WithPrincipal(r.Context(), p))
 	if !f.server.canReadRun(r, run) {
 		t.Fatal("expected run access")
+	}
+	// The owner can read the run, but a token must also hold both services.
+	for services, want := range map[string]bool{"agents": false, "agents,langflow": true} {
+		scope := strings.Split(services, ",")
+		created, err := f.repo.CreateAPIToken(f.userName, api.CreateAPITokenRequest{Name: "scoped", Services: scope, ProjectIDs: []string{f.p1}, ExpiresInDays: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := auth.Principal{Subject: f.userName, Roles: []string{auth.RoleUser}, Services: scope, ProjectIDs: []string{f.p1}, Provisioned: true, Credential: "api_token", TokenID: created.Token.ID}
+		if got := f.server.canReadRun(r.WithContext(auth.WithPrincipal(r.Context(), token)), run); got != want {
+			t.Fatalf("token with %s: read %v, want %v", services, got, want)
+		}
 	}
 	attach := func(id string) {
 		expectStatus(t, f.admin("POST", "/api/v1/admin/iam/attachments", fmt.Sprintf(`{"policy_id":%q,"principal_type":"user","principal_id":%q}`, id, f.userName)), 201, "attach")
