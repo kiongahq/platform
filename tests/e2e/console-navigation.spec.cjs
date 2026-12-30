@@ -31,8 +31,27 @@ test('console navigation preserves the shell, session queries and selected theme
   expect(requests).toEqual([]);
 });
 
-test('with a mouse, the sidebar shows icons until the pointer is on it, without moving the page', async ({page}, info) => {
+test('the open menu never covers search or the page, and My access and Settings stay in view', async ({page}, info) => {
+  test.skip(info.project.name !== 'desktop', 'narrow screens open the menu as a drawer');
+  await signIn(page, ADMIN, '/console');
+  const sidebar = page.locator('.app-sidebar');
+  for (const height of [900, 600]) {
+    await page.setViewportSize({width: 1280, height});
+    await sidebar.locator('nav a').first().hover();
+    const menu = await sidebar.boundingBox();
+    expect(menu.width).toBeGreaterThan(200);
+    for (const selector of ['.resource-search-trigger', '#main'])
+      expect((await page.locator(selector).boundingBox()).x).toBeGreaterThanOrEqual(menu.x + menu.width);
+    for (const name of ['My access', 'Settings'])
+      await expect(sidebar.getByRole('link', {name, exact: true})).toBeInViewport({ratio: 1});
+  }
+});
+
+const unpinMenu = page => page.addInitScript(() => localStorage.setItem('kionga.sidebar.pinned', 'false'));
+
+test('an unpinned sidebar shows icons until the pointer is on it, without moving the page', async ({page}, info) => {
   test.skip(info.project.name !== 'desktop', 'auto-collapse is for hover-capable desktop screens');
+  await unpinMenu(page);
   await signIn(page, ADMIN, '/console');
   const sidebar = page.locator('.app-sidebar');
   const main = page.locator('#main');
@@ -52,8 +71,9 @@ test('with a mouse, the sidebar shows icons until the pointer is on it, without 
   expect((await main.boundingBox()).x).toBe(left);
 });
 
-test('keyboard focus in the sidebar shows its labels', async ({page}, info) => {
+test('keyboard focus in an unpinned sidebar shows its labels', async ({page}, info) => {
   test.skip(info.project.name !== 'desktop', 'auto-collapse is for hover-capable desktop screens');
+  await unpinMenu(page);
   await signIn(page, ADMIN, '/console');
   await page.mouse.move(900, 400);
   const label = page.locator('.app-sidebar nav a span').first();

@@ -2,17 +2,24 @@ import type { SVGProps } from "react";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import SaveAsIcon from "@mui/icons-material/SaveAs";
 import RocketLaunchOutlinedIcon from "@mui/icons-material/RocketLaunchOutlined";
+import Inventory2OutlinedIcon from "@mui/icons-material/Inventory2Outlined";
 import LanguageOutlinedIcon from "@mui/icons-material/LanguageOutlined";
+import PushPinIcon from "@mui/icons-material/PushPin";
+import PushPinOutlinedIcon from "@mui/icons-material/PushPinOutlined";
 const materialIcons = {
   langflow: HubOutlinedIcon,
   applications: RocketLaunchOutlinedIcon,
+  images: Inventory2OutlinedIcon,
   website: LanguageOutlinedIcon,
+  pin: PushPinOutlinedIcon,
+  pinned: PushPinIcon,
   storage: SaveAsIcon,
   bucket: SaveAsIcon,
 };
 // Distinct silhouettes at sidebar scale, sharing the circular nodes and routes
 // of the full-size team map.
 const agentMarks = {
+  models: <path d="m12 2 9 5v10l-9 5-9-5V7Zm-9 5 9 5 9-5m-9 5v10M7.5 4.5l9 5" />,
   rags: (
     <>
       <path d="M12 2 2 7l10 5 10-5Z M2 12l10 5 M2 17l10 5" />

@@ -96,6 +96,7 @@ type knowledgePoint struct {
 }
 type knowledgeQuery struct {
 	Vector []float64 `json:"vector"`
+	Query  *string   `json:"query"` // local indexes only
 	Limit  int       `json:"limit"`
 }
 type knowledgeMatch struct {
@@ -144,6 +145,13 @@ func knowledgePointID() string {
 }
 func (s *Server) knowledgeBases(w http.ResponseWriter, r *http.Request) {
 	items := []knowledgeSummary{}
+	if r.URL.Query().Get("for") == "agents" {
+		a := s.authorizerFor(r)
+		for _, d := range store.ListDocs[ragDocument](s.store, store.RAGSummaryKind) {
+			items = append(items, s.localGrants(a, d)...)
+		}
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	for _, base := range store.ListDocs[knowledgeBase](s.store, knowledgeKind) {
 		if projectAllowed(s.store, principal(r), base.ProjectID) {
 			items = append(items, base.summary())
@@ -330,6 +338,10 @@ func (s *Server) addKnowledgeChunk(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) searchKnowledge(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if ref := r.PathValue("id"); localGrant.MatchString(ref) {
+		s.searchLocalKnowledge(w, r, ref)
+		return
+	}
 	base, ok := s.authorizedKnowledge(w, r)
 	if !ok {
 		return
@@ -337,6 +349,10 @@ func (s *Server) searchKnowledge(w http.ResponseWriter, r *http.Request) {
 	var query knowledgeQuery
 	if err := decode(r, &query); err != nil {
 		writeDecodeError(w, err)
+		return
+	}
+	if query.Query != nil {
+		writeError(w, 422, "invalid_request", "This knowledge base searches by embedding. Send a vector and limit, not text.")
 		return
 	}
 	if !validKnowledgeVector(query.Vector, base.Dimensions) || query.Limit < 1 || query.Limit > 20 {

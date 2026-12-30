@@ -1,4 +1,5 @@
 // Pure derivations for the run view. No I/O, so each state transition is directly testable.
+import { valueLabel } from "@/lib/labels";
 import type {
   Approval,
   RunEvent,
@@ -13,10 +14,27 @@ const TERMINAL_RUN = new Set(["succeeded", "failed", "cancelled"]);
 const MAX_EVENTS = 2000;
 export const isTerminalRun = (run?: Pick<TeamRun, "status"> | null) =>
   !!run && TERMINAL_RUN.has(run.status);
+// Tools that only organise the team or change files. Any other tool can bring something in, also the file or diff of a worker.
+const NO_SOURCE = new Set(["spawn_worker", "send_message", "list_workers", "finish", "write_file", "edit_file", "git_push"]);
+/** The gateway numbers the events of a run without gaps, saves a tool's answer with its event, and ends with run.finished.
+ * A failed run also ends with it, and can be resumed. Only after success does nothing follow. */
+const wholeLog = (events: RunEvent[]) =>
+  events[0]?.type === "run.started" && events.at(-1)?.type === "run.finished" && events.at(-1)?.status === "succeeded" &&
+  events.every((event, index) => event.seq === events[0].seq + index);
+/** True when the whole log of a finished run shows no answer of a tool that reads. An incomplete log proves nothing. */
+export function noSourceRead(run: TeamRun, events: RunEvent[]) {
+  return run.status === "succeeded" && wholeLog(events) &&
+    !events.some((event) => event.type === "worker.tool_result" && !event.error && !NO_SOURCE.has(event.tool || ""));
+}
 export const canCancel = (run?: TeamRun | null) => run?.status === "running";
+/** When the time of a run is up, in milliseconds. NaN when the run does not say. */
+export const runEnds = (run?: TeamRun | null) =>
+  Date.parse(run?.created_at || "") + (run?.snapshot?.team?.limits?.max_seconds ?? NaN) * 1000;
+/** The gateway resumes no run that spent its budget or its time. */
+const spent = (run: TeamRun, now: number) => run.error === "budget_exceeded" || now >= runEnds(run);
 /** A failed swarm first stops its workers. A partial resume can leave cancelled members to requeue. */
-export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[]) {
-  if (!run || run.error === "budget_exceeded") return false;
+export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[], now = Date.now()) {
+  if (!run || spent(run, now)) return false;
   const swarm = run.snapshot?.team?.orchestration === "swarm";
   if (run.status === "failed") return !swarm || !!run.settled_at;
   return run.status === "running" && workers.some((worker) =>
@@ -24,6 +42,20 @@ export function canResume(run: TeamRun | null | undefined, workers: TeamWorker[]
     (swarm && worker.status === "cancelled"),
   );
 }
+/** Why an ordinary run takes no messages, or nothing while it can take them. */
+export function messagesClosed(run: TeamRun, workers: TeamWorker[], now = Date.now()) {
+  const resumable = canResume(run, workers, now);
+  if (run.status === "cancelling") return "This run is being cancelled. It takes no more messages.";
+  if (run.status === "failed" && resumable) return "This run failed and takes no messages. Resume its failed workers first.";
+  if (run.status === "failed" && !run.settled_at && !spent(run, now)) return "This run failed and is stopping its workers. You can resume it once they have stopped.";
+  if (isTerminalRun(run)) return "This run has ended and takes no messages. Start a new run to continue.";
+  if (!canMessage(run)) return "This run takes no messages now.";
+  if (messageTargets(workers).length) return "";
+  return resumable ? "No agent can take a message now. Resume the failed workers first." : "No agent can take a message now.";
+}
+/** The gateway masks secrets before it stores a call. Say so only where something was masked. */
+export const resultLabel = (result: unknown, failed: boolean) =>
+  `${failed ? "Error" : "Result"}${String(typeof result === "string" ? result : JSON.stringify(result) ?? "").includes("[REDACTED]") ? " (secrets hidden)" : ""}`;
 export const canMessage = (run?: TeamRun | null) => run?.status === "running";
 /** Mirrors the gateway: a completed worker can be messaged (it resumes); failed, cancelled and a completed coordinator cannot. */
 export const messageTargets = (workers: TeamWorker[]) =>
@@ -71,7 +103,7 @@ export function formatDuration(milliseconds: number) {
 export const activeTime = (worker: TeamWorker) =>
   typeof worker.active_millis === "number" ? formatDuration(worker.active_millis) : null;
 export const issueText = (code?: string, message?: string) =>
-  [code, message].filter(Boolean).join(": ");
+  [code && valueLabel(code), message].filter(Boolean).join(": ");
 export const workerIssue = (worker?: TeamWorker | null) =>
   issueText(worker?.last_error, worker?.last_error_message);
 const SANDBOX_UNAVAILABLE = "sandbox_unavailable";
@@ -129,7 +161,7 @@ export const eventPreview = (event: RunEvent) =>
   event.message_preview ||
   event.output_preview ||
   event.input_preview ||
-  (event.error ? `${event.error.code}: ${event.error.message}` : "");
+  issueText(event.error?.code, event.error?.message);
 /** Where a pending approval came from. The event log names the worker and tool. */
 export function approvalOrigin(approval: Approval, events: RunEvent[]) {
   const event = events.find((item) => item.approval_id === approval.id);
@@ -182,6 +214,18 @@ export function transcriptEntries(transcript: TranscriptMessage[] = []): Transcr
   return entries;
 }
 /** Shows JSON results as indented JSON; everything else stays exactly as received. */
+/** The report text of a finish call, or nothing when its arguments hold anything else. */
+export function submittedReport(call?: ToolCall) {
+  const args = call?.name === "finish" ? call.arguments : undefined;
+  if (!args || typeof args !== "object" || Object.keys(args).join() !== "report") return undefined;
+  const { report } = args as { report: unknown };
+  return typeof report === "string" ? report : undefined;
+}
+/** A checked attempt is exactly one model turn, so attempt N is the Nth assistant message. */
+export const attemptReports = (transcript: TranscriptMessage[] = []) =>
+  transcript
+    .filter((message) => message.role === "assistant")
+    .map((message) => (message.tool_calls?.length === 1 ? submittedReport(message.tool_calls[0]) : undefined));
 export function codeView(value: unknown): { language: "json" | "text"; source: string } {
   if (typeof value !== "string")
     return { language: "json", source: JSON.stringify(value ?? null, null, 2) ?? "null" };

@@ -17,7 +17,7 @@ type harness struct {
 	clock   time.Time
 	mu      sync.Mutex
 	runs    []time.Time
-	failing bool
+	failing error
 }
 
 func newHarness(t *testing.T, cron string, start time.Time) (*harness, api.PipelineDefinition) {
@@ -47,8 +47,8 @@ func (h *harness) scheduler(holder string) *Scheduler {
 	return &Scheduler{Store: h.store, Holder: holder, Now: func() time.Time { return h.clock }, Submit: func(_ context.Context, d api.PipelineDefinition, slot time.Time) (string, error) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if h.failing {
-			return "", errors.New("quota exceeded")
+		if h.failing != nil {
+			return "", h.failing
 		}
 		h.runs = append(h.runs, slot)
 		return fmt.Sprintf("run-%d", len(h.runs)), nil
@@ -106,7 +106,7 @@ func TestOnlyTheLeaseHolderFiresAndSlotsNeverDoubleFire(t *testing.T) {
 	if err := first.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := second.Tick(context.Background()); !errors.Is(err, errNotLeader) {
+	if err := second.Tick(context.Background()); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("second replica not excluded: %v", err)
 	}
 	if err := first.Tick(context.Background()); err != nil {
@@ -133,23 +133,33 @@ func TestPausedSchedulesDoNotFireAndFailuresAreReported(t *testing.T) {
 	if _, err := h.store.UpsertPipelineDefinition(definition.ID, req, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	next := time.Date(2026, 10, 9, 11, 0, 0, 0, time.UTC)
-	_, _ = h.store.SetPipelineTriggerState(definition.ID, 0, store.TriggerState{NextRunAt: &next})
-	h.failing = true
-	var outcomes []Outcome
-	s := h.scheduler("a")
-	s.Fired = func(o Outcome) { outcomes = append(outcomes, o) }
-	_ = s.Tick(context.Background())
-	if len(outcomes) != 1 || outcomes[0].Err == nil {
-		t.Fatalf("failure not reported: %+v", outcomes)
-	}
-	updated, _ := h.store.PipelineDefinition(definition.ID)
-	if !updated.Triggers[0].NextRunAt.After(next) {
-		t.Fatal("failed slot is retried forever instead of advancing")
-	}
-	claim, err := store.GetDoc[slotClaim](h.store, SlotKind, slotID(definition.ID, 0, next))
-	if err != nil || claim.Error != "quota exceeded" {
-		t.Fatalf("slot claim does not record the failure: %+v %v", claim, err)
+	// The record of a slot stays, so it holds no cause that is only for the log.
+	for hour, test := range []struct {
+		failure error
+		want    string
+	}{
+		{errors.New("quota exceeded"), "quota exceeded"},
+		{fmt.Errorf("%w: connection to db-7.internal lost", store.ErrUnavailable), "storage is unavailable"},
+	} {
+		next := time.Date(2026, 10, 9, 11+hour, 0, 0, 0, time.UTC)
+		h.clock = next.Add(time.Second)
+		_, _ = h.store.SetPipelineTriggerState(definition.ID, 0, store.TriggerState{NextRunAt: &next})
+		h.failing = test.failure
+		var outcomes []Outcome
+		s := h.scheduler("a")
+		s.Fired = func(o Outcome) { outcomes = append(outcomes, o) }
+		_ = s.Tick(context.Background())
+		if len(outcomes) != 1 || outcomes[0].Err != test.failure {
+			t.Fatalf("failure not reported: %+v", outcomes)
+		}
+		updated, _ := h.store.PipelineDefinition(definition.ID)
+		if !updated.Triggers[0].NextRunAt.After(next) {
+			t.Fatal("failed slot is retried forever instead of advancing")
+		}
+		claim, err := store.GetDoc[slotClaim](h.store, SlotKind, slotID(definition.ID, 0, next))
+		if err != nil || claim.Error != test.want {
+			t.Fatalf("slot claim does not record the failure: %+v %v", claim, err)
+		}
 	}
 }
 

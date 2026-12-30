@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -32,6 +33,9 @@ type teamEventError struct {
 
 // teamEvent is contracts agent-team/team-run-event.v1. Add a field there first.
 type teamEvent struct {
+	PlanRevision      int              `json:"plan_revision,omitempty"`
+	StepID            string           `json:"step_id,omitempty"`
+	CheckIndex        *int             `json:"check_index,omitempty"`
 	Seq               int              `json:"seq"`
 	Type              string           `json:"type"`
 	RunID             string           `json:"run_id"`
@@ -70,8 +74,9 @@ type teamEventPage struct {
 
 // previewText redacts first, so a cut cannot leave half a secret, then trims to
 // the contract's limit in characters.
-func previewText(text string, limit int) string {
-	text = redact.String(text)
+func previewText(text string, limit int) string { return cutText(redact.String(text), limit) }
+
+func cutText(text string, limit int) string {
 	if utf8.RuneCountInString(text) <= limit {
 		return text
 	}
@@ -79,6 +84,9 @@ func previewText(text string, limit int) string {
 }
 
 func preview(text string) string { return previewText(text, 2000) }
+
+// previewArguments shows a tool call's arguments as an approval does.
+func previewArguments(raw json.RawMessage) string { return cutText(string(redactArguments(raw)), 2000) }
 
 func eventError(code, message string) *teamEventError {
 	return &teamEventError{Code: code, Message: previewText(message, 500)}
@@ -101,9 +109,18 @@ func appendTeamStart(docs store.DocumentUpdater, run agentteam.Run) error {
 			tail.Events = append(tail.Events, event)
 		}
 		task := preview(run.Input)
+		if run.ReportPlan != "" {
+			task = ""
+		}
 		add(teamEvent{Type: "run.started", Status: agentteam.RunRunning, InputPreview: task})
 		add(teamEvent{Type: "worker.spawned", WorkerID: run.CoordinatorID, Agent: agentteam.ReservedName, Role: agentteam.RoleCoordinator, Status: agentteam.WorkerQueued})
-		if run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
+		if run.ReportPlan != "" {
+			add(teamEvent{Type: "plan.set", PlanRevision: 1})
+			workers := reportWorkers(run)
+			for _, id := range run.WorkerIDs[1:] {
+				add(teamEvent{Type: "worker.spawned", WorkerID: id, Agent: workers[id].Agent, Role: agentteam.RoleWorker, Status: agentteam.WorkerQueued})
+			}
+		} else if run.Snapshot.Team.Orchestration == agentteam.OrchestrationSwarm {
 			if len(run.WorkerIDs) < len(run.Snapshot.Members)+1 {
 				return tail, store.ErrConflict
 			}
@@ -238,49 +255,73 @@ func (s *Server) teamRunEventStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "run not found")
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeError(w, 501, "streaming_unavailable", "Event streaming is not available.")
 		return
 	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	send := streamSender(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
+	// Send the headers now. A quiet run may have nothing else for a while.
+	if !send("") {
+		return
+	}
 	after := eventCursor(r)
-	deadline := time.Now().Add(5 * time.Minute)
+	deadline := time.Now().Add(streamLifetime)
 	heartbeat := time.Now()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		// Read the run before the events, so a settled run's log is complete.
 		current, err := store.GetDoc[agentteam.Run](s.store, teamRunKind, run.ID)
-		if err != nil {
-			fmt.Fprint(w, "event: end\ndata: {\"status\":\"missing\"}\n\n")
-			flusher.Flush()
+		checked := time.Now()
+		live, ok := s.liveRequest(r)
+		if err != nil || !ok || !s.canReadRun(live, current) {
+			send("event: end\ndata: {\"status\":\"missing\"}\n\n")
 			return
 		}
 		events := teamEventsAfter(s.store, run.ID, after)
-		for _, event := range events {
+		paused := false
+		for i, event := range events {
+			// A slow reader can hold up a batch. Check access before the rest.
+			if paused = i > 0 && time.Since(checked) >= streamAccessCheck; paused {
+				break
+			}
 			raw, err := marshalEvent(event)
 			if err != nil {
 				continue
 			}
-			fmt.Fprintf(w, "id: %d\nevent: run\ndata: %s\n\n", event.Seq, raw) // #nosec G705 -- JSON-encoded stored event
+			if !send(fmt.Sprintf("id: %d\nevent: run\ndata: %s\n\n", event.Seq, raw)) {
+				return
+			}
 			after = event.Seq
 			heartbeat = time.Now()
 		}
+		if paused {
+			select {
+			case <-s.teamDrain:
+				return
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			if time.Now().After(deadline) {
+				return
+			}
+			continue
+		}
 		if current.SettledAt != nil && len(events) < teamEventRead {
 			raw, _ := marshalEvent(map[string]string{"status": current.Status})
-			fmt.Fprintf(w, "event: end\ndata: %s\n\n", raw) // #nosec G705 -- JSON-encoded status
-			flusher.Flush()
+			send(fmt.Sprintf("event: end\ndata: %s\n\n", raw))
 			return
 		}
 		if time.Since(heartbeat) > 15*time.Second {
-			fmt.Fprint(w, ": keep-alive\n\n")
+			if !send(": keep-alive\n\n") {
+				return
+			}
 			heartbeat = time.Now()
 		}
-		flusher.Flush()
 		if time.Now().After(deadline) {
 			return
 		}

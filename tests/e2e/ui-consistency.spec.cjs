@@ -106,7 +106,7 @@ test('a rejected form request leaves the dialog usable and explains the failure'
     ? route.fulfill({status: 403, contentType: 'application/json', body: JSON.stringify({error: 'invalid_scope', message: 'Token scope is not assigned to this account.'})})
     : route.continue());
   await dialog.getByLabel('Key name', {exact: true}).fill('rejected-test');
-  await dialog.getByRole('checkbox', {name: 'overview', exact: true}).check();
+  await dialog.getByRole('checkbox', {name: 'Overview', exact: true}).check();
   await dialog.locator('button[type=submit]').click();
   await expect(dialog.getByRole('alert')).toContainText('Token scope is not assigned');
   await expect(dialog).toBeVisible();
@@ -123,13 +123,16 @@ test('mobile navigation hides its controls from keyboard access and closes with 
   await page.locator('#sidebar-toggle').click();
   await expect(page.locator('#sidebar')).toHaveJSProperty('inert', false);
   await expect(page.locator('#sidebar a[aria-current="page"]')).toBeFocused();
-  await expect(page.locator('.app-content')).toHaveJSProperty('inert', true);
+  for (const selector of ['#main', '.resource-search-trigger', '#live-indicator', '.topbar-account']) {
+    await expect(page.locator(selector)).toHaveJSProperty('inert', true);
+  }
+  await expect(page.locator('#sidebar-toggle')).toHaveJSProperty('inert', false);
   await page.keyboard.press('Escape');
   await expect(page.locator('#sidebar-toggle')).toBeFocused();
   await expect(page.locator('#sidebar')).toHaveJSProperty('inert', true);
   await page.setViewportSize({width: 1440, height: 900});
   await expect(page.locator('#sidebar')).toHaveJSProperty('inert', false);
-  await expect(page.locator('.app-content')).toHaveJSProperty('inert', false);
+  await expect(page.locator('#main')).toHaveJSProperty('inert', false);
   await expect(page.locator('#sidebar')).toBeInViewport();
 });
 
@@ -169,7 +172,7 @@ test('navigation resizes to an icon rail with hover and focus names', async ({pa
     await page.locator('#sidebar-toggle').click();
     await expect(overview.locator('span')).toBeVisible();
     await expect(page.locator('.app-shell')).not.toHaveClass(/nav-icons/);
-    await expect(page.getByRole('separator',{name:'Navigation width'})).toBeHidden();
+    await expect(page.getByRole('separator',{name:'Navigation width'})).toBeVisible();
   } else {
     const resizer=page.getByRole('separator',{name:'Navigation width'});
     await expect(resizer).toHaveAttribute('aria-valuenow','64');
@@ -180,6 +183,7 @@ test('navigation resizes to an icon rail with hover and focus names', async ({pa
     await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);
     await resizer.focus();await page.keyboard.press('End');await expect(resizer).toHaveAttribute('aria-valuenow','360');
     await expect(overview.locator('span')).toBeVisible();
+    await expect(sidebar).toHaveCSS("width", "360px");
     const handle=await resizer.boundingBox();
     await page.mouse.move(handle.x+handle.width/2,handle.y+80);await page.mouse.down();await page.mouse.move(65,handle.y+80,{steps:15});await page.mouse.up();
     await expect(page.locator('.app-shell')).toHaveClass(/nav-icons/);

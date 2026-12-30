@@ -143,7 +143,7 @@ func serveGatewayProcess(assets fs.FS, serve func(*http.Server) error) {
 				log.Fatalf("workspace API Kubernetes client: %v", err)
 			}
 		}
-		localSubject := os.Getenv("KIONGA_LOCAL_USERNAME")
+		localSubject := store.CanonicalSubject(os.Getenv("KIONGA_LOCAL_USERNAME"))
 		if localSubject == "" {
 			localSubject = "admin"
 		}
@@ -157,6 +157,7 @@ func serveGatewayProcess(assets fs.FS, serve func(*http.Server) error) {
 		defer workspaceServer.Close()
 	}
 	httpapi.StartScheduler(ctx, repository)
+	httpapi.StartEngineWatch(ctx, repository)
 	httpapi.StartLogRetention(ctx, repository)
 	httpapi.StartEditorialPublisher(ctx, repository)
 	teamsDone := httpapi.StartTeamRuns(ctx, repository)
@@ -213,7 +214,7 @@ func serveGatewayProcess(assets fs.FS, serve func(*http.Server) error) {
 	}
 	var local *auth.LocalSessionManager
 	if issuer == "" || os.Getenv("KIONGA_LOCAL_LOGIN") == "true" {
-		username := os.Getenv("KIONGA_LOCAL_USERNAME")
+		username := store.CanonicalSubject(os.Getenv("KIONGA_LOCAL_USERNAME"))
 		if username == "" {
 			username = "admin"
 		}

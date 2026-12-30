@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"net/http"
@@ -36,63 +37,13 @@ func WorkspaceIdentity(next http.Handler, client dynamic.Interface, namespace, l
 			http.Error(w, "workspace credential required", http.StatusUnauthorized)
 			return
 		}
-		var subject, projectID string
-		if namespace != "" {
-			if client == nil || name == "" {
-				http.Error(w, "workspace credential rejected", http.StatusUnauthorized)
-				return
-			}
-			workspace, err := client.Resource(workspaceResource).Namespace(namespace).Get(r.Context(), name, metav1.GetOptions{})
-			secretName := name + "-auth"
-			if apierrors.IsNotFound(err) {
-				agent, agentErr := client.Resource(agentIdentityResource).Namespace(namespace).Get(r.Context(), name, metav1.GetOptions{})
-				if agentErr != nil {
-					http.Error(w, "workspace credential rejected", http.StatusUnauthorized)
-					return
-				}
-				flow, _, _ := unstructured.NestedString(agent.Object, "spec", "flowJSON")
-				subject, _, _ = unstructured.NestedString(agent.Object, "spec", "ownerSubject")
-				projectID, _, _ = unstructured.NestedString(agent.Object, "spec", "projectID")
-				if flow == "" || subject == "" || projectID == "" {
-					http.Error(w, "agent access revoked", http.StatusForbidden)
-					return
-				}
-				secretName = platformapi.AgentAPISecretName(name)
-			} else if err != nil {
-				http.Error(w, "workspace credential rejected", http.StatusUnauthorized)
-				return
-			} else {
-				disabled, _, _ := unstructured.NestedBool(workspace.Object, "spec", "disabled")
-				services, _, _ := unstructured.NestedStringSlice(workspace.Object, "spec", "services")
-				subject, _, _ = unstructured.NestedString(workspace.Object, "spec", "subject")
-				projectID, _, _ = unstructured.NestedString(workspace.Object, "spec", "projectID")
-				if disabled || subject == "" || (!slices.Contains(services, "workbench") && !slices.Contains(services, "ide") && !slices.Contains(services, "langflow")) {
-					http.Error(w, "workspace access revoked", http.StatusForbidden)
-					return
-				}
-			}
-			secret, err := client.Resource(secretResource).Namespace(namespace).Get(r.Context(), secretName, metav1.GetOptions{})
-			if err != nil {
-				http.Error(w, "workspace credential rejected", http.StatusUnauthorized)
-				return
-			}
-			if secret.GetAnnotations()["kionga.dev/subject"] != subject {
-				http.Error(w, "workspace identity is being updated", http.StatusForbidden)
-				return
-			}
-			encoded, _, _ := unstructured.NestedString(secret.Object, "data", "api-token")
-			expected, err := base64.StdEncoding.DecodeString(encoded)
-			if err != nil || len(expected) < 32 || subtle.ConstantTimeCompare([]byte(token), expected) != 1 {
-				http.Error(w, "workspace credential rejected", http.StatusUnauthorized)
-				return
-			}
-		} else {
-			// Shared Compose workspaces exist only in the single-user local profile.
-			if !localAccountsEnabled() || os.Getenv("KIONGA_ENVIRONMENT") == "production" || localToken == "" || name != "local" || subtle.ConstantTimeCompare([]byte(token), []byte(localToken)) != 1 {
-				http.Error(w, "workspace credential rejected", http.StatusUnauthorized)
-				return
-			}
-			subject = localSubject
+		identify := func(ctx context.Context) (string, string, int, string) {
+			return identifyWorkspace(ctx, client, namespace, localToken, localSubject, name, token)
+		}
+		subject, projectID, status, message := identify(r.Context())
+		if status != 0 {
+			http.Error(w, message, status)
+			return
 		}
 		r.Header.Del("X-Kionga-Workspace-Name")
 		r.Header.Del("X-Kionga-Workspace-Token")
@@ -101,6 +52,64 @@ func WorkspaceIdentity(next http.Handler, client dynamic.Interface, namespace, l
 			roles = []string{auth.RoleAdmin}
 		}
 		principal := auth.Principal{Subject: subject, Roles: roles, Credential: "workspace", WorkspaceProjectID: projectID}
-		next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), principal)))
+		ctx := withCredentialCheck(auth.WithPrincipal(r.Context(), principal), func() bool {
+			nowSubject, nowProject, status, _ := identify(r.Context())
+			return status == 0 && nowSubject == subject && nowProject == projectID
+		})
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// identifyWorkspace checks a workspace or hosted agent credential against the
+// cluster. A non-zero status refuses it. Open streams call it again.
+func identifyWorkspace(ctx context.Context, client dynamic.Interface, namespace, localToken, localSubject, name, token string) (subject, projectID string, status int, message string) {
+	if namespace != "" {
+		if client == nil || name == "" {
+			return "", "", http.StatusUnauthorized, "workspace credential rejected"
+		}
+		workspace, err := client.Resource(workspaceResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		secretName := name + "-auth"
+		if apierrors.IsNotFound(err) {
+			agent, agentErr := client.Resource(agentIdentityResource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+			if agentErr != nil {
+				return "", "", http.StatusUnauthorized, "workspace credential rejected"
+			}
+			flow, _, _ := unstructured.NestedString(agent.Object, "spec", "flowJSON")
+			subject, _, _ = unstructured.NestedString(agent.Object, "spec", "ownerSubject")
+			projectID, _, _ = unstructured.NestedString(agent.Object, "spec", "projectID")
+			if flow == "" || subject == "" || projectID == "" {
+				return "", "", http.StatusForbidden, "agent access revoked"
+			}
+			secretName = platformapi.AgentAPISecretName(name)
+		} else if err != nil {
+			return "", "", http.StatusUnauthorized, "workspace credential rejected"
+		} else {
+			disabled, _, _ := unstructured.NestedBool(workspace.Object, "spec", "disabled")
+			services, _, _ := unstructured.NestedStringSlice(workspace.Object, "spec", "services")
+			subject, _, _ = unstructured.NestedString(workspace.Object, "spec", "subject")
+			projectID, _, _ = unstructured.NestedString(workspace.Object, "spec", "projectID")
+			if disabled || subject == "" || (!slices.Contains(services, "workbench") && !slices.Contains(services, "ide") && !slices.Contains(services, "langflow")) {
+				return "", "", http.StatusForbidden, "workspace access revoked"
+			}
+		}
+		secret, err := client.Resource(secretResource).Namespace(namespace).Get(ctx, secretName, metav1.GetOptions{})
+		if err != nil {
+			return "", "", http.StatusUnauthorized, "workspace credential rejected"
+		}
+		if secret.GetAnnotations()["kionga.dev/subject"] != subject {
+			return "", "", http.StatusForbidden, "workspace identity is being updated"
+		}
+		encoded, _, _ := unstructured.NestedString(secret.Object, "data", "api-token")
+		expected, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || len(expected) < 32 || subtle.ConstantTimeCompare([]byte(token), expected) != 1 {
+			return "", "", http.StatusUnauthorized, "workspace credential rejected"
+		}
+	} else {
+		// Shared Compose workspaces exist only in the single-user local profile.
+		if !localAccountsEnabled() || os.Getenv("KIONGA_ENVIRONMENT") == "production" || localToken == "" || name != "local" || subtle.ConstantTimeCompare([]byte(token), []byte(localToken)) != 1 {
+			return "", "", http.StatusUnauthorized, "workspace credential rejected"
+		}
+		subject = localSubject
+	}
+	return subject, projectID, 0, ""
 }

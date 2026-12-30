@@ -1,7 +1,14 @@
 "use client";
+import { opensWorkspace } from "@/lib/types";
+import { useQuery } from "@/hooks/useQuery";
+import { runsApi } from "@/features/teams/api";
+import type { List, TeamRun } from "@/features/teams/types";
 import {CodeBlock} from "@/components/ui/CodeBlock";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
+import { isSampleRun } from "./Pipelines";
+import { shortRevision, valueLabel } from "@/lib/labels";
+import { builtImagesHelp, useBuiltImages } from "./built-images";
 import {
   can,
   date,
@@ -24,23 +31,37 @@ import {
   type RecordData,
 } from "./shared";
 
-export function Overview({ project, onNavigate }: OperationsProps) {
+export function Overview({ identity, project, onNavigate, healthLabel }: OperationsProps) {
   const query = useResource(
     `/api/v1/dashboard${project ? `?project_id=${encode(project)}` : ""}`,
   );
   const data = query.data;
+  const showTeams = has(identity, "agents");
+  const runs = useQuery<List<TeamRun>>(showTeams ? runsApi.listPath() : null);
+  const recent = (runs.data?.items || []).filter(row => !project || row.project_id === project)
+    .sort((a,b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || "")).slice(0,5);
   return (
     <State {...query} retry={query.reload}>
+      {(["unhealthy", "inactive"].includes(data?.pipeline_status) || data?.missing_connections?.includes("Pipeline Engine")) && <section className="panel" style={{marginBottom:"1rem"}} aria-label="Training prerequisites">
+        <h2>Pipeline training needs setup</h2>
+        <p>{can(identity, "connections_write") ? "Connect Prefect or Kubernetes before starting a training pipeline." : "Pipeline training is not available yet. Ask an administrator to connect an engine."} Agent trials and checked plans use a separate runner.</p>
+        {can(identity, "connections_write") && <>
+          {data.pipeline_status === "unhealthy" && <p>The pipeline engine has not passed a check. Test its connection again on Platform. On Kubernetes, also check that the gateway can reach the cluster.</p>}
+          {data.pipeline_status === "inactive" && <p>The pipeline connection passed its check but is not in use. On Platform, select Use for new operations on the Prefect connection.</p>}
+          {!!data.missing_connections?.length && <p>Missing platform connections · {data.missing_connections.join(", ")}</p>}
+          <button onClick={() => onNavigate("platform")}>Review connections</button>
+        </>}
+      </section>}
       <div className="stat-row">
         {[
           ["Projects", data?.projects, "projects"],
-          ["Active runs", data?.active_runs, "pipelines"],
+          ["Active pipeline runs", data?.active_runs, "pipelines"],
           [
-            "Healthy components",
-            `${data?.healthy_components ?? "—"} / ${data?.total_components ?? "—"}`,
+            "System health",
+            healthLabel ?? "Unavailable",
             "platform",
           ],
-        ].map(([label, value, view]) => (
+        ].filter(([, , view]) => view !== "platform" || has(identity, "platform")).map(([label, value, view]) => (
           <button
             key={label}
             className="stat"
@@ -51,9 +72,27 @@ export function Overview({ project, onNavigate }: OperationsProps) {
           </button>
         ))}
       </div>
+      {showTeams && <section className="panel">
+        <header className="page-header">
+          <h2>Recent team runs</h2>
+          <div className="heading-actions">
+            {can(identity, "agents_write") && (
+              <button onClick={() => onNavigate("agent-definitions", "start")}>Create an agent</button>
+            )}
+            <button onClick={() => onNavigate("team-runs")}>View team runs</button>
+          </div>
+        </header>
+        <State {...runs} retry={runs.reload}>
+          <Table rows={recent} columns={[
+            {key:"team_id", label:"Team", render: row => row.snapshot?.team?.name || row.team_id},
+            {key:"status", label:"Status", render: row => <Status value={row.status}/>},
+            {key:"created_at", label:"Started", render: row => date(row.created_at)}
+          ]} actions={row => <button onClick={() => onNavigate("team-runs",row.id)}>Open team run</button>}/>
+        </State>
+      </section>}
       <section className="panel">
         <header className="page-header">
-          <h2>Recent runs</h2>
+          <h2>Recent pipeline runs</h2>
           <button onClick={() => onNavigate("pipelines")}>
             View pipelines
           </button>
@@ -65,7 +104,8 @@ export function Overview({ project, onNavigate }: OperationsProps) {
             {
               key: "status",
               label: "Status",
-              render: (row) => <Status value={row.status} />,
+              render: (row) =>
+                isSampleRun(row) ? "Sample" : <Status value={row.status} />,
             },
             {
               key: "created_at",
@@ -117,12 +157,13 @@ export function functionTriggerHelp(data: any): string | undefined {
     : `Not available on this install: ${missing.join(", ")}.`;
 }
 
-export function Functions({ identity, project }: OperationsProps) {
+export function Functions({ identity, project, onNavigate }: OperationsProps) {
   const query = useResource("/api/v1/functions"),
     projects = useResource("/api/v1/project-options");
   const [deploy, setDeploy] = useState(false),
-    [invoke, setInvoke] = useState<RecordData | null>(null),
-    [output, setOutput] = useState<unknown>();
+    [formProject, setFormProject] = useState(project),
+    [invoke, setInvoke] = useState<RecordData | null>(null);
+  const images = useBuiltImages(identity, deploy ? formProject : "");
   const action = useAction(query.reload);
   const rows = scoped(items(query.data), project);
   return (
@@ -145,16 +186,34 @@ export function Functions({ identity, project }: OperationsProps) {
       </header>
       {action.feedback}
       <State {...query} retry={query.reload}>
-        <p className="feedback">
-          Runtime:{" "}
-          {query.data?.runtime === "kubernetes"
-            ? "Kubernetes"
-            : query.data?.configured
-              ? "Connected"
-              : "Not configured"}
-        </p>
+        <Facts
+          value={{
+            runtime:
+              query.data?.runtime === "kubernetes" ? (
+                "Kubernetes"
+              ) : (
+                <Status value={query.data?.configured ? "connected" : "not_configured"} />
+              ),
+          }}
+        />
+        {query.data?.configured === false && (
+          can(identity, "connections_write") ? (
+            <>
+              <p>
+                To deploy functions, add an OpenFaaS connection, test it, then
+                select Use for new operations.
+              </p>
+              <div className="button-row">
+                <button onClick={() => onNavigate("platform")}>Connect OpenFaaS</button>
+              </div>
+            </>
+          ) : (
+            <p>Functions cannot be deployed yet. Ask an administrator to connect OpenFaaS.</p>
+          )
+        )}
         <Table
           rows={rows}
+          note={(row) => action.feedbackAt(row.name)}
           columns={[
             { key: "name", label: "Function" },
             { key: "image", label: "Image" },
@@ -186,10 +245,7 @@ export function Functions({ identity, project }: OperationsProps) {
             <>
               <button
                 disabled={!can(identity, "functions_write")}
-                onClick={() => {
-                  setInvoke(row);
-                  setOutput(undefined);
-                }}
+                onClick={() => setInvoke(row)}
               >
                 Invoke
               </button>
@@ -210,6 +266,7 @@ export function Functions({ identity, project }: OperationsProps) {
                               method: "DELETE",
                             }),
                           "Function removed.",
+                          row.name,
                         )
                         .catch(() => {});
                   }}
@@ -234,7 +291,7 @@ export function Functions({ identity, project }: OperationsProps) {
             fields={[
               projectField(items(projects.data)),
               { name: "name", label: "Name", required: true },
-              { name: "image", label: "OCI image", required: true },
+              { name: "image", label: "OCI image", required: true, images, help: builtImagesHelp(images) },
               { name: "cpu", label: "CPU" },
               { name: "memory", label: "Memory" },
               {
@@ -255,6 +312,7 @@ export function Functions({ identity, project }: OperationsProps) {
                 help: "Required for scheduled and Kafka triggers. Cron expressions have five fields and run in UTC.",
               },
             ]}
+            onChange={(value) => setFormProject(value.project_id || "")}
             submit="Deploy function"
             onSubmit={async (value) => {
               const annotations: RecordData = {
@@ -283,38 +341,44 @@ export function Functions({ identity, project }: OperationsProps) {
                 method: "POST",
                 body: { ...body, annotations },
               });
-              setDeploy(false);
               query.reload();
             }}
+            onDone={() => setDeploy(false)}
           />
         </Modal>
       )}
       {invoke && (
         <Modal title={`Invoke ${invoke.name}`} onClose={() => setInvoke(null)}>
-          <Form
-            initial={{ payload: "" }}
-            fields={[{ name: "payload", label: "JSON payload", type: "json" }]}
-            submit={
-              invoke.annotations?.["io.kionga.invocation"] === "async"
-                ? "Queue invocation"
-                : "Invoke"
-            }
-            onSubmit={async (value) => {
-              const route =
-                invoke.annotations?.["io.kionga.invocation"] === "async"
-                  ? "invoke-async"
-                  : "invoke";
-              setOutput(
-                await request(
-                  `/api/v1/functions/${encode(invoke.name)}/${route}`,
-                  { method: "POST", body: value.payload },
-                ),
-              );
-            }}
-          />
-          {output !== undefined && <Detail value={output} />}
+          <FunctionInvokeForm key={invoke.name} fn={invoke} />
         </Modal>
       )}
+    </>
+  );
+}
+/** Holds the result as well, so that one function's answer never shows for another. */
+function FunctionInvokeForm({ fn }: { fn: RecordData }) {
+  const [output, setOutput] = useState<unknown>();
+  const queued = fn.annotations?.["io.kionga.invocation"] === "async";
+  return (
+    <>
+      <Form
+        initial={{ payload: "" }}
+        fields={[{ name: "payload", label: "JSON payload", type: "json" }]}
+        submit={queued ? "Queue invocation" : "Invoke"}
+        // A result leaves when its payload changes. A queued one names its own invocation.
+        onChange={queued ? undefined : () => setOutput(undefined)}
+        onSubmit={async (value) => {
+          // An earlier result never stands beside a request that is still running.
+          setOutput(undefined);
+          setOutput(
+            await request(
+              `/api/v1/functions/${encode(fn.name)}/${queued ? "invoke-async" : "invoke"}`,
+              { method: "POST", body: value.payload },
+            ),
+          );
+        }}
+      />
+      {output !== undefined && <Detail value={output} />}
     </>
   );
 }
@@ -342,6 +406,8 @@ function predictSample(body: any): PredictSample | null {
 export function ModelPredictForm({ model, onResult }: { model: RecordData; onResult: (value: unknown) => void }) {
   const [sample, setSample] = useState<PredictSample | null>(null),
     [filled, setFilled] = useState({ count: 0, payload: "" });
+  // Predictions asked for so far. Only the last one, for the payload in the form, counts.
+  const asked = useRef(0);
   useEffect(() => {
     const controller = new AbortController();
     setSample(null);
@@ -357,7 +423,11 @@ export function ModelPredictForm({ model, onResult }: { model: RecordData; onRes
         <div className="stack" data-testid="predict-sample">
           <small>{PREDICT_SAMPLE_LABELS[sample.source]}</small>
           <div className="button-row">
-            <button type="button" onClick={() => setFilled((previous) => ({ count: previous.count + 1, payload: sample.text }))}>
+            <button type="button" onClick={() => {
+              asked.current++;
+              onResult(undefined);
+              setFilled((previous) => ({ count: previous.count + 1, payload: sample.text }));
+            }}>
               Use example
             </button>
           </div>
@@ -377,17 +447,50 @@ export function ModelPredictForm({ model, onResult }: { model: RecordData; onRes
           },
         ]}
         submit="Predict"
-        onSubmit={async (value) =>
-          onResult(
-            await request(`/api/v1/models/${encode(model.id)}/predict`, {
-              method: "POST",
-              body: value.payload,
-            }),
-          )
-        }
+        // A prediction leaves when its payload changes.
+        onChange={() => onResult(undefined)}
+        onSubmit={async (value) => {
+          const id = ++asked.current;
+          onResult(undefined);
+          const result = await request(`/api/v1/models/${encode(model.id)}/predict`, {
+            method: "POST",
+            body: value.payload,
+          });
+          if (asked.current === id) onResult(result);
+        }}
       />
     </>
   );
+}
+
+/** Holds the result as well, so that one model's answer never shows for another. */
+function ModelTest({ model }: { model: RecordData }) {
+  const [output, setOutput] = useState<unknown>();
+  return (
+    <>
+      <ModelPredictForm model={model} onResult={setOutput} />
+      {output !== undefined && <Detail value={output} />}
+    </>
+  );
+}
+
+const isHubModel = (model: RecordData) => !!model.artifact_uri?.startsWith("hf://");
+/** Registering, downloading and serving are separate steps. Say how far this version got. */
+export function modelReadiness(model: RecordData): RecordData {
+  const serving: Record<string, string> = {
+    serving: "Reported ready. Requests go to its endpoint.",
+    pending: "Starting. Not ready for requests.",
+    deploying: "Starting. Not ready for requests.",
+    failed: "Not ready. The last deployment failed.",
+    not_deployed: "Not deployed. No model server runs for this version.",
+  };
+  return {
+    registration: "Saved. Kionga holds the name, version and address.",
+    weights: isHubModel(model)
+      ? "On Hugging Face. Registering did not download them."
+      : "Expected at the registered address. Registering did not check them.",
+    serving: serving[model.deployment_status] || valueLabel(model.deployment_status),
+  };
 }
 
 export function Models({ identity, project, resource, onNavigate }: OperationsProps) {
@@ -395,8 +498,8 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
     projects = useResource("/api/v1/project-options");
   const [selected, setSelected] = useState<RecordData | null>(null),
     [predict, setPredict] = useState<RecordData | null>(null),
-    [output, setOutput] = useState<unknown>(),
-    [search, setSearch] = useState<RecordData[]>([]),
+    // The repositories with the search they answer.
+    [found, setFound] = useState<{ search: string; task: string; rows: RecordData[] } | null>(null),
     [notebook, setNotebook] = useState(""),
     [notebookProject, setNotebookProject] = useState(project),
     [deploying, setDeploying] = useState<RecordData | null>(null);
@@ -418,13 +521,18 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
   }
   return (
     <>
-      <p>Registered model versions, quality gates and serving deployments.</p>
+      <p>
+        Registered model versions, quality gates and serving deployments.
+        Registering saves a record. It downloads no weights and starts no model
+        server.
+      </p>
       {action.feedback}
       <section className="panel">
         <h2>Registry</h2>
         <State {...query} retry={query.reload}>
           <Table
             rows={rows}
+            note={(row) => action.feedbackAt(row.id)}
             columns={[
               {
                 key: "name",
@@ -432,13 +540,14 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                 render: (row) => (
                   <button
                     className="text-button"
+                    title={`${row.name} v${row.version}`}
                     onClick={() => { setSelected(row); onNavigate("models", row.id); }}
                   >
-                    {row.name} v{row.version}
+                    {row.name} v{shortRevision(row.version)}
                   </button>
                 ),
               },
-              { key: "stage", label: "Stage" },
+              { key: "stage", label: "Stage", render: (row) => valueLabel(row.stage) },
               {
                 key: "gate_status",
                 label: "Quality gate",
@@ -464,9 +573,15 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                 ),
               },
               {
+                key: "artifact_uri",
+                label: "Weights",
+                render: (row) => isHubModel(row) ? "On Hugging Face, not downloaded by Kionga" : "At the registered address",
+              },
+              // Without any metric the column only takes room from the others.
+              ...(rows.some((row) => Object.keys(row.metrics || {}).length) ? [{
                 key: "metrics",
                 label: "Metrics",
-                render: (row) => (
+                render: (row: RecordData) => (
                   <dl>
                     {Object.entries(row.metrics || {}).map(([key, value]) => (
                       <div key={key}>
@@ -476,18 +591,24 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                     ))}
                   </dl>
                 ),
-              },
+              }] : []),
             ]}
             actions={(row) =>
               row.artifact_uri?.startsWith("hf://") ? (
-                <button
-                  onClick={() => {
-                    setNotebookProject(row.project_id || project);
-                    setNotebook(code(row));
-                  }}
-                >
-                  Download / notebook
-                </button>
+                <>
+                  <button
+                    onClick={() => {
+                      setNotebookProject(row.project_id || project);
+                      setNotebook(code(row));
+                    }}
+                  >
+                    Download / notebook
+                  </button>
+                  <small>
+                    No Deploy: the model server loads MLflow models, not Hugging
+                    Face repositories.
+                  </small>
+                </>
               ) : (
                 <>
                   {["promote", "deploy", "rollback"].map((operation) => (
@@ -512,6 +633,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                                 },
                               ),
                             `${operation} requested.`,
+                            row.id,
                           )
                           .catch(() => {})
                       }
@@ -522,10 +644,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                   {row.endpoint_url?.startsWith("http") && (
                     <button
                       disabled={!can(identity, "models_write")}
-                      onClick={() => {
-                        setPredict(row);
-                        setOutput(undefined);
-                      }}
+                      onClick={() => setPredict(row)}
                     >
                       Test
                     </button>
@@ -567,29 +686,45 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
             },
           ]}
           submit="Search models"
-          onSubmit={async (value) =>
-            setSearch(
-              items(
-                await request(
-                  `/api/v1/models/huggingface?${new URLSearchParams({ search: value.search, task: value.task })}`,
-                ),
+          onSubmit={async ({ search, task }) => {
+            setFound(null);
+            const rows = items(
+              await request(
+                `/api/v1/models/huggingface?${new URLSearchParams({ search, task })}`,
               ),
-            )
-          }
+            );
+            setFound({ search, task, rows });
+          }}
         />
-        <Table
-          rows={search}
+        {found && (
+          <p role="status">
+            {found.rows.length} {found.rows.length === 1 ? "repository" : "repositories"}
+            {found.search && ` for “${found.search}”`}
+            {found.task && ` with task ${found.task}`}
+          </p>
+        )}
+        {!found ? (
+          <p className="empty-state">
+            Enter a repository or a phrase, or choose a task. The models that
+            Hugging Face finds are then listed here.
+          </p>
+        ) : <Table
+          rows={found.rows}
           columns={[
             { key: "id", label: "Repository" },
             { key: "pipeline_tag", label: "Task" },
-            { key: "downloads", label: "Downloads" },
+            {
+              key: "downloads",
+              label: "Downloads",
+              render: (row) => Number(row.downloads || 0).toLocaleString(),
+            },
             {
               key: "tags",
               label: "License",
               render: (row) =>
-                (row.tags || []).find((tag: string) =>
-                  tag.startsWith("license:"),
-                ) || "Review model card",
+                (row.tags || [])
+                  .find((tag: string) => tag.startsWith("license:"))
+                  ?.slice("license:".length) || "Not stated. Review the model card.",
             },
           ]}
           actions={(row) => (
@@ -609,23 +744,34 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
               </button>
             </>
           )}
-        />
+        />}
       </section>
       {selected && (
         <Modal
           title={
             selected.hubImport
-              ? "Register Hub model"
-              : `${selected.name} v${selected.version}`
+              ? `Register ${selected.id}`
+              : `${selected.name} v${shortRevision(selected.version)}`
           }
           onClose={() => { setSelected(null); if (!selected.hubImport) onNavigate("models", ""); }}
         >
           {selected.hubImport ? (
+            <>
+            <p>
+              This saves the name, exact commit, task and license of{" "}
+              <strong>{selected.id}</strong> in a project. It downloads no
+              weights and starts no model server.
+            </p>
+            <p>
+              Next, you get code that downloads the weights into a workspace.
+              A Hugging Face model cannot be deployed from this page.
+            </p>
             <Form
+              key={selected.id}
               initial={{ project_id: project, revision: "main" }}
               fields={[
                 projectField(items(projects.data)),
-                { name: "revision", label: "Revision", required: true },
+                { name: "revision", label: "Revision", required: true, help: "A branch, tag or commit. Kionga saves the exact commit it points to now." },
               ]}
               submit="Register model"
               onSubmit={async (value) => {
@@ -633,19 +779,28 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
                   "/api/v1/models/huggingface/import",
                   { method: "POST", body: { ...value, repo_id: selected.id } },
                 );
-                setNotebookProject(model.project_id || value.project_id);
+                query.reload();
+                return { ...model, project_id: model.project_id || value.project_id };
+              }}
+              onDone={(model) => {
+                setNotebookProject(model.project_id);
                 setNotebook(code(model));
                 setSelected(null);
-                query.reload();
               }}
             />
+            </>
           ) : (
-            <Facts value={selected} />
+            <>
+              <h3>What is ready</h3>
+              <Facts value={modelReadiness(selected)} />
+              <h3>Model record</h3>
+              <Facts value={selected} />
+            </>
           )}
         </Modal>
       )}
       {deploying && (
-        <Modal title={`Deploy ${deploying.name} v${deploying.version}`} onClose={() => setDeploying(null)}>
+        <Modal title={`Deploy ${deploying.name} v${shortRevision(deploying.version)}`} onClose={() => setDeploying(null)}>
           {canSplit ? (
             <p>
               Once this version is ready, a canary weight from 1 to 99 sends that
@@ -661,35 +816,37 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
             </p>
           )}
           <Form
+            key={deploying.id}
             initial={{ canary_weight: 0 }}
             fields={canSplit ? [
               { name: "canary_weight", label: "Canary weight (%)", type: "number", min: 0, max: 100, help: "0 or 100 replaces the serving version." },
             ] : []}
             submit="Deploy"
-            onSubmit={async (value) => {
-              await action.run(
+            onSubmit={(value) =>
+              action.run(
                 () =>
                   request(`/api/v1/models/${encode(deploying.id)}/deploy`, {
                     method: "POST",
                     body: { canary_weight: canSplit ? Number(value.canary_weight || 0) : 0 },
                   }),
                 "Deployment requested; it shows serving once the model server is ready.",
-              );
-              setDeploying(null);
-            }}
+                deploying.id,
+              )
+            }
+            onDone={() => setDeploying(null)}
           />
         </Modal>
       )}
       {predict && (
         <Modal title={`Test ${predict.name}`} onClose={() => setPredict(null)}>
-          <ModelPredictForm model={predict} onResult={setOutput} />
-          {output !== undefined && <Detail value={output} />}
+          <ModelTest key={predict.id} model={predict} />
         </Modal>
       )}
       {notebook && (
         <Modal title="Download model weights" onClose={() => setNotebook("")}>
           <p>
-            The pinned model revision downloads without executing repository
+            Kionga does not download weights itself. Run this code in a workspace
+            to download the pinned revision there. It does not execute repository
             code. Connect private accounts through Settings.
           </p>
           <CodeBlock language="python">{notebook}</CodeBlock>
@@ -736,7 +893,7 @@ export function Models({ identity, project, resource, onNavigate }: OperationsPr
             >
               Download notebook
             </button>
-            {has(identity, "workbench") && (
+            {opensWorkspace(identity, "workbench") && (
               <a
                 href={`/workspace?tool=workbench&project=${encode(notebookProject)}`}
               >

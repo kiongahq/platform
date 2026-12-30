@@ -78,7 +78,10 @@ export type SandboxState = {
   unsafe_runtime?: boolean;
   reason?: string;
 };
+export type CheckFailure = {step:string; attempt:number; check:"format" | "judge" | "worker"; outcome:string; reason?:string};
 export type TeamRun = {
+  check_failures?: CheckFailure[];
+  judgments?: {step:string; attempt:number; score:number; threshold:number; outcome:string; tokens:number}[];
   id: string;
   project_id?: string;
   team_id: string;
@@ -137,6 +140,8 @@ export type TeamWorker = {
 };
 /** One log entry, contracts agent-team/team-run-event.v1. Previews are redacted by the gateway. */
 export type RunEvent = {
+  step_id?: string;
+  check_index?: number;
   seq: number;
   type: string;
   run_id?: string;
@@ -183,3 +188,5 @@ export type ProjectResource = {
   description?: string;
 };
 export type List<T> = { items?: T[] };
+/** Runs left out because this account cannot search knowledge they use. A count for each project, never which runs. */
+export type RunListPage = List<TeamRun> & { hidden?: { project_id: string; count: number }[] };

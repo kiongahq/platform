@@ -74,7 +74,7 @@ type teamRunner interface {
 	Embed(ctx context.Context, text string, dimensions int) ([]float64, error)
 }
 
-type httpTeamRunner struct{}
+type httpTeamRunner struct{ judge bool }
 
 // teamTurnTimeout derives from the runner's own limit plus a 30 s margin, so the
 // runner reports a slow provider as an error body instead of the gateway cutting the
@@ -87,8 +87,19 @@ func teamTurnTimeout() time.Duration {
 	return time.Duration(seconds+30) * time.Second
 }
 
-func (httpTeamRunner) Turn(ctx context.Context, request turnRequest) (turnResponse, error) {
+// errRunnerResponse marks a runner that answered, but not with a usable turn.
+var errRunnerResponse = errors.New("runner response not usable")
+
+func (client httpTeamRunner) Turn(ctx context.Context, request turnRequest) (turnResponse, error) {
 	base := runnerURL()
+	token := os.Getenv("KIONGA_AGENT_DESIGNER_RUNNER_TOKEN")
+	if client.judge {
+		base = strings.TrimRight(strings.TrimSpace(os.Getenv("KIONGA_TEAM_JUDGE_RUNNER_URL")), "/")
+		token = os.Getenv("KIONGA_TEAM_JUDGE_RUNNER_TOKEN")
+		if token == "" {
+			return turnResponse{}, errors.New("judge credential missing")
+		}
+	}
 	if base == "" {
 		return turnResponse{}, errors.New("KIONGA_AGENT_DESIGNER_RUNNER_URL is not set")
 	}
@@ -103,7 +114,7 @@ func (httpTeamRunner) Turn(ctx context.Context, request turnRequest) (turnRespon
 		return turnResponse{}, err
 	}
 	call.Header.Set("Content-Type", "application/json")
-	call.Header.Set("Authorization", "Bearer "+os.Getenv("KIONGA_AGENT_DESIGNER_RUNNER_TOKEN"))
+	call.Header.Set("Authorization", "Bearer "+token)
 	response, err := runner.client.Do(call) // #nosec G704 -- fixed operator-configured runner, redirects disabled
 	if err != nil {
 		return turnResponse{}, err
@@ -114,11 +125,11 @@ func (httpTeamRunner) Turn(ctx context.Context, request turnRequest) (turnRespon
 		return turnResponse{}, err
 	}
 	if response.StatusCode != http.StatusOK {
-		return turnResponse{}, fmt.Errorf("runner returned %d", response.StatusCode)
+		return turnResponse{}, fmt.Errorf("runner returned %d: %w", response.StatusCode, errRunnerResponse)
 	}
 	var parsed turnResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return turnResponse{}, errors.New("runner returned an invalid response")
+		return turnResponse{}, fmt.Errorf("runner returned an invalid response: %w", errRunnerResponse)
 	}
 	return parsed, nil
 }
@@ -268,8 +279,11 @@ func (c *httpTeamSandbox) do(ctx context.Context, method, path string, query url
 		return &sandboxError{Code: agentteam.ErrSandboxUnavailable, Message: "the sandbox manager is unreachable"}
 	}
 	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
-	if err != nil {
+	raw, err := io.ReadAll(io.LimitReader(response.Body, (4<<20)+1))
+	if strings.HasSuffix(path, "/exec-once") && response.StatusCode != http.StatusOK {
+		return errCheckReceipt
+	}
+	if err != nil || len(raw) > 4<<20 {
 		return &sandboxError{Code: agentteam.ErrSandboxUnavailable, Message: "the sandbox manager response was cut off"}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {

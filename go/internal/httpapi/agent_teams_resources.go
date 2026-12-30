@@ -107,7 +107,7 @@ type resourceSpec[C any] struct {
 	kind, prefix, audit, label string
 	id                         *regexp.Regexp
 	defaults                   func(C) C
-	validate                   func(s *Server, caller auth.Principal, projectID, selfID string, content C) []string
+	validate                   func(s *Server, r *http.Request, caller auth.Principal, projectID, selfID string, content C) []string
 	name                       func(C) string
 	inUse                      func(s *Server, doc versioned[C]) bool
 }
@@ -197,21 +197,37 @@ func writeTeamIssues(w http.ResponseWriter, issues []string) {
 	writeJSON(w, 422, map[string]any{"error": "validation_error", "message": issues[0], "issues": issues})
 }
 
+// This reserved selector is never a project grant. Personal definitions
+// are inert templates and cannot be referenced by any project team.
+const personalDefinitions = "personal"
+
+func (spec resourceSpec[C]) visible(s *Server, p auth.Principal, doc versioned[C]) bool {
+	if doc.ProjectID == personalDefinitions {
+		switch p.Credential {
+		case "", auth.CredentialLocalSession, auth.CredentialSSOSession, auth.CredentialOIDCToken:
+			return spec.kind == agentDefinitionKind && p.Subject != "" && p.Subject == doc.OwnerSubject && p.WorkspaceProjectID == ""
+		default:
+			return false
+		}
+	}
+	return projectAllowed(s.store, p, doc.ProjectID)
+}
+
 func (spec resourceSpec[C]) load(s *Server, r *http.Request) (versioned[C], bool) {
 	id := r.PathValue("id")
 	if !spec.id.MatchString(id) {
 		return versioned[C]{}, false
 	}
 	doc, err := store.GetDoc[versioned[C]](s.store, spec.kind, id)
-	if err != nil || !projectAllowed(s.store, principal(r), doc.ProjectID) {
+	if err != nil || !spec.visible(s, principal(r), doc) {
 		return versioned[C]{}, false
 	}
 	return doc, true
 }
 
-func (spec resourceSpec[C]) nameTaken(s *Server, projectID, name, selfID string) bool {
+func (spec resourceSpec[C]) nameTaken(s *Server, owner, projectID, name, selfID string) bool {
 	for _, doc := range store.ListDocs[versioned[C]](s.store, spec.kind) {
-		if doc.ProjectID == projectID && doc.ID != selfID && spec.name(doc.Content) == name {
+		if doc.ProjectID == projectID && (projectID != personalDefinitions || doc.OwnerSubject == owner) && doc.ID != selfID && spec.name(doc.Content) == name {
 			return true
 		}
 	}
@@ -223,7 +239,7 @@ func (spec resourceSpec[C]) list(s *Server) http.HandlerFunc {
 		wanted := r.URL.Query().Get("project_id")
 		items := []versioned[C]{}
 		for _, doc := range store.ListDocs[versioned[C]](s.store, spec.kind) {
-			if projectAllowed(s.store, principal(r), doc.ProjectID) && (wanted == "" || doc.ProjectID == wanted) {
+			if spec.visible(s, principal(r), doc) && (wanted == "" || doc.ProjectID == wanted) {
 				items = append(items, doc.view())
 			}
 		}
@@ -253,20 +269,27 @@ func (spec resourceSpec[C]) create(s *Server) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if projectID == "" || !projectAllowed(s.store, caller, projectID) {
-			writeError(w, 403, "access_denied", "project is not assigned to this user")
-			return
-		}
-		if _, err := s.store.Project(projectID); err != nil {
-			writeError(w, 404, "not_found", "project not found")
-			return
+		if projectID == personalDefinitions {
+			if !spec.visible(s, caller, versioned[C]{ProjectID: projectID, OwnerSubject: caller.Subject}) {
+				writeError(w, 403, "access_denied", "Personal agents require a user account outside a project workspace.")
+				return
+			}
+		} else {
+			if projectID == "" || !projectAllowed(s.store, caller, projectID) {
+				writeError(w, 403, "access_denied", "project is not assigned to this user")
+				return
+			}
+			if _, err := s.store.Project(projectID); err != nil {
+				writeError(w, 404, "not_found", "project not found")
+				return
+			}
 		}
 		content = spec.defaults(content)
-		if issues := spec.validate(s, caller, projectID, "", content); len(issues) > 0 {
+		if issues := spec.validate(s, r, caller, projectID, "", content); len(issues) > 0 {
 			writeTeamIssues(w, issues)
 			return
 		}
-		if spec.nameTaken(s, projectID, spec.name(content), "") {
+		if spec.nameTaken(s, caller.Subject, projectID, spec.name(content), "") {
 			writeError(w, 409, "already_exists", "This name already exists in the project")
 			return
 		}
@@ -312,11 +335,11 @@ func (spec resourceSpec[C]) update(s *Server) http.HandlerFunc {
 			return
 		}
 		content = spec.defaults(content)
-		if issues := spec.validate(s, caller, existing.ProjectID, existing.ID, content); len(issues) > 0 {
+		if issues := spec.validate(s, r, caller, existing.ProjectID, existing.ID, content); len(issues) > 0 {
 			writeTeamIssues(w, issues)
 			return
 		}
-		if spec.nameTaken(s, existing.ProjectID, spec.name(content), existing.ID) {
+		if spec.nameTaken(s, caller.Subject, existing.ProjectID, spec.name(content), existing.ID) {
 			writeError(w, 409, "already_exists", "This name already exists in the project")
 			return
 		}
@@ -409,13 +432,25 @@ var definitionSpec = resourceSpec[agentteam.DefinitionContent]{
 	kind: agentDefinitionKind, prefix: "adf-", audit: "agent_definition", label: "agent definition", id: agentDefinitionID,
 	defaults: agentteam.DefaultDefinition,
 	name:     func(c agentteam.DefinitionContent) string { return c.Name },
-	validate: func(s *Server, caller auth.Principal, projectID, _ string, content agentteam.DefinitionContent) []string {
+	validate: func(s *Server, r *http.Request, caller auth.Principal, projectID, _ string, content agentteam.DefinitionContent) []string {
 		issues := agentteam.ValidateDefinition(content)
+		if projectID == personalDefinitions {
+			if content.Workspace != "none" || len(content.Tools) > 0 {
+				issues = append(issues, "Personal agents cannot use tools or a workspace. Copy to a project first.")
+			}
+			return issues
+		}
 		check := s.resourceCheckerFor(caller, projectID)
 		for i, grant := range content.Tools {
 			switch grant.Kind {
 			case "tool", "connection", "knowledge", "dataset":
-				if !check(grantResourceKind(grant.Kind), grant.Ref) {
+				var allowed bool
+				if grant.Kind == "knowledge" && localGrant.MatchString(grant.Ref) {
+					_, _, allowed = s.knowledgeFor(s.authorizerFor(r), projectID, grant.Ref)
+				} else {
+					allowed = check(grantResourceKind(grant.Kind), grant.Ref)
+				}
+				if !allowed {
 					issues = append(issues, fmt.Sprintf("tools[%d]: %s %s is not available in this project", i, grant.Kind, grant.Ref))
 				}
 			case "git":
@@ -442,7 +477,7 @@ var teamSpec = resourceSpec[agentteam.TeamContent]{
 	kind: agentTeamKind, prefix: "atm-", audit: "agent_team", label: "team", id: agentTeamID,
 	defaults: agentteam.DefaultTeam,
 	name:     func(c agentteam.TeamContent) string { return c.Name },
-	validate: func(s *Server, _ auth.Principal, projectID, _ string, content agentteam.TeamContent) []string {
+	validate: func(s *Server, _ *http.Request, _ auth.Principal, projectID, _ string, content agentteam.TeamContent) []string {
 		issues := agentteam.ValidateTeam(content)
 		for i, id := range content.Members {
 			member, err := store.GetDoc[agentDefinitionDoc](s.store, agentDefinitionKind, id)

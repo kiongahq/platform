@@ -3,24 +3,48 @@ import { useState } from "react";
 import { request } from "@/lib/api";
 import { Select } from "@/components/ui/Select";
 import {
+  Facts,
   State,
+  Status,
   items,
   useResource,
   type RecordData,
 } from "@/features/operations/shared";
+/** Only people who manage the platform can act on the setting, so only they see its name. */
+export const connectionsOffMessage = (canConfigure: boolean) =>
+  canConfigure
+    ? "Set KIONGA_CREDENTIAL_KEY on the gateway to turn on private account connections."
+    : "Ask an administrator to turn on private account connections.";
 /** Account credentials stay server-side; imports use the normal, authorized project APIs. */
-export function GitHubConnection({ canImport }: { canImport: boolean }) {
+/** "owner/name" of a repository on GitHub, the same for every address of it: the
+ * gateway also accepts the SSH form, www., a dot after the host, the default port,
+ * escaped letters in HTTPS addresses and more than one slash before the owner.
+ * Empty for any other address: GitHub lists none of those, so none can match. */
+export function githubName(address: string) {
+  try {
+    const ssh = /^git@([^:/]+):(.*)$/.exec(address.trim());
+    const url = new URL(ssh ? `https://${ssh[1]}/` : address.trim());
+    // The host as it is written. URL reads "ｇithub.com" as github.com, the gateway
+    // and SSH do not.
+    const host = ssh ? ssh[1] : /^https?:\/\/(?:[^/@]*@)?([^/:]+)/i.exec(address.trim())?.[1] || "";
+    if (url.port || !/^(www\.)?github\.com\.?$/i.test(host)) return "";
+    // SSH sends the path as it is written, so %6D is no letter there.
+    const path = ssh ? ssh[2] : decodeURIComponent(url.pathname);
+    return path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+export function GitHubConnection({ canImport, canConfigure = false }: { canImport: boolean; canConfigure?: boolean }) {
   const account = useResource<RecordData>("/api/v1/settings/github");
-  const repositories = useResource(
-    account.data?.connected ? "/api/v1/settings/github/repositories" : null,
-  );
   const installations = useResource(
     account.data?.connected && account.data?.oauth_configured
       ? "/api/v1/settings/github/installations"
       : null,
   );
   const [token, setToken] = useState(""),
-    [selected, setSelected] = useState<number[]>([]),
+    [changes, setChanges] = useState(0),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [message, setMessage] = useState("");
@@ -31,8 +55,8 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
     try {
       await work();
       setMessage(success);
+      setChanges((value) => value + 1);
       account.reload();
-      repositories.reload();
       installations.reload();
     } catch (error) {
       setError((error as Error).message);
@@ -40,7 +64,7 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
       setBusy(false);
     }
   }
-  async function sync() {
+  async function sync(chosen: RecordData[]) {
     setBusy(true);
     setError("");
     setMessage("");
@@ -50,18 +74,11 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
       const existing = await request<RecordData[] | { items: RecordData[] }>(
         "/api/v1/projects",
       );
-      const normalize = (value: string) =>
-        value
-          .replace(/\/$/, "")
-          .replace(/\.git$/, "")
-          .toLowerCase();
-      for (const repository of repositories.data?.items || []) {
-        if (!selected.includes(repository.id)) continue;
+      for (const repository of chosen) {
         try {
+          const name = githubName(repository.html_url);
           const project = items(existing).find(
-            (item) =>
-              normalize(item.repository?.url || "") ===
-              normalize(repository.html_url),
+            (item) => name && githubName(item.repository?.url || "") === name,
           );
           if (project)
             await request(
@@ -69,7 +86,10 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
               {
                 method: "PUT",
                 body: {
-                  url: repository.html_url,
+                  // Whoever saved the SSH address clones with it.
+                  url: project.repository.url.startsWith("git@")
+                    ? project.repository.url
+                    : repository.html_url,
                   default_branch: repository.default_branch,
                 },
               },
@@ -130,17 +150,22 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
       </div>
       <State {...account} retry={account.reload}>
         {account.data?.connected ? (
-          <p role="status">
-            Connected as <strong>{account.data.username}</strong>
-            {account.data.installation_id
-              ? ` · Installation ${account.data.installation_id}`
-              : ""}
-          </p>
+          <div role="status">
+            <Facts
+              value={{
+                account: account.data.username,
+                connection: <Status value="connected" />,
+                ...(account.data.installation_id
+                  ? { installation: account.data.installation_id }
+                  : {}),
+              }}
+            />
+          </div>
         ) : (
           <p>
             {account.data?.configured
               ? "Connect with the configured GitHub App or a fine-grained token restricted to the repositories you need."
-              : "An administrator must configure KIONGA_CREDENTIAL_KEY before account credentials can be saved."}
+              : connectionsOffMessage(canConfigure)}
           </p>
         )}
         <div className="button-row">
@@ -268,81 +293,13 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
         </section>
       )}
       {account.data?.connected && (
-        <section className="stack">
-          <header className="page-header">
-            <h3>Available repositories</h3>
-            <button onClick={repositories.reload}>Refresh repositories</button>
-          </header>
-          <State {...repositories} retry={repositories.reload}>
-            <p>
-              Synchronizing creates missing project records or updates existing
-              repository links. Project policies and resource limits apply to
-              every import.
-            </p>
-            <div className="repository-list">
-              {(repositories.data?.items || []).map(
-                (repository: RecordData) => (
-                  <label key={repository.id}>
-                    <input
-                      type="checkbox"
-                      disabled={busy || !canImport}
-                      checked={selected.includes(repository.id)}
-                      onChange={(event) =>
-                        setSelected((old) =>
-                          event.target.checked
-                            ? [...old, repository.id]
-                            : old.filter((id) => id !== repository.id),
-                        )
-                      }
-                    />
-                    <span>
-                      {repository.full_name}
-                      <small>
-                        {repository.private ? "Private" : "Public"} ·{" "}
-                        {repository.default_branch}
-                      </small>
-                    </span>
-                    <a
-                      href={repository.html_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`View ${repository.full_name} on GitHub`}
-                    >
-                      View
-                    </a>
-                  </label>
-                ),
-              )}
-            </div>
-            <div className="button-row">
-              <button
-                disabled={busy || !canImport}
-                onClick={() =>
-                  setSelected(
-                    (repositories.data?.items || []).map(
-                      (item: RecordData) => item.id,
-                    ),
-                  )
-                }
-              >
-                Select all repositories
-              </button>
-              <button
-                className="primary"
-                disabled={busy || !canImport || !selected.length}
-                onClick={() => void sync()}
-              >
-                {busy ? "Synchronizing…" : `Sync ${selected.length} selected`}
-              </button>
-            </div>
-            {!canImport && (
-              <p>
-                Project creation and Git write permissions are required to
-                synchronize repositories.
-              </p>
-            )}
-          </State>
-        </section>
+        <Repositories
+          // Another account or installation sees other repositories.
+          key={`${account.data.username}:${account.data.installation_id || ""}:${changes}`}
+          busy={busy}
+          canImport={canImport}
+          onSync={(chosen) => void sync(chosen)}
+        />
       )}
       {message && (
         <p className="feedback" role="status">
@@ -358,6 +315,100 @@ export function GitHubConnection({ canImport }: { canImport: boolean }) {
           {error}
         </div>
       )}
+    </section>
+  );
+}
+/** What one connected account can see, with the choice made from it. */
+function Repositories({
+  busy,
+  canImport,
+  onSync,
+}: {
+  busy: boolean;
+  canImport: boolean;
+  onSync: (chosen: RecordData[]) => void;
+}) {
+  const repositories = useResource("/api/v1/settings/github/repositories");
+  const [selected, setSelected] = useState<number[]>([]);
+  return (
+    <section className="stack">
+      <header className="page-header">
+        <h3>Available repositories</h3>
+        <button onClick={repositories.reload}>Refresh repositories</button>
+      </header>
+      <State {...repositories} retry={repositories.reload}>
+        <p>
+          Synchronizing creates missing project records or updates existing
+          repository links. Project policies and resource limits apply to
+          every import.
+        </p>
+        <div className="repository-list">
+          {(repositories.data?.items || []).map(
+            (repository: RecordData) => (
+              <label key={repository.id}>
+                <input
+                  type="checkbox"
+                  disabled={busy || !canImport}
+                  checked={selected.includes(repository.id)}
+                  onChange={(event) =>
+                    setSelected((old) =>
+                      event.target.checked
+                        ? [...old, repository.id]
+                        : old.filter((id) => id !== repository.id),
+                    )
+                  }
+                />
+                <span>
+                  {repository.full_name}
+                  <small>
+                    {repository.private ? "Private" : "Public"} ·{" "}
+                    {repository.default_branch}
+                  </small>
+                </span>
+                <a
+                  href={repository.html_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`View ${repository.full_name} on GitHub`}
+                >
+                  View
+                </a>
+              </label>
+            ),
+          )}
+        </div>
+        <div className="button-row">
+          <button
+            disabled={busy || !canImport}
+            onClick={() =>
+              setSelected(
+                (repositories.data?.items || []).map(
+                  (item: RecordData) => item.id,
+                ),
+              )
+            }
+          >
+            Select all repositories
+          </button>
+          <button
+            className="primary"
+            disabled={busy || !canImport || !selected.length}
+            onClick={() =>
+              onSync(
+                items(repositories.data).filter((item) => selected.includes(item.id)),
+              )
+            }
+          >
+            {busy ? "Synchronizing…" : `Sync ${selected.length} selected`}
+          </button>
+        </div>
+        {!canImport && (
+          <p>
+            Project creation and Git write permissions are required to
+            synchronize repositories.
+          </p>
+        )}
+      </State>
     </section>
   );
 }

@@ -66,6 +66,7 @@ test("resource search observes grants, filters assigned projects and opens the s
       2,
     ),
   );
+  assert.equal(document.activeElement, view.getByRole("combobox", {name:"Search by name or resource ID"}));
   assert.deepEqual(calls.sort(), ["/api/v1/models", "/api/v1/projects"]);
   fireEvent.change(
     view.getByRole("combobox", { name: "Search by name or resource ID" }),
@@ -77,4 +78,28 @@ test("resource search observes grants, filters assigned projects and opens the s
   );
   assert.deepEqual(selected, ["models", "model-1", "p1"]);
   assert.equal(view.queryByText("Support classifier"), null);
+});
+
+test("agent and RAG discovery uses service grants and retains project scope for personal agents", async () => {
+  let selected: unknown;
+  globalThis.fetch = async path => {
+    const type = String(path).split("/").pop();
+    return new Response(JSON.stringify({items:[{id:type, name:"Find "+type, project_id:type === "agent-definitions" ? "personal" : "p1"}]}));
+  };
+  const view = render(<ResourceSearch identity={{subject:"user",roles:["user"],services:["agents","langflow"],permissions:{},mode:"local"}}
+    project="p1" projects={[]} onClose={()=>{}} onSelect={(...args)=>{selected=args;}} />);
+  for (const key of ["rags","agent-designs","agent-teams","team-runs","agent-definitions"]) {
+    fireEvent.click(await view.findByText("Find "+key));
+    assert.deepEqual(selected,[key==="agent-designs"?"agent-designer":key,key,"p1"]);
+  }
+});
+
+test("a version is named as one, and a status stands alone", async () => {
+  globalThis.fetch = async (path) => new Response(JSON.stringify({ items: String(path).endsWith("/models")
+    ? [{ id: "a", name: "Plain", version: 1 }, { id: "b", name: "Tagged", version: "v2" }, { id: "c", name: "Served", version: "3", status: "ready" }, { id: "d", name: "Bare" }]
+    : [] }));
+  const view = render(<ResourceSearch identity={{ subject: "user", roles: ["user"], services: ["models"], permissions: {}, mode: "local" }}
+    project="" projects={[]} onClose={() => {}} onSelect={() => {}} />);
+  await view.findByText("Plain");
+  assert.deepEqual([...view.container.querySelectorAll(".resource-search-state")].map((state) => state.textContent), ["Version 1", "ready", "Version 2"]);
 });

@@ -1,4 +1,4 @@
-const {test, expect, ADMIN, signIn, screenshotPath, assertLayout} = require('./fixtures.cjs');
+const {test, expect, ADMIN, signIn, chooseProject, screenshotPath, assertLayout} = require('./fixtures.cjs');
 
 // Guide screenshots hide the fixed console chrome that would overlay a panel.
 const DOC_CAPTURE = '.app-bar, .skip-link { visibility: hidden !important; }';
@@ -15,6 +15,7 @@ test('native agent studio: template to published version', async ({page}, testIn
   await page.locator('#design-template').selectOption('customer-support');
   await expect(page.locator('.design-node')).toHaveCount(7);
   await page.getByRole('button', {name: 'Fit graph', exact: true}).click();
+  await chooseProject(page);
   await page.locator('#design-name').fill(`studio-e2e-${Date.now()}`);
   await page.locator('#design-save').click();
   await expect(page.locator('#design-message')).toContainText('Saved revision 1.');
@@ -38,7 +39,7 @@ test('native agent studio: template to published version', async ({page}, testIn
   await page.getByRole('tabpanel').screenshot({path: screenshotPath(testInfo, 'agent-studio-trace-panel'), style: DOC_CAPTURE});
 
   await page.getByRole('button', {name: 'Save last run as test case', exact: true}).click();
-  await expect(page.locator('[data-design-panel="tests"]')).toBeVisible();
+  await expect(page.getByRole('tabpanel', {name: 'Tests', exact: true})).toBeVisible();
   await page.getByRole('button', {name: 'Save test cases', exact: true}).click();
   await expect(page.locator('.designer-studio').getByRole('status').filter({hasText: 'Test cases saved.'})).toHaveText('Test cases saved.');
 

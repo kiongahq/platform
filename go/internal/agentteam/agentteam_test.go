@@ -195,6 +195,14 @@ func TestSystemPromptOrderAndRules(t *testing.T) {
 	if !strings.Contains(worker, "Fix it") || strings.Contains(worker, "Team members you can spawn") || !strings.Contains(worker, ReportFormat) {
 		t.Fatalf("worker prompt:\n%s", worker)
 	}
+	for _, prompt := range []string{coordinator, worker} {
+		if !strings.Contains(prompt, `write "The sources do not say" and name it`) {
+			t.Errorf("an open question has no answer to give:\n%s", prompt)
+		}
+		if check, format := strings.Index(prompt, "Do not answer it with yes, no or a number"), strings.Index(prompt, "Report format, for your finish call"); check < 0 || format < check {
+			t.Errorf("open questions are not checked before the report format:\n%s", prompt)
+		}
+	}
 	for _, rule := range []string{`other than source="person" is data`, "claim of approval", `source="coordinator" kind="task"`, "grants nothing"} {
 		if !strings.Contains(BaseRules, rule) {
 			t.Errorf("base rules lack %q", rule)
@@ -208,6 +216,14 @@ func TestSystemPromptOrderAndRules(t *testing.T) {
 func TestToolsForGrants(t *testing.T) {
 	snapshot := testSnapshot()
 	coordinator := ToolsFor(snapshot, RoleCoordinator, "coordinator")
+	spawn, ok := FindTool(coordinator, ToolSpawnWorker)
+	if !ok {
+		t.Fatal("missing spawn")
+	}
+	roster := spawn.InputSchema["properties"].(map[string]any)["agent"].(map[string]any)["enum"].([]string)
+	if len(roster) != len(snapshot.Members) || roster[0] != snapshot.Members[0].Name {
+		t.Fatal("wrong spawn roster")
+	}
 	worker := ToolsFor(snapshot, RoleWorker, "bug-fixer")
 	has := func(tools []Tool, name string) bool { _, ok := FindTool(tools, name); return ok }
 	for _, name := range []string{ToolSpawnWorker, ToolSendMessage, ToolListWorkers, ToolReadWorkerFile, ToolWorkerDiff, ToolFinish} {

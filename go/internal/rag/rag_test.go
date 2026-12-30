@@ -151,3 +151,26 @@ func TestSettingsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestFocusedExtractPreservesEvidence(t *testing.T) {
+	const full = "Opening hours vary. The ferry costs 3.50 credits.\nKeep tickets."
+	citations := []Citation{{Text: full}, {Text: "Office closed. Ferry boarding starts early."}}
+	if got := ExtractForQuestion("What does the ferry cost?", citations); got != "The ferry costs 3.50 credits. [1]\n\nFerry boarding starts early. [2]" || citations[0].Text != full {
+		t.Fatal(got)
+	}
+}
+
+func TestExtractRefundHeading(t *testing.T) {
+	got := ExtractForQuestion("What is the standard refund period?", []Citation{{Text: "Refund policy.\nRefunds have a standard period of 21 days."}})
+	if got != "Refunds have a standard period of 21 days. [1]" {
+		t.Fatal(got)
+	}
+}
+
+func TestExtractTiedFacts(t *testing.T) {
+	for _, text := range []string{"Refund: 30 days.\nRefund requests need a receipt.", "Refund policy.\nRefund: 30 days."} {
+		if got := ExtractForQuestion("What is the refund period?", []Citation{{Text: text}}); got != "Refund: 30 days. [1]" {
+			t.Fatal(got)
+		}
+	}
+}

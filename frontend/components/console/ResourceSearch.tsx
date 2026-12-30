@@ -22,7 +22,12 @@ const sources = [
     path: "/api/v1/pipelines/definitions",
   },
   { view: "models", type: "Model", path: "/api/v1/models" },
-  { view: "agents", type: "Agent", path: "/api/v1/agents" },
+  { view: "agents", type: "Container agent", path: "/api/v1/agents" },
+  { view: "agent-definitions", type: "Reusable agent", service:"agents", path:"/api/v1/agent-definitions" },
+  { view: "agent-teams", type: "Agent team", service:"agents", path:"/api/v1/agent-teams" },
+  { view: "team-runs", type: "Team run", service:"agents", path:"/api/v1/team-runs" },
+  { view: "agent-designer", type: "Agent design", service:"agents", path:"/api/v1/agent-designs" },
+  { view: "rags", type: "RAG", service:"langflow", path:"/api/v1/rags" },
   { view: "functions", type: "Function", path: "/api/v1/functions" },
 ];
 export function ResourceSearch({
@@ -48,7 +53,7 @@ export function ResourceSearch({
     [active, setActive] = useState(0);
   const id = useId();
   const permitted = sources.filter((source) =>
-    hasService(identity, source.view),
+    hasService(identity, source.service || source.view),
   );
   const sourceKey = permitted.map((source) => source.view).join(",");
   useEffect(() => {
@@ -65,14 +70,14 @@ export function ResourceSearch({
             return {
               rows: items(data).map((item) => ({
                 id: String(item.id),
-                name: String(item.name || item.title || item.id),
+                name: String(item.name || item.title || item.snapshot?.team?.name || item.id),
                 project: String(
                   item.project_id ||
                     (source.view === "projects" ? item.id : ""),
                 ),
                 type: source.type,
                 view: source.view,
-                detail: String(item.status || item.version || ""),
+                detail: String(item.status || (item.version ? `Version ${String(item.version).replace(/^v(?=\d)/i, "")}` : "")),
               })),
               error: "",
             };
@@ -101,7 +106,7 @@ export function ResourceSearch({
       loaded
         .filter(
           (item) =>
-            (!scope || item.project === scope) &&
+            (!scope || item.project === scope || item.project === "personal") &&
             (kind === "all" || item.view === kind) &&
             `${item.name} ${item.id} ${item.type} ${projectNames.get(item.project) || ""}`
               .toLowerCase()
@@ -118,7 +123,7 @@ export function ResourceSearch({
       ?.scrollIntoView?.({ block: "nearest" });
   }, [active, id]);
   const choose = (item: SearchItem) =>
-    onSelect(item.view, item.id, item.project);
+    onSelect(item.view, item.id, item.project === "personal" ? project : item.project);
   return (
     <Modal title="Search resources" onClose={onClose}>
       <div className="resource-search">
@@ -127,7 +132,7 @@ export function ResourceSearch({
           <Icon name="search" />
           <input
             id={`${id}-input`}
-            autoFocus
+            data-initial-focus
             type="search"
             role="combobox"
             aria-autocomplete="list"
@@ -229,7 +234,7 @@ export function ResourceSearch({
                 <span>
                   <strong>{item.name}</strong>
                   <small>
-                    {item.type}
+                    {item.type}{item.project === "personal" && " / Personal"}
                     {projectNames.get(item.project)
                       ? ` / ${projectNames.get(item.project)}`
                       : ""}

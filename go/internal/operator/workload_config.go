@@ -15,6 +15,10 @@ const (
 	DefaultKEDAHTTPInterceptor = "keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local:8080"
 	// DefaultBuildKitImage is a rootless BuildKit release, pinned.
 	DefaultBuildKitImage = "moby/buildkit:v0.34.1-rootless"
+	// DefaultImageBuildConcurrency and MaxImageBuildConcurrency bound how many
+	// image builds run at once. One build may use 2 CPUs and 4 GiB.
+	DefaultImageBuildConcurrency = 2
+	MaxImageBuildConcurrency     = 20
 )
 
 // WorkloadConfig is the operator configuration shared by the application,
@@ -63,6 +67,18 @@ type BuildConfig struct {
 	// Insecure pushes over plain HTTP, for an in-cluster registry
 	// (KIONGA_BUILD_REGISTRY_INSECURE=true).
 	Insecure bool
+	// Concurrency is how many KiongaImageBuilds run at once in a namespace
+	// (KIONGA_IMAGE_BUILD_CONCURRENCY, 1 to 20). The others wait. Builds of
+	// applications and functions are not counted: a deploy never waits for
+	// somebody's image.
+	Concurrency int
+}
+
+func (c BuildConfig) concurrency() int {
+	if c.Concurrency < 1 {
+		return DefaultImageBuildConcurrency
+	}
+	return c.Concurrency
 }
 
 // LoadWorkloadConfig reads WorkloadConfig from environment variables.
@@ -91,6 +107,14 @@ func LoadWorkloadConfig(getenv func(string) string) (WorkloadConfig, error) {
 			return config, fmt.Errorf("KIONGA_BUILD_REGISTRY_INSECURE: %w", err)
 		}
 		config.Build.Insecure = insecure
+	}
+	config.Build.Concurrency = DefaultImageBuildConcurrency
+	if raw := strings.TrimSpace(getenv("KIONGA_IMAGE_BUILD_CONCURRENCY")); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > MaxImageBuildConcurrency {
+			return config, fmt.Errorf("KIONGA_IMAGE_BUILD_CONCURRENCY must be a whole number from 1 to %d", MaxImageBuildConcurrency)
+		}
+		config.Build.Concurrency = limit
 	}
 	interceptor := strings.TrimSpace(getenv("KIONGA_KEDA_HTTP_INTERCEPTOR"))
 	if interceptor == "" {

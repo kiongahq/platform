@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,6 +39,119 @@ func TestProjectRepositoryRejectsEmbeddedCredentials(t *testing.T) {
 	if project.Repository == nil || project.Repository.Provider != "github" || project.Repository.DefaultBranch != "develop" {
 		t.Fatalf("unexpected repository metadata: %#v", project.Repository)
 	}
+}
+
+func TestProjectRepositoryAddressMustNameARepository(t *testing.T) {
+	repository := New()
+	for address, provider := range map[string]string{
+		"https://github.com/acme/model":                              "github",
+		"https://GitHub.com/acme/model.git/":                         "github",
+		"git@github.com:acme/model.git":                              "github",
+		"https://gitlab.com/group/team/model":                        "gitlab",
+		"https://bitbucket.org/acme/model":                           "bitbucket",
+		"https://git.example.com:8443/model.git":                     "git",
+		"git@git.example.com:/srv/git/model.git":                     "git",
+		"https://dev.azure.com/acme/shop/_git/model":                 "git",
+		"https://git.example.com/mirrors/github.com/ab":              "git",
+		"https://github.com.example.net/acme/model":                  "git",
+		"https://github.com./acme/model":                             "github",
+		"git@GitHub.com.:acme/model.git":                             "github",
+		"git@git.example.com:team/service@v2.git":                    "git",
+		"git@build_host:model.git":                                   "git",
+		"https://192.0.2.7/acme/model":                               "git",
+		"https://[2001:db8::7]:8443/acme/model":                      "git",
+		"git@[2001:db8::7]:acme/model.git":                           "git",
+		"git@[fe80::1%eth0]:acme/model.git":                          "git",
+		"https://my--git.example.com/acme/model":                     "git",
+		"https://bücher.example/acme/model":                          "git",
+		"https://भारत.example/acme/model":                            "git",
+		"https://gİthub.com/acme/model":                              "git",
+		"https://ｇithub.com/acme/model":                              "git",
+		"git@ｇithub.com:acme/model.git":                              "git",
+		"https://bitbuc\u212Aet.org/acme/model":                      "git",
+		"https://" + strings.Repeat("a", 63) + ".example/acme/model": "git",
+		"git@[2001:DB8::7]:acme/model.git":                           "git",
+		"https://github.com//acme/%6Dodel":                           "github",
+		"https://github.com:65535/acme/model":                        "github",
+		"https://git.example.com:1/model.git":                        "git",
+		"git@git.example.com:./model.git":                            "git",
+		"git@git.example.com:team/model/.git":                        "git",
+		"https://dev.azure.com/acme/My%20Shop/_git/model":            "git",
+		// 252 bytes. In small letters it has 352.
+		"https://" + strings.Repeat("ȺȺ.", 50) + "aa/acme/model": "git",
+	} {
+		project, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user")
+		if err != nil {
+			t.Errorf("%s was refused: %v", address, err)
+			continue
+		}
+		if project.Repository.Provider != provider {
+			t.Errorf("%s has provider %q, want %q", address, project.Repository.Provider, provider)
+		}
+	}
+	// As text: a project shares its repository with the store, so a later change
+	// in place would show up in a copy of the project too.
+	stored := func() string {
+		project, err := repository.Project("prj-demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	before := stored()
+	for _, address := range []string{
+		"", "acme/model", "github.com/acme/model", "http://github.com/acme/model", "https://",
+		"https://github.com", "https://github.com/", "https://github.com/acme", "https://git.example.com",
+		"https://github.com/acme/.git", "https://github.com/acme//model", "https://github.com/acme/..",
+		"https://github.com/acme/model/tree/main", "https://gitlab.com/acme/model/-/tree/main",
+		"https://github.com/acme/model?tab=readme", "https://github.com/acme/model#readme", "https://github.com/acme/my model",
+		"https://token@github.com/acme/model", "git@github.com", "git@github.com:", "git@github.com:acme", "git@:acme/model",
+		"https://github.com./acme/model/tree/main", "git@github.com.:acme", "https://github.com../acme/model", "https://-/acme/model",
+		"git@github.com?x:acme/model.git", "git@github.com#x:acme/model.git", "git@user@github.com:acme/model.git",
+		"git@github.com/x:acme/model.git", "git@github.com:acme/model.git?x", "git@github.com:acme/model.git#x", "git@[2001:db8::7:acme/model", "git@[2001:db8::7]:",
+		"https://git..example.com/acme/model", "https://.example.com/acme/model", "git@foo.-bar.example:model.git", "git@foo-.example:model.git",
+		"git@[fe80::1%eth0?x]:acme/model.git", "git@[fe80::1%eth0#x]:acme/model.git", "git@[fe80::1%a@b]:acme/model.git", "git@[fe80::1%a/b]:acme/model.git",
+		"git@[2001:db8::7.]:acme/model.git", "git@[github.com]:acme/model.git", "git@[192.0.2.7]:acme/model.git", "git@[]:acme/model.git",
+		"https://[2001:db8::7.]/acme/model", "https://[github.com]/acme/model", "https://[192.0.2.7]/acme/model", "https://2001:db8::7/acme/model",
+		"https://github.com:65536/acme/model", "https://github.com:0/acme/model", "https://git.example.com:99999999999999999999/model.git",
+		"git@github.com:./acme/model.git", "git@git.example.com:./", "git@git.example.com:.git", "git@git.example.com:.git/model", "https://github.com/acme/model/.git", "git@git.example.com:././model.git", "https://git.example.com/./model.git",
+		"git@github.com:org/mo\x00del.git", "git@git.example.com:mo\x1bdel.git", "git@git.example.com:mo\x7fdel.git", "git@git.example.com:my\u00a0model.git",
+		"https://github.com/org/mo\x00del", "https://github.com/org/mo%00del", "https://git.example.com/mo%0Adel.git",
+		"https://github.com:/org/model", "https://[2001:db8::7]:/org/model",
+		"https://" + strings.Repeat("a", 64) + ".example/acme/model", "https://" + strings.Repeat("a.", 126) + "ab/acme/model",
+	} {
+		if _, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: address}, "user"); err == nil {
+			t.Errorf("%q was accepted", address)
+		}
+		if address == "" {
+			continue // A project can be created without a repository.
+		}
+		if _, err := repository.CreateProject(api.CreateProjectRequest{Name: "With a repository", Template: "blank", RepositoryURL: address}, "user"); err == nil {
+			t.Errorf("a project was created with %q", address)
+		}
+	}
+	for _, branch := range refusedBranches {
+		if _, err := repository.SetProjectRepository("prj-demo", api.SetProjectRepositoryRequest{URL: "https://github.com/acme/model", DefaultBranch: branch}, "user"); err == nil {
+			t.Errorf("branch %q was accepted", branch)
+		}
+	}
+	for _, branch := range []string{"feature/model.v2", "a@b", "@", "@a", "Head", "HEAD/a", "a.lock.b", "a-", "ünïcode", "user/a{b}"} {
+		if !gitBranchName(branch) {
+			t.Errorf("branch %q was refused", branch)
+		}
+	}
+	if after := stored(); after != before {
+		t.Errorf("a refused address changed the project:\n%s\n%s", before, after)
+	}
+}
+
+var refusedBranches = []string{
+	"ma\x00in", "ma\nin", "ma\tin", "ma\x7fin", "-main", "a..b", "a b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b",
+	"HEAD", "a@{b", "main.", "main.lock", "main.lock/a", "feature//model", "feature/.hidden", ".hidden", "/main", "main/",
 }
 
 func TestPipelineDefinitionCreatesRunFromValidatedDAG(t *testing.T) {

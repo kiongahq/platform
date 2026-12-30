@@ -1,21 +1,24 @@
 "use client";
+import { opensWorkspace } from "@/lib/types";
 import { readConsolePreferences } from "@/lib/preferences";
-import { GitHubConnection } from "@/components/console/GitHubConnection";
+import { connectionsOffMessage, GitHubConnection } from "@/components/console/GitHubConnection";
 import { Select } from "@/components/ui/Select";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/api";
+import { statusText, valueLabel } from "@/lib/labels";
+import { pagesOf, serviceLabel, titles } from "@/lib/navigation";
+import { ResourceAllocation } from "./ResourceAllocation";
 import {
   admin,
   can,
   csv,
   date,
-  Detail,
+  Facts,
   Form,
   has,
   items,
   Modal,
-  option,
   services,
   State,
   Status,
@@ -25,12 +28,34 @@ import {
   type OperationsProps,
   type RecordData,
 } from "./shared";
+const serviceOption = (value: string) => ({ value, label: serviceLabel(value) });
+/** Whether this person can use the console. Every role but "user" opens it without a
+ * stored profile. That is how someone who signs in through an identity provider can
+ * arrive. */
+const roleOpens = (identity: OperationsProps["identity"]) =>
+  admin(identity) ||
+  (identity.roles?.length > 0 && !identity.roles.includes("user"));
+/** Who is signed in, how, and what they are. */
+function AccountFacts({ identity }: Pick<OperationsProps, "identity">) {
+  const { mode, roles = [], provisioned } = identity;
+  return (
+    <Facts
+      value={{
+        account: identity.email || identity.subject,
+        signed_in_with: mode === "local" ? "Local account" : "Single sign-on",
+        [roles.length > 1 ? "roles" : "role"]: roles.map(valueLabel).join(", ") || "None yet",
+        access: <Status value={provisioned || roleOpens(identity) ? "active" : "not set up"} />,
+      }}
+    />
+  );
+}
 export function Settings({ identity }: OperationsProps) {
   const tokens = useResource("/api/v1/settings/tokens"),
     account = useResource("/api/v1/settings/huggingface"),
     workspaces = useResource("/api/v1/workspaces");
   const [create, setCreate] = useState(false),
-    [secret, setSecret] = useState(""),
+    // Keys that are shown once. Each waits until the one before it was closed.
+    [secrets, setSecrets] = useState<{ name: string; secret: string }[]>([]),
     [token, setToken] = useState(""),
     [preferences, setPreferences] = useState<RecordData>({
       theme: "light",
@@ -78,11 +103,8 @@ export function Settings({ identity }: OperationsProps) {
       {action.feedback}
       <section className="panel">
         <h2>Profile and session</h2>
-        <p>{identity.email || identity.subject}</p>
-        <p>
-          {identity.roles?.join(", ")} access using {identity.mode} sign-in.
-        </p>
-        <a href="/auth/logout">Sign out</a>
+        <AccountFacts identity={identity} />
+        <a className="standalone-link" href="/auth/logout">Sign out</a>
       </section>
       <section className="panel">
         <h2>Preferences</h2>
@@ -114,7 +136,7 @@ export function Settings({ identity }: OperationsProps) {
                 )
                 .map((value) => (
                   <option value={value} key={value}>
-                    {value}
+                    {titles[value] || valueLabel(value)}
                   </option>
                 ))}
             </Select>
@@ -146,13 +168,14 @@ export function Settings({ identity }: OperationsProps) {
         <State {...tokens} retry={tokens.reload}>
           <Table
             rows={items(tokens.data)}
+            note={(row) => action.feedbackAt(row.id)}
             columns={[
               { key: "name", label: "Name" },
               { key: "prefix", label: "Prefix" },
               {
                 key: "services",
                 label: "Services",
-                render: (row) => (row.services || []).join(", "),
+                render: (row) => (row.services || []).map(serviceLabel).join(", "),
               },
               {
                 key: "project_ids",
@@ -192,6 +215,7 @@ export function Settings({ identity }: OperationsProps) {
                               { method: "DELETE" },
                             ),
                           "API key revoked.",
+                          row.id,
                         )
                         .catch(() => {});
                   }}
@@ -204,6 +228,7 @@ export function Settings({ identity }: OperationsProps) {
         </State>
       </section>
       <GitHubConnection
+        canConfigure={admin(identity)}
         canImport={
           can(identity, "projects_write") && can(identity, "git_write")
         }
@@ -236,13 +261,17 @@ export function Settings({ identity }: OperationsProps) {
           )}
         </div>
         <State {...account} retry={account.reload}>
-          <p>
-            {account.data?.connected
-              ? `Connected as ${account.data.username}`
-              : account.data?.configured
+          {account.data?.connected ? (
+            <Facts
+              value={{ account: account.data.username, connection: <Status value="connected" /> }}
+            />
+          ) : (
+            <p>
+              {account.data?.configured
                 ? "Public discovery is available without an account. Connect to access private or gated models."
-                : "An administrator must configure KIONGA_CREDENTIAL_KEY to enable encrypted account connections."}
-          </p>
+                : connectionsOffMessage(admin(identity))}
+            </p>
+          )}
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -256,6 +285,7 @@ export function Settings({ identity }: OperationsProps) {
                       body: { token: value },
                     }),
                   "Account connected.",
+                  "huggingface",
                 )
                 .catch(() => {});
             }}
@@ -289,6 +319,7 @@ export function Settings({ identity }: OperationsProps) {
                             method: "DELETE",
                           }),
                         "Account disconnected.",
+                        "huggingface",
                       )
                       .catch(() => {})
                   }
@@ -297,6 +328,7 @@ export function Settings({ identity }: OperationsProps) {
                 </button>
               )}
             </div>
+            {action.feedbackAt("huggingface")}
           </form>
         </State>
       </section>
@@ -332,7 +364,7 @@ export function Settings({ identity }: OperationsProps) {
                       !["workbench", "ide"].includes(service) &&
                       has(identity, service),
                   )
-                  .map(option),
+                  .map(serviceOption),
               },
               {
                 name: "project_ids",
@@ -352,18 +384,26 @@ export function Settings({ identity }: OperationsProps) {
                   body: { ...value, project_ids: csv(value.project_ids) },
                 },
               );
-              setSecret(created.secret);
-              setCreate(false);
+              // Shown once, so it opens even when the form is closed by then.
+              setSecrets((old) => [...old, { name: value.name, secret: created.secret }]);
               tokens.reload();
             }}
+            onDone={() => setCreate(false)}
           />
         </Modal>
       )}
-      {secret && (
-        <Modal title="Copy your API key" onClose={() => setSecret("")}>
-          <p>This key is shown once. Store it securely before closing.</p>
-          <CodeBlock copy={false}>{secret}</CodeBlock>
-          <button onClick={() => void navigator.clipboard.writeText(secret)}>
+      {secrets[0] && (
+        <Modal
+          key={secrets[0].secret}
+          title="Copy your API key"
+          onClose={() => setSecrets((old) => old.slice(1))}
+        >
+          <p>
+            The key <strong>{secrets[0].name}</strong> is shown once. Store it
+            securely before closing.
+          </p>
+          <CodeBlock copy={false}>{secrets[0].secret}</CodeBlock>
+          <button onClick={() => void navigator.clipboard.writeText(secrets[0].secret)}>
             Copy API key
           </button>
         </Modal>
@@ -378,36 +418,37 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
   return (
     <>
       <section className="panel">
-        <h2>{identity.email || identity.subject}</h2>
-        <p>
-          {identity.roles?.join(", ") || "No role"} using {identity.mode}{" "}
-          sign-in
-        </p>
-        <Status
-          value={
-            identity.entitlements?.status ||
-            (identity.provisioned || admin(identity)
-              ? "active"
-              : "not provisioned")
-          }
-        />
+        <h2>Your account</h2>
+        <AccountFacts identity={identity} />
+        {!identity.provisioned && !roleOpens(identity) && (
+          <p>Your access has not been set up yet. Request access below.</p>
+        )}
       </section>
       <section className="panel">
         <h2>Assigned services</h2>
         <div className="button-row">
           {services
-            .filter((service) => has(identity, service))
+            .filter((service) =>
+              ["workbench", "ide"].includes(service)
+                ? opensWorkspace(identity, service)
+                : has(identity, service) &&
+                  // A service identity has no account settings to connect a repository in.
+                  !(service === "git" && identity.roles.includes("service")),
+            )
             .map((service) =>
               ["workbench", "ide"].includes(service) ? (
-                <a key={service} href={`/workspace?tool=${service}`}>
-                  {service}
+                <a key={service} className="button-link" href={`/workspace?tool=${service}`}>
+                  {serviceLabel(service)}
                 </a>
               ) : service === "git" ? (
-                <span key={service}>Git repositories</span>
+                // Repositories are connected with the account in Settings.
+                <button key={service} onClick={() => onNavigate("settings")}>{serviceLabel(service)}</button>
               ) : (
-                <button key={service} onClick={() => onNavigate(service)}>
-                  {service}
-                </button>
+                pagesOf(service).map((page) => (
+                  <button key={page} onClick={() => onNavigate(page)}>
+                    {titles[page]}
+                  </button>
+                ))
               ),
             )}
         </div>
@@ -415,12 +456,16 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
       <section className="panel">
         <h2>Resource allocation</h2>
         {identity.entitlements ? (
-          <Detail value={identity.entitlements} />
+          <ResourceAllocation identity={identity} />
         ) : (
           <p>
             {admin(identity)
               ? "Administrators are not constrained by user workspace quotas."
-              : "No workspace capacity has been assigned. Request access below."}
+              : roleOpens(identity)
+                ? identity.roles.includes("viewer")
+                  ? "Your role is read-only. It does not open workspaces, so it needs no capacity."
+                  : "No workspace capacity has been assigned. Your role works without it, except for starting a Langflow workspace."
+                : "No workspace capacity has been assigned. Request access below."}
           </p>
         )}
       </section>
@@ -443,7 +488,7 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
               {
                 key: "requested_services",
                 label: "Services",
-                render: (row) => (row.requested_services || []).join(", "),
+                render: (row) => (row.requested_services || []).map(serviceLabel).join(", "),
               },
               { key: "reason", label: "Reason" },
               {
@@ -469,7 +514,7 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
                 name: "requested_services",
                 label: "Requested services",
                 type: "multiselect",
-                options: services.map(option),
+                options: services.map(serviceOption),
               },
               {
                 name: "reason",
@@ -487,9 +532,9 @@ export function Profile({ identity, onNavigate }: OperationsProps) {
                 method: "POST",
                 body: value,
               });
-              setOpen(false);
               requests.reload();
             }}
+            onDone={() => setOpen(false)}
           />
         </Modal>
       )}
@@ -565,7 +610,7 @@ export function DeveloperWorkspaces({
               </a>
             ) : (
               <button key={item.id} disabled title={item.message}>
-                {item.name}: {item.state || "unavailable"}
+                {item.name}: {statusText(item.state || "unavailable")}
               </button>
             ),
           )}

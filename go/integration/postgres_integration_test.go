@@ -64,6 +64,7 @@ func TestPostgresDocumentsConformance(t *testing.T) {
 	defer repository.Close()
 	kind := fmt.Sprintf("conformance_%d", time.Now().UnixNano())
 	storetest.Documents(t, repository, kind)
+	storetest.Designs(t, repository, kind)
 }
 
 func TestPostgresPipelineRevisions(t *testing.T) {
@@ -81,8 +82,56 @@ func TestPostgresPipelineRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.PipelineRevisions(t, repository, project.ID)
+	storetest.ProjectRepository(t, repository, fmt.Sprint(time.Now().UnixNano()))
 	storetest.ConcurrentStepReports(t, repository, project.ID)
+	storetest.RunsByID(t, repository, project.ID)
 	storetest.Logs(t, repository, fmt.Sprintf("run-logs-%d", time.Now().UnixNano()))
+}
+
+func TestPostgresEngineRuns(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	repository, err := store.OpenPostgres(context.Background(), databaseURL, fmt.Sprintf("engine-runs-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	project, err := repository.CreateProject(api.CreateProjectRequest{Name: "Engine runs"}, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.EngineRuns(t, repository, project.ID)
+	t.Run("step reports", func(t *testing.T) { storetest.StepReports(t, repository, project.ID) })
+	t.Run("retry provenance", func(t *testing.T) { storetest.RetryProvenance(t, repository, project.ID) })
+	t.Run("cancel", func(t *testing.T) { storetest.CancelRuns(t, repository, project.ID) })
+
+	// A call whose deadline has passed reads and changes nothing.
+	run, err := repository.SubmitPipeline(api.SubmitPipelineRequest{ProjectID: project.ID, Name: "late"}, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run, err = repository.SetRunEngine(run.ID, "flow-late"); err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := repository.UnfinishedEngineRuns(ended); err == nil {
+		t.Error("runs were listed after the deadline")
+	}
+	if _, err := repository.ConnectionsContext(ended); err == nil {
+		t.Error("connections were read after the deadline")
+	}
+	if _, ok, err := repository.CloseEngineRun(ended, run.ID, store.EngineClose{EngineRunID: run.EngineRunID, SeenAt: run.UpdatedAt, Status: "failed", EngineState: "FAILED", Reason: "late"}, "watch"); ok || err == nil {
+		t.Errorf("a run was closed after the deadline: %v %v", ok, err)
+	}
+	if _, err := repository.UpdateDocumentContext(ended, "scheduler_lease", "late", func(json.RawMessage) (any, error) { return map[string]any{}, nil }, "", "watch"); err == nil {
+		t.Error("a lease was written after the deadline")
+	}
+	if got, err := repository.Run(run.ID); err != nil || got.Status != "queued" {
+		t.Errorf("run %s %v", got.Status, err)
+	}
 }
 
 func TestPostgresIAMPolicies(t *testing.T) {
@@ -136,6 +185,10 @@ func TestPostgresRevokesTokensWhenAccessIsWithdrawn(t *testing.T) {
 	}
 	defer repository.Close()
 	storetest.TokenRevocation(t, repository, fmt.Sprint(time.Now().UnixNano()))
+	// The store of a race names its sessions, so it can be seen waiting.
+	race := newTokenRace(t)
+	storetest.AccessChecks(t, race.db, fmt.Sprint(time.Now().UnixNano()), func() bool { return waitsFor(waitSubject)(race.blocked()) })
+	storetest.PasswordChecks(t, race.db, fmt.Sprint(time.Now().UnixNano()), func() bool { return waitsFor(waitSubject)(race.blocked()) })
 }
 
 func TestPostgresConnections(t *testing.T) {
@@ -149,6 +202,67 @@ func TestPostgresConnections(t *testing.T) {
 	}
 	defer repository.Close()
 	storetest.Connections(t, repository)
+	storetest.ConnectionRemoval(t, repository)
+}
+
+// Whichever release saves a command, the database numbers it, and only those of
+// connections. The second start runs the migration again.
+func TestPostgresNumbersConnectionCommands(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	repository, err := store.OpenPostgres(t.Context(), databaseURL, fmt.Sprintf("numbered-%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	if err := repository.Migrate(t.Context()); err != nil {
+		t.Fatalf("the second migration: %v", err)
+	}
+	last := int64(0)
+	for _, name := range []string{"first", "second"} {
+		if _, err := repository.CreateConnection(api.CreateConnectionRequest{Name: name, Type: "prefect", Endpoint: "http://engine:4200/api", SecretRef: "env:KIONGA_PLATFORM_SECRET_NUMBERED"}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repository.CreateProject(api.CreateProjectRequest{Name: fmt.Sprintf("Numbered %d", time.Now().UnixNano())}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	events, err := repository.PendingOutbox(t.Context(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands, others := 0, 0
+	for _, event := range events {
+		var payload struct {
+			ID       string `json:"id"`
+			Kind     string `json:"kind"`
+			Sequence *int64 `json:"sequence"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil || payload.ID == "" {
+			t.Fatalf("%s: %s %v", event.Topic, event.Payload, err)
+		}
+		if event.Topic != "kionga.connection.commands" {
+			others++
+			if payload.Sequence != nil || payload.Kind == "connection_command" {
+				t.Fatalf("%s was numbered: %s", event.Topic, event.Payload)
+			}
+			continue
+		}
+		commands++
+		if payload.Sequence == nil || *payload.Sequence != event.Sequence || event.Sequence <= last {
+			t.Fatalf("command %d after %d: %s", event.Sequence, last, event.Payload)
+		}
+		// Workers of earlier releases refuse every kind they do not know.
+		if payload.Kind != "connection_command" {
+			t.Fatalf("a worker of an earlier release would take %s", event.Payload)
+		}
+		last = event.Sequence
+	}
+	if commands != 2 || others == 0 {
+		t.Fatalf("%d connection commands and %d other events", commands, others)
+	}
 }
 
 func TestPostgresRuntimeGuard(t *testing.T) {

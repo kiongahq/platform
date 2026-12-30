@@ -18,13 +18,15 @@ has it). `KIONGA_RUNTIME=compose` forces Compose mode.
 | --- | --- | --- |
 | `KIONGA_TARGET_NAMESPACE` | `default` | Namespace of the workload custom resources (the operator's namespace) |
 | `KIONGA_APPLICATIONS_BASE_DOMAIN` | empty | Applications are served at `https://<name>.<base domain>`; empty disables applications |
+| `KIONGA_BUILD_REGISTRY` | empty | Registry prefix the operator pushes builds to; empty disables [image builds](image-builds.md) |
 | `KIONGA_KEDA_INTERCEPTOR_URL` | `http://keda-add-ons-http-interceptor-proxy.keda:8080` | KEDA HTTP add-on interceptor used to invoke functions |
 | `KIONGA_EXECUTOR` | automatic | `kubernetes` in Kubernetes mode; any other value sends container flows to the pipeline runner |
 | `KIONGA_WEBSITE_URL` | empty | Link to the Kionga website in the console and on sign-in; empty hides it |
 
 The gateway's service account needs, in the target namespace: get, list,
 create, update and delete on `kiongaapplications`, `kiongafunctions` and
-`kiongamodeldeployments`; list on `pods`; get on `pods/log`; list on `events`; get on `secrets`
+`kiongamodeldeployments`; get, list, create, patch and delete on
+`kiongaimagebuilds`; list on `pods`; get on `pods/log`; list on `events`; get on `secrets`
 (named, to check `secret_refs`); get on `deployments`.
 
 `secret_refs` may name only Secrets labelled `kionga.dev/workload-secret=true`;
@@ -36,6 +38,8 @@ missing or unlabelled one. The gateway creates no workload Secrets itself.
 `/api/v1/applications` creates, lists, reads, replaces, deletes and redeploys
 applications, and returns their pod logs and events. On Compose every endpoint
 answers `409` with `{"error":"not_configured","message":…,"steps":[…]}`.
+`steps` is empty, and `message` names no variable, for people who cannot add
+connections. This holds for every `not_configured` answer.
 
 Names are DNS labels that start with a letter. Platform host names (`api`,
 `auth`, `console`, `www` and others) and the workspace host families
@@ -72,6 +76,10 @@ build is still serving or is deployed but not ready. A failed build is phase
 same note; the earlier build stays deployed and a function in that state can
 still be invoked. A first build that fails leaves nothing deployed. Changing a
 source workload to an image drops `status.lastBuild`.
+
+A source build belongs to its one application or function. To build an image
+once and run it in several places, or from a private repository, see
+[image builds](image-builds.md).
 
 ### Container user
 
@@ -238,6 +246,14 @@ through the KEDA HTTP interceptor when the agent scales on requests; until the
 operator publishes it, the gateway falls back to the agent's Service.
 
 ## Model deployment
+
+Registering, downloading and serving a model are three separate steps.
+Registering saves a record: the name, the version and the address of the
+weights. For a Hugging Face model the version is the exact commit. Registering
+downloads no weights and starts no model server. The weights of a Hugging Face
+model are downloaded only when you run the generated code in a workspace, and
+Kionga does not record that download. A version takes requests only when its
+deployment status is `serving`.
 
 `POST /api/v1/models/{id}/deploy` applies one `KiongaModelDeployment` per
 model name and project with `modelName`, `version`, `canaryWeight` and, for a

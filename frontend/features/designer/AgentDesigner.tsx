@@ -1,4 +1,5 @@
 "use client";
+import { reportLateFailure } from "@/lib/lateFailure";
 import {
   GraphCanvas,
   type GraphCanvasHandle,
@@ -6,20 +7,27 @@ import {
 import { CodeEditor } from "@/components/ui/CodeEditor";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { Fragment, useEffect, useReducer, useRef, useState } from "react";
 import { request, APIError, errorMessage } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useUnsaved } from "@/hooks/useUnsaved";
 import { items, hasService, type Entity } from "@/lib/types";
-import { DataState, Feedback, type ViewProps } from "@/features/shared/View";
+import { DataState, Feedback, PageNotice, useHeldFocus, usePlacedFeedback, type ViewProps } from "@/features/shared/View";
 import {
   activeEdge,
   type NodeActivity,
   blankGraph as starterGraph,
   connectionIssue,
   fromGraph,
+  importGraph,
   graphIssues,
+  nodeLabels,
+  connectionLabels,
   graphPayload,
+  exportGraph,
+  mostFileBytes,
+  graphIdentity,
+  runState,
   type GraphDraft,
   type GraphNode,
   type GraphEdge,
@@ -27,9 +35,17 @@ import {
 import { DesignStudio } from "./DesignStudio";
 import { Portrait } from "@/features/persona/Persona";
 import { ModelPersonality } from "./ModelPersonality";
+const counted = (count: number, thing: string) => `${count} ${thing}${count === 1 ? "" : "s"}`;
 function blankGraph(project = ""): GraphDraft {
   return { ...starterGraph(project), nodes: [], edges: [] };
 }
+// The registry's help describes embeddings, which a local index does not use.
+function knowledgeHelp(base: Entity | undefined, vectorHelp: string) {
+  if (!base) return "";
+  return base.backend === "local" ? "Searched by text. Only the included sources of this RAG are used." : vectorHelp;
+}
+const edgeID = (edge: GraphEdge, index: number) =>
+  `${edge.from}-${edge.to}-${edge.from_port || "out"}-${index}`;
 type History = { draft: GraphDraft; past: GraphDraft[]; future: GraphDraft[] };
 function history(
   state: History,
@@ -68,12 +84,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   const paths: Record<string, string> = {
     model: "/api/v1/models",
     tool: "/api/v1/tools",
-    knowledge_base: "/api/v1/knowledge-bases",
+    knowledge_base: "/api/v1/knowledge-bases?for=agents",
     connection: "/api/v1/agent-api-connections",
     dataset: "/api/v1/datasets",
     agent_version: "/api/v1/agent-versions",
   };
-  const [resources, setResources] = useState<Record<string, Entity[]>>({});
+  // A kind that failed to load stays undefined, so it is never reported as empty.
+  const [resources, setResources] = useState<Record<string, Entity[] | undefined>>({});
   const [state, dispatch] = useReducer(history, {
       draft: blankGraph(project),
       past: [],
@@ -82,7 +99,8 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     [baseline, setBaseline] = useState(
       JSON.stringify(graphPayload(blankGraph(project))),
     ),
-    [selected, setSelected] = useState<string[]>([]),
+    [selected, setSelectedNodes] = useState<string[]>([]),
+    [selectedEdges, setSelectedEdges] = useState<string[]>([]),
     [connecting, setConnecting] = useState<{ id: string; port: string } | null>(
       null,
     ),
@@ -93,7 +111,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     [message, setMessage] = useState(""),
     [saving, setSaving] = useState(false),
     [validation, setValidation] = useState<Entity | null>(null),
+    // The graph that validation answers for. Edits after it make the answer old.
+    [validated, setValidated] = useState(""),
     [conflict, setConflict] = useState<Entity | null>(null);
+  // Messages of the canvas and the validation panel. Saving and opening a design
+  // report beside their own buttons, at the top.
+  const notes = usePlacedFeedback();
+  useHeldFocus(saving);
   const [paletteOpen, setPaletteOpen] = useState(true);
   const [expanded, setExpanded] = useState(false),
     [context, setContext] = useState<{
@@ -118,6 +142,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       window.removeEventListener("keydown", escape);
     };
   }, [expanded]);
+  // The canvas gets another size with the workspace, so the whole graph is shown again.
+  // It knows that size one frame after the page is laid out.
+  const fittedFor = useRef(expanded);
+  useEffect(() => {
+    if (fittedFor.current === expanded) return;
+    fittedFor.current = expanded;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => flow.current?.fit());
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [expanded]);
   useEffect(() => {
     if (!context) return;
     const close = () => setContext(null);
@@ -133,7 +168,25 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       setPaletteOpen(!window.matchMedia("(max-width: 640px)").matches);
   }, []);
   const [nodeStatus, setNodeStatus] = useState<NodeActivity>({});
+  // Grows whenever another design, or another revision of it, comes on screen. An
+  // answer to a question asked before that is not about what the page shows now.
   const generation = useRef(0);
+  // Counts validations, so an earlier one that answers late replaces no later one.
+  const validations = useRef(0);
+  const [identical] = useState(graphIdentity);
+  // The list as it was when a save finished. It does not know that save yet.
+  const listed = useRef(designs.data),
+    outdated = useRef<unknown>(null);
+  listed.current = designs.data;
+  useEffect(
+    () => () => {
+      generation.current++;
+    },
+    [],
+  );
+  // History changes from inside the designer can precede a new resource prop.
+  // saved: the person saved it here, so it stays open also outside the page filter.
+  const selection = useRef({resource, project, id: resource, saved: false});
   const current = useRef(state.draft);
   current.current = state.draft;
   const copied = useRef<{ nodes: GraphNode[]; edges: GraphEdge[] } | null>(
@@ -142,9 +195,20 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     scroller = useRef<HTMLDivElement>(null),
     file = useRef<HTMLInputElement>(null);
   const draft = state.draft,
-    dirty = JSON.stringify(graphPayload(draft)) !== baseline,
+    payload = JSON.stringify(graphPayload(draft)),
+    // Choosing a project for a new design that has nothing in it yet is no work to lose.
+    untouched = !draft.id && payload === JSON.stringify(graphPayload(blankGraph(draft.project_id))),
+    dirty = payload !== baseline && !untouched,
     writable = identity.permissions.agents_write === true;
   useUnsaved(dirty);
+  // A new design never picks between projects for the person. The one chosen for
+  // an unsaved draft comes first, then the page filter, then the only project. That
+  // of a saved design they had open does not count.
+  const onlyProject: string = items(projects.data).length === 1 ? items(projects.data)[0].id : "",
+    newProject = (draft.id ? "" : draft.project_id) || project || onlyProject;
+  // For work that ends later, such as reading a file: what is true then, not when it began.
+  const latest = useRef({ dirty, newProject });
+  latest.current = { dirty, newProject };
   const components = registry.data?.components || [],
     component = (kind: string) =>
       components.find((c: Entity) => c.kind === kind),
@@ -154,12 +218,37 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         ? ["true", "false"]
         : node.kind === "output"
           ? []
-          : ["out"]);
-  const update = (next: GraphDraft, record = true) =>
+          : ["out"]),
+    // A connection from a file can leave out its port. The gateway then takes the first.
+    firstPort = (node?: GraphNode) => (node && ports(node)[0]) || "out",
+    portOf = (edge: GraphEdge) => edge.from_port || firstPort(draft.nodes.find((n) => n.id === edge.from)),
+    portsIssue = (graph: GraphDraft, from: string, to: string, port?: string) =>
+      connectionIssue(graph, from, to, port, firstPort(graph.nodes.find((n) => n.id === from)));
+  // Nodes or connections are selected, never both.
+  const setSelected = (ids: string[]) => {
+    setSelectedNodes(ids);
+    setSelectedEdges([]);
+  };
+  const update = (next: GraphDraft, record = true) => {
+    notes.clear("canvas");
     dispatch({ type: "change", draft: next, record });
-  function open(next: GraphDraft, changed = false) {
-    if (dirty && !window.confirm("Discard unsaved changes?")) return;
+  };
+  /** Drops what the page says about the design that leaves the screen. */
+  function leave() {
     generation.current++;
+    notes.clear();
+    setError("");
+    setMessage("");
+    setValidation(null);
+    setConflict(null);
+    setSelected([]);
+    setConnecting(null);
+    setContext(null);
+    setNodeStatus({});
+  }
+  function open(next: GraphDraft, changed = false) {
+    if (latest.current.dirty && !window.confirm("Discard unsaved changes?")) return;
+    leave();
     dispatch({
       type: "open",
       draft: {
@@ -171,21 +260,47 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       },
     });
     setBaseline(changed ? "" : JSON.stringify(graphPayload(next)));
-    setSelected([]);
-    setValidation(null);
-    setConflict(null);
+    const url = new URL(window.location.href);
+    selection.current = {resource,project,id:next.id || "",saved:false};
+    if (next.id) url.searchParams.set("resource",next.id);
+    else url.searchParams.delete("resource");
+    historyReplace(url);
+    flow.current?.fit();
   }
   useEffect(() => {
+    // A page filter that changes before the list arrives still counts then.
     if (!designs.data) return;
+    // Only another page filter replaces the project chosen for an empty design.
+    const filtered = selection.current.project !== project;
+    if (selection.current.resource !== resource || filtered)
+      selection.current = {resource, project, id: resource, saved: false};
     const next = items(designs.data).find(
       (item) =>
-        item.id === resource && (!project || item.project_id === project),
+        item.id === selection.current.id && (!project || item.project_id === project),
     );
+    // A first save puts the new design in the address before the refreshed
+    // list arrives. Keep the saved graph on the canvas until the list has it.
+    if (
+      !next &&
+      draft.id &&
+      draft.id === selection.current.id &&
+      (selection.current.saved || !project || draft.project_id === project)
+    )
+      return;
     if (!dirty) {
       const value =
         (next as GraphDraft) ||
-        blankGraph(project || items(projects.data)[0]?.id || "");
-      generation.current++;
+        blankGraph((filtered && project) || newProject);
+      // A refresh that brings the same revision leaves the page as it is.
+      const shown = current.current;
+      if (designs.data === outdated.current && selection.current.id === shown.id)
+        return;
+      if (
+        value.id !== shown.id ||
+        value.revision !== shown.revision ||
+        value.project_id !== shown.project_id
+      )
+        leave();
       dispatch({
         type: "open",
         draft: {
@@ -197,6 +312,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         },
       });
       setBaseline(JSON.stringify(graphPayload(value)));
+      if (value.id !== draft.id) {
+        setSelected([]);
+        flow.current?.fit();
+      }
     }
   }, [resource, project, designs.data, projects.data]);
   useEffect(() => {
@@ -211,7 +330,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         try {
           return [kind, items(await request(path, { signal: abort.signal }))];
         } catch {
-          return [kind, []];
+          return [kind, undefined];
         }
       }),
     ).then((values) => {
@@ -219,7 +338,21 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     });
     return () => abort.abort();
   }, [identity.subject]);
+  const chosenEdges = draft.edges.filter((edge, index) => selectedEdges.includes(edgeID(edge, index)));
+  const nodeName = nodeLabels(draft.nodes),
+    shownEdge = connectionLabels(draft.edges, nodeName, "→", portOf),
+    spokenEdge = connectionLabels(draft.edges, nodeName, "to", portOf);
+  function disconnect(removed: GraphEdge[]) {
+    update({ ...draft, edges: draft.edges.filter((edge) => !removed.includes(edge)) });
+    setSelectedEdges([]);
+  }
   function remove() {
+    // What had the focus goes away. Keep the canvas keys, such as undo, working.
+    scroller.current?.focus({ preventScroll: true });
+    if (chosenEdges.length) {
+      disconnect(chosenEdges);
+      return;
+    }
     const ids = new Set(
       selected.filter(
         (id) =>
@@ -247,13 +380,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         draft.edges.filter((e) => kept.has(e.from) && kept.has(e.to)),
       ),
     };
-    setMessage(`Copied ${nodes.length} nodes.`);
+    setMessage(`Copied ${nodes.length} ${nodes.length === 1 ? "node" : "nodes"}.`);
   }
   function paste() {
     const clip = copied.current;
     if (!clip) return;
     if (draft.nodes.length + clip.nodes.length > 100) {
-      setError("A design can have at most 100 nodes.");
+      notes.fail("canvas", "A design can have at most 100 nodes.");
+      return;
+    }
+    if (draft.edges.length + clip.edges.length > 300) {
+      setError("A design can have at most 300 connections.");
       return;
     }
     const ids = new Map(
@@ -284,9 +421,9 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }
   function connect(to: string, source = connecting) {
     if (!source) return;
-    const issue = connectionIssue(draft, source.id, to, source.port);
+    const issue = portsIssue(draft, source.id, to, source.port);
     if (issue) {
-      setError(issue);
+      notes.fail("canvas", issue);
       return;
     }
     update({
@@ -294,11 +431,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
       edges: [...draft.edges, { from: source.id, to, from_port: source.port }],
     });
     setConnecting(null);
-    setError("");
   }
+  /** What keeps the design from being saved. */
+  const issues = graphIssues(draft),
+    saved = !!draft.id && !dirty;
   async function save() {
-    if (graphIssues(draft).length) {
-      setError(graphIssues(draft).join(" "));
+    if (issues.length) {
+      setError(issues.join(" "));
       return;
     }
     const started = generation.current;
@@ -313,6 +452,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         { method: draft.id ? "PUT" : "POST", body: graphPayload(draft) },
       );
       if (generation.current !== started) return;
+      identical.saved(draft, saved);
       const latest = current.current;
       const changed = JSON.stringify(graphPayload(latest)) !== submitted;
       dispatch({
@@ -323,13 +463,18 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           : saved,
       });
       setBaseline(JSON.stringify(graphPayload(saved)));
+      selection.current = {resource,project,id:saved.id!,saved:true};
+      outdated.current = listed.current;
       designs.reload();
       const url = new URL(location.href);
       url.searchParams.set("resource", saved.id!);
       historyReplace(url);
       setMessage(`Saved revision ${saved.revision}.`);
     } catch (e) {
-      if (generation.current !== started) return;
+      if (generation.current !== started) {
+        reportLateFailure(e);
+        return;
+      }
       setError(errorMessage(e));
       if (e instanceof APIError && e.status === 409)
         setConflict(e.body.latest || {});
@@ -338,7 +483,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
     }
   }
   async function validate() {
-    setError("");
+    const started = generation.current,
+      asked = ++validations.current;
+    notes.clear("validate");
+    const graph = identical.of(draft);
+    const late = () => {
+      if (generation.current !== started || validations.current !== asked)
+        return true;
+      if (identical.of(current.current) === graph) return false;
+      notes.say("validate", "The graph changed while it was being checked. Validate it again.");
+      return true;
+    };
     try {
       const result = await request<Entity>(
         draft.id
@@ -354,12 +509,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
           },
         },
       );
+      if (late()) return;
       setValidation(result);
+      setValidated(graph);
       return result;
     } catch (e) {
-      setError(errorMessage(e));
-      if (e instanceof APIError && e.body.issues)
+      if (late()) return;
+      notes.fail("validate", errorMessage(e));
+      if (e instanceof APIError && e.body.issues) {
         setValidation({ runnable: false, issues: e.body.issues });
+        setValidated(graph);
+      }
     }
   }
   const selectedNode = draft.nodes.find((n) => n.id === selected[0]);
@@ -374,21 +534,19 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   }
   function add(kind: string, position?: { x: number; y: number }) {
     if (draft.nodes.length >= 100) {
-      setError("A design can have at most 100 nodes.");
+      notes.fail("canvas", "A design can have at most 100 nodes.");
       return;
     }
     const spec = component(kind);
     if (spec?.singleton && draft.nodes.some((n) => n.kind === kind)) return;
+    const { x, y } = position || flow.current?.place() || { x: 80, y: 80 };
     const id = `${kind}-${crypto.randomUUID().slice(0, 8)}`,
       node = {
         id,
         kind,
         name: spec?.label || kind,
-        x: Math.max(0, position?.x ?? 80 + (draft.nodes.length % 4) * 240),
-        y: Math.max(
-          0,
-          position?.y ?? 80 + Math.floor(draft.nodes.length / 4) * 150,
-        ),
+        x: Math.max(0, x),
+        y: Math.max(0, y),
         config: Object.fromEntries(
           (spec?.config || [])
             .filter((f: Entity) => f.default !== undefined)
@@ -452,7 +610,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               if (draft.nodes.length < 100) {
                 update({ ...draft, nodes: [...draft.nodes, clone] });
                 setSelected([clone.id]);
-              }
+              } else notes.fail("canvas", "A design can have at most 100 nodes.");
               setContext(null);
             }}
           >
@@ -500,12 +658,12 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               const item = items(designs.data).find(
                 (d) => d.id === event.target.value,
               );
-              open((item as GraphDraft) || blankGraph(project));
+              open((item as GraphDraft) || blankGraph(project || onlyProject));
             }}
           >
             <option value="">New design</option>
             {items(designs.data)
-              .filter((d) => !project || d.project_id === project)
+              .filter((d) => !project || d.project_id === project || d.id === draft.id)
               .map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name} revision {d.revision}
@@ -524,7 +682,10 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               );
               if (template)
                 open(
-                  fromGraph(template.graph, draft.project_id, template.name),
+                  {
+                    ...fromGraph(template.graph, newProject, template.name),
+                    output: template.output,
+                  },
                   true,
                 );
             }}
@@ -540,28 +701,22 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
         <div className="button-row">
           <button
             id="design-new"
-            onClick={() => open(blankGraph(project || draft.project_id))}
+            onClick={() => open(blankGraph(newProject))}
           >
             Start from scratch
           </button>
           <button onClick={() => file.current?.click()}>Import graph</button>
           <button
             onClick={() => {
-              const blob = new Blob(
-                [
-                  JSON.stringify(
-                    {
-                      schema_version: draft.schema_version || 2,
-                      nodes: graphPayload(draft).nodes,
-                      edges: draft.edges,
-                      settings: draft.settings,
-                    },
-                    null,
-                    2,
-                  ),
-                ],
-                { type: "application/json" },
-              );
+              let text = "";
+              try {
+                text = exportGraph(draft);
+              } catch (e) {
+                setError(errorMessage(e));
+                return;
+              }
+              setError("");
+              const blob = new Blob([text], { type: "application/json" });
               const url = URL.createObjectURL(blob),
                 link = document.createElement("a");
               link.href = url;
@@ -591,33 +746,35 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               upload = input.files?.[0];
             input.value = "";
             if (!upload) return;
-            if (upload.size > 2097152) {
-              setError("Graph imports can be at most 2 MiB.");
+            if (upload.size > mostFileBytes) {
+              setError("Graph imports can be at most 3 MiB.");
               return;
             }
             try {
-              open(
-                fromGraph(JSON.parse(await upload.text()), draft.project_id),
-                true,
-              );
+              const text = await upload.text();
+              if (!file.current) return; // the person left the page
+              open(importGraph(text, latest.current.newProject), true);
             } catch (e) {
               setError(errorMessage(e));
             }
           }}
         />
       </div>
-      <div id="design-message">
-        <Feedback error={error} message={message} />
-      </div>
       {conflict && (
         <div className="feedback error">
           <p>A newer revision is available. Your unsaved graph remains open.</p>
           <button
-            onClick={() =>
-              void request<GraphDraft>(
-                `/api/v1/agent-designs/${draft.id}`,
-              ).then((value) => open(value))
-            }
+            onClick={() => {
+              const started = generation.current;
+              setError("");
+              void request<GraphDraft>(`/api/v1/agent-designs/${draft.id}`)
+                .then((value) => {
+                  if (generation.current === started) open(value);
+                })
+                .catch((e) => {
+                  if (generation.current === started) setError(errorMessage(e));
+                });
+            }}
           >
             Load latest revision
           </button>
@@ -666,10 +823,17 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             />
           </label>
         </div>
-        <p id="design-revision" role="status">
-          {draft.revision ? `Revision ${draft.revision}` : "New design"}
-          {dirty ? " — unsaved changes" : ""}
-        </p>
+        {/* One row that is always there, so a message never moves the canvas. */}
+        <div className="designer-status">
+          <p id="design-revision" role="status">
+            {draft.revision ? `Revision ${draft.revision}` : "New design"}
+            {dirty ? ", unsaved changes" : ""}
+          </p>
+          <div id="design-message">
+            <Feedback error={error} />
+            <PageNotice message={message} onDismiss={() => setMessage("")} />
+          </div>
+        </div>
         <div
           className={`agent-graph-workspace${expanded ? " designer-expanded" : ""}`}
         >
@@ -694,12 +858,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                   >
                     Save graph
                   </button>
-                  <span role="status">{message}</span>
-                  {error && (
-                    <span role="alert" className="feedback error">
-                      {error}
-                    </span>
-                  )}
                 </>
               )}
               <button
@@ -722,7 +880,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               <button disabled={!writable || !copied.current} onClick={paste}>
                 Paste nodes
               </button>
-              <button disabled={!writable || !selected.length} onClick={remove}>
+              <button disabled={!writable || !(selected.length || chosenEdges.length)} onClick={remove}>
                 Delete selection
               </button>
               <button
@@ -766,12 +924,20 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                 />{" "}
                 Snap to grid
               </label>
+              {/* Last, so a message never moves the buttons before it. */}
+              {expanded && <span role="status">{message}</span>}
+              {expanded && error && (
+                <span role="alert" className="feedback error">
+                  {error}
+                </span>
+              )}
             </div>
           </div>
+          {notes.at("canvas")}
           <p className="graph-help">
             Drag components onto the canvas. Move nodes by their labels, connect
             output and input handles, and right-click a node to configure it.
-            Drag the background to pan.
+            Drag the background to pan. Hold Shift, Ctrl or Command and click to select several nodes.
           </p>
           <div className="graph-workbench">
             <aside className="graph-palette">
@@ -789,7 +955,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     />
                   </label>
                   <DataState
-                    loading={registry.loading}
+                    loading={registry.loading && !registry.data}
                     error={registry.error}
                     onRetry={registry.reload}
                   >
@@ -909,7 +1075,13 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                   zoom={zoom}
                   onZoom={setZoom}
                   snap={snap}
-                  onSelect={setSelected}
+                  onSelect={(ids) =>
+                    ids.length ? setSelected(ids) : setSelectedNodes([])
+                  }
+                  onSelectEdges={(ids) => {
+                    if (ids.length) setSelectedNodes([]);
+                    setSelectedEdges(ids);
+                  }}
                   onDragStart={() => update(current.current, true)}
                   onPositions={(positions) =>
                     update(
@@ -929,22 +1101,20 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                     connect(to, { id: from, port })
                   }
                   canConnect={(from, to, port) =>
-                    !connectionIssue(current.current, from, to, port)
+                    !portsIssue(current.current, from, to, port)
                   }
                   onContext={(event, id) => {
                     setSelected([id]);
                     setContext({ id, x: event.clientX, y: event.clientY });
                   }}
                   edges={draft.edges.map((edge, index) => ({
-                    id: `${edge.from}-${edge.to}-${edge.from_port || "out"}-${index}`,
+                    id: edgeID(edge, index),
+                    selected: chosenEdges.includes(edge),
                     from: edge.from,
                     to: edge.to,
-                    port: edge.from_port || "out",
-                    status: activeEdge(edge, nodeStatus) ? "running" : undefined,
-                    label:
-                      edge.from_port && edge.from_port !== "out"
-                        ? edge.from_port
-                        : undefined,
+                    port: portOf(edge),
+                    status: activeEdge(edge, nodeStatus, portOf(edge)) ? "running" : undefined,
+                    label: portOf(edge) !== "out" ? portOf(edge) : undefined,
                   }))}
                   nodes={draft.nodes.map((node) => ({
                     id: node.id,
@@ -963,7 +1133,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           <button
                             className="graph-input nodrag"
                             data-design-in={node.id}
-                            aria-label={`Connect to ${node.name}`}
+                            aria-label={`Connect to ${nodeName(node.id)}`}
                             disabled={!writable || !connecting}
                             onClick={() => connect(node.id)}
                           >
@@ -978,7 +1148,6 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           aria-label={`${node.kind} ${node.name} ${node.id}`}
                           aria-description={nodeStatus[node.id]?.status}
                           aria-pressed={selected.includes(node.id)}
-                          onClick={() => setSelected([node.id])}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
@@ -998,7 +1167,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                               key={port}
                               data-design-out={node.id}
                               data-design-port={port}
-                              aria-label={`Connect ${node.name} ${port}`}
+                              aria-label={`Connect ${nodeName(node.id)} ${port}`}
                               aria-pressed={
                                 connecting?.id === node.id &&
                                 connecting.port === port
@@ -1048,6 +1217,11 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
               {selectedNode ? (
                 <>
                   <h2>Node settings</h2>
+                  {components.length > 0 && !component(selectedNode.kind) && (
+                    <p className="feedback error">
+                      This Kionga has no component {selectedNode.kind}. Remove the node, or the design cannot run.
+                    </p>
+                  )}
                   <label className="field">
                     Label
                     <input
@@ -1172,9 +1346,18 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                               }
                             />
                           )}
-                          <small>{field.help}</small>
+                          <small>{field.resource === "knowledge_base" ? knowledgeHelp(options.find((r) => r.id === value), field.help) : field.help}</small>
                         </label>
                       );
+                      if (field.resource === "knowledge_base" && resources.knowledge_base && !own.length)
+                        return (
+                          <Fragment key={field.key}>
+                            {control}
+                            <p className="graph-help">
+                              No knowledge you can search in this project. Create a RAG and index a source in <a href={`/console/rags?project=${encodeURIComponent(draft.project_id)}`}>RAGs</a>.
+                            </p>
+                          </Fragment>
+                        );
                       if (!writable || selectedNode.kind !== "model" || field.key !== "system") return control;
                       return (
                         <div className="field" key={selectedNode.id + "-personality"}>
@@ -1199,21 +1382,16 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                         e.from === selectedNode.id || e.to === selectedNode.id,
                     )
                     .map((edge, i) => (
-                      <p key={i}>
-                        {edge.from} {edge.from_port || "out"} → {edge.to}
+                      <div className="connection-row" key={i}>
+                        <span>{shownEdge(edge)}</span>
                         <button
                           disabled={!writable}
-                          aria-label={`Remove connection ${edge.from} to ${edge.to}`}
-                          onClick={() =>
-                            update({
-                              ...draft,
-                              edges: draft.edges.filter((e) => e !== edge),
-                            })
-                          }
+                          aria-label={`Remove connection ${spokenEdge(edge)}`}
+                          onClick={() => disconnect([edge])}
                         >
                           Remove
                         </button>
-                      </p>
+                      </div>
                     ))}
                   <button
                     disabled={
@@ -1258,6 +1436,7 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
                           nodes: structuredClone(revision.nodes),
                           edges: structuredClone(revision.edges),
                           settings: revision.settings,
+                          output: revision.output,
                         });
                         setMessage(
                           `Revision ${revision.revision} restored. Save to create a new revision.`,
@@ -1271,18 +1450,33 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
             </ul>
           </details>
         )}
-        <p id="design-graph-summary" role="status">
-          {draft.nodes.length} nodes / {draft.edges.length} connections /{" "}
-          {graphIssues(draft).join(" ") || "Ready to save"}
-        </p>
+        <div id="design-graph-summary" role="status">
+          <strong className={!writable ? undefined : issues.length ? "blocked" : saved ? "saved" : undefined}>
+            {!writable ? "View only" : issues.length ? "Cannot be saved yet" : saved ? "Saved" : "Can be saved"}
+          </strong>{" "}
+          <span>
+            {counted(draft.nodes.length, "node")}, {counted(draft.edges.length, "connection")}
+          </span>{" "}
+          <span>{issues.join(" ") || runState(validation, validated === identical.of(draft))}</span>
+        </div>
         <DesignStudio
           draft={draft}
           dirty={dirty}
           writable={writable}
           validation={validation}
+          validated={validated === identical.of(draft)}
           onValidate={validate}
-          onIssueNode={(id) => setSelected([id])}
+          validateNote={notes.at("validate")}
+          onIssueNode={(id) => {
+            setSelected([id]);
+            // The canvas is far above the findings, so bring it back.
+            flow.current?.show(id);
+            scroller.current?.scrollIntoView?.({ block: "nearest" });
+            scroller.current?.focus({ preventScroll: true });
+          }}
           onSettingsChange={(settings) => update({ ...draft, settings })}
+          onOutputChange={(output) => update({ ...draft, output })}
+          nodeStatus={nodeStatus}
           onNodeStatus={(id, status, port) => {
             if (id) setNodeStatus(old => ({ ...old, [id]: { status, port } }));
             else if (status === "end") {
@@ -1298,5 +1492,5 @@ export function AgentDesigner({ identity, project, resource }: ViewProps) {
   );
 }
 function historyReplace(url: URL) {
-  window.history.replaceState(null, "", url);
+  window.history.replaceState(window.history.state, "", url);
 }

@@ -180,6 +180,8 @@ func TestValidateReportsEachDefect(t *testing.T) {
 		{"unconnected output", func(g *Graph) { g.Edges = g.Edges[:4] }, "missing_input"},
 		{"dangling edge", func(g *Graph) { g.Edges = append(g.Edges, Edge{From: "ghost", To: "model"}) }, "invalid_edge"},
 		{"settings", func(g *Graph) { g.Settings = &Settings{MaxSteps: 500} }, "invalid_setting"},
+		{"padded resource", func(g *Graph) { g.Nodes[2].Config["knowledge_base"] = " kb-1" }, "invalid_setting"},
+		{"padded default model", func(g *Graph) { g.Nodes[3].Config["model"] = "llm " }, "invalid_setting"},
 		{"unauthorized resource", func(g *Graph) { g.Nodes[2].Config["knowledge_base"] = "kb-other" }, "resource_not_authorized"},
 	}
 	allowed := func(kind, id string) bool { return kind == "knowledge_base" && id == "kb-1" }
@@ -277,5 +279,37 @@ func TestErrorPortsAndExtract(t *testing.T) {
 	}
 	if registry.Component("extract") == nil || registry.ErrorPort == "" {
 		t.Fatalf("registry %s", registry.Version)
+	}
+}
+
+func TestIssuesNameNodesByTheirLabels(t *testing.T) {
+	graph := Graph{Nodes: []Node{
+		{ID: "input", Kind: "input", Name: "Question"},
+		{ID: "retrieve", Kind: "knowledge", Name: "Search knowledge"},
+		{ID: "api-1", Kind: "api", Name: "Lookup"},
+		{ID: "api-2", Kind: "api", Name: "Lookup"},
+		{ID: "bare", Kind: "prompt"},
+		{ID: "output", Kind: "output", Name: "Reply"},
+	}, Edges: []Edge{{From: "input", To: "retrieve"}, {From: "retrieve", To: "output", ToPort: "side"}}}
+	Default().Normalize(&graph)
+	messages := []string{}
+	for _, issue := range Default().Validate(graph, nil) {
+		messages = append(messages, issue.Message)
+	}
+	all := strings.Join(messages, "\n")
+	for _, want := range []string{
+		"Search knowledge needs a knowledge base.",
+		"Lookup (api-1) needs an API connection.",
+		"Lookup (api-2) needs an API connection.",
+		"bare needs a prompt template.",
+		"Reply has no input named \"side\".",
+		"Connect something to Reply's in input.",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "retrieve") {
+		t.Errorf("a labelled node is named by its ID:\n%s", all)
 	}
 }

@@ -27,7 +27,7 @@ const teamStopReserve = 1024
 
 func teamOutboxLimit(action string) int {
 	switch action {
-	case "team_run.verification_receipt", "team_run.sandbox_recorded", "team_run.slot_released", "team_run.worker_released", "team_run.failed", "team_run.stopped_usage", "team_run.settled", "team_run.cancel_requested", "team_run.cancelled", "team_run.worker_cancelled", "team_run.tool_result":
+	case "team_run.verification_worker_receipt", "team_run.verification_judge_receipt", "team_run.verification_receipt", "team_run.sandbox_recorded", "team_run.slot_released", "team_run.worker_released", "team_run.failed", "team_run.stopped_usage", "team_run.settled", "team_run.cancel_requested", "team_run.cancelled", "team_run.worker_cancelled", "team_run.tool_result":
 		return maxTeamOutbox
 	default:
 		return maxTeamOutbox - teamStopReserve

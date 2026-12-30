@@ -1,11 +1,24 @@
+/** A refusal and what has to be corrected. The gateway lists that beside its message, as
+ * plain text or with a severity, and sometimes without any message. */
+function refusal(status: number, body: Record<string, any>) {
+  const said: string = body.message || body.error_description || "";
+  const found: string[] = (Array.isArray(body.issues) ? body.issues : [])
+    .filter((issue: any) => typeof issue === "string" || !issue?.severity || issue.severity === "error")
+    .map((issue: any) => (typeof issue === "string" ? issue : issue?.message))
+    .filter((text: unknown): text is string => typeof text === "string" && text !== "" && !said.includes(text));
+  const problems = [...new Set(found)]; // two test cases can lack the same thing
+  const more = problems.length - 3;
+  const parts = [said, ...problems.slice(0, 3)].filter(Boolean);
+  if (more > 0) parts.push(`There ${more === 1 ? "is 1 more problem" : `are ${more} more problems`}.`);
+  if (parts.length < 2) return parts[0] || `Request failed (${status})`;
+  return parts.map((part) => (/[.!?]$/.test(part) ? part : part + ".")).join(" ");
+}
 export class APIError extends Error {
   constructor(
     public status: number,
     public body: Record<string, any>,
   ) {
-    super(
-      body.message || body.error_description || `Request failed (${status})`,
-    );
+    super(refusal(status, body));
     this.name = "APIError";
   }
   get code() {
@@ -18,6 +31,8 @@ export class APIError extends Error {
 export type RequestOptions = {
   method?: string;
   body?: unknown;
+  /** Sent as it is, instead of a JSON body. */
+  file?: Blob;
   signal?: AbortSignal;
   headers?: HeadersInit;
 };
@@ -31,12 +46,14 @@ export async function request<T = any>(
     signal: options.signal,
     headers: {
       Accept: "application/json",
-      ...(options.body === undefined
-        ? {}
-        : { "Content-Type": "application/json" }),
+      ...(options.file
+        ? { "Content-Type": options.file.type || "application/octet-stream" }
+        : options.body === undefined
+          ? {}
+          : { "Content-Type": "application/json" }),
       ...options.headers,
     },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: options.file ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
   });
   if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new window.Event("kionga:session-expired"));
   if (response.status === 204) return null as T;

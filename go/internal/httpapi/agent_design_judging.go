@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,8 +112,14 @@ func runNodes(run designRun) []completedNode {
 	return nodes
 }
 
+// callShares is divisible by every number from 1 to 20, the most calls that a case
+// can require. So each share of them is a whole number of these parts, and the
+// mean of such shares is exact.
+const callShares = 232_792_560
+
 // scoreCalls returns the share of required nodes that completed, and a
-// missing_call failure for each one that did not.
+// missing_call failure for each one that did not. A node counts once, however
+// often the case names it.
 func scoreCalls(calls []string, run designRun) (*float64, []string) {
 	if len(calls) == 0 {
 		return nil, nil
@@ -121,14 +129,19 @@ func scoreCalls(calls []string, run designRun) (*float64, []string) {
 		done[node.NodeID] = true
 	}
 	failures, hit := []string{}, 0
+	required := map[string]bool{}
 	for _, call := range calls {
+		if required[call] {
+			continue
+		}
+		required[call] = true
 		if done[call] {
 			hit++
 		} else {
 			failures = append(failures, "missing_call: "+call)
 		}
 	}
-	accuracy := float64(hit) / float64(len(calls))
+	accuracy := float64(hit) / float64(len(required))
 	return &accuracy, failures
 }
 
@@ -226,74 +239,99 @@ func judgeCase(ctx context.Context, item fixtureCase, run designRun, result *eva
 	result.Usage.CostUSD += verdict.Usage.CostUSD
 	for _, criterion := range judge.Criteria {
 		if score := verdict.Scores[criterion].Score; score < judge.minScore() {
-			result.Failures = append(result.Failures, fmt.Sprintf("low_%s: %.2f < %.2f", criterion, score, judge.minScore()))
+			result.Failures = append(result.Failures, fmt.Sprintf("low_%s: %v < %v", criterion, score, judge.minScore()))
 		}
 	}
+}
+
+// scoreMeans adds up judge scores by criterion. The decimals of a score count, not
+// the binary number next to them: three times 0.9 has the mean 0.9.
+type scoreMeans map[string]*struct {
+	sum   big.Rat
+	count int64
+}
+
+func (m scoreMeans) add(scores map[string]judgeScore) {
+	for criterion, score := range scores {
+		if m[criterion] == nil {
+			m[criterion] = new(struct {
+				sum   big.Rat
+				count int64
+			})
+		}
+		value, _ := new(big.Rat).SetString(strconv.FormatFloat(score.Score, 'g', -1, 64))
+		m[criterion].sum.Add(&m[criterion].sum, value)
+		m[criterion].count++
+	}
+}
+
+// means have four digits and are never more than what the scores give: 0.69999
+// must not read as the 0.7 that it missed.
+func (m scoreMeans) means() map[string]float64 {
+	out := map[string]float64{}
+	for criterion, scores := range m {
+		mean := new(big.Rat).Mul(&scores.sum, big.NewRat(10_000, scores.count))
+		out[criterion] = float64(new(big.Int).Div(mean.Num(), mean.Denom()).Int64()) / 10_000
+	}
+	return out
 }
 
 // summarizeJudging computes mean judge scores, tool accuracy and per-tag
 // slices over the finished cases.
 func (e *agentEvaluation) summarizeJudging() {
-	sums, counts := map[string]float64{}, map[string]int{}
-	accuracy, accuracyCases := 0.0, 0
+	scores := scoreMeans{}
+	accuracy, accuracyCases := int64(0), int64(0)
 	type tally struct {
 		cases, passed int
-		sums          map[string]float64
-		counts        map[string]int
+		scores        scoreMeans
 	}
 	slices := map[string]*tally{}
 	for _, item := range e.Cases {
 		if item.Status == "pending" {
 			continue
 		}
-		for criterion, score := range item.Judge {
-			sums[criterion] += score.Score
-			counts[criterion]++
-		}
+		scores.add(item.Judge)
 		if item.ToolAccuracy != nil {
-			accuracy += *item.ToolAccuracy
+			accuracy += int64(math.Round(*item.ToolAccuracy * callShares))
 			accuracyCases++
 		}
 		tags := item.Tags
 		if len(tags) == 0 {
 			tags = []string{"untagged"}
 		}
+		counted := map[string]bool{} // a tag that a case names twice is one tag
 		for _, tag := range tags {
+			if counted[tag] {
+				continue
+			}
+			counted[tag] = true
 			slice := slices[tag]
 			if slice == nil {
-				slice = &tally{sums: map[string]float64{}, counts: map[string]int{}}
+				slice = &tally{scores: scoreMeans{}}
 				slices[tag] = slice
 			}
 			slice.cases++
 			if item.Passed {
 				slice.passed++
 			}
-			for criterion, score := range item.Judge {
-				slice.sums[criterion] += score.Score
-				slice.counts[criterion]++
-			}
+			slice.scores.add(item.Judge)
 		}
 		if item.JudgeProvenance != nil {
 			e.Judge = item.JudgeProvenance
 		}
 	}
-	e.JudgeScores = map[string]float64{}
-	for criterion, sum := range sums {
-		e.JudgeScores[criterion] = math.Round(sum/float64(counts[criterion])*1e4) / 1e4
-	}
+	e.JudgeScores = scores.means()
 	e.ToolAccuracy = nil
 	if accuracyCases > 0 {
-		value := math.Round(accuracy/float64(accuracyCases)*1e4) / 1e4
+		// Rounded down like the scores.
+		value := float64(accuracy*10_000/(accuracyCases*callShares)) / 10_000
 		e.ToolAccuracy = &value
 	}
 	e.Slices = []sliceResult{}
 	for tag, slice := range slices {
 		result := sliceResult{Tag: tag, Cases: slice.cases, Passed: slice.passed, PassRate: float64(slice.passed) / float64(slice.cases)}
-		if len(slice.sums) > 0 {
-			result.JudgeScores = map[string]float64{}
-			for criterion, sum := range slice.sums {
-				result.JudgeScores[criterion] = math.Round(sum/float64(slice.counts[criterion])*1e4) / 1e4
-			}
+		if len(slice.scores) > 0 {
+			result.JudgeScores = slice.scores.means()
 		}
 		e.Slices = append(e.Slices, result)
 	}
@@ -348,9 +386,13 @@ func (s *Server) reviewCase(w http.ResponseWriter, r *http.Request) {
 			return agentEvaluation{}, store.ErrNotFound
 		}
 		current.Cases[index].Review = &caseReview{Status: req.Status, Note: strings.TrimSpace(req.Note), Reviewer: caller.Subject, ReviewedAt: time.Now().UTC()}
-		current.summarizeJudging()
+		current.measure()
 		return current, nil
 	}, "agent_evaluation.case_reviewed", actor(r))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeStoreFailure(w, "save_failed", "The review could not be saved. Try again.", err)
+		return
+	}
 	writeMutation(w, updated, err, 200)
 }
 

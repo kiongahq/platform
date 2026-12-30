@@ -110,10 +110,11 @@ type VolumeInfo struct {
 // and return when ctx ends, whatever the process is doing, and must stop when a
 // writer fails.
 type ExecRequest struct {
-	Argv   []string
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
+	SingleAttempt bool // verification cannot fall back to another transport
+	Argv          []string
+	Stdin         io.Reader
+	Stdout        io.Writer
+	Stderr        io.Writer
 }
 
 // Driver is one container engine.

@@ -47,18 +47,19 @@ type functionInvoker interface {
 
 // functionRuntime returns the invoker for this install, or nil when no
 // function runtime is configured.
-func (s *Server) functionRuntime(project string) functionInvoker {
+func (s *Server) functionRuntime(project string) (functionInvoker, error) {
 	if kubernetesMode() {
 		access, err := s.kube()
 		if err != nil {
-			return nil
+			return nil, nil
 		}
-		return kubeFunctions{access: access, project: project}
+		return kubeFunctions{access: access, project: project}, nil
 	}
-	if client := s.openfaas(); client != nil {
-		return client
+	client, err := s.openfaas()
+	if client == nil {
+		return nil, err // not client: a nil pointer in an interface is not nil
 	}
-	return nil
+	return client, nil
 }
 
 func interceptorURL() string {
@@ -297,6 +298,9 @@ func (s *Server) deployKubernetesFunction(w http.ResponseWriter, r *http.Request
 	// One name is one workload (see errNameTaken).
 	if err := s.applicationNameTaken(r.Context(), access, req.Name); err != nil {
 		writeNameTaken(w, err, req.Name)
+		return
+	}
+	if !s.beginDeployment(w, req) {
 		return
 	}
 	object, err := applyWorkload(r.Context(), access.dynamic, functionsGVR, functionObject(req, access.namespace))

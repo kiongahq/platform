@@ -237,15 +237,7 @@ func NormalizeApplicationRequest(req *ApplicationRequest) error {
 	if req.ProjectID == "" {
 		add("project_id", "is required")
 	}
-	if req.Source != nil {
-		req.Source.Git = strings.TrimSpace(req.Source.Git)
-		req.Source.Ref = strings.TrimSpace(req.Source.Ref)
-		req.Source.ContextDir = strings.Trim(strings.TrimSpace(req.Source.ContextDir), "/")
-		req.Source.Dockerfile = strings.TrimSpace(req.Source.Dockerfile)
-		if req.Source.Git == "" && req.Source.Ref == "" && req.Source.ContextDir == "" && req.Source.Dockerfile == "" {
-			req.Source = nil
-		}
-	}
+	req.Source = trimSource(req.Source)
 	switch {
 	case req.Image != "" && req.Source != nil:
 		add("image", "set either image or source, not both")
@@ -256,21 +248,7 @@ func NormalizeApplicationRequest(req *ApplicationRequest) error {
 			add("image", "must be an OCI image reference without whitespace")
 		}
 	default:
-		if !validGitURL(req.Source.Git) {
-			add("source.git", "must be a public https:// Git URL without credentials; builds carry no Git credentials")
-		}
-		if req.Source.Ref != "" && (!gitRef.MatchString(req.Source.Ref) || strings.Contains(req.Source.Ref, "..")) {
-			add("source.ref", "must be a branch, tag or commit")
-		}
-		if req.Source.ContextDir != "" && (!relativeFilePath.MatchString(req.Source.ContextDir) || strings.Contains(req.Source.ContextDir, "..")) {
-			add("source.context_dir", "must be a relative path inside the repository")
-		}
-		if req.Source.Dockerfile == "" {
-			req.Source.Dockerfile = "Dockerfile"
-		}
-		if !relativeFilePath.MatchString(req.Source.Dockerfile) || strings.Contains(req.Source.Dockerfile, "..") {
-			add("source.dockerfile", "must be a relative path inside the context")
-		}
+		checkSource(req.Source, "must be a public https:// Git URL without credentials or a query (?); builds carry no Git credentials", add)
 	}
 	if req.Port == 0 {
 		req.Port = 8080
@@ -363,7 +341,8 @@ func NormalizeApplicationRequest(req *ApplicationRequest) error {
 }
 
 // validGitURL accepts what the operator builds: a public https URL, no
-// credentials, no whitespace or fragment (^https://[^\s#@]+$).
+// credentials, no whitespace or fragment (^https://[^\s#@]+$). A query is
+// refused as well: it can carry an access token, and the URL is stored.
 func validGitURL(value string) bool {
 	if len(value) > 512 || !strings.HasPrefix(value, "https://") {
 		return false
@@ -371,7 +350,7 @@ func validGitURL(value string) bool {
 	rest := strings.TrimPrefix(value, "https://")
 	host, _, _ := strings.Cut(rest, "/")
 	return host != "" && strings.IndexFunc(rest, func(char rune) bool {
-		return unicode.IsSpace(char) || unicode.IsControl(char) || char == '#' || char == '@'
+		return unicode.IsSpace(char) || unicode.IsControl(char) || char == '#' || char == '@' || char == '?'
 	}) < 0
 }
 

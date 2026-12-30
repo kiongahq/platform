@@ -174,7 +174,7 @@ func TestRefusedPodsOfThePreviousBuildDoNotFailARunningRebuild(t *testing.T) {
 	if err := c.Status().Update(context.Background(), &job); err != nil {
 		t.Fatal(err)
 	}
-	builder := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: jobName + "-x", Namespace: testNamespace, Labels: map[string]string{"job-name": jobName}}}
+	builder := jobPod(&job)
 	if err := c.Create(context.Background(), builder); err != nil {
 		t.Fatal(err)
 	}

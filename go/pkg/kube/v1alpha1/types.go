@@ -136,6 +136,7 @@ func AddToScheme(scheme *runtime.Scheme) error {
 		&KiongaApplication{}, &KiongaApplicationList{},
 		&KiongaFunction{}, &KiongaFunctionList{},
 		&KiongaModelDeployment{}, &KiongaModelDeploymentList{},
+		&KiongaImageBuild{}, &KiongaImageBuildList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

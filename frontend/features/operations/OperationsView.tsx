@@ -11,10 +11,11 @@ import {
 } from "./shared";
 import { Overview, Models, Functions } from "./Resources";
 import { Applications } from "./Applications";
+import { Images } from "./Images";
 import { Features, Storage, Catalog, Realtime } from "./Data";
 import { Projects } from "./Projects";
 import { Pipelines } from "./Pipelines";
-import { Logs } from "./Logs";
+import { ConsoleLogs } from "./Logs";
 import { Platform } from "./Platform";
 import { Access } from "./Access";
 import { Settings, Profile } from "./Settings";
@@ -27,13 +28,15 @@ export function OperationsView(props: OperationsProps) {
     case "pipelines":
       return <Pipelines {...props} />;
     case "logs":
-      return <Logs project={props.project} />;
+      return <ConsoleLogs key={props.project} {...props} />;
     case "models":
       return <Models {...props} />;
     case "functions":
       return <Functions {...props} />;
     case "applications":
       return <Applications {...props} />;
+    case "images":
+      return <Images {...props} />;
     case "features":
       return <Features />;
     case "storage":
@@ -41,7 +44,7 @@ export function OperationsView(props: OperationsProps) {
     case "catalog":
       return <Catalog />;
     case "realtime":
-      return <Realtime />;
+      return <Realtime {...props} />;
     case "platform":
       return <Platform {...props} />;
     case "access":

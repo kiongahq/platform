@@ -3,6 +3,7 @@
 package storetest
 
 import (
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -57,6 +58,37 @@ func Documents(t *testing.T, docs store.Documents, kind string) {
 	}
 	if all := store.ListDocs[sampleDoc](docs, kind); len(all) != 2 {
 		t.Fatalf("list: %+v", all)
+	}
+	if all, err := docs.AllDocuments(kind); err != nil || len(all) != 2 {
+		t.Fatalf("all: %s %v", all, err)
+	}
+	if none, err := docs.AllDocuments(kind + "_unused"); err != nil || len(none) != 0 {
+		t.Fatalf("all of an unused kind: %s %v", none, err)
+	}
+	other := errors.New("another version")
+	version := func(want int) func(json.RawMessage) error {
+		return func(raw json.RawMessage) error {
+			var current sampleDoc
+			if err := json.Unmarshal(raw, &current); err != nil || current.Version != want {
+				return errors.Join(other, err)
+			}
+			return nil
+		}
+	}
+	if err := docs.DeleteDocumentIf(kind, "a", version(19), "sample.deleted", "tester"); !errors.Is(err, other) {
+		t.Fatalf("delete of another version: %v", err)
+	}
+	if _, err := docs.GetDocument(kind, "a"); err != nil {
+		t.Fatalf("a refused delete removed it: %v", err)
+	}
+	if _, err := store.UpdateDoc(docs, kind, "c", func(sampleDoc, bool) (sampleDoc, error) { return sampleDoc{ID: "c", Version: 7}, nil }, "sample.created", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if err := docs.DeleteDocumentIf(kind, "c", version(7), "sample.deleted", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if err := docs.DeleteDocumentIf(kind, "c", version(7), "sample.deleted", "tester"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("double conditional delete: %v", err)
 	}
 	if err := docs.DeleteDocument(kind, "a", "sample.deleted", "tester"); err != nil {
 		t.Fatal(err)

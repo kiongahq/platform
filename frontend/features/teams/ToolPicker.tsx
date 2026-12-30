@@ -1,9 +1,11 @@
 "use client";
+import { useEffect } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Select";
 import { hasService, items, type Identity } from "@/lib/types";
 import type { ProjectResource, ToolGrant } from "./types";
+import { ShortId } from "./shared";
 import type { FieldErrors } from "./validation";
 
 type RefKind = "tool" | "connection" | "knowledge" | "dataset";
@@ -15,9 +17,9 @@ const SOURCES: Array<{
   none: string;
   service?: string;
 }> = [
-  { kind: "tool", label: "Registered tools", path: "/api/v1/tools", hint: "Each call needs a person's approval. A tool registered without a function returns tool_no_function.", none: "No registered tools in this project.", service: "catalog" },
+  { kind: "tool", label: "Registered tools", path: "/api/v1/tools", hint: "Each call needs a person's approval. A tool registered without a function cannot run, and the agent is told so.", none: "No registered tools in this project.", service: "catalog" },
   { kind: "connection", label: "API connections", path: "/api/v1/agent-api-connections", hint: "Each call needs a person's approval.", none: "No API connections in this project." },
-  { kind: "knowledge", label: "Knowledge bases", path: "/api/v1/knowledge-bases", hint: "Read-only search with a text query.", none: "No knowledge bases in this project." },
+  { kind: "knowledge", label: "Knowledge bases", path: "/api/v1/knowledge-bases?for=agents", hint: "Read-only search with a text query. Local entries show the base and RAG together. Only included sources in that pair are searched. Retrieved passages are shared with the team model.", none: "No knowledge bases in this project." },
   { kind: "dataset", label: "Datasets", path: "/api/v1/datasets", hint: "Read-only access.", none: "No datasets in this project." },
 ];
 /** The grant reference: registered tools go by name, other resources by ID. */
@@ -32,6 +34,7 @@ function ResourceGroup({
   identity,
   tools,
   disabled,
+  onNames,
   onChange,
 }: {
   source: (typeof SOURCES)[number];
@@ -39,6 +42,7 @@ function ResourceGroup({
   identity: Identity;
   tools: ToolGrant[];
   disabled?: boolean;
+  onNames?: (names: Record<string, string>) => void;
   onChange: (tools: ToolGrant[]) => void;
 }) {
   const permitted = !source.service || hasService(identity, source.service);
@@ -51,6 +55,10 @@ function ResourceGroup({
         .map((item) => [refOf(source.kind, item), item]),
     ).values(),
   ];
+  useEffect(() => {
+    onNames?.(Object.fromEntries(items<ProjectResource>(query.data).flatMap((item) =>
+      inProject(item, project) && item.name ? [[source.kind + ":" + refOf(source.kind, item), item.name]] : [])));
+  }, [query.data, project, source.kind, onNames]);
   const refs = new Set(available.map((item) => refOf(source.kind, item)));
   const selected = tools.flatMap((tool) => (tool.kind === source.kind ? [tool.ref] : []));
   const toggle = (ref: string, checked: boolean) =>
@@ -91,7 +99,7 @@ function ResourceGroup({
                 />
                 <span>
                   {item.name || ref}
-                  {source.kind !== "tool" && <small className="team-mono">{ref}</small>}
+                  {source.kind !== "tool" && <small><ShortId id={ref} /></small>}
                 </span>
               </label>
             );
@@ -109,7 +117,7 @@ function ResourceGroup({
                   onChange={(event) => toggle(ref, event.target.checked)}
                 />
                 <span>
-                  <span className="team-mono">{ref}</span>
+                  <ShortId id={ref} />
                   <small>Not available in this project</small>
                 </span>
               </label>
@@ -211,24 +219,29 @@ function GitGrants({
 }
 /** Grants come only from real project resources. A worker can use nothing beyond this list. */
 export function ToolPicker({
+  simple = false,
   project,
   identity,
   tools,
   errors,
   disabled,
+  onNames,
   onChange,
 }: {
+  simple?: boolean;
   project: string;
   identity: Identity;
   tools: ToolGrant[];
   errors: FieldErrors;
   disabled?: boolean;
+  onNames?: (names: Record<string, string>) => void;
   onChange: (tools: ToolGrant[]) => void;
 }) {
   const sandbox = tools.some((tool) => tool.kind === "sandbox");
   return (
     <div className="field-wide team-tools" id="definition-tools" role="group" aria-labelledby="definition-tools-title">
       <h3 id="definition-tools-title">Tools</h3>
+      {simple && <p>Choose what this agent can use. Check that the goal describes when to use it. Open Advanced for repositories and limits. Changing projects clears tool choices.</p>}
       <div className="team-tool-grid">
         <fieldset className="team-tool-group" data-tool-kind="sandbox">
           <legend>Code workspace</legend>
@@ -256,6 +269,7 @@ export function ToolPicker({
           <ResourceGroup
             key={source.kind}
             source={source}
+            onNames={onNames}
             project={project}
             identity={identity}
             tools={tools}
@@ -263,7 +277,7 @@ export function ToolPicker({
             onChange={onChange}
           />
         ))}
-        <GitGrants project={project} tools={tools} errors={errors} disabled={disabled} onChange={onChange} />
+        {!simple && <GitGrants project={project} tools={tools} errors={errors} disabled={disabled} onChange={onChange} />}
       </div>
     </div>
   );

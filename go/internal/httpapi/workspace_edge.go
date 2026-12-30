@@ -3,7 +3,9 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/store"
+	"github.com/kiongahq/platform/pkg/api"
 )
 
 const edgeCookieName = "kionga_workspace_session"
@@ -111,8 +114,8 @@ func (s *Server) workspaceEdge(w http.ResponseWriter, r *http.Request, kind, slu
 			http.Error(w, "Invalid handoff form", 400)
 			return
 		}
-		next := r.FormValue("next")
-		if !safeWorkspaceNext(next, kind) {
+		next, ok := workspaceNext(r.FormValue("next"), kind)
+		if !ok {
 			http.Error(w, "Invalid workspace destination", 400)
 			return
 		}
@@ -121,13 +124,20 @@ func (s *Server) workspaceEdge(w http.ResponseWriter, r *http.Request, kind, slu
 			http.Error(w, "Workspace handoff expired or invalid", 401)
 			return
 		}
-		if !s.edgeAccessAllowed(identity) {
+		_, allowed, err := s.edgeAccess(identity)
+		if err != nil {
+			// The ticket is spent, so this session would have no owner.
+			_ = backend.RevokeWorkspaceEdgeSession(r.Context(), session)
+			edgeUnavailable(w, err)
+			return
+		}
+		if !allowed {
 			_ = backend.RevokeWorkspaceEdgeSession(r.Context(), session)
 			http.Error(w, "Workspace access revoked", 403)
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: edgeCookieName, Value: session, Path: "/", MaxAge: 1800, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
-		http.Redirect(w, r, next, http.StatusSeeOther) // #nosec G710 -- target is validated by safeWorkspaceNext or constant
+		http.Redirect(w, r, next, http.StatusSeeOther) // #nosec G710 -- workspaceNext builds a path of this workspace
 		return
 	}
 	if r.URL.Path == "/_kionga/logout" {
@@ -152,7 +162,14 @@ func (s *Server) workspaceEdge(w http.ResponseWriter, r *http.Request, kind, slu
 		http.Error(w, "Workspace session expired", 401)
 		return
 	}
-	if !s.edgeAccessAllowed(identity) {
+	access, allowed, err := s.edgeAccess(identity)
+	if err != nil {
+		// Not a withdrawal: the session must work again once the profile can
+		// be read.
+		edgeUnavailable(w, err)
+		return
+	}
+	if !allowed {
 		_ = backend.RevokeWorkspaceEdgeSession(r.Context(), cookie.Value)
 		http.Error(w, "Workspace access revoked", 403)
 		return
@@ -162,14 +179,13 @@ func (s *Server) workspaceEdge(w http.ResponseWriter, r *http.Request, kind, slu
 		return
 	}
 	if r.URL.Path == "/" {
-		http.Redirect(w, r, "/workspaces/"+kind+"/", http.StatusFound) // #nosec G710 -- target is validated by safeWorkspaceNext or constant
+		http.Redirect(w, r, "/workspaces/"+kind+"/", http.StatusFound) // #nosec G710 -- a fixed path of this workspace
 		return
 	}
 	if !strings.HasPrefix(r.URL.Path, "/workspaces/"+kind+"/") {
 		http.NotFound(w, r)
 		return
 	}
-	access, _ := s.store.AccessFor(identity.Subject)
 	principal := auth.Principal{Subject: identity.Subject, Roles: []string{access.Role}, Services: access.Services, Disabled: access.Disabled, Provisioned: true}
 	ctx := context.WithValue(r.Context(), edgeContextKey{}, true)
 	ctx = context.WithValue(ctx, edgeWorkspaceNameKey{}, identity.WorkspaceName)
@@ -178,16 +194,36 @@ func (s *Server) workspaceEdge(w http.ResponseWriter, r *http.Request, kind, slu
 	s.workspaceProxy(w, r)
 }
 
-func (s *Server) edgeAccessAllowed(identity store.WorkspaceEdgeIdentity) bool {
+// edgeAccess reads the profile of a workspace session's owner and whether it
+// opens the workspace. An error means the profile could not be read.
+func (s *Server) edgeAccess(identity store.WorkspaceEdgeIdentity) (api.UserAccess, bool, error) {
 	access, err := s.store.AccessFor(identity.Subject)
-	if err != nil || access.Disabled {
-		return false
+	if errors.Is(err, store.ErrNotFound) {
+		return access, false, nil
+	}
+	if err != nil {
+		return access, false, err
+	}
+	if access.Disabled {
+		return access, false, nil
 	}
 	p := auth.Principal{Subject: identity.Subject, Roles: []string{access.Role}, Services: access.Services, Disabled: access.Disabled, Provisioned: true}
-	return auth.Allowed(p, http.MethodGet, "/workspaces/"+identity.Kind+"/")
+	return access, auth.Allowed(p, http.MethodGet, "/workspaces/"+identity.Kind+"/"), nil
 }
 
-func safeWorkspaceNext(next, kind string) bool {
+func edgeUnavailable(w http.ResponseWriter, err error) {
+	log.Printf("workspace edge: reading an access profile failed, refusing the request: %q", err.Error())
+	http.Error(w, "Your access could not be checked. Try again.", http.StatusServiceUnavailable)
+}
+
+// workspaceNext returns the page of a workspace that next asks for. The answer
+// starts with the fixed path of that workspace, so it cannot lead elsewhere.
+func workspaceNext(next, kind string) (string, bool) {
+	root := "/workspaces/" + kind + "/"
+	page, ok := strings.CutPrefix(next, root)
 	u, err := url.Parse(next)
-	return err == nil && !u.IsAbs() && u.Host == "" && u.Fragment == "" && strings.HasPrefix(u.Path, "/workspaces/"+kind+"/") && !strings.HasPrefix(next, "//") && !strings.Contains(next, "\\") && !strings.Contains(u.Path, "..")
+	if !ok || err != nil || u.Fragment != "" || strings.Contains(next, "\\") || strings.Contains(u.Path, "..") {
+		return "", false
+	}
+	return root + page, true
 }

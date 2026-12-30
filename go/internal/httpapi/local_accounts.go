@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 
 	"github.com/kiongahq/platform/internal/auth"
 	"github.com/kiongahq/platform/internal/policy"
@@ -43,11 +44,29 @@ func localBootstrapAdmin(value auth.Principal) bool {
 	if !localAccountsEnabled() || value.Credential == auth.CredentialSSOSession || value.Credential == auth.CredentialOIDCToken {
 		return false
 	}
-	bootstrap := os.Getenv("KIONGA_LOCAL_USERNAME")
-	if bootstrap == "" {
-		bootstrap = "admin"
+	return value.Subject == bootstrapUsername()
+}
+
+// withoutPassword returns which subjects cannot sign in for want of a
+// password. It answers only administrators, and only where a password is the
+// one way in: with single sign-on configured the gateway cannot tell whether
+// the identity provider knows a subject. The built-in local account signs in
+// with the configured password, not a stored one.
+func (s *Server) withoutPassword(caller auth.Principal) (func(subject string) bool, error) {
+	if os.Getenv("OIDC_ISSUER") != "" || !slices.Contains(caller.Roles, auth.RoleAdmin) {
+		return func(string) bool { return false }, nil
 	}
-	return value.Subject == bootstrap
+	accounts, err := store.ReadDocs[store.LocalAccount](s.store, store.LocalAccountKind)
+	if err != nil {
+		return nil, err
+	}
+	has := map[string]bool{bootstrapUsername(): true}
+	for _, account := range accounts {
+		if account.AcceptsPassword() {
+			has[account.Subject] = true
+		}
+	}
+	return func(subject string) bool { return !has[subject] }, nil
 }
 
 // setLocalPassword lets an administrator issue a password login for a
@@ -59,12 +78,15 @@ func (s *Server) setLocalPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "oidc_enabled", "Passwords are managed by the identity provider when OIDC is configured.")
 		return
 	}
-	subject := r.PathValue("subject")
+	subject := pathSubject(r)
 	if decision := s.authorize(r, policy.UserManage, policy.UserResource(subject)); !decision.Allowed {
 		writeDenied(w, decision)
 		return
 	}
-	if _, err := s.store.AccessFor(subject); err != nil {
+	if _, err := s.store.AccessFor(subject); err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeUnavailable(w, "reading an access profile", err)
+		return
+	} else if err != nil {
 		writeError(w, http.StatusNotFound, "not_provisioned", "Provision this user's access before issuing a password.")
 		return
 	}
@@ -83,17 +105,18 @@ func (s *Server) setLocalPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteLocalPassword(w http.ResponseWriter, r *http.Request) {
-	if decision := s.authorize(r, policy.UserManage, policy.UserResource(r.PathValue("subject"))); !decision.Allowed {
+	subject := pathSubject(r)
+	if decision := s.authorize(r, policy.UserManage, policy.UserResource(subject)); !decision.Allowed {
 		writeDenied(w, decision)
 		return
 	}
-	err := s.store.DeleteDocument(store.LocalAccountKind, r.PathValue("subject"), "local_account.deleted", actor(r))
+	err := s.store.DeleteLocalPassword(subject, actor(r), administratorCheck(profileChange{caller: principal(r), target: subject, removesPassword: true}))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "This user has no local password.")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "delete_failed", err.Error())
+		writeAccessError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -1,8 +1,11 @@
 "use client";
+import { consoleAddress } from "@/lib/consoleAddress";
 import { createPortal } from "react-dom";
 import { readConsolePreferences } from "@/lib/preferences";
 import { Select } from "@/components/ui/Select";
+import { ServiceHealth, useServiceHealth } from "@/components/layout/ServiceHealth";
 import { SessionNotice } from "@/components/layout/SessionNotice";
+import { LateFailures } from "@/components/layout/LateFailures";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -19,13 +22,16 @@ import { useQuery } from "@/hooks/useQuery";
 import { UnsavedContext } from "@/hooks/useUnsaved";
 import {
   hasService,
+  opensWorkspace,
   isAdministrator,
   items,
   type Identity,
   type Entity,
 } from "@/lib/types";
+import { accountViews, groups, pageTitle, serviceOf, titles } from "@/lib/navigation";
 import { DataState } from "@/features/shared/View";
 import { Icon } from "@/components/ui/Icon";
+import { AgentGuide } from "@/components/console/AgentGuide";
 import { ResourceSearch } from "@/components/console/ResourceSearch";
 import { OperationsView } from "@/features/operations/OperationsView";
 import { LangflowView } from "@/features/langflow/LangflowView";
@@ -36,59 +42,6 @@ import { RagsView } from "@/features/rags/RagsView";
 import { TeamsView } from "@/features/teams/TeamsView";
 import { TeamRunsView } from "@/features/teams/TeamRunsView";
 import { PipelineEditor } from "@/features/pipelines/PipelineEditor";
-const groups = [
-  {
-    label: "Build",
-    views: [
-      ["overview", "Overview"],
-      ["projects", "Projects"],
-      ["pipelines", "Pipelines"],
-      ["functions", "Functions"],
-      ["applications", "Applications"],
-    ],
-  },
-  {
-    label: "Models and data",
-    views: [
-      ["models", "Models"],
-      ["agents", "Agents"],
-      ["agent-designer", "Agent designer"],
-      ["agent-definitions", "Agent definitions"],
-      ["rags", "RAGs"],
-      ["agent-teams", "Agent teams"],
-      ["team-runs", "Team runs"],
-      ["langflow", "Langflow"],
-      ["features", "Feature stores"],
-      ["storage", "Storage"],
-      ["realtime", "Realtime"],
-      ["catalog", "Catalog"],
-    ],
-  },
-  {
-    label: "Operate",
-    views: [
-      ["logs", "Logs"],
-      ["platform", "Platform"],
-      ["access", "Access"],
-      ["blogs", "Publishing"],
-      ["profile", "My access"],
-      ["settings", "Settings"],
-    ],
-  },
-];
-const titles: Record<string, string> = Object.fromEntries(
-  groups.flatMap((group) => group.views),
-);
-const service = (view: string) =>
-  ({
-    "agent-designer": "agents",
-    "agent-definitions": "agents",
-    rags: "langflow",
-    "agent-teams": "agents",
-    "team-runs": "agents",
-    "pipeline-editor": "pipelines",
-    logs: "pipelines",
-  })[view] || view;
 const ungated = new Set(["profile", "settings", "blogs"]);
 /**
  * Whether a console view is shown. Publishing exists only when the install
@@ -98,14 +51,49 @@ export function consoleViewAllowed(target: string, identity: Identity, blogAutho
   if (target === "blogs" && !blogAuthoring) return false;
   return (
     ungated.has(target) ||
-    (target === "access" ? isAdministrator(identity) : hasService(identity, service(target)))
+    (target === "access" ? isAdministrator(identity) : hasService(identity, serviceOf(target)))
   );
 }
+/**
+ * The page the logo opens: the first one in the menu that the person can use, or
+ * My access when there is none. Publishing is not a home page.
+ */
+export const homeView = (identity: Identity) =>
+  groups
+    .flatMap((group) => group.views.map(([id]) => id))
+    .find((id) => consoleViewAllowed(id, identity, false)) || "profile";
 export default function ConsolePage({ view }: { view?: string }) {
   return (
     <Suspense fallback={<p role="status">Opening console…</p>}>
       <ConsoleApplication view={view} />
     </Suspense>
+  );
+}
+/** Opens JupyterLab and the IDE. One that nobody has set up on this install says
+ * so before the click: its page has setup steps, not a tool. */
+export function WorkspaceToolLinks({ identity, workspaces, project }: { identity: Identity; workspaces: Entity[]; project: string }) {
+  return (
+    <>
+      {[["workbench", "JupyterLab"], ["ide", "Browser IDE"]]
+        .filter(([tool]) => opensWorkspace(identity, tool))
+        .map(([tool, name]) => {
+          const missing = workspaces.some((item) => item.id === tool && item.state === "not_configured");
+          return (
+            <a
+              id={`${tool}-link`}
+              key={tool}
+              aria-label={missing ? `${name}, not set up` : name}
+              href={`/workspace?tool=${tool}${project ? `&project=${encodeURIComponent(project)}` : ""}`}
+            >
+              <Icon name={tool} />
+              <span>
+                {name}
+                {missing && <small> (not set up)</small>}
+              </span>
+            </a>
+          );
+        })}
+    </>
   );
 }
 function ConsoleApplication({ view: requestedView }: { view?: string }) {
@@ -126,16 +114,23 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
         permissions: me.data.permissions || {},
       }
     : { subject: "", roles: [], services: [], permissions: {}, mode: "" };
+  const health = useServiceHealth(!!me.data && hasService(identity, "platform"));
   const [navOpen, setNavOpen] = useState(false),
     [dirty, setDirty] = useState(false),
-    [live, setLive] = useState("Connecting"),
     [prefs, setPrefs] = useState<Entity>({ theme: "light", live: true }),
     [searchOpen, setSearchOpen] = useState(false),
     [sidebarWidth, setSidebarWidth] = useState(224);
+  const [drawerWidth, setDrawerWidth] = useState(320);
+  const [drawerMax, setDrawerMax] = useState(360);
   const [isMobile, setIsMobile] = useState(false);
+  const minWidth = isMobile ? Math.min(224, drawerMax) : 64;
+  const maxWidth = isMobile ? drawerMax : 360;
+  const panelWidth = isMobile ? Math.min(drawerWidth, drawerMax) : sidebarWidth;
   const [navigationHint, setNavigationHint] = useState<{label:string;left:number;top:number} | null>(null);
-  // With a mouse, the sidebar shows icons until the pointer or focus is on it, then
-  // expands over the page. A width already narrowed to icons stays as chosen.
+  // The menu keeps its own column, so its labels never cover the page. With a mouse,
+  // someone who wants the space can unpin it: it then shows icons until the pointer or
+  // focus is on it and opens over the page. A width narrowed to icons stays as chosen.
+  const [pinned, setPinned] = useState(true);
   const [canHover, setCanHover] = useState(false);
   useEffect(() => {
     const media = window.matchMedia("(hover: hover) and (pointer: fine)");
@@ -144,12 +139,13 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  const autoCollapse = !isMobile && canHover && sidebarWidth > 112;
+  const canUnpin = !isMobile && canHover && sidebarWidth > 112;
+  const autoCollapse = canUnpin && !pinned;
   const sidebarPeek = useAutoCollapse({ enabled: autoCollapse });
   const iconNavigation = !isMobile && (sidebarWidth <= 112 || (autoCollapse && !sidebarPeek.expanded));
   useEffect(() => setNavigationHint(null), [sidebarWidth, isMobile, view, iconNavigation]);
   function showNavigationHint(target: EventTarget | null) {
-    const link = target instanceof Element ? target.closest<HTMLAnchorElement>("a[aria-label]") : null;
+    const link = target instanceof Element ? target.closest<HTMLElement>("a[aria-label], .sidebar-pin") : null;
     if (!iconNavigation || !link) { setNavigationHint(null); return; }
     const bounds = link.getBoundingClientRect();
     setNavigationHint({label:link.getAttribute("aria-label")!,left:bounds.right+12,top:Math.max(24,Math.min(window.innerHeight-24,bounds.top+bounds.height/2))});
@@ -160,12 +156,13 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   useEffect(() => {
     const media = window.matchMedia("(max-width: 960px)");
     const change = () => {
+      setDrawerMax(Math.max(1, Math.min(360, document.documentElement.clientWidth - 32)));
       setIsMobile(media.matches);
       if (!media.matches) setNavOpen(false);
     };
     change();
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
+    window.addEventListener("resize", change);
+    return () => window.removeEventListener("resize", change);
   }, []);
   useEffect(() => {
     if (!isMobile) return;
@@ -191,6 +188,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
             "a[href],button:not(:disabled),select",
           ) || [],
         ).filter((node) => node.offsetParent !== null);
+        if (toggleRef.current) controls.push(toggleRef.current);
         const first = controls[0],
           last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) {
@@ -206,12 +204,17 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     return () => window.removeEventListener("keydown", key);
   }, [isMobile, navOpen]);
   const project = query.get("project") || "",
+    // The closed box can be too narrow for a long name.
+    projectName = items(projects.data).find((item) => item.id === project)?.name,
     resource = query.get("resource") || "";
   const readPreferences = useCallback(() => {
     try {
       setPrefs(readConsolePreferences());
+      const drawer = Number(localStorage.getItem("kionga.drawer.width"));
+      if (drawer >= 224 && drawer <= 360) setDrawerWidth(drawer);
       const width = Number(localStorage.getItem("kionga.sidebar.width"));
       if (width >= 64 && width <= 360) setSidebarWidth(width);
+      setPinned(localStorage.getItem("kionga.sidebar.pinned") !== "false");
     } catch {
       /* preferences are optional */
     }
@@ -233,18 +236,15 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   useEffect(() => {
     if (!me.data) return;
     if (!prefs.live || !hasService(identity, "overview")) {
-      setLive("Live updates off");
       return;
     }
     const source = new EventSource("/api/v1/events");
     let digest = "";
     source.onmessage = (event) => {
-      setLive("Live");
       if (digest && digest !== event.data && !dirty)
         window.dispatchEvent(new Event("kionga:refresh"));
       digest = event.data;
     };
-    source.onerror = () => setLive("Reconnecting");
     return () => source.close();
   }, [me.data, prefs.live, dirty]);
   useEffect(() => {
@@ -267,12 +267,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
     if (me.data && view === "overview" && !hasService(identity, "overview"))
       route.replace("/console/profile");
   }, [me.data, view, route]);
-  function url(target: string, id = "", targetProject = project) {
-    const next = new URLSearchParams();
-    if (targetProject) next.set("project", targetProject);
-    if (id) next.set("resource", id);
-    return `${target === "overview" ? "/console" : `/console/${target}`}${next.size ? `?${next}` : ""}`;
-  }
+  const url = (target: string, id = "", targetProject = project) => consoleAddress(target, id, targetProject);
   function navigate(target: string, id = "", targetProject = project) {
     if (
       dirty &&
@@ -299,14 +294,40 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
   }
   const allowed = (target: string) =>
     consoleViewAllowed(target, identity, site.blogAuthoring);
-  const props = { view, identity, project, resource, onNavigate: navigate };
-  const title =
-    view === "pipeline-editor" ? "Pipeline editor" : titles[view] || "Console";
+  const props = { view, identity, project, resource, onNavigate: navigate, projectOptions: items(projects.data) };
+  // Until the account is known the logo keeps its usual target.
+  const home = me.data ? homeView(identity) : "overview";
+  const account = identity.email || identity.subject;
+  const title = pageTitle(view);
   function resize(width: number) {
-    const value = Math.max(64, Math.min(360, Math.round(width)));
-    setSidebarWidth(value);
-    try { localStorage.setItem("kionga.sidebar.width", String(value)); } catch { /* resizing remains available without storage */ }
+    const value = Math.max(minWidth, Math.min(maxWidth, Math.round(width)));
+    if (isMobile) setDrawerWidth(value);
+    else setSidebarWidth(value);
+    try { localStorage.setItem(isMobile ? "kionga.drawer.width" : "kionga.sidebar.width", String(value)); } catch { /* resizing remains available without storage */ }
   }
+  function pin(value: boolean) {
+    setPinned(value);
+    try { localStorage.setItem("kionga.sidebar.pinned", String(value)); } catch { /* the choice lasts until the page closes */ }
+  }
+  const menuLink = ([id, label]: string[]) => (
+    <Link
+      key={id}
+      data-view={id}
+      aria-label={label}
+      href={url(id)}
+      onMouseEnter={() => route.prefetch(url(id))}
+      onFocus={() => route.prefetch(url(id))}
+      aria-current={view === id ? "page" : undefined}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        navigate(id);
+      }}
+    >
+      <Icon name={id} />
+      <span>{label}</span>
+    </Link>
+  );
   return (
     <UnsavedContext.Provider value={setDirty}>
       <div
@@ -314,7 +335,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
         style={{
           // Auto-collapse reserves only the icon column, so expanding never moves the page.
           "--sidebar-width": `${autoCollapse ? 64 : sidebarWidth}px`,
-          "--sidebar-panel": `${sidebarWidth}px`,
+          "--sidebar-panel": `${panelWidth}px`,
         } as CSSProperties}
       >
         <a className="skip-link" href="#main">
@@ -335,13 +356,14 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           onScroll={() => setNavigationHint(null)}
           onKeyDown={(event) => { if (event.key === "Escape") setNavigationHint(null); }}
         >
+          <div className="drawer-scroll">
           <Link
             className="wordmark"
-            aria-label="Kionga overview"
-            href="/console"
+            aria-label={home === "overview" ? "Kionga overview" : `Kionga ${titles[home]}`}
+            href={url(home)}
             onClick={(event) => {
               event.preventDefault();
-              navigate("overview");
+              navigate(home);
             }}
           >
             <img src="/logo.svg" width={87} height={24} alt="" />
@@ -359,7 +381,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
             <Icon name="close" />
           </button>
           <nav className="sidebar-nav" aria-label="Platform">
-            {groups.map((group) => (
+            {groups.filter((group) => group.views.some(([id]) => allowed(id))).map((group) => (
               <section
                 className="nav-group"
                 key={group.label}
@@ -370,54 +392,12 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 </h2>
                 {group.views
                   .filter(([id]) => allowed(id))
-                  .map(([id, label]) => (
-                    <Link
-                      key={id}
-                      data-view={id}
-                      aria-label={label}
-                      href={url(id)}
-                      onMouseEnter={() => route.prefetch(url(id))}
-                      onFocus={() => route.prefetch(url(id))}
-                      aria-current={view === id ? "page" : undefined}
-                      onClick={(event) => {
-                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                        event.preventDefault();
-                        navigate(id);
-                      }}
-                    >
-                      <Icon name={id} />
-                      <span>{label}</span>
-                    </Link>
-                  ))}
+                  .map(menuLink)}
               </section>
             ))}
           </nav>
           <div className="workspace-links">
-            {["workbench", "ide"]
-              .filter((tool) => hasService(identity, tool))
-              .map((tool) => (
-                <a
-                  id={`${tool === "workbench" ? "workbench" : "ide"}-link`}
-                  key={tool}
-                  aria-label={tool === "workbench" ? "JupyterLab" : "Browser IDE"}
-                  href={`/workspace?tool=${tool}${project ? `&project=${encodeURIComponent(project)}` : ""}`}
-                >
-                  <Icon name={tool} />
-                  <span>
-                    {tool === "workbench" ? "JupyterLab" : "Browser IDE"}
-                  </span>
-                </a>
-              ))}
-            {hasService(identity, "langflow") && (
-              <Link id="langflow-link" aria-label="Langflow canvas" href={url("langflow")} onClick={(event) => {
-                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                navigate("langflow");
-              }}>
-                <Icon name="langflow" />
-                <span>Langflow canvas</span>
-              </Link>
-            )}
+            <WorkspaceToolLinks identity={identity} workspaces={items(workspaceQuery.data)} project={project} />
             {website && (
               <a id="website-link" aria-label="Kionga website" href={website} target="_blank" rel="noopener noreferrer">
                 <Icon name="website" />
@@ -425,28 +405,39 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               </a>
             )}
           </div>
+          <nav className="sidebar-account" aria-label="Account">
+            {accountViews.filter(([id]) => allowed(id)).map(menuLink)}
+          </nav>
+          {canUnpin && (
+            <button type="button" className="sidebar-pin" aria-label="Keep menu open"
+              aria-pressed={pinned} onClick={() => pin(!pinned)}>
+              <Icon name={pinned ? "pinned" : "pin"} />
+              <span>Keep menu open</span>
+            </button>
+          )}
+          </div>
           <button
             className="sidebar-resizer"
             aria-label="Navigation width"
             role="separator"
             aria-orientation="vertical"
-            aria-valuemin={64}
-            aria-valuetext={iconNavigation ? `${sidebarWidth} pixels, icons only` : `${sidebarWidth} pixels`}
-            aria-valuemax={360}
-            aria-valuenow={sidebarWidth}
-            onDoubleClick={() => resize(224)}
+            aria-valuemin={minWidth}
+            aria-valuetext={iconNavigation ? `${panelWidth} pixels, icons only` : `${panelWidth} pixels`}
+            aria-valuemax={maxWidth}
+            aria-valuenow={panelWidth}
+            onDoubleClick={() => resize(isMobile ? 320 : 224)}
             onKeyDown={(event) => {
               if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
               event.preventDefault();
-              if (event.key === "ArrowRight") resize(sidebarWidth + 10);
-              if (event.key === "ArrowLeft") resize(sidebarWidth - 10);
-              if (event.key === "Home") resize(64);
-              if (event.key === "End") resize(360);
+              if (event.key === "ArrowRight") resize(panelWidth + 10);
+              if (event.key === "ArrowLeft") resize(panelWidth - 10);
+              if (event.key === "Home") resize(minWidth);
+              if (event.key === "End") resize(maxWidth);
             }}
             onPointerDown={(event) => {
               event.preventDefault();
               const element = event.currentTarget;
-              const startX = event.clientX, startWidth = sidebarWidth;
+              const startX = event.clientX, startWidth = panelWidth;
               element.setPointerCapture(event.pointerId);
               sidebarPeek.hold(true);
               const move = (e: PointerEvent) => resize(startWidth + e.clientX - startX);
@@ -465,7 +456,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
           />
         </aside>
         {navigationHint && createPortal(<div className="sidebar-tooltip" role="tooltip" style={{left:navigationHint.left,top:navigationHint.top}}>{navigationHint.label}</div>,document.body)}
-        <div className="app-content" inert={isMobile && navOpen}>
+        <div className="app-content">
           <header className="app-topbar">
             <button
               className="mobile-menu"
@@ -479,7 +470,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               <span>{navOpen ? "Close navigation" : "Navigation"}</span>
             </button>
             <button
-              className="resource-search-trigger"
+              className="resource-search-trigger" inert={isMobile && navOpen}
               aria-label="Search resources"
               onClick={() => setSearchOpen(true)}
               aria-keyshortcuts="Control+k Meta+k"
@@ -488,21 +479,29 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               <span className="search-label-long">Search resources</span><span className="search-label-short">Search</span>
               <kbd>⌘ K</kbd>
             </button>
-            <span id="live-indicator" role="status">
-              {live}
-            </span>
-            <a className="topbar-logout" href="/auth/logout">
-              <Icon name="logout" />
-              <span>Log out</span>
-            </a>
+            {me.data && hasService(identity, "platform") && (
+              <ServiceHealth health={health} inactive={isMobile && navOpen} />
+            )}
+            <div className="topbar-account" inert={isMobile && navOpen}>
+              <a className="topbar-logout" href="/auth/logout">
+                <Icon name="logout" />
+                <span>Log out</span>
+              </a>
+              <button type="button" className="profile-avatar"
+                title={account || "My access"}
+                aria-label={account ? `My access for ${account}` : "My access"}
+                onClick={() => navigate("profile")}>
+                {Array.from(account.trim())[0]?.toUpperCase() || <Icon name="profile" />}
+              </button>
+            </div>
           </header>
-          <main className="app-main" id="main">
+          <main className="app-main" inert={isMobile && navOpen} id="main">
             <SessionNotice />
+            <LateFailures />
             <header className="page-header console-page-header">
               <div>
                 <h1 id="page-title">{title}</h1>
-                <span>{identity.email || identity.subject}</span>
-              </div>
+                </div>
               <div className="toolbar">
                 {[
                   "overview",
@@ -510,6 +509,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                   "pipelines",
                   "functions",
                   "applications",
+                  "images",
                   "models",
                   "agents",
                   "agent-designer",
@@ -525,6 +525,7 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                     Project
                     <Select
                       id="project-context"
+                      title={projectName}
                       value={project}
                       onChange={(event) => selectProject(event.target.value)}
                     >
@@ -554,6 +555,9 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
                 </button>
               </div>
             </header>
+            {me.data && !resource && allowed(view) && (
+              <AgentGuide view={view} allowed={allowed} onNavigate={navigate} />
+            )}
             <DataState
               loading={me.loading && !me.data}
               error={me.error}
@@ -578,13 +582,13 @@ function ConsoleApplication({ view: requestedView }: { view?: string }) {
               ) : view === "rags" ? (
                 <RagsView key={JSON.stringify([identity.subject, project])} {...props} />
               ) : view === "agent-teams" ? (
-                <TeamsView {...props} />
+                <TeamsView key={identity.subject} {...props} />
               ) : view === "team-runs" ? (
-                <TeamRunsView {...props} />
+                <TeamRunsView key={identity.subject} {...props} />
               ) : view === "pipeline-editor" ? (
                 <PipelineEditor {...props} />
               ) : (
-                <OperationsView {...props} />
+                <OperationsView {...props} healthLabel={health.label} />
               )}
             </DataState>
           </main>

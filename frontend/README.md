@@ -12,7 +12,7 @@ the platform console, developer workspaces, API reference and engineering blog.
 - `components/landing/`: animated project flow and interactive local workspace samples.
 - `components/blog/`: searchable listing and validated React article rendering.
 - `components/studio/`: editorial workflows and the direct Tiptap editor.
-- `hooks/`, `lib/`: cancellable API loading, types and editorial conversion.
+- `hooks/`, `lib/`: cancellable API loading, plain labels for gateway values, types and editorial conversion.
 - `public/`: self-hosted fonts, images and licensed vendor assets.
 
 ## Build and run
@@ -63,6 +63,41 @@ workspace isolation. Frontend routing does not intercept API, auth, media or
 workspace proxy endpoints. Effects cancel requests and release subscriptions
 when a page unmounts. Unsaved editors protect navigation and browser exit.
 
+## Console menu
+
+On a wide screen the menu has its own column, so it never covers search or the
+page. With a mouse, **Keep menu open** can be switched off. The menu then shows
+icons and opens over the page while the pointer or keyboard focus is on it.
+Dragging the edge below 112 pixels keeps the icons. The browser remembers both
+choices. On narrow screens the menu is a drawer. **My access** and **Settings**
+stay visible below the scrolling groups, and an edge shadow shows that there is
+more to scroll.
+
+The logo opens Overview. For an account without that service it opens the first
+page in the menu that the account can use, or **My access** when there is none.
+
+## System health in the console
+
+Open **System health** in the top bar for the latest recorded check of
+each service visible to your account. The console reads
+`GET /api/v1/components/health` when opened, on console refresh, when the
+tab becomes visible and every minute while visible. It keeps working with
+live event updates off. Accounts without Platform access do not see the
+indicator.
+
+The denominator includes the responding gateway and each registered
+infrastructure connection once, even when multiple connections serve
+the same purpose. Administrators and operators also see registered
+storage and feature store connections, including the internal feature
+store when its gateway URL is set. Unconfigured component placeholders,
+individual workloads and services outside these registries are excluded.
+
+Refresh reads saved checks. It does not probe downstream services.
+Check timestamps before relying on an older result. Pending and unknown
+services do not count as healthy. A failed inventory request replaces
+the count with Unavailable. The response excludes endpoints, raw probe
+messages and credential references.
+
 ## Article content and publishing
 
 The Tiptap editor reads and writes the gateway's article block schema. The
@@ -110,3 +145,22 @@ in supporting browsers, retaining platform form and keyboard behavior.
 See [Access rules](../docs/access-control.md) for policy evaluation and propagation
 and [GitHub connections](../docs/github-integration.md) for account encryption,
 App setup, repository import and its boundaries.
+
+### Personal reusable agents
+
+In Reusable agents, choose **Personal · No project** to save a text-only
+definition. This is the default without a project filter. It creates no
+project. The gateway reserves `project_id: "personal"` on
+`POST /api/v1/agent-definitions` for the signed-in owner's definitions.
+Personal definitions remain visible to their owner when filtering the
+builder by project. They are excluded from project membership and cannot
+use tools, workspaces or team execution. API tokens and project-scoped workspace credentials
+cannot access them.
+
+**Copy to project** starts a separate definition at revision one. Review the
+instructions before copying as the project's readers can see the copy.
+Users with project creation access can also choose **New project** in the
+editor. This posts the name to `POST /api/v1/projects` using normal defaults,
+quotas and policy checks. Project creation and saving the agent are separate.
+A created project remains if you cancel or the agent fails validation.
+Changing project clears tool grants and workspace selection.

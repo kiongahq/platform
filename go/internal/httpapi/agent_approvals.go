@@ -39,6 +39,9 @@ type agentApproval struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	ExpiresAt   time.Time  `json:"expires_at"`
 	DecidedAt   *time.Time `json:"decided_at,omitempty"`
+	// LocalKnowledge is copied from the designer run, because the message can
+	// quote a passage and the run may be pruned first.
+	LocalKnowledge []string `json:"local_knowledge,omitempty"`
 }
 
 // view reports a pending request past its deadline as expired.
@@ -70,13 +73,19 @@ func (s *Server) createApproval(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	source := "deployed_agent"
+	source, refs := "deployed_agent", []string(nil)
 	if caller.Credential == designRunCredential {
 		source = "designer_run"
 		if req.RunID != verifiedRunID(r) {
 			writeError(w, 403, "access_denied", "A run can request approvals only for itself.")
 			return
 		}
+		run, err := store.GetDoc[designRun](s.store, designRunKind, req.RunID)
+		if err != nil {
+			writeError(w, 404, "not_found", "run not found")
+			return
+		}
+		refs = run.LocalKnowledge
 	} else {
 		req.RunID = ""
 	}
@@ -91,7 +100,7 @@ func (s *Server) createApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	item := agentApproval{ID: id, ProjectID: caller.WorkspaceProjectID, RunID: req.RunID, NodeID: req.NodeID,
-		Message: redact.String(req.Message), Source: source, RequestedBy: caller.Subject, Status: "pending",
+		Message: redact.String(req.Message), Source: source, RequestedBy: caller.Subject, Status: "pending", LocalKnowledge: refs,
 		CreatedAt: now, ExpiresAt: now.Add(time.Duration(req.TimeoutSeconds) * time.Second)}
 	saved, err := store.UpdateDoc(s.store, agentApprovalKind, id, func(_ agentApproval, exists bool) (agentApproval, error) {
 		if exists {
@@ -102,6 +111,19 @@ func (s *Server) createApproval(w http.ResponseWriter, r *http.Request) {
 	writeMutation(w, saved, err, 201)
 }
 
+func (s *Server) approvalVisible(r *http.Request, item agentApproval) bool {
+	if !projectAllowed(s.store, principal(r), item.ProjectID) {
+		return false
+	}
+	if item.Source != "team_run" {
+		// A waiting run may always poll the request it made itself.
+		own := principal(r).Credential == designRunCredential && item.RunID == verifiedRunID(r)
+		return own || s.knowledgeReader(r)(item.ProjectID, item.LocalKnowledge)
+	}
+	run, err := store.GetDoc[agentteam.Run](s.store, teamRunKind, item.RunID)
+	return err == nil && run.ID == item.RunID && run.ProjectID == item.ProjectID && s.canReadRun(r, run)
+}
+
 // approvalFor loads a request the caller may see: its own run, a deployed
 // agent's project identity, or a person with access to the project.
 func (s *Server) approvalFor(r *http.Request) (agentApproval, bool) {
@@ -110,7 +132,7 @@ func (s *Server) approvalFor(r *http.Request) (agentApproval, bool) {
 		return agentApproval{}, false
 	}
 	item, err := store.GetDoc[agentApproval](s.store, agentApprovalKind, id)
-	if err != nil || !projectAllowed(s.store, principal(r), item.ProjectID) {
+	if err != nil || !s.approvalVisible(r, item) {
 		return agentApproval{}, false
 	}
 	if principal(r).Credential == designRunCredential && item.RunID != verifiedRunID(r) {
@@ -137,7 +159,7 @@ func (s *Server) approvals(w http.ResponseWriter, r *http.Request) {
 	items := []agentApproval{}
 	for _, item := range store.ListDocs[agentApproval](s.store, agentApprovalKind) {
 		item = item.view()
-		if !projectAllowed(s.store, principal(r), item.ProjectID) || (projectID != "" && item.ProjectID != projectID) ||
+		if !s.approvalVisible(r, item) || (projectID != "" && item.ProjectID != projectID) ||
 			(status != "" && item.Status != status) || (runID != "" && item.RunID != runID) {
 			continue
 		}

@@ -1,4 +1,5 @@
 "use client";
+import { opensWorkspace } from "@/lib/types";
 import { GitHubRepositoryPicker } from "@/components/console/GitHubConnection";
 import { FileTree } from "@/components/ui/FileTree";
 import { Select } from "@/components/ui/Select";
@@ -8,6 +9,7 @@ import { request } from "@/lib/api";
 import {
   admin,
   can,
+  date,
   Detail,
   encode,
   Facts,
@@ -25,13 +27,114 @@ import {
   type OperationsProps,
   type RecordData,
 } from "./shared";
+import { ownerLabel } from "./Pipelines";
 
+/** The stored record without the command, which has its own panel, and with the owner by name. */
+const projectRecord = ({ scaffold_command: _command, repository: _repository, ...record }: RecordData, identity: OperationsProps["identity"]) => ({
+  ...record,
+  owner_subject: ownerLabel(record.owner_subject, identity),
+});
 const scratchProject: RecordData = {
   id: "none", name: "Start from scratch", description: "An open project with no generated files or prescribed framework. Add your own code in a workspace or connect an existing repository.",
   frameworks: [], accelerators: ["cpu", "single-gpu", "multi-gpu"], recommended_profile: "starter", required_services: [],
 };
 
+/** The repository a project record points to. Kionga stores the address only, so the text says that. */
+function RepositoryPanel({ repository, saved }: { repository?: RecordData; saved: boolean }) {
+  return (
+    <section className="panel" aria-label="Git repository">
+      <h3>Git repository</h3>
+      {saved && <p className="feedback" role="status">Repository saved.</p>}
+      {repository?.url ? (
+        <>
+          <dl className="facts">
+            <div className="fact-wide">
+              <dt>Address</dt>
+              <dd>
+                {/^https:\/\//i.test(repository.url) ? (
+                  <a href={repository.url} target="_blank" rel="noopener noreferrer">
+                    {repository.url}
+                  </a>
+                ) : (
+                  <code>{repository.url}</code>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Default branch</dt>
+              <dd>{repository.default_branch}</dd>
+            </div>
+            {repository.synced_at && (
+              <div>
+                <dt>Last saved</dt>
+                <dd>{date(repository.synced_at)}</dd>
+              </div>
+            )}
+          </dl>
+          <p>
+            Kionga saved this address and branch. It did not check that the
+            repository exists, and it did not copy the code. Clone the
+            repository in a workspace to work on it.
+          </p>
+        </>
+      ) : (
+        <p>No repository is connected to this project.</p>
+      )}
+    </section>
+  );
+}
+
+/** The platform component that stands behind a service a template needs. */
+const serviceComponents: Record<string, string> = {
+  pipelines: "Pipeline Engine",
+  models: "Experiment Tracker",
+  features: "Feature Store",
+  storage: "Object Store",
+};
+
+/** The services a template needs, each with the state Kionga knows. A service
+ * that Kionga does not check, or may not show to this person, says so. */
+function RequiredServices({ names, identity, workspaces }: { names: string[]; identity: OperationsProps["identity"]; workspaces: RecordData[] }) {
+  const components = useResource(has(identity, "platform") ? "/api/v1/components" : null),
+    functions = useResource(names.includes("functions") && has(identity, "functions") ? "/api/v1/functions" : null);
+  function state(name: string) {
+    const workspace = workspaces.find((item) => item.id === name);
+    if (workspace)
+      return workspace.available ? <Status value="available" /> : workspace.message || "Not available";
+    if (name === "functions" && functions.data)
+      return <Status value={functions.data.configured ? "connected" : "not_configured"} />;
+    if (serviceComponents[name] && components.error) return "Its state could not be read. Try again.";
+    if (serviceComponents[name]) {
+      const component = items(components.data).find((item) => item.name === serviceComponents[name]);
+      // Only the pipeline engine has these two states: runs use one engine.
+      if (component?.status === "inactive")
+        return can(identity, "connections_write")
+          ? "Connected, but not in use, so training cannot start. On Platform, select Use for new operations on the Prefect connection."
+          : "Connected, but not in use, so training cannot start. Ask an administrator.";
+      if (component?.status === "configured") return "In use. Kionga has not checked it.";
+      if (component) return <Status value={component.status} />;
+      if (!has(identity, "platform")) return "Not shown to your account. Ask an administrator.";
+    }
+    return components.loading || functions.loading ? "Checking…" : "Kionga does not check this service here.";
+  }
+  return (
+    <dl className="facts">
+      {names.map((name) => (
+        <div key={name}>
+          <dt>{name === "workbench" ? "JupyterLab" : name === "ide" ? "Browser IDE" : name}</dt>
+          <dd>{state(name)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** The list, or one project. Each project has a page of its own, so its plan, command,
+ * dialogs, messages and late answers leave with it. */
 export function Projects(props: OperationsProps) {
+  return <ProjectPage key={props.resource} {...props} />;
+}
+function ProjectPage(props: OperationsProps) {
   const { identity, project, resource, onNavigate } = props;
   const query = useResource("/api/v1/projects"),
     templates = useResource("/api/v1/project-templates"),
@@ -39,6 +142,7 @@ export function Projects(props: OperationsProps) {
   const [creating, setCreating] = useState(false),
     [template, setTemplate] = useState<RecordData | null>(null),
     [repo, setRepo] = useState<RecordData | null>(null),
+    [repoSaved, setRepoSaved] = useState(""),
     [plan, setPlan] = useState<RecordData | null>(null),
     [job, setJob] = useState<RecordData | null>(null);
   const selected = useResource<RecordData>(
@@ -47,9 +151,18 @@ export function Projects(props: OperationsProps) {
   const jobs = useResource(
     resource ? `/api/v1/projects/${encode(resource)}/scaffold-jobs` : null,
   );
-  const action = useAction(query.reload);
+  const action = useAction(
+    () => {
+      query.reload();
+      // A scaffold that starts after its dialog was closed still shows here.
+      jobs.reload();
+    },
+    // The open dialog. What was asked elsewhere opens nothing here.
+    plan ? "plan" : repo ? "repository" : creating ? "new" : "",
+  );
   const entry =
     selected.data || items(query.data).find((item) => item.id === resource);
+  const required: string[] | undefined = items(templates.data).find((item) => item.id === entry?.template)?.required_services;
   useEffect(() => {
     setJob(items(jobs.data)[0] || null);
   }, [jobs.data]);
@@ -134,7 +247,7 @@ export function Projects(props: OperationsProps) {
                 { key: "namespace", label: "Namespace" },
                 {
                   key: "status",
-                  label: "Status",
+                  label: "Record status",
                   render: (row) => <Status value={row.status} />,
                 },
               ]}
@@ -149,6 +262,7 @@ export function Projects(props: OperationsProps) {
       ) : (
         <State
           loading={selected.loading}
+          data={selected.data}
           error={selected.error}
           retry={selected.reload}
         >
@@ -164,7 +278,7 @@ export function Projects(props: OperationsProps) {
                 </div>
                 <div className="button-row">
                   {["workbench", "ide"]
-                    .filter((tool) => has(identity, tool))
+                    .filter((tool) => opensWorkspace(identity, tool))
                     .map((tool) => {
                       const state = items(workspaces.data).find(
                         (item) => item.id === tool,
@@ -190,9 +304,12 @@ export function Projects(props: OperationsProps) {
                     })}
                   <button
                     disabled={!can(identity, "git_write")}
-                    onClick={() => setRepo(entry)}
+                    onClick={() => {
+                      setRepoSaved("");
+                      setRepo(entry);
+                    }}
                   >
-                    Connect repository
+                    {entry.repository?.url ? "Change repository" : "Connect repository"}
                   </button>
                 </div>
               </header>
@@ -211,9 +328,16 @@ export function Projects(props: OperationsProps) {
                     ))}
                 </div>
               </section>
+              <RepositoryPanel repository={entry.repository} saved={repoSaved === entry.id} />
+              {!!required?.length && <section className="panel">
+                <h3>Required services</h3>
+                <p>The template needs these services. The project status does not cover them.</p>
+                <RequiredServices names={required} identity={identity} workspaces={items(workspaces.data)} />
+              </section>}
               <section className="panel">
                 <h3>Project record</h3>
-                <Facts value={Object.fromEntries(Object.entries(entry).filter(([key])=>key!=="scaffold_command"))} />
+                <p>Status ready means that this record was saved.</p>
+                <Facts value={projectRecord(entry, identity)} />
               </section>
               {entry.scaffold_command && (
                 <section className="panel">
@@ -240,24 +364,23 @@ export function Projects(props: OperationsProps) {
                       disabled={
                         !can(identity, "projects_write") ||
                         action.busy ||
-                        !(has(identity, "workbench") || has(identity, "ide"))
+                        !["workbench", "ide"].some((tool) => opensWorkspace(identity, tool))
                       }
                       onClick={() =>
-                        void action
-                          .run(
-                            () =>
-                              request<RecordData>(
-                                `/api/v1/projects/${encode(entry.id)}/scaffold-plan`,
-                              ),
-                            "Scaffold plan loaded.",
-                          )
-                          .then(setPlan)
-                          .catch(() => {})
+                        void action.read(
+                          () =>
+                            request<RecordData>(
+                              `/api/v1/projects/${encode(entry.id)}/scaffold-plan`,
+                            ),
+                          "scaffold",
+                          setPlan,
+                        )
                       }
                     >
                       Run in workspace
                     </button>
                   </div>
+                  {action.feedbackAt("scaffold")}
                   {job && (
                     <>
                       <div className="scaffold-result stack">
@@ -311,6 +434,7 @@ export function Projects(props: OperationsProps) {
         <Modal title="New project" onClose={() => setCreating(false)}>
           <State
             loading={template?.id !== "none" && templates.loading}
+            data={templates.data}
             error={template?.id !== "none" ? templates.error : undefined}
             retry={templates.reload}
           >
@@ -331,10 +455,11 @@ export function Projects(props: OperationsProps) {
             {template && (
               <>
                 <p>{template.description}</p>
-                {template.id !== "none" && <p>
-                  Required services:{" "}
-                  {(template.required_services || []).join(", ")}
-                </p>}
+                {template.id !== "none" && <>
+                  <h3>Required services</h3>
+                  <RequiredServices names={template.required_services || []} identity={identity} workspaces={items(workspaces.data)} />
+                  <p>You can create the project now and set up a missing service later.</p>
+                </>}
                 <Form
                   key={template.id}
                   initial={{
@@ -399,6 +524,7 @@ export function Projects(props: OperationsProps) {
                           {
                             name: "repository_url",
                             label: "Git repository URL",
+                            help: "Optional. For example https://github.com/owner/name. You can add it later.",
                           },
                           { name: "default_branch", label: "Default branch" },
                         ]
@@ -423,8 +549,12 @@ export function Projects(props: OperationsProps) {
                         },
                       },
                     );
+                    // The page header and the account hold project lists as well.
+                    window.dispatchEvent(new window.Event("kionga:refresh"));
+                    return created;
+                  }}
+                  onDone={(created) => {
                     setCreating(false);
-                    query.reload();
                     onNavigate("projects", created.id);
                   }}
                 />
@@ -453,23 +583,24 @@ export function Projects(props: OperationsProps) {
               default_branch: repo.repository?.default_branch || "main",
             }}
             fields={[
-              { name: "url", label: "Repository URL", required: true },
+              { name: "url", label: "Repository URL", required: true, help: "For example https://github.com/owner/name or git@github.com:owner/name.git." },
               {
                 name: "default_branch",
                 label: "Default branch",
                 required: true,
               },
             ]}
-            submit="Connect repository"
+            submit={entry?.repository?.url ? "Save repository" : "Connect repository"}
             onSubmit={async (value) => {
               await request(`/api/v1/projects/${encode(repo.id)}/repository`, {
                 method: "PUT",
                 body: value,
               });
-              setRepo(null);
+              setRepoSaved(repo.id);
               selected.reload();
               query.reload();
             }}
+            onDone={() => setRepo(null)}
           />
         </Modal>
       )}
@@ -509,16 +640,18 @@ export function Projects(props: OperationsProps) {
                       },
                     ),
                   "Scaffold started.",
+                  "plan",
+                  (value) => {
+                    setJob(value);
+                    setPlan(null);
+                  },
                 )
-                .then((value) => {
-                  setJob(value);
-                  setPlan(null);
-                })
                 .catch(() => {})
             }
           >
             Run command
           </button>
+          {action.feedbackAt("plan")}
         </Modal>
       )}
     </>

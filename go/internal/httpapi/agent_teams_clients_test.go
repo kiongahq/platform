@@ -387,3 +387,25 @@ func TestTeamHTTPSandboxKeepsGitFailedCode(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestTeamJudgeCredentialIsolation(t *testing.T) {
+	t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_TOKEN", "ordinary")
+	t.Setenv("KIONGA_AGENT_DESIGNER_RUNNER_URL", "")
+	t.Setenv("KIONGA_TEAM_JUDGE_RUNNER_TOKEN", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-judge" {
+			t.Error("judge did not use its own token")
+		}
+		_, _ = io.WriteString(w, `{"content":"0.8","model":"fixture","usage":{"input_tokens":10,"output_tokens":2}}`)
+	}))
+	defer server.Close()
+	t.Setenv("KIONGA_TEAM_JUDGE_RUNNER_URL", server.URL)
+	runner := httpTeamRunner{judge: true}
+	if _, err := runner.Turn(context.Background(), turnRequest{}); err == nil {
+		t.Fatal("missing judge token")
+	}
+	t.Setenv("KIONGA_TEAM_JUDGE_RUNNER_TOKEN", "fixture-judge")
+	if reply, err := runner.Turn(context.Background(), turnRequest{}); err != nil || reply.Content != "0.8" {
+		t.Fatal(err)
+	}
+}

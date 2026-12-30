@@ -61,7 +61,7 @@ func RuntimeGuard(t *testing.T, repository store.Repository) {
 		}
 		unchanged("an activation " + reason)
 		moved := request("current", "http://prefect-c:4200/api")
-		if _, err := repository.UpdateConnection(current.ID, moved, true, "admin"); !errors.Is(err, store.ErrRunsActive) {
+		if _, err := repository.UpdateConnection(current.ID, store.ConnectionVersion(find(current.ID)), moved, true, "admin"); !errors.Is(err, store.ErrRunsActive) {
 			t.Fatalf("verified address change %s: %v", reason, err)
 		}
 		unchanged("an address change " + reason)
@@ -75,10 +75,10 @@ func RuntimeGuard(t *testing.T, repository store.Repository) {
 
 	// Writes that leave the runtime as it is are not held up by a run.
 	renamed := request("current-renamed", current.Endpoint)
-	if got, err := repository.UpdateConnection(current.ID, renamed, false, "admin"); err != nil || got.ActivatedAt == nil {
+	if got, err := repository.UpdateConnection(current.ID, store.ConnectionVersion(find(current.ID)), renamed, false, "admin"); err != nil || got.ActivatedAt == nil {
 		t.Fatalf("rename of the active runtime under a run: %+v %v", got, err)
 	}
-	if got, err := repository.UpdateConnection(candidate.ID, request("candidate", "http://prefect-d:4200/api"), false, "admin"); err != nil || got.Status != "pending" {
+	if got, err := repository.UpdateConnection(candidate.ID, store.ConnectionVersion(candidate), request("candidate", "http://prefect-d:4200/api"), false, "admin"); err != nil || got.Status != "pending" {
 		t.Fatalf("change of an inactive connection under a run: %+v %v", got, err)
 	}
 	candidate = find(candidate.ID)

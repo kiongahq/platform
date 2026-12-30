@@ -45,6 +45,16 @@ func TestVerifierAndRBAC(t *testing.T) {
 	if Allowed(principal, http.MethodPost, "/api/v1/connections") {
 		t.Fatal("engineer must not manage connections")
 	}
+	// Profiles are stored without surrounding spaces, so these are nobody's.
+	for _, subject := range []string{" user-1", "user-1 ", "\tuser-1\n", " "} {
+		claims.Subject = subject
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = "key-1"
+		raw, _ := token.SignedString(privateKey)
+		if principal, err := verifier.Verify(context.Background(), raw); err == nil {
+			t.Errorf("subject %q is accepted: %#v", subject, principal)
+		}
+	}
 }
 
 func TestTenantMismatchFails(t *testing.T) {
@@ -71,7 +81,17 @@ func TestAllowedMatrix(t *testing.T) {
 		{RoleViewer, http.MethodGet, "/api/v1/applications", true},
 		{RoleViewer, http.MethodPost, "/api/v1/applications/billing/redeploy", false},
 		{RoleService, http.MethodPost, "/api/v1/applications", false},
+		{RoleEngineer, http.MethodPost, "/api/v1/images", true},
+		{RoleEngineer, http.MethodPost, "/api/v1/images/trainer-1/builds", true},
+		{RoleViewer, http.MethodGet, "/api/v1/images/trainer-1/builds/b/logs", true},
+		{RoleViewer, http.MethodPost, "/api/v1/images/trainer-1/builds", false},
+		{RoleViewer, http.MethodPost, "/api/v1/images/trainer-1/builds/b/cancel", false},
+		{RoleService, http.MethodPost, "/api/v1/images", false},
 		{RoleEngineer, http.MethodPost, "/api/v1/connections", false},
+		{RoleEngineer, http.MethodPost, "/api/v1/datasets/ds-1/files", true},
+		{RoleViewer, http.MethodPost, "/api/v1/datasets/ds-1/files", false},
+		{RoleService, http.MethodPost, "/api/v1/datasets/ds-1/files", false},
+		{RoleEngineer, http.MethodPost, "/api/v1/admin/datasets", false},
 		{RoleService, http.MethodPost, "/api/v1/traces", true},
 		{RoleService, http.MethodPost, "/api/v1/pipelines/runs/run-1/steps", true},
 		{RoleService, http.MethodPost, "/api/v1/features/customer_profile/materialized", true},
@@ -83,6 +103,10 @@ func TestAllowedMatrix(t *testing.T) {
 		{RoleEngineer, http.MethodPut, "/api/v1/connections/conn-1", false},
 		{RoleViewer, http.MethodPut, "/api/v1/connections/conn-1", false},
 		{RoleService, http.MethodPut, "/api/v1/connections/conn-1", false},
+		{RoleOperator, http.MethodDelete, "/api/v1/connections/conn-1", true},
+		{RoleEngineer, http.MethodDelete, "/api/v1/connections/conn-1", false},
+		{RoleViewer, http.MethodDelete, "/api/v1/connections/conn-1", false},
+		{RoleService, http.MethodDelete, "/api/v1/connections/conn-1", false},
 		{RoleService, http.MethodGet, "/api/v1/agents", true},
 	}
 	for _, test := range cases {
@@ -185,6 +209,17 @@ func TestRBACInternalToken(t *testing.T) {
 	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("wrong token must fall back to local viewer and be denied, got %d", recorder.Code)
+	}
+}
+
+func TestImagesServiceGatesProvisionedUsers(t *testing.T) {
+	user := Principal{Roles: []string{RoleUser}, Provisioned: true, Services: []string{"applications", "functions"}}
+	if Allowed(user, http.MethodPost, "/api/v1/images") || Allowed(user, http.MethodGet, "/api/v1/images/x/builds/y/logs") || Permissions(user)["images_write"] {
+		t.Fatal("a user without the images service must not reach images")
+	}
+	user.Services = append(user.Services, "images")
+	if !Allowed(user, http.MethodPost, "/api/v1/images") || !Permissions(user)["images_write"] {
+		t.Fatal("the images service grants image writes")
 	}
 }
 

@@ -283,6 +283,7 @@ func (e *teamEngine) settleRun(ctx context.Context, run agentteam.Run, _ []agent
 			r.Status = agentteam.RunCancelled
 			r.FinishedAt = &now
 		}
+		closeVerification(r)
 		r.SettledAt, r.UpdatedAt, r.Usage = &now, now, total
 		c.saveRun = true
 		c.events = append(c.events, teamEvent{Type: "run.finished", RunID: r.ID, Status: r.Status, Usage: &total, Error: runEventError(*r)})

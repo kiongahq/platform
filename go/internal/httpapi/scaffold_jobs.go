@@ -85,6 +85,31 @@ func (s *Server) scaffoldProject(w http.ResponseWriter, r *http.Request) (api.Pr
 	return project, true
 }
 
+// What is wrong with a workspace that cannot run scaffold jobs, for people who
+// can repair it. Everybody else reads scaffoldRepairFor's answer.
+const (
+	scaffoldNeedsToken    = "Scaffold jobs need KIONGA_WORKSPACE_JOB_TOKEN set on the gateway and the workspace."
+	scaffoldNoRunner      = "This workspace image has no scaffold runner. Rebuild it (make -C deploy local-rebuild) so it includes the Kionga workspace sidecar."
+	scaffoldTokenRejected = "The workspace rejected the scaffold credential. KIONGA_WORKSPACE_JOB_TOKEN must match on the gateway and the workspace."
+)
+
+// scaffoldRepairFor returns what this person may read of a job's error. A job
+// keeps the full text, because an administrator may open it later.
+func scaffoldRepairFor(person auth.Principal, message string) string {
+	if managesConnections(person) {
+		return message
+	}
+	switch message {
+	case scaffoldNeedsToken:
+		return "This workspace is not set up for scaffold jobs. Ask an administrator to set it up."
+	case scaffoldNoRunner:
+		return "This workspace cannot run scaffold jobs. Ask an administrator to update it."
+	case scaffoldTokenRejected:
+		return "The workspace did not accept the job from Kionga. Ask an administrator to check their connection."
+	}
+	return message
+}
+
 // scaffoldWorkspace picks the executing workspace and explains why none can.
 func scaffoldWorkspace(r *http.Request, requested string) (string, *workspaceDestination, string) {
 	kinds := []string{"workbench", "ide"}
@@ -102,7 +127,7 @@ func scaffoldWorkspace(r *http.Request, requested string) (string, *workspaceDes
 			continue
 		}
 		if workspaceJobToken(target) == "" {
-			reason = "Scaffold jobs need KIONGA_WORKSPACE_JOB_TOKEN set on the gateway and the workspace."
+			reason = scaffoldRepairFor(principal(r), scaffoldNeedsToken)
 			continue
 		}
 		return kind, target, ""
@@ -143,6 +168,9 @@ func (s *Server) scaffoldJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := store.ScaffoldJobs(s.store, project.ID, time.Now().UTC())
+	for i := range items {
+		items[i].Error = scaffoldRepairFor(principal(r), items[i].Error)
+	}
 	writeJSON(w, http.StatusOK, api.Page[api.ScaffoldJob]{Items: items, Total: len(items)})
 }
 
@@ -156,6 +184,7 @@ func (s *Server) scaffoldJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "scaffold job not found")
 		return
 	}
+	job.Error = scaffoldRepairFor(principal(r), job.Error)
 	writeJSON(w, http.StatusOK, job)
 }
 
@@ -271,9 +300,9 @@ func executeScaffold(ctx context.Context, kind string, target *workspaceDestinat
 	switch {
 	case response.StatusCode == http.StatusOK:
 	case response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusBadGateway:
-		return failed("This workspace image has no scaffold runner. Rebuild it (make -C deploy local-rebuild) so it includes the Kionga workspace sidecar.")
+		return failed(scaffoldNoRunner)
 	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden || (response.StatusCode >= 300 && response.StatusCode < 400):
-		return failed("The workspace rejected the scaffold credential. KIONGA_WORKSPACE_JOB_TOKEN must match on the gateway and the workspace.")
+		return failed(scaffoldTokenRejected)
 	default:
 		message := result.Error
 		if message == "" {
