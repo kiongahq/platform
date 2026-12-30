@@ -305,7 +305,7 @@ func (s *Server) preflight(a *authorizer, req api.SubmitPipelineRequest) Preflig
 		access := a.check(policy.PipelineRead, definitionResource(definition))
 		previous, err := api.PipelineRun{}, error(store.ErrNotFound)
 		if access.Allowed {
-			previous, err = s.store.Run(overrides.RerunFromRunID)
+			previous, err = s.namedRun(overrides.RerunFromRunID)
 		}
 		switch {
 		case access.DecidedBy == decidedUnavailable:

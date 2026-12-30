@@ -76,6 +76,8 @@ func TestPostgresLookupsReportLostStorage(t *testing.T) {
 		for what, read := range reads {
 			if err := read(); !errors.Is(err, ErrUnavailable) {
 				t.Errorf("%s: %s", fmt.Sprintf("%s after %s", what, name), err)
+			} else if errors.Is(err, ErrDamaged) != (name == "a damaged record") {
+				t.Errorf("%s after %s: %v; ErrDamaged is for a record that was read", what, name, err)
 			}
 		}
 	}

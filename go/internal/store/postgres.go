@@ -1110,7 +1110,10 @@ func get[T any](p *Postgres, kind, resourceID string) (T, error) {
 		return value, unavailable(err)
 	}
 	value, err := decodeStoredValue[T](raw)
-	return value, unavailable(err)
+	if err != nil {
+		return value, damaged(Document{Kind: kind, ID: resourceID}, err)
+	}
+	return value, nil
 }
 
 func decodeStoredValue[T any](raw []byte) (T, error) {

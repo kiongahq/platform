@@ -30,6 +30,10 @@ var ErrAccessWithdrawn = errors.New("your access was removed or suspended")
 // says nothing about whether a record exists. The wrapped cause is for logs.
 var ErrUnavailable = errors.New("storage is unavailable")
 
+// ErrDamaged reports, together with ErrUnavailable, that a stored record was read
+// but makes no sense. Unlike an outage it tells that the record exists.
+var ErrDamaged = errors.New("damaged")
+
 // unavailable marks a storage failure. A missing record and a refused change
 // are answers, not failures, and keep their own error.
 func unavailable(err error) error {
