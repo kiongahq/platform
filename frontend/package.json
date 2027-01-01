@@ -39,8 +39,11 @@
     "typescript": "^5.9.0"
   },
   "overrides": {
+    "swagger-ui-react": {
+      "js-yaml": "^4.3.3"
+    },
     "@swagger-api/apidom-reference": {
-      "minimatch": "11.0.13"
+      "minimatch": "^11.0.25"
     }
   }
 }
