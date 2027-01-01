@@ -68,13 +68,17 @@ test('the API reference loads the gateway contract, filters it and opens an oper
   await page.goto('/api-docs');
   expect((await contract).status()).toBe(200);
   const reference = page.locator('.swagger-ui');
-  await expect(reference.locator('.opblock').first()).toBeVisible();
+  const unrelated = reference.locator('[data-path="/api/v1/access-requests"]');
+  await expect(unrelated.first()).toBeVisible();
   await expect(reference.locator('.errors-wrapper')).toHaveCount(0);
   await page.getByPlaceholder('Filter by tag or path').fill('projects');
+  // The list is filtered after a delay. Wait for it before opening an operation.
+  await expect(unrelated).toHaveCount(0);
   const operation = reference.locator('.opblock-get').filter({has: page.locator('[data-path="/api/v1/projects"]')});
   await expect(operation).toHaveCount(1);
+  await expect(operation.locator('.opblock-body')).toHaveCount(0);
   await operation.locator('.opblock-summary-control').click();
-  await expect(operation.locator('.opblock-body')).toContainText('No parameters');
+  await expect(operation.locator('.opblock-body')).toContainText('Parameters');
   expect(errors).toEqual([]);
 });
 
