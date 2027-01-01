@@ -60,6 +60,28 @@ test('core backend APIs remain JSON endpoints after frontend routing changes', a
   }
 });
 
+test('the API reference loads the gateway contract, filters it and opens an operation', async ({page}) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await signIn(page, admin);
+  const contract = page.waitForResponse(response => new URL(response.url()).pathname === '/api/openapi.json');
+  await page.goto('/api-docs');
+  expect((await contract).status()).toBe(200);
+  const reference = page.locator('.swagger-ui');
+  const unrelated = reference.locator('[data-path="/api/v1/access-requests"]');
+  await expect(unrelated.first()).toBeVisible();
+  await expect(reference.locator('.errors-wrapper')).toHaveCount(0);
+  await page.getByPlaceholder('Filter by tag or path').fill('projects');
+  // The list is filtered after a delay. Wait for it before opening an operation.
+  await expect(unrelated).toHaveCount(0);
+  const operation = reference.locator('.opblock-get').filter({has: page.locator('[data-path="/api/v1/projects"]')});
+  await expect(operation).toHaveCount(1);
+  await expect(operation.locator('.opblock-body')).toHaveCount(0);
+  await operation.locator('.opblock-summary-control').click();
+  await expect(operation.locator('.opblock-body')).toContainText('Parameters');
+  expect(errors).toEqual([]);
+});
+
 test('anonymous callers cannot launch or proxy a Langflow workspace', async ({request}) => {
   for (const [method, path] of [['post', '/api/v1/langflow-workspaces/local/launch'], ['get', '/workspaces/langflow/']]) {
     const response = await request[method](path, { maxRedirects: 0 });
