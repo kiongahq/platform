@@ -235,28 +235,61 @@ const textLines = locator => locator.evaluate(element => {
   return new Set([...range.getClientRects()].map(box => Math.round(box.top))).size;
 });
 
-/** Whether a control shows in full and nothing lies over it, without scrolling its table sideways. */
-const inReach = locator => locator.evaluate(element => {
+/** What keeps a row's button from being seen or used, wherever its table is scrolled sideways. */
+const hiddenAction = (button, name) => button.evaluate((element, label) => {
   element.scrollIntoView({block: 'center', inline: 'nearest'});
-  const region = element.closest('.table-scroll');
+  const region = element.closest('.table-scroll'), cell = element.closest('td'), problems = [];
+  const range = document.createRange();
+  range.selectNodeContents(label);
+  const end = region.scrollWidth - region.clientWidth;
+  for (const left of [0, end / 2, end]) {
+    region.scrollLeft = left;
+    const box = element.getBoundingClientRect(), area = region.getBoundingClientRect();
+    if (box.left < area.left - 1 || box.right > area.right + 1) problems.push(`outside the table at ${left}`);
+    for (const x of [box.left + 4, box.right - 4]) {
+      if (!element.contains(document.elementFromPoint(x, box.top + box.height / 2))) problems.push(`covered at ${left}`);
+    }
+    if (!left && [...range.getClientRects()].some(text => text.right > cell.getBoundingClientRect().left && text.bottom > cell.getBoundingClientRect().top)) {
+      if (getComputedStyle(cell).display === 'table-cell') problems.push('the actions cover the name');
+    }
+  }
   region.scrollLeft = 0;
-  const box = element.getBoundingClientRect(), area = region.getBoundingClientRect();
-  const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-  return box.left >= area.left - 1 && box.right <= area.right + 1 && element.contains(top);
+  return problems;
+}, name);
+/** On a phone a row is a card: its cells stand below each other, and nothing scrolls sideways. */
+const phoneCard = row => row.evaluate(element => {
+  const region = element.closest('.table-scroll');
+  return {cards: [...element.cells].every(cell => getComputedStyle(cell).display === 'block'), overflow: region.scrollWidth - region.clientWidth};
 });
 const pageOverflow = page => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+/** A text measured before its font arrives wraps in another way. */
+const resize = async (page, width) => {
+  await page.setViewportSize({width, height: 900});
+  await page.evaluate(async () => { await document.fonts.ready; await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); });
+};
 const TABLE_WIDTHS = [641, 768, 850, 950, 1024, 1100, 1440];
+const PHONE_WIDTHS = [300, 390, 640];
 
-test('the sign-in heading keeps its words whole at every window width', async ({page}) => {
-  await page.goto('/login');
-  const heading = page.getByRole('heading', {name: 'Your work, connected.'});
-  await expect(heading).toBeVisible();
-  for (const width of [300, 390, 640, 641, 660, 700, 768, 950, 1440]) {
-    await page.setViewportSize({width, height: 900});
-    expect(await splitWords(heading), `${width}px`).toEqual([]);
-    expect(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
-  }
-});
+for (const scale of [1, 1.5, 2]) {
+  test(`the sign-in heading keeps its words whole at every window width with text at ${scale * 100}%`, async ({page}) => {
+    await page.goto('/login');
+    const heading = page.getByRole('heading', {name: 'Your work, connected.'});
+    await expect(heading).toBeVisible();
+    // On the smallest phone a word of twice its size is wider than the window.
+    for (const width of [...(scale < 2 ? [320] : []), 390, 640, 641, 660, 700, 768, 950, 1440]) {
+      await resize(page, width);
+      // What a browser does that enlarges text only: every font grows, and lengths in pixels stay.
+      await page.evaluate(factor => {
+        const all = [...document.querySelectorAll('.login-page, .login-page *')];
+        for (const element of all) element.style.fontSize = '';
+        const sizes = all.map(element => parseFloat(getComputedStyle(element).fontSize));
+        if (factor !== 1) all.forEach((element, index) => { element.style.fontSize = `${sizes[index] * factor}px`; });
+      }, scale);
+      expect.soft(await splitWords(heading), `${width}px`).toEqual([]);
+      expect.soft(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+    }
+  });
+}
 
 test('the team run list keeps run IDs on one line and the Open button in reach', async ({page}) => {
   const runs = [
@@ -268,19 +301,24 @@ test('the team run list keeps run IDs on one line and the Open button in reach',
     created_at: '2026-10-01T12:00:00Z', usage: {input_tokens: 12840, output_tokens: 2210}, resume_count: 0,
   }))}}));
   await signIn(page, admin, '/console/team-runs');
-  for (const width of TABLE_WIDTHS) {
-    await page.setViewportSize({width, height: 900});
+  for (const width of [...PHONE_WIDTHS, ...TABLE_WIDTHS]) {
+    await resize(page, width);
     for (const {id} of runs) {
-      expect(await textLines(page.getByText(id, {exact: true})), `${id} at ${width}px`).toBe(1);
-      expect(await inReach(page.getByRole('button', {name: `Open run ${id}`})), `Open ${id} at ${width}px`).toBe(true);
+      const name = page.getByText(id, {exact: true}), open = page.getByRole('button', {name: `Open run ${id}`});
+      if (width > 640) expect.soft(await textLines(name), `${id} at ${width}px`).toBe(1);
+      else expect.soft(await phoneCard(page.getByRole('row').filter({has: name})), `${id} at ${width}px`).toEqual({cards: true, overflow: 0});
+      expect.soft(await hiddenAction(open, await name.elementHandle()), `Open ${id} at ${width}px`).toEqual([]);
     }
-    expect(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+    expect.soft(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
   }
-  // On a phone each run is a card, and its ID may wrap inside it.
-  await page.setViewportSize({width: 300, height: 740});
-  await expect(page.getByText(runs[0].id, {exact: true})).toBeVisible();
-  expect(await pageOverflow(page)).toBeLessThanOrEqual(1);
-  await page.getByRole('button', {name: `Open run ${runs[0].id}`}).click();
+  // With the keyboard: focus scrolls the page, and the button it lands on shows.
+  await resize(page, 641);
+  await page.getByRole('region', {name: 'Scrollable table'}).focus();
+  await page.keyboard.press('Tab');
+  const first = page.getByRole('button', {name: `Open run ${runs[0].id}`});
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport({ratio: 1});
+  await page.keyboard.press('Enter');
   await expect(page).toHaveURL(new RegExp(`resource=${runs[0].id}`));
 });
 
@@ -301,14 +339,15 @@ test('a long error does not squeeze the worker names of a run or push Transcript
   });
   await signIn(page, admin, '/console/team-runs?resource=atr-wide');
   const table = page.locator('#team-workers');
-  for (const width of TABLE_WIDTHS) {
-    await page.setViewportSize({width, height: 900});
-    for (const {agent} of workers.slice(0, 2)) {
-      expect(await splitWords(table.getByText(agent, {exact: true})), `${agent} at ${width}px`).toEqual([]);
-    }
+  for (const width of [...PHONE_WIDTHS, ...TABLE_WIDTHS]) {
+    await resize(page, width);
     for (const {agent} of workers) {
-      expect(await inReach(table.getByRole('button', {name: `Show transcript of ${agent}`, exact: true})), `${agent} at ${width}px`).toBe(true);
+      const name = page.locator('td > .team-mono').filter({hasText: new RegExp(`^${agent}$`)}), transcript = table.getByRole('button', {name: `Show transcript of ${agent}`, exact: true});
+      const where = `${agent.slice(0, 30)} at ${width}px`;
+      if (agent.includes('r')) expect.soft(await splitWords(name), where).toEqual([]);
+      if (width <= 640) expect.soft(await phoneCard(table.getByRole('row').filter({has: name})), where).toEqual({cards: true, overflow: 0});
+      expect.soft(await hiddenAction(transcript, await name.elementHandle()), `Transcript of ${where}`).toEqual([]);
     }
-    expect(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+    expect.soft(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
   }
 });
