@@ -239,6 +239,7 @@ const textLines = locator => locator.evaluate(element => {
 const hiddenAction = (button, name) => button.evaluate((element, label) => {
   element.scrollIntoView({block: 'center', inline: 'nearest'});
   const region = element.closest('.table-scroll'), cell = element.closest('td'), problems = [];
+  if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) problems.push('not visible');
   const range = document.createRange();
   range.selectNodeContents(label);
   const end = region.scrollWidth - region.clientWidth;
@@ -301,8 +302,9 @@ for (const scale of [1, 1.5, 2]) {
     await page.goto('/login');
     const heading = page.getByRole('heading', {name: 'Your work, connected.'});
     await expect(heading).toBeVisible();
+    // At 150% the halves stand side by side from 922px.
     // On the smallest phone a word of twice its size is wider than the window.
-    for (const width of [...(scale < 2 ? [320] : []), 390, 640, 641, 660, 700, 768, 950, 1440]) {
+    for (const width of [...(scale < 2 ? [320] : []), 390, 640, 641, 660, 700, 768, 921, 922, 923, 950, 1440]) {
       await resize(page, width);
       // What a browser does that enlarges text only: every font grows, and lengths in pixels stay.
       await page.evaluate(factor => {
