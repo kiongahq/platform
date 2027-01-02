@@ -213,3 +213,102 @@ test('system health uses recorded service checks independently of the event stre
   await page.keyboard.press('Escape');
   await expect(details).toBeHidden();
 });
+
+/** The words of an element that are split over more than one line. A break after a hyphen splits none. */
+const splitWords = locator => locator.evaluate(element => {
+  const split = [];
+  const nodes = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  while (nodes.nextNode()) {
+    for (const word of nodes.currentNode.data.matchAll(/[^\s-]+/g)) {
+      const range = document.createRange();
+      range.setStart(nodes.currentNode, word.index);
+      range.setEnd(nodes.currentNode, word.index + word[0].length);
+      if (new Set([...range.getClientRects()].map(box => Math.round(box.top))).size > 1) split.push(word[0]);
+    }
+  }
+  return split;
+});
+/** How many lines the text of an element takes. */
+const textLines = locator => locator.evaluate(element => {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  return new Set([...range.getClientRects()].map(box => Math.round(box.top))).size;
+});
+
+/** Whether a control shows in full and nothing lies over it, without scrolling its table sideways. */
+const inReach = locator => locator.evaluate(element => {
+  element.scrollIntoView({block: 'center', inline: 'nearest'});
+  const region = element.closest('.table-scroll');
+  region.scrollLeft = 0;
+  const box = element.getBoundingClientRect(), area = region.getBoundingClientRect();
+  const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  return box.left >= area.left - 1 && box.right <= area.right + 1 && element.contains(top);
+});
+const pageOverflow = page => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+const TABLE_WIDTHS = [641, 768, 850, 950, 1024, 1100, 1440];
+
+test('the sign-in heading keeps its words whole at every window width', async ({page}) => {
+  await page.goto('/login');
+  const heading = page.getByRole('heading', {name: 'Your work, connected.'});
+  await expect(heading).toBeVisible();
+  for (const width of [300, 390, 640, 641, 660, 700, 768, 950, 1440]) {
+    await page.setViewportSize({width, height: 900});
+    expect(await splitWords(heading), `${width}px`).toEqual([]);
+    expect(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+  }
+});
+
+test('the team run list keeps run IDs on one line and the Open button in reach', async ({page}) => {
+  const runs = [
+    {id: 'atr-8e16d0f0204dfb00ad583d43', team: 'Quarterly supplier contract review team', status: 'succeeded'},
+    {id: 'atr-0c5b7a91e2d84f36b1a9c7e0', team: 'Support answers', status: 'failed'},
+  ];
+  await page.route('**/api/v1/team-runs', route => route.fulfill({json: {items: runs.map(({id, team, status}) => ({
+    id, status, team_id: `agt-${id}`, snapshot: {team: {name: team}}, subject: 'local:administrator@example.test',
+    created_at: '2026-10-01T12:00:00Z', usage: {input_tokens: 12840, output_tokens: 2210}, resume_count: 0,
+  }))}}));
+  await signIn(page, admin, '/console/team-runs');
+  for (const width of TABLE_WIDTHS) {
+    await page.setViewportSize({width, height: 900});
+    for (const {id} of runs) {
+      expect(await textLines(page.getByText(id, {exact: true})), `${id} at ${width}px`).toBe(1);
+      expect(await inReach(page.getByRole('button', {name: `Open run ${id}`})), `Open ${id} at ${width}px`).toBe(true);
+    }
+    expect(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+  }
+  // On a phone each run is a card, and its ID may wrap inside it.
+  await page.setViewportSize({width: 300, height: 740});
+  await expect(page.getByText(runs[0].id, {exact: true})).toBeVisible();
+  expect(await pageOverflow(page)).toBeLessThanOrEqual(1);
+  await page.getByRole('button', {name: `Open run ${runs[0].id}`}).click();
+  await expect(page).toHaveURL(new RegExp(`resource=${runs[0].id}`));
+});
+
+test('a long error does not squeeze the worker names of a run or push Transcript out of reach', async ({page}) => {
+  const problem = 'The model stopped before it finished the answer because the request passed the time limit of the connection. '.repeat(4);
+  const workers = [
+    {id: 'atw-1', role: 'coordinator', agent: 'coordinator', status: 'failed', turns: 3, usage: {total_tokens: 2511}, active_millis: 4000},
+    {id: 'atw-2', role: 'worker', agent: 'supplier-contract-reviewer', status: 'failed', turns: 3, usage: {total_tokens: 2511}, active_millis: 4000, last_error: 'check_failed', last_error_message: problem},
+    {id: 'atw-3', role: 'worker', agent: 'x'.repeat(90), status: 'failed', turns: 1, usage: {total_tokens: 12}, active_millis: 1000},
+  ];
+  await page.route('**/api/v1/team-runs/atr-wide**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/workers')) return route.fulfill({json: {items: workers}});
+    if (path.includes('/workers/')) return route.fulfill({json: {...workers[0], transcript: []}});
+    if (path.endsWith('/events/stream')) return route.fulfill({contentType: 'text/event-stream', body: 'event: end\ndata: {}\n\n'});
+    if (path.endsWith('/events')) return route.fulfill({json: {events: [], done: true}});
+    return route.fulfill({json: {id: 'atr-wide', team_id: 'atm-wide', status: 'failed', subject: 'admin', resume_count: 0}});
+  });
+  await signIn(page, admin, '/console/team-runs?resource=atr-wide');
+  const table = page.locator('#team-workers');
+  for (const width of TABLE_WIDTHS) {
+    await page.setViewportSize({width, height: 900});
+    for (const {agent} of workers.slice(0, 2)) {
+      expect(await splitWords(table.getByText(agent, {exact: true})), `${agent} at ${width}px`).toEqual([]);
+    }
+    for (const {agent} of workers) {
+      expect(await inReach(table.getByRole('button', {name: `Show transcript of ${agent}`, exact: true})), `${agent} at ${width}px`).toBe(true);
+    }
+    expect(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+  }
+});
