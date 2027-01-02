@@ -261,19 +261,31 @@ const phoneCard = row => row.evaluate(element => {
   const region = element.closest('.table-scroll');
   return {cards: [...element.cells].every(cell => getComputedStyle(cell).display === 'block'), overflow: region.scrollWidth - region.clientWidth};
 });
-/** The texts of the sign-in page that reach past the half they stand in, where the page cuts them off, and how the halves stand. */
-const signInLayout = page => page.evaluate(() => {
-  const halves = [...document.querySelectorAll('.login-copy, .login-card')], cut = [];
-  for (const half of halves) {
-    const box = half.getBoundingClientRect(), nodes = document.createTreeWalker(half, NodeFilter.SHOW_TEXT);
-    while (nodes.nextNode()) {
-      const range = document.createRange();
-      range.selectNodeContents(nodes.currentNode);
-      if ([...range.getClientRects()].some(text => text.left < box.left - 1 || text.right > box.right + 1 || text.bottom > box.bottom + 1)) cut.push(nodes.currentNode.data);
+/** What keeps the text of an element from being read: none of it is drawn, or a part lies outside its section or cell, or outside any ancestor that cuts off or scrolls. */
+const unreadable = locator => locator.evaluate(element => {
+  const problems = [], nodes = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let drawn = 0;
+  while (nodes.nextNode()) {
+    const text = nodes.currentNode, range = document.createRange();
+    range.selectNodeContents(text);
+    const boxes = [...range.getClientRects()].filter(box => box.width && box.height);
+    if (!boxes.length || !text.parentElement.checkVisibility({opacityProperty: true, visibilityProperty: true})) continue;
+    drawn++;
+    for (let around = text.parentElement; around; around = around.parentElement) {
+      const {overflowX, overflowY} = getComputedStyle(around), holds = around.matches('section, td');
+      const sideways = holds || overflowX !== 'visible', upright = holds || ['hidden', 'clip'].includes(overflowY);
+      const area = around.getBoundingClientRect();
+      if (boxes.some(box => (sideways && (box.left < area.left - 1 || box.right > area.right + 1)) || (upright && (box.top < area.top - 1 || box.bottom > area.bottom + 1)))) {
+        problems.push(`"${text.data.slice(0, 30)}" reaches out of ${around.tagName.toLowerCase()}.${around.className}`);
+      }
     }
   }
-  const [copy, card] = halves.map(half => half.getBoundingClientRect());
-  return {cut, stacked: card.top >= copy.bottom && Math.abs(card.left - copy.left) <= 1};
+  return drawn ? problems : ['no text is drawn'];
+});
+/** Whether the halves of the sign-in page stand below each other. */
+const stacked = page => page.evaluate(() => {
+  const [copy, card] = ['.login-copy', '.login-card'].map(half => document.querySelector(half).getBoundingClientRect());
+  return card.top >= copy.bottom && Math.abs(card.left - copy.left) <= 1;
 });
 const pageOverflow = page => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 /** A text measured before its font arrives wraps in another way. */
@@ -300,10 +312,11 @@ for (const scale of [1, 1.5, 2]) {
         if (factor !== 1) all.forEach((element, index) => { element.style.fontSize = `${sizes[index] * factor}px`; });
       }, scale);
       expect.soft(await splitWords(heading), `${width}px`).toEqual([]);
-      const {cut, stacked} = await signInLayout(page);
-      expect.soft(cut, `cut off at ${width}px`).toEqual([]);
-      if (width <= 640) expect.soft(stacked, `stacked at ${width}px`).toBe(true);
-      else if (scale === 1) expect.soft(stacked, `side by side at ${width}px`).toBe(false);
+      for (const part of [heading, page.locator('.login-copy'), page.locator('.login-card')]) {
+        expect.soft(await unreadable(part), `readable at ${width}px`).toEqual([]);
+      }
+      if (width <= 640) expect.soft(await stacked(page), `stacked at ${width}px`).toBe(true);
+      else if (scale === 1) expect.soft(await stacked(page), `side by side at ${width}px`).toBe(false);
       expect.soft(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
     }
   });
@@ -324,6 +337,7 @@ test('the team run list keeps run IDs on one line and the Open button in reach',
     await resize(page, width);
     for (const {id} of runs) {
       const name = page.getByText(id, {exact: true}), open = page.getByRole('button', {name: `Open run ${id}`});
+      expect.soft(await unreadable(name), `${id} readable at ${width}px`).toEqual([]);
       if (width > 640) expect.soft(await textLines(name), `${id} at ${width}px`).toBe(1);
       else expect.soft(await phoneCard(page.getByRole('row').filter({has: name})), `${id} at ${width}px`).toEqual({cards: true, overflow: 0});
       expect.soft(await hiddenAction(open, await name.elementHandle()), `Open ${id} at ${width}px`).toEqual([]);
@@ -364,6 +378,7 @@ test('a long error does not squeeze the worker names of a run or push Transcript
     for (const {agent} of workers) {
       const name = page.locator('td > .team-mono').filter({hasText: new RegExp(`^${agent}$`)}), transcript = table.getByRole('button', {name: `Show transcript of ${agent}`, exact: true});
       const where = `${agent.slice(0, 30)} at ${width}px`;
+      expect.soft(await unreadable(name), `${where} readable`).toEqual([]);
       // A name without a break in it has to wrap somewhere, but not after every few letters.
       if (agent.length > 30) expect.soft(await textLines(name), where).toBeLessThanOrEqual(7);
       else expect.soft(await splitWords(name), where).toEqual([]);
