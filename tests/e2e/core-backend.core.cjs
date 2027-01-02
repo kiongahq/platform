@@ -261,6 +261,20 @@ const phoneCard = row => row.evaluate(element => {
   const region = element.closest('.table-scroll');
   return {cards: [...element.cells].every(cell => getComputedStyle(cell).display === 'block'), overflow: region.scrollWidth - region.clientWidth};
 });
+/** The texts of the sign-in page that reach past the half they stand in, where the page cuts them off, and how the halves stand. */
+const signInLayout = page => page.evaluate(() => {
+  const halves = [...document.querySelectorAll('.login-copy, .login-card')], cut = [];
+  for (const half of halves) {
+    const box = half.getBoundingClientRect(), nodes = document.createTreeWalker(half, NodeFilter.SHOW_TEXT);
+    while (nodes.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(nodes.currentNode);
+      if ([...range.getClientRects()].some(text => text.left < box.left - 1 || text.right > box.right + 1 || text.bottom > box.bottom + 1)) cut.push(nodes.currentNode.data);
+    }
+  }
+  const [copy, card] = halves.map(half => half.getBoundingClientRect());
+  return {cut, stacked: card.top >= copy.bottom && Math.abs(card.left - copy.left) <= 1};
+});
 const pageOverflow = page => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 /** A text measured before its font arrives wraps in another way. */
 const resize = async (page, width) => {
@@ -286,6 +300,10 @@ for (const scale of [1, 1.5, 2]) {
         if (factor !== 1) all.forEach((element, index) => { element.style.fontSize = `${sizes[index] * factor}px`; });
       }, scale);
       expect.soft(await splitWords(heading), `${width}px`).toEqual([]);
+      const {cut, stacked} = await signInLayout(page);
+      expect.soft(cut, `cut off at ${width}px`).toEqual([]);
+      if (width <= 640) expect.soft(stacked, `stacked at ${width}px`).toBe(true);
+      else if (scale === 1) expect.soft(stacked, `side by side at ${width}px`).toBe(false);
       expect.soft(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
     }
   });
@@ -346,7 +364,9 @@ test('a long error does not squeeze the worker names of a run or push Transcript
     for (const {agent} of workers) {
       const name = page.locator('td > .team-mono').filter({hasText: new RegExp(`^${agent}$`)}), transcript = table.getByRole('button', {name: `Show transcript of ${agent}`, exact: true});
       const where = `${agent.slice(0, 30)} at ${width}px`;
-      if (agent.includes('r')) expect.soft(await splitWords(name), where).toEqual([]);
+      // A name without a break in it has to wrap somewhere, but not after every few letters.
+      if (agent.length > 30) expect.soft(await textLines(name), where).toBeLessThanOrEqual(7);
+      else expect.soft(await splitWords(name), where).toEqual([]);
       if (width <= 640) expect.soft(await phoneCard(table.getByRole('row').filter({has: name})), where).toEqual({cards: true, overflow: 0});
       expect.soft(await hiddenAction(transcript, await name.elementHandle()), `Transcript of ${where}`).toEqual([]);
     }
