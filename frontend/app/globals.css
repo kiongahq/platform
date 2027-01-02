@@ -138,9 +138,10 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 .login-page { min-height: 100dvh; padding: var(--space-8); display: grid; align-content: center; }
 .login-page > .wordmark { position: absolute; top: var(--space-6); left: var(--space-8); }
 .not-found { width: min(560px,100%); margin: auto; }
-.login-shell { width: min(960px,100%); margin: auto; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); border: 1px solid var(--color-rule); background: var(--color-key-face); border-radius: var(--radius-card); }
-.login-copy { padding: var(--space-12); background: var(--color-paper-2); border-right: 1px solid var(--color-rule); } .login-copy h1 { font-size: 44px; }
-.login-card { padding: var(--space-12); } .login-card h2 { margin-top: 0; } .sso-options { display: grid; gap: var(--space-3); margin-bottom: var(--space-5); } .login-divider { font-size: 13px; color: var(--color-muted); }
+/* The halves stack when they are too narrow for their text, also for text that the reader enlarged. The gap draws the line between them. */
+.login-shell { width: min(960px,100%); margin: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: 1px; border: 1px solid var(--color-rule); background: var(--color-rule); border-radius: var(--radius-card); }
+.login-copy { padding: var(--space-12); background: var(--color-paper-2); } .login-copy h1 { font-size: clamp(30px, 4.6vw, 44px); } /* half a small window is narrower than a word of 44px */
+.login-card { padding: var(--space-12); background: var(--color-key-face); } .login-card h2 { margin-top: 0; } .sso-options { display: grid; gap: var(--space-3); margin-bottom: var(--space-5); } .login-divider { font-size: 13px; color: var(--color-muted); }
 .workspace-page { height: 100dvh; display: flex; flex-direction: column; }
 .workspace-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--color-rule); background: var(--color-paper-2); }
 .workspace-leading, .workspace-actions, .workspace-switcher { display: flex; align-items: center; gap: var(--space-4); } .workspace-actions { margin-left: auto; } .workspace-title { display: grid; } .workspace-title h1 { margin: 0; font-family: inherit; font-size: inherit; line-height: inherit; letter-spacing: inherit; } .workspace-title small { color: var(--color-muted); } .workspace-switcher label { white-space: nowrap; font-size: 13px; }
@@ -154,7 +155,7 @@ dialog::backdrop { background: var(--color-overlay); } .dialog-heading, .modal-h
 .panel, .login-shell, .code-block { border-radius: var(--radius-card); }
 .login-shell { overflow: clip; box-shadow: var(--shadow-card); }
 @media (max-width: 960px) { .app-shell { grid-template-columns: minmax(0,1fr); } .app-sidebar { position: relative; height: auto; border-right: 0; border-bottom: 1px solid var(--color-rule); padding: var(--space-3); } .app-sidebar nav { display: flex; flex-wrap: wrap; } .app-sidebar nav a, .app-sidebar nav button { min-height: 44px; } .nav-group-label { width: 100%; } .app-main { padding: var(--space-5); } .studio-grid { grid-template-columns: minmax(0,1fr); }  }
-@media (max-width: 640px) { body { font-size: 15px; } .page-header, .section-heading { flex-direction: column; } .form-grid, .detail-grid, .login-shell{ grid-template-columns: minmax(0,1fr); } .login-copy { border-right: 0; border-bottom: 1px solid var(--color-rule); padding: var(--space-6); } .login-copy h1 { font-size: 30px; } .login-card { padding: var(--space-6); } .login-page { padding: 80px var(--space-4) var(--space-6); }     .article-shell { padding: var(--space-6) var(--space-4); }     .workspace-leading, .workspace-actions { flex-wrap: wrap; } .workspace-actions { margin-left: 0; } .workspace-switcher { flex: 1; } .workspace-status { display: none; }  .app-topbar, .app-bar { padding-inline: var(--space-4); } }
+@media (max-width: 640px) { body { font-size: 15px; } .page-header, .section-heading { flex-direction: column; } .form-grid, .detail-grid, .login-shell{ grid-template-columns: minmax(0,1fr); } .login-copy { padding: var(--space-6); } .login-copy h1 { font-size: 30px; } .login-card { padding: var(--space-6); } .login-page { padding: 80px var(--space-4) var(--space-6); }     .article-shell { padding: var(--space-6) var(--space-4); }     .workspace-leading, .workspace-actions { flex-wrap: wrap; } .workspace-actions { margin-left: 0; } .workspace-switcher { flex: 1; } .workspace-status { display: none; }  .app-topbar, .app-bar { padding-inline: var(--space-4); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
 /* Application composition helpers. */
 .nav-group { display: grid; gap: var(--space-1); } .sidebar-nav { display: grid; gap: var(--space-4); } .project-filter { width: min(300px,100%); }
@@ -351,10 +352,10 @@ button, .button, .button-link { white-space: nowrap; }
 .table-wrap td > .text-button { min-width: 110px; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; }
 /* A wide table scrolls under its actions, so they are always in reach. */
 @media (min-width: 641px) {
-  .table-wrap .actions-column { position: sticky; right: 0; z-index: 1; }
-  .table-wrap td.actions-column { background: var(--color-paper); }
-  .panel .table-wrap td.actions-column { background: var(--color-key-face); }
-  .table-wrap tbody tr:hover > td.actions-column { background: var(--color-accent-wash); }
+  :is(.table-wrap, .sticky-actions) .actions-column { position: sticky; right: 0; z-index: 1; }
+  :is(.table-wrap, .sticky-actions) td.actions-column { background: var(--color-paper); }
+  .panel :is(.table-wrap, .sticky-actions) td.actions-column { background: var(--color-key-face); }
+  :is(.table-wrap, .sticky-actions) tbody tr:hover > td.actions-column { background: var(--color-accent-wash); }
 }
 /* A bar that takes half its usual width leaves room for the columns after it. */
 .table-wrap progress { width: 72px; margin-right: var(--space-2); }
@@ -660,6 +661,11 @@ tbody tr:has(+ tr > .row-details, + tr > .row-note) > td { border-bottom: 0; }
 /* Agent teams: editors, tool picker and the live run view. Tokens only. */
 .team-muted { color: var(--color-muted); font-size: 14px; margin: 0; }
 .team-mono { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+/* A table column shrinks to what its text allows, and text that wraps anywhere allows one letter. */
+@media (min-width: 641px) {
+  .sticky-actions td > .team-mono { display: block; min-width: 120px; }
+  .sticky-actions td > .team-run-id { white-space: nowrap; }
+}
 .team-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .team-field-error { color: var(--color-danger); font-weight: 400; }
 .team-error-summary ul { margin: var(--space-2) 0 0; padding-left: var(--space-5); }

@@ -222,7 +222,7 @@ function RunSummary({ run, workers }: { run: TeamRun; workers: TeamWorker[] }) {
 }
 function WorkerTable({ workers, selected, onSelect }: { workers: TeamWorker[]; selected?: string; onSelect: (id: string) => void }) {
   return (
-    <div id="team-workers">
+    <div id="team-workers" className="sticky-actions">
       <ResourceTable
         rows={workers}
         columns={[

@@ -681,7 +681,7 @@ export function ResourceTable({
                 </td>
               ))}
               {last && (
-                <td role="cell" className="record-actions">
+                <td role="cell" className="record-actions actions-column">
                   <div className="button-row">
                     {actions?.(row)}
                     {details && more.button(opened[i])}

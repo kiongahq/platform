@@ -213,3 +213,216 @@ test('system health uses recorded service checks independently of the event stre
   await page.keyboard.press('Escape');
   await expect(details).toBeHidden();
 });
+
+/** The words of an element that are split over more than one line. A break after a hyphen splits none. */
+const splitWords = locator => locator.evaluate(element => {
+  const split = [];
+  const nodes = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  while (nodes.nextNode()) {
+    for (const word of nodes.currentNode.data.matchAll(/[^\s-]+/g)) {
+      const range = document.createRange();
+      range.setStart(nodes.currentNode, word.index);
+      range.setEnd(nodes.currentNode, word.index + word[0].length);
+      if (new Set([...range.getClientRects()].map(box => Math.round(box.top))).size > 1) split.push(word[0]);
+    }
+  }
+  return split;
+});
+/** How many lines the text of an element takes. */
+const textLines = locator => locator.evaluate(element => {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  return new Set([...range.getClientRects()].map(box => Math.round(box.top))).size;
+});
+
+/** What keeps a row's button from being seen or used, wherever its table is scrolled sideways. */
+const hiddenAction = (button, name) => button.evaluate((element, label) => {
+  element.scrollIntoView({block: 'center', inline: 'nearest'});
+  const region = element.closest('.table-scroll'), cell = element.closest('td'), problems = [];
+  if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) problems.push('not visible');
+  const range = document.createRange();
+  range.selectNodeContents(label);
+  const end = region.scrollWidth - region.clientWidth;
+  for (const left of [0, end / 2, end]) {
+    region.scrollLeft = left;
+    const box = element.getBoundingClientRect(), area = region.getBoundingClientRect();
+    if (box.left < area.left - 1 || box.right > area.right + 1) problems.push(`outside the table at ${left}`);
+    for (const x of [box.left + 4, box.right - 4]) {
+      if (!element.contains(document.elementFromPoint(x, box.top + box.height / 2))) problems.push(`covered at ${left}`);
+    }
+    if (!left && [...range.getClientRects()].some(text => text.right > cell.getBoundingClientRect().left && text.bottom > cell.getBoundingClientRect().top)) {
+      if (getComputedStyle(cell).display === 'table-cell') problems.push('the actions cover the name');
+    }
+  }
+  region.scrollLeft = 0;
+  return problems;
+}, name);
+/** On a phone a row is a card: its cells stand below each other, and nothing scrolls sideways. */
+const phoneCard = row => row.evaluate(element => {
+  const region = element.closest('.table-scroll');
+  return {cards: [...element.cells].every(cell => getComputedStyle(cell).display === 'block'), overflow: region.scrollWidth - region.clientWidth};
+});
+/** What keeps the text of an element from being read: none of it is drawn, or a part lies outside its section or cell, or outside any ancestor that cuts off or scrolls. */
+const unreadable = locator => locator.evaluate(element => {
+  const problems = [], nodes = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let drawn = 0;
+  while (nodes.nextNode()) {
+    const text = nodes.currentNode, range = document.createRange();
+    range.selectNodeContents(text);
+    const boxes = [...range.getClientRects()].filter(box => box.width && box.height);
+    if (!boxes.length || !text.parentElement.checkVisibility({opacityProperty: true, visibilityProperty: true})) continue;
+    drawn++;
+    for (let around = text.parentElement; around; around = around.parentElement) {
+      const {overflowX, overflowY} = getComputedStyle(around), holds = around.matches('section, td');
+      const sideways = holds || overflowX !== 'visible', upright = holds || ['hidden', 'clip'].includes(overflowY);
+      const area = around.getBoundingClientRect();
+      if (boxes.some(box => (sideways && (box.left < area.left - 1 || box.right > area.right + 1)) || (upright && (box.top < area.top - 1 || box.bottom > area.bottom + 1)))) {
+        problems.push(`"${text.data.slice(0, 30)}" reaches out of ${around.tagName.toLowerCase()}.${around.className}`);
+      }
+    }
+  }
+  return drawn ? problems : ['no text is drawn'];
+});
+/** Whether the halves of the sign-in page stand below each other. */
+const stacked = page => page.evaluate(() => {
+  const [copy, card] = ['.login-copy', '.login-card'].map(half => document.querySelector(half).getBoundingClientRect());
+  return card.top >= copy.bottom && Math.abs(card.left - copy.left) <= 1;
+});
+const pageOverflow = page => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+/** A text measured before its font arrives wraps in another way. */
+const resize = async (page, width) => {
+  await page.setViewportSize({width, height: 900});
+  await page.evaluate(async () => { await document.fonts.ready; await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); });
+};
+const TABLE_WIDTHS = [641, 768, 850, 950, 1024, 1100, 1440];
+const PHONE_WIDTHS = [300, 390, 640];
+
+for (const scale of [1, 1.5, 2]) {
+  test(`the sign-in heading keeps its words whole at every window width with text at ${scale * 100}%`, async ({page}) => {
+    await page.goto('/login');
+    const heading = page.getByRole('heading', {name: 'Your work, connected.'});
+    await expect(heading).toBeVisible();
+    // At 150% the halves stand side by side from 922px.
+    // On the smallest phone a word of twice its size is wider than the window.
+    for (const width of [...(scale < 2 ? [320] : []), 390, 640, 641, 660, 700, 768, 921, 922, 923, 950, 1440]) {
+      await resize(page, width);
+      // What a browser does that enlarges text only: every font grows, and lengths in pixels stay.
+      await page.evaluate(factor => {
+        const all = [...document.querySelectorAll('.login-page, .login-page *')];
+        for (const element of all) element.style.fontSize = '';
+        const sizes = all.map(element => parseFloat(getComputedStyle(element).fontSize));
+        if (factor !== 1) all.forEach((element, index) => { element.style.fontSize = `${sizes[index] * factor}px`; });
+      }, scale);
+      expect.soft(await splitWords(heading), `${width}px`).toEqual([]);
+      for (const part of [heading, page.locator('.login-copy'), page.locator('.login-card')]) {
+        expect.soft(await unreadable(part), `readable at ${width}px`).toEqual([]);
+      }
+      if (width <= 640) expect.soft(await stacked(page), `stacked at ${width}px`).toBe(true);
+      else if (scale === 1) expect.soft(await stacked(page), `side by side at ${width}px`).toBe(false);
+      expect.soft(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+    }
+  });
+}
+
+test('the team run list keeps run IDs on one line and the Open button in reach', async ({page}) => {
+  const runs = [
+    {id: 'atr-8e16d0f0204dfb00ad583d43', team: 'Quarterly supplier contract review team', status: 'succeeded'},
+    {id: 'atr-0c5b7a91e2d84f36b1a9c7e0', team: 'Support answers', status: 'failed'},
+  ];
+  await page.route('**/api/v1/team-runs', route => route.fulfill({json: {items: runs.map(({id, team, status}) => ({
+    id, status, team_id: `agt-${id}`, snapshot: {team: {name: team}}, subject: 'local:administrator@example.test',
+    created_at: '2026-10-01T12:00:00Z', usage: {input_tokens: 12840, output_tokens: 2210}, resume_count: 0,
+  }))}}));
+  await signIn(page, admin, '/console/team-runs');
+  await expect(page.getByText(runs[1].id, {exact: true})).toBeVisible();
+  for (const width of [...PHONE_WIDTHS, ...TABLE_WIDTHS]) {
+    await resize(page, width);
+    for (const {id} of runs) {
+      const name = page.getByText(id, {exact: true}), open = page.getByRole('button', {name: `Open run ${id}`});
+      expect.soft(await unreadable(name), `${id} readable at ${width}px`).toEqual([]);
+      if (width > 640) expect.soft(await textLines(name), `${id} at ${width}px`).toBe(1);
+      else expect.soft(await phoneCard(page.getByRole('row').filter({has: name})), `${id} at ${width}px`).toEqual({cards: true, overflow: 0});
+      expect.soft(await hiddenAction(open, await name.elementHandle()), `Open ${id} at ${width}px`).toEqual([]);
+    }
+    expect.soft(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+  }
+  // With the keyboard: focus scrolls the page, and the button it lands on shows.
+  await resize(page, 641);
+  await page.getByRole('region', {name: 'Scrollable table'}).focus();
+  await page.keyboard.press('Tab');
+  const first = page.getByRole('button', {name: `Open run ${runs[0].id}`});
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport({ratio: 1});
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(new RegExp(`resource=${runs[0].id}`));
+});
+
+test('a long error does not squeeze the worker names of a run or push Transcript out of reach', async ({page}) => {
+  const problem = 'The model stopped before it finished the answer because the request passed the time limit of the connection. '.repeat(4);
+  const workers = [
+    {id: 'atw-1', role: 'coordinator', agent: 'coordinator', status: 'failed', turns: 3, usage: {total_tokens: 2511}, active_millis: 4000},
+    {id: 'atw-2', role: 'worker', agent: 'supplier-contract-reviewer', status: 'failed', turns: 3, usage: {total_tokens: 2511}, active_millis: 4000, last_error: 'check_failed', last_error_message: problem},
+    {id: 'atw-3', role: 'worker', agent: 'x'.repeat(90), status: 'failed', turns: 1, usage: {total_tokens: 12}, active_millis: 1000},
+  ];
+  await page.route('**/api/v1/team-runs/atr-wide**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/workers')) return route.fulfill({json: {items: workers}});
+    if (path.includes('/workers/')) return route.fulfill({json: {...workers[0], transcript: []}});
+    if (path.endsWith('/events/stream')) return route.fulfill({contentType: 'text/event-stream', body: 'event: end\ndata: {}\n\n'});
+    if (path.endsWith('/events')) return route.fulfill({json: {events: [], done: true}});
+    return route.fulfill({json: {id: 'atr-wide', team_id: 'atm-wide', status: 'failed', subject: 'admin', resume_count: 0}});
+  });
+  await signIn(page, admin, '/console/team-runs?resource=atr-wide');
+  const table = page.locator('#team-workers');
+  await expect(table.getByRole('button', {name: /^Show transcript of/})).toHaveCount(workers.length);
+  for (const width of [...PHONE_WIDTHS, ...TABLE_WIDTHS]) {
+    await resize(page, width);
+    for (const {agent} of workers) {
+      const name = page.locator('td > .team-mono').filter({hasText: new RegExp(`^${agent}$`)}), transcript = table.getByRole('button', {name: `Show transcript of ${agent}`, exact: true});
+      const where = `${agent.slice(0, 30)} at ${width}px`;
+      expect.soft(await unreadable(name), `${where} readable`).toEqual([]);
+      // A name without a break in it has to wrap somewhere, but not after every few letters.
+      if (agent.length > 30) expect.soft(await textLines(name), where).toBeLessThanOrEqual(7);
+      else expect.soft(await splitWords(name), where).toEqual([]);
+      if (width <= 640) expect.soft(await phoneCard(table.getByRole('row').filter({has: name})), where).toEqual({cards: true, overflow: 0});
+      expect.soft(await hiddenAction(transcript, await name.elementHandle()), `Transcript of ${where}`).toEqual([]);
+    }
+    expect.soft(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+  }
+  // With the keyboard: every button takes focus in its turn, shows in full and works.
+  await resize(page, 641);
+  await table.getByRole('region', {name: 'Scrollable table'}).focus();
+  for (const {agent} of workers) {
+    await page.keyboard.press('Tab');
+    const transcript = table.getByRole('button', {name: `Show transcript of ${agent}`, exact: true});
+    await expect(transcript).toBeFocused();
+    await expect(transcript).toBeInViewport({ratio: 1});
+    await page.keyboard.press('Enter');
+    await expect(transcript).toHaveAttribute('aria-pressed', 'true');
+  }
+});
+
+test('a table that did not ask for it keeps its actions in the row while it scrolls', async ({page}) => {
+  const name = 'quarterly-supplier-contract-review-'.repeat(4);
+  await page.route('**/api/v1/agent-teams', route => route.fulfill({json: {items: [
+    {id: 'atm-control', name, description: 'x'.repeat(200), coordinator: {instructions: 'Coordinate.'}, members: [], revision: 1},
+  ]}}));
+  await signIn(page, admin, '/console/agent-teams');
+  const edit = page.getByRole('button', {name: `Edit ${name}`});
+  await expect(edit).toBeVisible();
+  for (const width of TABLE_WIDTHS) {
+    await resize(page, width);
+    const moved = await edit.evaluate(element => {
+      const region = element.closest('.table-scroll'), left = () => element.getBoundingClientRect().left;
+      region.scrollLeft = 0;
+      const start = left(), end = region.scrollWidth - region.clientWidth;
+      region.scrollLeft = end;
+      const distance = start - left();
+      region.scrollLeft = 0;
+      return {end, distance, background: getComputedStyle(element.closest('td')).backgroundColor};
+    });
+    expect.soft(moved.end, `the table is wider than its region at ${width}px`).toBeGreaterThan(50);
+    expect.soft(Math.abs(moved.distance - moved.end), `${width}px`).toBeLessThanOrEqual(1);
+    expect.soft(moved.background, `${width}px`).toBe('rgba(0, 0, 0, 0)');
+  }
+});

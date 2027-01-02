@@ -36,7 +36,7 @@ function RunList({ identity, project, onNavigate }: ViewProps) {
     return () => clearInterval(timer);
   }, [active, runs.reload]);
   return (
-    <section aria-label="Team runs" id="team-runs">
+    <section aria-label="Team runs" id="team-runs" className="sticky-actions">
       <div className="toolbar">
         <label className="project-filter">
           Team
@@ -73,7 +73,7 @@ function RunList({ identity, project, onNavigate }: ViewProps) {
           <ResourceTable
             rows={rows}
             columns={[
-              { key: "id", label: "Run", render: (row) => <span className="team-mono">{row.id}</span> },
+              { key: "id", label: "Run", render: (row) => <span className="team-mono team-run-id">{row.id}</span> },
               { key: "team", label: "Team", render: (row) => row.snapshot?.team?.name || names.get(row.team_id) || row.team_id },
               { key: "status", label: "Status", render: (row) => <Status value={row.status} /> },
               { key: "subject", label: "Started by", render: (row) => row.subject || NOT_REPORTED },

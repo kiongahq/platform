@@ -79,7 +79,7 @@ test("row actions stay in reach while a wide table scrolls", async () => {
   assert.ok(row.lastElementChild?.classList.contains("actions-column"));
   assert.ok(within(row).getByText("http://old-engine.example").classList.contains("cell-break"), "a long address wraps");
   const css = readFileSync(join(import.meta.dirname, "../app/globals.css"), "utf8");
-  assert.match(css, /@media \(min-width: 641px\) \{\s*\.table-wrap \.actions-column \{ position: sticky; right: 0;/);
+  assert.match(css, /@media \(min-width: 641px\) \{\s*:is\(\.table-wrap, \.sticky-actions\) \.actions-column \{ position: sticky; right: 0;/);
 });
 
 test("a long service name wraps and leaves its status in the right column", () => {
