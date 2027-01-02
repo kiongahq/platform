@@ -301,6 +301,7 @@ test('the team run list keeps run IDs on one line and the Open button in reach',
     created_at: '2026-10-01T12:00:00Z', usage: {input_tokens: 12840, output_tokens: 2210}, resume_count: 0,
   }))}}));
   await signIn(page, admin, '/console/team-runs');
+  await expect(page.getByText(runs[1].id, {exact: true})).toBeVisible();
   for (const width of [...PHONE_WIDTHS, ...TABLE_WIDTHS]) {
     await resize(page, width);
     for (const {id} of runs) {
@@ -339,6 +340,7 @@ test('a long error does not squeeze the worker names of a run or push Transcript
   });
   await signIn(page, admin, '/console/team-runs?resource=atr-wide');
   const table = page.locator('#team-workers');
+  await expect(table.getByRole('button', {name: /^Show transcript of/})).toHaveCount(workers.length);
   for (const width of [...PHONE_WIDTHS, ...TABLE_WIDTHS]) {
     await resize(page, width);
     for (const {agent} of workers) {
@@ -349,5 +351,41 @@ test('a long error does not squeeze the worker names of a run or push Transcript
       expect.soft(await hiddenAction(transcript, await name.elementHandle()), `Transcript of ${where}`).toEqual([]);
     }
     expect.soft(await pageOverflow(page), `${width}px`).toBeLessThanOrEqual(1);
+  }
+  // With the keyboard: every button takes focus in its turn, shows in full and works.
+  await resize(page, 641);
+  await table.getByRole('region', {name: 'Scrollable table'}).focus();
+  for (const {agent} of workers) {
+    await page.keyboard.press('Tab');
+    const transcript = table.getByRole('button', {name: `Show transcript of ${agent}`, exact: true});
+    await expect(transcript).toBeFocused();
+    await expect(transcript).toBeInViewport({ratio: 1});
+    await page.keyboard.press('Enter');
+    await expect(transcript).toHaveAttribute('aria-pressed', 'true');
+  }
+});
+
+test('a table that did not ask for it keeps its actions in the row while it scrolls', async ({page}) => {
+  const name = 'quarterly-supplier-contract-review-'.repeat(4);
+  await page.route('**/api/v1/agent-teams', route => route.fulfill({json: {items: [
+    {id: 'atm-control', name, description: 'x'.repeat(200), coordinator: {instructions: 'Coordinate.'}, members: [], revision: 1},
+  ]}}));
+  await signIn(page, admin, '/console/agent-teams');
+  const edit = page.getByRole('button', {name: `Edit ${name}`});
+  await expect(edit).toBeVisible();
+  for (const width of TABLE_WIDTHS) {
+    await resize(page, width);
+    const moved = await edit.evaluate(element => {
+      const region = element.closest('.table-scroll'), left = () => element.getBoundingClientRect().left;
+      region.scrollLeft = 0;
+      const start = left(), end = region.scrollWidth - region.clientWidth;
+      region.scrollLeft = end;
+      const distance = start - left();
+      region.scrollLeft = 0;
+      return {end, distance, background: getComputedStyle(element.closest('td')).backgroundColor};
+    });
+    expect.soft(moved.end, `the table is wider than its region at ${width}px`).toBeGreaterThan(50);
+    expect.soft(Math.abs(moved.distance - moved.end), `${width}px`).toBeLessThanOrEqual(1);
+    expect.soft(moved.background, `${width}px`).toBe('rgba(0, 0, 0, 0)');
   }
 });
